@@ -7,13 +7,19 @@
 //!   continents, collision orogeny (crust stacks, plates eventually suture);
 //! * none claims it → gap: new oceanic crust at a ridge, or a thinning continental rift.
 //!
-//! Boundary interactions (arcs, orogeny, trenches), hotspots, erosion of thick crust,
-//! ageing, rifting, suturing, pole wander and an optional carbon cycle follow each step.
+//! Boundary interactions (arcs, orogeny, trenches), hotspots, erosion of thick crust and
+//! passive-margin relaxation, coastline regularisation, ageing and an optional carbon cycle
+//! follow each step. Plate kinematics come from a force balance (slab pull, ridge push,
+//! collision resistance, basal and continental-keel drag, a wandering mantle drive), and
+//! plate events reshape the plate map: suturing, rifting (two- and three-armed), subduction
+//! initiation at old passive margins, microplates at triple junctions and capture of
+//! tiny plates.
 
 use std::collections::BTreeMap;
 
 use rayon::prelude::*;
 
+use crate::graph;
 use crate::math::{self, Vec3};
 use crate::mesh::SphereMesh;
 use crate::noise;
@@ -29,6 +35,12 @@ pub enum EventKind {
     Rift,
     Collision,
     Suture,
+    /// A new subduction zone started at an old passive margin.
+    SubductionStart,
+    /// Global plate reorganisation (mantle drive redrawn).
+    Reorganisation,
+    /// A microplate broke off at a triple junction.
+    Microplate,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -70,6 +82,16 @@ pub struct SimState {
     pub since_resample: u32,
     /// Plate count the rifting process regulates toward (initial count).
     pub target_plates: u32,
+    /// Continental crust area fraction the coastline regulariser maintains.
+    pub cont_target: f64,
+}
+
+/// Per-plate area totals (steradians) and area-weighted centroid sums.
+struct PlateStats {
+    area: Vec<f64>,
+    cont_area: Vec<f64>,
+    cont_c: Vec<Vec3>,
+    all_c: Vec<Vec3>,
 }
 
 pub type Mat3 = [[f64; 3]; 3];
@@ -253,14 +275,61 @@ impl SimState {
             self.advect(mesh, dt / f64::from(nsub));
         }
         self.interact(mesh, params, k);
+        self.regularize(mesh, params, k);
         self.write_back();
+        self.update_kinematics(mesh, params, k);
         let changed = self.plate_events(mesh, params, k);
         self.since_resample += 1;
         if changed || self.since_resample >= RESAMPLE_EVERY {
+            self.smooth_plate_boundaries(mesh);
             self.resample();
         }
         self.step += 1;
         self.time_myr += dt;
+    }
+
+    /// Majority filter on plate ids: a cell almost surrounded by another plate joins it.
+    /// Removes the cell-scale interleaving that resampling leaves along boundaries.
+    fn smooth_plate_boundaries(&mut self, mesh: &SphereMesh) {
+        let st = &*self;
+        let relabel: Vec<(usize, u16)> = (0..mesh.len())
+            .into_par_iter()
+            .filter_map(|c| {
+                let own = st.plate[c];
+                let nbs = mesh.neighbors(c);
+                let mut ids = [u16::MAX; 8];
+                let mut cnt = [0u8; 8];
+                let mut k = 0;
+                let mut own_n = 0;
+                for &nb in nbs {
+                    let q = st.plate[nb as usize];
+                    if q == own {
+                        own_n += 1;
+                        continue;
+                    }
+                    match ids[..k].iter().position(|&x| x == q) {
+                        Some(i) => cnt[i] += 1,
+                        None if k < ids.len() => {
+                            ids[k] = q;
+                            cnt[k] = 1;
+                            k += 1;
+                        }
+                        None => {}
+                    }
+                }
+                if own_n > 1 {
+                    return None;
+                }
+                let (i, &m) = cnt[..k]
+                    .iter()
+                    .enumerate()
+                    .max_by(|a, b| a.1.cmp(b.1).then(ids[b.0].cmp(&ids[a.0])))?;
+                (m >= 4 && st.plates[ids[i] as usize].alive).then_some((c, ids[i]))
+            })
+            .collect();
+        for (c, q) in relabel {
+            self.plate[c] = q;
+        }
     }
 
     /// Makes the current crust the new Lagrangian reference.
@@ -475,17 +544,20 @@ impl SimState {
                 continue;
             }
             let r = rate[c] / 5.0;
+            let ct = CrustType::from_u8(self.crust[c]);
             let growth = if collide[c] {
                 // Continental collision: broad thickening peaking near the suture.
                 [0.70, 0.55, 0.32, 0.12][hop[c] as usize]
-            } else {
-                // Subduction arc: volcanic belt 1–3 cells inland.
+            } else if ct.is_continental() {
+                // Andean arc: volcanic belt 1–3 cells inland.
                 [0.06, 0.24, 0.30, 0.14][hop[c] as usize]
+            } else {
+                // Intra-oceanic arc: grows slowly, so island arcs need long-lived subduction.
+                [0.0, 0.10, 0.12, 0.03][hop[c] as usize]
             } * r
                 * mh
                 * dt as f32;
             self.thick[c] = (self.thick[c] + growth).min(75.0);
-            let ct = CrustType::from_u8(self.crust[c]);
             if collide[c] {
                 if ct.is_continental() && self.thick[c] > 40.0 {
                     self.crust[c] = CrustType::Orogen as u8;
@@ -508,17 +580,37 @@ impl SimState {
             self.thick[c] = self.thick[c].max(target).min(75.0);
         }
 
-        // Erosion / thermal subsidence, ageing, rift healing.
-        let tau_cont = 110.0;
-        let tau_sea = 60.0;
-        let ek = (1.0 - math::exp(-dt / tau_cont)) as f32;
-        let es = (1.0 - math::exp(-dt / tau_sea)) as f32;
+        // Continental crust relaxes toward a passive-margin profile (thinned, stretched
+        // margins → shelves; thick, stable interiors), orogens erode, oceanic crust subsides.
+        let hops = coast_hops(mesh, &self.crust);
+        let ek = (1.0 - math::exp(-dt / 85.0)) as f32;
+        let ef = (1.0 - math::exp(-dt / 18.0)) as f32;
+        let esl = (1.0 - math::exp(-dt / 250.0)) as f32;
+        let es = (1.0 - math::exp(-dt / 60.0)) as f32;
         for c in 0..n {
             let ct = CrustType::from_u8(self.crust[c]);
             if ct.is_continental() {
-                if self.thick[c] > CONT_THICKNESS {
-                    self.thick[c] -= (self.thick[c] - CONT_THICKNESS) * ek;
-                }
+                let tgt = margin_target(hops[c], ct == CrustType::Craton);
+                let th = self.thick[c];
+                self.thick[c] = match ct {
+                    CrustType::Rift => th,
+                    CrustType::Orogen | CrustType::VolcanicArc => {
+                        if th > tgt {
+                            th - (th - tgt) * ek
+                        } else {
+                            th + (tgt - th) * ef
+                        }
+                    }
+                    _ => {
+                        if hops[c] <= 5 || th < tgt - 2.0 {
+                            th + (tgt - th) * ef
+                        } else if th > tgt {
+                            th - (th - tgt) * ek
+                        } else {
+                            th + (tgt - th) * esl
+                        }
+                    }
+                };
                 if ct == CrustType::Orogen && self.thick[c] < 38.0 {
                     self.crust[c] = CrustType::Continental as u8;
                 }
@@ -565,31 +657,292 @@ impl SimState {
         }
     }
 
+    /// Keeps continental crust coherent: removes one-cell spurs and tiny shards left by
+    /// resampling, fills notches and holes (curvature smoothing at the cell scale), and
+    /// regulates total continental area toward its initial fraction by accreting or
+    /// drowning passive-margin cells, so the land/ocean hypsometry stays bimodal.
+    fn regularize(&mut self, mesh: &SphereMesh, params: &SimParams, key: Key) {
+        let n = mesh.len();
+        let total: f64 = mesh.area.iter().sum();
+        let cont: f64 = (0..n)
+            .filter(|&c| is_cont(self.crust[c]))
+            .map(|c| mesh.area[c])
+            .sum();
+        let deficit = self.cont_target - cont / total;
+        let rate = ((deficit.abs() / 0.01).min(2.0) * 0.15 * params.dt).min(1.0);
+        let st = &*self;
+        // 0 = keep, 1 = drown (→ ocean), 2 = accrete (→ continent).
+        let ops: Vec<u8> = (0..n)
+            .into_par_iter()
+            .map(|c| {
+                let p = st.plate[c];
+                let nbs = mesh.neighbors(c);
+                let (mut same, mut kc_same, mut kc_any) = (0usize, 0usize, 0usize);
+                for &nb in nbs {
+                    let nb = nb as usize;
+                    let cn = is_cont(st.crust[nb]);
+                    kc_any += usize::from(cn);
+                    if st.plate[nb] == p {
+                        same += 1;
+                        kc_same += usize::from(cn);
+                    }
+                }
+                let u = key.unit(c as u64, 41, 0);
+                let ct = st.crust[c];
+                if is_cont(ct) {
+                    if ct == CrustType::VolcanicArc as u8 || ct == CrustType::Rift as u8 {
+                        return 0;
+                    }
+                    // Surplus: passive-margin cells subside (fewest continental
+                    // neighbours first, so capes and spits go before straight coasts).
+                    let surplus = deficit < -0.002
+                        && ct != CrustType::Orogen as u8
+                        && kc_any < nbs.len()
+                        && u < rate * if kc_any <= 3 { 1.0 } else { 0.3 };
+                    if kc_any <= 1 || surplus {
+                        return 1;
+                    }
+                    0
+                } else {
+                    if same != nbs.len() || st.thick[c] > 12.0 {
+                        return 0;
+                    }
+                    if kc_same >= 5
+                        || (deficit > 0.0 && kc_same >= 4)
+                        || (deficit > 0.002 && kc_same >= 3 && u < rate)
+                        || (deficit > 0.01 && kc_same >= 2 && u < 0.25 * rate)
+                    {
+                        return 2;
+                    }
+                    0
+                }
+            })
+            .collect();
+        let mut drown = Vec::new();
+        for (c, &op) in ops.iter().enumerate() {
+            match op {
+                1 => drown.push(c),
+                2 => {
+                    let (mut a, mut k) = (0.0f32, 0.0f32);
+                    for &nb in mesh.neighbors(c) {
+                        if is_cont(self.crust[nb as usize]) {
+                            a += self.age[nb as usize];
+                            k += 1.0;
+                        }
+                    }
+                    self.crust[c] = CrustType::Continental as u8;
+                    self.thick[c] = margin_target(1, false);
+                    self.age[c] = a / k.max(1.0);
+                }
+                _ => {}
+            }
+        }
+        // Shards: small continental pieces without an arc drown too (checked every 5 steps).
+        if self.step.is_multiple_of(5) {
+            let (_, comps) = graph::components(mesh, |c| is_cont(self.crust[c]));
+            for comp in comps {
+                if comp.len() < 10
+                    && !comp
+                        .iter()
+                        .any(|&c| self.crust[c as usize] == CrustType::VolcanicArc as u8)
+                {
+                    drown.extend(comp.iter().map(|&c| c as usize));
+                }
+            }
+        }
+        for c in drown {
+            self.crust[c] = CrustType::Oceanic as u8;
+            self.thick[c] = OCEAN_THICKNESS;
+            self.age[c] = 40.0;
+        }
+    }
+
+    /// Force-balance plate kinematics. Each plate's rotation relaxes toward the velocity
+    /// set by slab pull (trench length × slab age), ridge push, collision resistance and
+    /// trench suction, divided by basal drag (continental keels drag ~2.5× more), plus a
+    /// slowly wandering mantle-convection drive and decaying post-rift boosts. Occasional
+    /// global reorganisations redraw the mantle drive.
+    fn update_kinematics(&mut self, mesh: &SphereMesh, params: &SimParams, key: Key) {
+        let dt = params.dt;
+        let n = mesh.len();
+        let np = self.plates.len();
+        let mh = params.mantle_heat;
+        let cm = |v: f64| cm_per_yr_to_rad_per_myr(v, params.radius_km);
+        let mut area = vec![0.0; np];
+        let mut cont = vec![0.0; np];
+        let mut slab = vec![[0.0; 3]; np];
+        let mut ridge = vec![[0.0; 3]; np];
+        let mut coll = vec![[0.0; 3]; np];
+        let mut suct = vec![[0.0; 3]; np];
+        for c in 0..n {
+            let a = self.plate[c] as usize;
+            area[a] += mesh.area[c];
+            if is_cont(self.crust[c]) {
+                cont[a] += mesh.area[c];
+            }
+            let kind = self.boundary[c];
+            if kind == Boundary::None as u8 || kind == Boundary::Transform as u8 {
+                continue;
+            }
+            let pc = mesh.points[c];
+            let mut nsum = [0.0; 3];
+            let mut nb_cont = false;
+            for &nb in mesh.neighbors(c) {
+                let nb = nb as usize;
+                if self.plate[nb] as usize == a {
+                    continue;
+                }
+                nsum = math::add(nsum, tangent_to(pc, mesh.points[nb]));
+                nb_cont |= is_cont(self.crust[nb]);
+            }
+            if math::len(nsum) < 1e-12 {
+                continue;
+            }
+            // Torque of a unit pull toward the boundary, weighted by boundary length.
+            let t = math::scale(
+                math::cross(pc, math::normalize(nsum)),
+                math::sqrt(mesh.area[c]),
+            );
+            if kind == Boundary::Subduction as u8 {
+                let slab_age = 0.5 + 0.5 * f64::from(self.age[c].min(120.0)) / 120.0;
+                slab[a] = math::add(slab[a], math::scale(t, slab_age));
+            } else if kind == Boundary::Divergent as u8 {
+                ridge[a] = math::sub(ridge[a], t);
+            } else if is_cont(self.crust[c]) && nb_cont {
+                coll[a] = math::sub(coll[a], t);
+            } else {
+                suct[a] = math::add(suct[a], t);
+            }
+        }
+        let (k_slab, k_ridge, k_coll, k_suct) =
+            (cm(4.5) * mh, cm(1.5) * mh, cm(20.0), cm(1.0) * mh);
+        let relax = 1.0 - math::exp(-dt / 8.0);
+        let decay = math::exp(-dt / 35.0);
+        let tau_d = 70.0;
+        let sigma = cm(2.8) * mh / math::sqrt(3.0) * math::sqrt(2.0 / tau_d) * math::sqrt(dt);
+        let vmin = cm(0.3);
+        let vmax = cm(11.0 * mh);
+        let reorg = key.unit(0, 31, 0) < dt / 110.0 * math::sqrt(mh);
+        let gauss = |p: u64, ch: u64| {
+            (key.unit(p, ch, 0) + key.unit(p, ch, 1) + key.unit(p, ch, 2) - 1.5) * 2.0
+        };
+        for p in 0..np {
+            if !self.plates[p].alive {
+                continue;
+            }
+            let pu = p as u64;
+            let a = area[p].max(1e-6);
+            let cf = cont[p] / a;
+            let drag = (a + 1.5 * cont[p]).max(0.25);
+            let pl = &mut self.plates[p];
+            let g = [gauss(pu, 32), gauss(pu, 33), gauss(pu, 34)];
+            pl.drive = math::add(
+                math::scale(pl.drive, 1.0 - dt / tau_d),
+                math::scale(g, sigma),
+            );
+            if reorg || key.unit(pu, 35, 0) < dt / 300.0 {
+                let dir = [gauss(pu, 36), gauss(pu, 37), gauss(pu, 38)];
+                pl.drive = math::scale(
+                    math::normalize(dir),
+                    cm(1.5 + 3.0 * key.unit(pu, 39, 0)) * mh,
+                );
+            }
+            pl.boost = math::scale(pl.boost, decay);
+            let force = math::add(
+                math::add(math::scale(slab[p], k_slab), math::scale(ridge[p], k_ridge)),
+                math::add(math::scale(coll[p], k_coll), math::scale(suct[p], k_suct)),
+            );
+            let target = math::add(
+                math::add(
+                    math::scale(force, 1.0 / drag),
+                    math::scale(pl.drive, 1.0 / (1.0 + 1.5 * cf)),
+                ),
+                pl.boost,
+            );
+            let w = math::add(pl.w, math::scale(math::sub(target, pl.w), relax));
+            let om = math::len(w);
+            pl.w = if om > 0.0 {
+                math::scale(w, om.clamp(vmin, vmax) / om)
+            } else {
+                w
+            };
+        }
+        if reorg {
+            let (lat, lon) = math::to_lat_lon(math::normalize([
+                key.signed(0, 40, 0),
+                key.signed(0, 40, 1),
+                key.signed(0, 40, 2),
+            ]));
+            self.events.push(TectonicEvent {
+                time_myr: self.time_myr + dt,
+                kind: EventKind::Reorganisation,
+                lat,
+                lon,
+                plates: (0, 0),
+            });
+        }
+    }
+
+    /// Per-plate totals: area, continental area, continental and overall area centroids.
+    fn plate_stats(&self, mesh: &SphereMesh) -> PlateStats {
+        let np = self.plates.len();
+        let mut s = PlateStats {
+            area: vec![0.0; np],
+            cont_area: vec![0.0; np],
+            cont_c: vec![[0.0; 3]; np],
+            all_c: vec![[0.0; 3]; np],
+        };
+        for c in 0..mesh.len() {
+            let p = self.plate[c] as usize;
+            let a = mesh.area[c];
+            s.area[p] += a;
+            s.all_c[p] = math::add(s.all_c[p], math::scale(mesh.points[c], a));
+            if is_cont(self.crust[c]) {
+                s.cont_area[p] += a;
+                s.cont_c[p] = math::add(s.cont_c[p], math::scale(mesh.points[c], a));
+            }
+        }
+        s
+    }
+
+    /// Relabels every cell of plate `gone` as `keep` and retires `gone`.
+    fn merge_plate(&mut self, gone: usize, keep: usize) {
+        for c in 0..self.plate.len() {
+            if self.plate[c] as usize == gone {
+                self.plate[c] = keep as u16;
+            }
+        }
+        self.plates[gone].alive = false;
+        self.contact
+            .retain(|k, _| k.0 as usize != gone && k.1 as usize != gone);
+    }
+
+    fn new_plate(&mut self, w: Vec3, drive: Vec3, boost: Vec3) -> u16 {
+        self.plates.push(PlateState {
+            w,
+            alive: true,
+            born_myr: self.time_myr,
+            drive,
+            boost,
+        });
+        (self.plates.len() - 1) as u16
+    }
+
     fn plate_events(&mut self, mesh: &SphereMesh, params: &SimParams, key: Key) -> bool {
         let mut changed = false;
         let dt = params.dt;
-        let np = self.plates.len();
-        let mut area = vec![0.0; np];
-        let mut cont_area = vec![0.0; np];
-        let mut cont_c = vec![[0.0; 3]; np];
-        let mut all_c = vec![[0.0; 3]; np];
-        for c in 0..mesh.len() {
-            let p = self.plate[c] as usize;
-            area[p] += mesh.area[c];
-            all_c[p] = math::add(all_c[p], math::scale(mesh.points[c], mesh.area[c]));
-            if is_cont(self.crust[c]) {
-                cont_area[p] += mesh.area[c];
-                cont_c[p] = math::add(cont_c[p], math::scale(mesh.points[c], mesh.area[c]));
-            }
-        }
+        let mh = params.mantle_heat;
+        let cm = |v: f64| cm_per_yr_to_rad_per_myr(v, params.radius_km);
+        let sphere = 4.0 * math::PI;
+        let mut stats = self.plate_stats(mesh);
         for (p, pl) in self.plates.iter_mut().enumerate() {
-            if pl.alive && area[p] <= 0.0 {
+            if pl.alive && stats.area[p] <= 0.0 {
                 pl.alive = false;
             }
         }
 
         // Suturing: sustained continental collision merges the smaller plate into the larger.
-        let merge_area = 20.0 * 4.0 * math::PI / mesh.len() as f64;
+        let merge_area = 20.0 * sphere / mesh.len() as f64;
         let ready: Vec<(u16, u16)> = self
             .contact
             .iter()
@@ -602,31 +955,40 @@ impl SimState {
                 self.contact.remove(&(a as u16, b as u16));
                 continue;
             }
-            let (keep, gone) = if area[a] >= area[b] { (a, b) } else { (b, a) };
-            let tot = area[keep] + area[gone];
-            let w = math::add(
-                math::scale(self.plates[keep].w, area[keep] / tot),
-                math::scale(self.plates[gone].w, area[gone] / tot),
-            );
-            self.plates[keep].w = w;
-            self.plates[gone].alive = false;
+            let (keep, gone) = if stats.area[a] >= stats.area[b] {
+                (a, b)
+            } else {
+                (b, a)
+            };
+            let tot = stats.area[keep] + stats.area[gone];
+            let fk = stats.area[keep] / tot;
+            let fg = stats.area[gone] / tot;
+            let mix = |x: Vec3, y: Vec3| math::add(math::scale(x, fk), math::scale(y, fg));
+            self.plates[keep].w = mix(self.plates[keep].w, self.plates[gone].w);
+            self.plates[keep].drive = mix(self.plates[keep].drive, self.plates[gone].drive);
+            self.plates[keep].boost = [0.0; 3];
+            // A major assembly partly restarts the rifting clock (thermal blanketing).
+            if stats.cont_area[gone] > 0.03 * sphere {
+                let b = &mut self.plates[keep].born_myr;
+                *b = b.max(self.time_myr - 40.0);
+            }
             let mut loc = [0.0; 3];
             for c in 0..mesh.len() {
-                if self.plate[c] as usize == gone {
-                    self.plate[c] = keep as u16;
-                    if self.crust[c] == CrustType::Orogen as u8 {
-                        loc = math::add(loc, mesh.points[c]);
-                    }
+                if self.plate[c] as usize == gone && self.crust[c] == CrustType::Orogen as u8 {
+                    loc = math::add(loc, mesh.points[c]);
                 }
             }
-            area[keep] = tot;
-            cont_area[keep] += cont_area[gone];
-            cont_c[keep] = math::add(cont_c[keep], cont_c[gone]);
-            area[gone] = 0.0;
+            self.merge_plate(gone, keep);
+            stats.area[keep] = tot;
+            stats.cont_area[keep] += stats.cont_area[gone];
+            stats.cont_c[keep] = math::add(stats.cont_c[keep], stats.cont_c[gone]);
+            stats.all_c[keep] = math::add(stats.all_c[keep], stats.all_c[gone]);
+            stats.area[gone] = 0.0;
+            stats.cont_area[gone] = 0.0;
             let (lat, lon) = math::to_lat_lon(math::normalize(if math::len(loc) > 0.0 {
                 loc
             } else {
-                cont_c[keep]
+                stats.cont_c[keep]
             }));
             self.events.push(TectonicEvent {
                 time_myr: self.time_myr + dt,
@@ -635,8 +997,6 @@ impl SimState {
                 lon,
                 plates: (keep as u16, gone as u16),
             });
-            self.contact
-                .retain(|k, _| k.0 as usize != gone && k.1 as usize != gone);
             changed = true;
         }
         for v in self.contact.values_mut() {
@@ -644,105 +1004,434 @@ impl SimState {
         }
         self.contact.retain(|_, v| *v > 1e-9);
 
-        // Rifting: large continental plates break up (supercontinent instability).
-        let sphere = 4.0 * math::PI;
-        let a_min = 0.04 * sphere;
+        // Rifting: large continental plates break up after a randomised incubation
+        // (supercontinent instability); big oceanic plates split when plates are scarce.
+        let a_min = 0.03 * sphere;
         let alive_count = self.alive_plates();
-        for p in 0..np {
+        let starved = (alive_count as u32) < self.target_plates;
+        for p in 0..self.plates.len() {
             if alive_count >= 40 || !self.plates[p].alive {
                 continue;
             }
             let age = self.time_myr - self.plates[p].born_myr;
-            let cont = cont_area[p] >= a_min && age > 50.0;
-            let starved = (alive_count as u32) < self.target_plates;
-            let ocean_big = area[p] > if starved { 0.08 } else { 0.22 } * sphere
+            let cont = stats.cont_area[p] >= a_min;
+            let ocean_big = stats.area[p] > if starved { 0.08 } else { 0.22 } * sphere
                 && age > if starved { 10.0 } else { 50.0 };
             if !cont && !ocean_big {
                 continue;
             }
             let prob = if cont {
-                dt / 200.0 * params.mantle_heat * (cont_area[p] / a_min).min(3.0)
+                // Per-plate incubation time, stable for the plate's lifetime.
+                let pk = Key(0x7269_6674 ^ (p as u64) ^ self.plates[p].born_myr.to_bits());
+                let t0 = 20.0 + 80.0 * pk.unit(0, 0, 0);
+                let ramp = math::smoothstep(t0, t0 + 60.0, age);
+                dt / 220.0 * mh * (stats.cont_area[p] / a_min).min(4.0) * ramp
             } else if starved {
-                dt / 20.0 * params.mantle_heat
+                dt / 20.0 * mh
             } else {
-                dt / 250.0 * params.mantle_heat
+                dt / 250.0 * mh
             };
             if key.unit(p as u64, 21, 0) >= prob {
                 continue;
             }
-            let c0 = math::normalize(if cont { cont_c[p] } else { all_c[p] });
-            let (e, nn) = math::tangent_basis(c0);
-            let th = key.unit(p as u64, 22, 0) * math::TAU;
-            let t = math::add(
-                math::scale(e, math::cos(th)),
-                math::scale(nn, math::sin(th)),
-            );
-            let m = math::normalize(math::cross(c0, t));
-            let nseed = key.derive("rift-noise").child(p as u64).0;
-            let new_id = self.plates.len() as u16;
-            let mut moved = 0usize;
+            let did = if cont {
+                self.rift_continent(mesh, params, key, p, &stats)
+            } else {
+                self.rift_ocean(mesh, params, key, p, &stats)
+            };
+            if did {
+                changed = true;
+                if !starved {
+                    break; // at most one rift per step unless plates are scarce
+                }
+            }
+        }
+
+        // Subduction initiation at an old passive margin: the old ocean floor next to a
+        // continent breaks away as a new plate that starts sinking under the continent.
+        let alive_count = self.alive_plates();
+        if alive_count < 40 && key.unit(0, 70, 0) < dt / 60.0 * mh {
+            let mut best: Option<(u64, usize, usize)> = None;
+            for c in 0..mesh.len() {
+                if is_cont(self.crust[c])
+                    || self.age[c] < 90.0
+                    || self.boundary[c] != Boundary::None as u8
+                {
+                    continue;
+                }
+                let p = self.plate[c];
+                if let Some(&nb) = mesh
+                    .neighbors(c)
+                    .iter()
+                    .find(|&&nb| self.plate[nb as usize] == p && is_cont(self.crust[nb as usize]))
+                {
+                    let h = key.hash(c as u64, 71, 0);
+                    if best.is_none_or(|b| h < b.0) {
+                        best = Some((h, c, nb as usize));
+                    }
+                }
+            }
+            if let Some((_, seed, nb)) = best {
+                let p = self.plate[seed] as usize;
+                let r = 0.3 + 0.3 * key.unit(0, 72, 0);
+                let cells = self.flood(mesh, seed, p, r, true);
+                let a: f64 = cells.iter().map(|&c| mesh.area[c]).sum();
+                if a > 0.01 * sphere && a < 0.85 * (stats.area[p] - stats.cont_area[p]) {
+                    let sp = mesh.points[seed];
+                    let toward = tangent_to(sp, mesh.points[nb]);
+                    let boost = math::scale(
+                        math::cross(sp, toward),
+                        cm(3.0 + 3.0 * key.unit(0, 73, 0)) * mh,
+                    );
+                    let w = math::add(self.plates[p].w, boost);
+                    let id = self.new_plate(w, self.plates[p].drive, boost);
+                    for c in cells {
+                        self.plate[c] = id;
+                    }
+                    let (lat, lon) = math::to_lat_lon(sp);
+                    self.events.push(TectonicEvent {
+                        time_myr: self.time_myr + dt,
+                        kind: EventKind::SubductionStart,
+                        lat,
+                        lon,
+                        plates: (p as u16, id),
+                    });
+                    changed = true;
+                }
+            }
+        }
+
+        // Microplates: occasionally a small spinning plate breaks off at a triple junction.
+        let alive_count = self.alive_plates();
+        let micro_cap = (self.target_plates as usize * 3 / 2).max(self.target_plates as usize + 4);
+        if alive_count < micro_cap.min(40) && key.unit(0, 80, 0) < dt / 45.0 * mh {
+            let mut best: Option<(u64, usize)> = None;
+            for c in 0..mesh.len() {
+                if is_cont(self.crust[c]) {
+                    continue;
+                }
+                let mut ids = [self.plate[c]; 3];
+                let mut k = 1;
+                for &nb in mesh.neighbors(c) {
+                    let q = self.plate[nb as usize];
+                    if k < 3 && !ids[..k].contains(&q) {
+                        ids[k] = q;
+                        k += 1;
+                    }
+                }
+                if k >= 3 {
+                    let h = key.hash(c as u64, 81, 0);
+                    if best.is_none_or(|b| h < b.0) {
+                        best = Some((h, c));
+                    }
+                }
+            }
+            if let Some((_, seed)) = best {
+                let p = self.plate[seed] as usize;
+                let r = mesh.spacing * (3.0 + 4.0 * key.unit(0, 82, 0));
+                let cells = self.flood(mesh, seed, p, r, true);
+                if cells.len() >= 8 {
+                    let mut w = [0.0; 3];
+                    let mut drive = [0.0; 3];
+                    let mut k = 0.0;
+                    for &nb in mesh.neighbors(seed).iter() {
+                        let q = &self.plates[self.plate[nb as usize] as usize];
+                        w = math::add(w, q.w);
+                        drive = math::add(drive, q.drive);
+                        k += 1.0;
+                    }
+                    let sp = mesh.points[seed];
+                    let spin = math::scale(
+                        sp,
+                        cm(15.0 + 25.0 * key.unit(0, 83, 0)) * key.signed(0, 84, 0).signum(),
+                    );
+                    let w = math::add(math::scale(w, 1.0 / k), spin);
+                    let id = self.new_plate(w, math::scale(drive, 1.0 / k), spin);
+                    for c in cells {
+                        self.plate[c] = id;
+                    }
+                    let (lat, lon) = math::to_lat_lon(sp);
+                    self.events.push(TectonicEvent {
+                        time_myr: self.time_myr + dt,
+                        kind: EventKind::Microplate,
+                        lat,
+                        lon,
+                        plates: (p as u16, id),
+                    });
+                    changed = true;
+                }
+            }
+        }
+
+        // Tiny plates (rift crumbs, old microplates) are captured by their main neighbour.
+        if changed {
+            stats = self.plate_stats(mesh);
+        }
+        let tiny = 0.002 * sphere;
+        for p in 0..self.plates.len() {
+            let pl = &self.plates[p];
+            if !pl.alive || stats.area[p] >= tiny || self.time_myr - pl.born_myr < 30.0 {
+                continue;
+            }
+            let mut shared: BTreeMap<u16, usize> = BTreeMap::new();
             for c in 0..mesh.len() {
                 if self.plate[c] as usize != p {
                     continue;
                 }
-                let q = mesh.points[c];
-                let side =
-                    math::dot(q, m) + 0.08 * noise::fbm(nseed, math::scale(q, 3.0), 3, 2.0, 0.5);
-                if side > 0.0 {
-                    self.plate[c] = new_id;
-                    moved += 1;
+                for &nb in mesh.neighbors(c) {
+                    let q = self.plate[nb as usize];
+                    if q as usize != p {
+                        *shared.entry(q).or_insert(0) += 1;
+                    }
                 }
             }
-            if moved == 0 {
+            let Some((&keep, _)) = shared.iter().max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0)))
+            else {
+                continue;
+            };
+            let keep = keep as usize;
+            if !self.plates[keep].alive {
                 continue;
             }
-            let s =
-                cm_per_yr_to_rad_per_myr(key.unit(p as u64, 23, 0) * 3.0 + 2.0, params.radius_km)
-                    * params.mantle_heat;
-            let r = math::scale(math::cross(c0, m), 0.5 * s);
-            let w_old = self.plates[p].w;
-            self.plates[p].w = math::sub(w_old, r);
-            self.plates[p].born_myr = self.time_myr;
-            self.plates.push(PlateState {
-                w: math::add(w_old, r),
-                alive: true,
-                born_myr: self.time_myr,
-            });
-            if cont {
-                let (lat, lon) = math::to_lat_lon(c0);
-                self.events.push(TectonicEvent {
-                    time_myr: self.time_myr + dt,
-                    kind: EventKind::Rift,
-                    lat,
-                    lon,
-                    plates: (p as u16, new_id),
-                });
-            }
+            self.merge_plate(p, keep);
+            stats.area[keep] += stats.area[p];
+            stats.area[p] = 0.0;
             changed = true;
-            if !starved {
-                break; // at most one rift per step unless plates are scarce
-            }
-        }
-
-        // Pole wander and speed limits.
-        let kw = key.derive("wander");
-        let vmin = cm_per_yr_to_rad_per_myr(0.5, params.radius_km);
-        let vmax = cm_per_yr_to_rad_per_myr(12.0 * params.mantle_heat, params.radius_km);
-        for (p, pl) in self.plates.iter_mut().enumerate() {
-            if !pl.alive {
-                continue;
-            }
-            let sigma = 0.04 * pl.omega().max(vmin) * dt.sqrt();
-            let jitter = [
-                kw.signed(p as u64, 0, 0),
-                kw.signed(p as u64, 1, 0),
-                kw.signed(p as u64, 2, 0),
-            ];
-            let w = math::add(pl.w, math::scale(jitter, sigma));
-            let om = math::len(w).clamp(vmin, vmax);
-            pl.w = math::scale(math::normalize(w), om);
         }
         changed
+    }
+
+    /// Cells of plate `p` reachable from `seed` within angular distance `r`
+    /// (oceanic cells only if `ocean_only`).
+    fn flood(
+        &self,
+        mesh: &SphereMesh,
+        seed: usize,
+        p: usize,
+        r: f64,
+        ocean_only: bool,
+    ) -> Vec<usize> {
+        let ok = |c: usize| {
+            self.plate[c] as usize == p
+                && (!ocean_only || !is_cont(self.crust[c]))
+                && mesh.dist(seed, c) <= r
+        };
+        let mut seen = vec![false; mesh.len()];
+        let mut out = vec![seed];
+        seen[seed] = true;
+        let mut i = 0;
+        while i < out.len() {
+            let c = out[i];
+            i += 1;
+            for &nb in mesh.neighbors(c) {
+                let nb = nb as usize;
+                if !seen[nb] && ok(nb) {
+                    seen[nb] = true;
+                    out.push(nb);
+                }
+            }
+        }
+        out.sort_unstable();
+        out
+    }
+
+    /// Splits continental plate `p`. The rift follows the weakest short path across the
+    /// continent (necks, old sutures and orogens) that leaves two substantial halves;
+    /// sometimes it is a three-armed rift around a triple junction.
+    fn rift_continent(
+        &mut self,
+        mesh: &SphereMesh,
+        params: &SimParams,
+        key: Key,
+        p: usize,
+        stats: &PlateStats,
+    ) -> bool {
+        let pu = p as u64;
+        let c0 = math::normalize(stats.cont_c[p]);
+        let r_cont = math::sqrt(stats.cont_area[p] / math::PI);
+        let cells: Vec<usize> = (0..mesh.len())
+            .filter(|&c| self.plate[c] as usize == p)
+            .collect();
+        let cont_cells: Vec<usize> = cells
+            .iter()
+            .copied()
+            .filter(|&c| is_cont(self.crust[c]))
+            .collect();
+        let band = 1.5 * mesh.spacing;
+        let mut best: Option<(f64, Vec3, Vec3)> = None;
+        for j in 0..12u64 {
+            let (e, nn) = math::tangent_basis(c0);
+            let a = key.unit(pu, 50, j) * math::TAU;
+            let axis = math::add(math::scale(e, math::cos(a)), math::scale(nn, math::sin(a)));
+            let o = math::rotate(c0, axis, 0.4 * r_cont * key.unit(pu, 51, j));
+            let (e, nn) = math::tangent_basis(o);
+            let th = key.unit(pu, 52, j) * math::TAU;
+            let t = math::add(
+                math::scale(e, math::cos(th)),
+                math::scale(nn, math::sin(th)),
+            );
+            let m = math::normalize(math::cross(o, t));
+            let (mut sa, mut sb, mut cross_a, mut weak) = (0.0, 0.0, 0.0, 0.0);
+            for &c in &cont_cells {
+                let s = math::dot(mesh.points[c], m);
+                let ar = mesh.area[c];
+                if s > 0.0 {
+                    sa += ar;
+                } else {
+                    sb += ar;
+                }
+                if s.abs() < band {
+                    cross_a += ar;
+                    let ct = self.crust[c];
+                    if ct == CrustType::Orogen as u8
+                        || ct == CrustType::Rift as u8
+                        || ct == CrustType::VolcanicArc as u8
+                        || self.thick[c] > 40.0
+                    {
+                        weak += ar;
+                    }
+                }
+            }
+            let bal = sa.min(sb) / (sa + sb).max(1e-12);
+            if bal < 0.2 {
+                continue;
+            }
+            let score = cross_a * (1.25 - bal) - 0.7 * weak;
+            if best.as_ref().is_none_or(|b| score < b.0) {
+                best = Some((score, o, m));
+            }
+        }
+        let Some((_, o, m)) = best else {
+            return false;
+        };
+        let nseed = key.derive("rift-noise").child(pu).0;
+        let wobble = |q: Vec3| 0.05 * noise::fbm(nseed, math::scale(q, 2.5), 3, 2.0, 0.5);
+        let s = cm_per_yr_to_rad_per_myr(2.0 + 3.0 * key.unit(pu, 23, 0), params.radius_km)
+            * params.mantle_heat;
+        let w_old = self.plates[p].w;
+        let drive = self.plates[p].drive;
+        self.plates[p].born_myr = self.time_myr;
+        let three = key.unit(pu, 53, 0) < 0.3;
+        let mut arms_ok = false;
+        if three {
+            // Triple junction: three arms ~120° apart from `o`, each sector drifts outward.
+            let (e, nn) = math::tangent_basis(o);
+            let a0 = key.unit(pu, 54, 0) * math::TAU;
+            let arms = [
+                a0,
+                a0 + math::TAU / 3.0 + 0.5 * key.signed(pu, 55, 0),
+                a0 + 2.0 * math::TAU / 3.0 + 0.5 * key.signed(pu, 56, 0),
+            ];
+            let sector = |q: Vec3| -> usize {
+                let ang = math::atan2(math::dot(q, nn), math::dot(q, e)) + 3.0 * wobble(q);
+                // Sector k spans counter-clockwise from arm k to arm k+1.
+                (0..3)
+                    .find(|&k| {
+                        let span = (arms[(k + 1) % 3] - arms[k]).rem_euclid(math::TAU);
+                        (ang - arms[k]).rem_euclid(math::TAU) < span
+                    })
+                    .unwrap_or(2)
+            };
+            let mut area = [0.0; 3];
+            let sec: Vec<usize> = cells.iter().map(|&c| sector(mesh.points[c])).collect();
+            for (i, &c) in cells.iter().enumerate() {
+                if is_cont(self.crust[c]) {
+                    area[sec[i]] += mesh.area[c];
+                }
+            }
+            let tot: f64 = area.iter().sum();
+            if area.iter().all(|&a| a > 0.12 * tot) {
+                arms_ok = true;
+                let mut ids = [p as u16; 3];
+                for (k, id) in ids.iter_mut().enumerate() {
+                    let mid = arms[k] + 0.5 * (arms[(k + 1) % 3] - arms[k]).rem_euclid(math::TAU);
+                    let d = math::add(
+                        math::scale(e, math::cos(mid)),
+                        math::scale(nn, math::sin(mid)),
+                    );
+                    let boost = math::scale(math::cross(o, d), 0.5 * s);
+                    if k == 0 {
+                        self.plates[p].w = math::add(w_old, boost);
+                        self.plates[p].boost = math::add(self.plates[p].boost, boost);
+                    } else {
+                        *id = self.new_plate(math::add(w_old, boost), drive, boost);
+                    }
+                }
+                for (i, &c) in cells.iter().enumerate() {
+                    self.plate[c] = ids[sec[i]];
+                }
+            }
+        }
+        if !arms_ok {
+            let r = math::scale(math::cross(o, m), 0.5 * s);
+            self.plates[p].w = math::sub(w_old, r);
+            self.plates[p].boost = math::sub(self.plates[p].boost, r);
+            let id = self.new_plate(math::add(w_old, r), drive, r);
+            for &c in &cells {
+                let q = mesh.points[c];
+                if math::dot(q, m) + wobble(q) > 0.0 {
+                    self.plate[c] = id;
+                }
+            }
+        }
+        let (lat, lon) = math::to_lat_lon(o);
+        self.events.push(TectonicEvent {
+            time_myr: self.time_myr + params.dt,
+            kind: EventKind::Rift,
+            lat,
+            lon,
+            plates: (p as u16, (self.plates.len() - 1) as u16),
+        });
+        true
+    }
+
+    /// Splits a large oceanic plate along a noisy great circle through its centroid.
+    fn rift_ocean(
+        &mut self,
+        mesh: &SphereMesh,
+        params: &SimParams,
+        key: Key,
+        p: usize,
+        stats: &PlateStats,
+    ) -> bool {
+        let pu = p as u64;
+        let c0 = math::normalize(stats.all_c[p]);
+        let (e, nn) = math::tangent_basis(c0);
+        let th = key.unit(pu, 22, 0) * math::TAU;
+        let t = math::add(
+            math::scale(e, math::cos(th)),
+            math::scale(nn, math::sin(th)),
+        );
+        let m = math::normalize(math::cross(c0, t));
+        let nseed = key.derive("rift-noise").child(pu).0;
+        let new_id = self.plates.len() as u16;
+        let mut moved = Vec::new();
+        for c in 0..mesh.len() {
+            if self.plate[c] as usize != p {
+                continue;
+            }
+            let q = mesh.points[c];
+            if math::dot(q, m) + 0.08 * noise::fbm(nseed, math::scale(q, 2.5), 3, 2.0, 0.5) > 0.0 {
+                moved.push(c);
+            }
+        }
+        if moved.is_empty() {
+            return false;
+        }
+        let s = cm_per_yr_to_rad_per_myr(2.0 + 3.0 * key.unit(pu, 23, 0), params.radius_km)
+            * params.mantle_heat;
+        let r = math::scale(math::cross(c0, m), 0.5 * s);
+        let w_old = self.plates[p].w;
+        let drive = self.plates[p].drive;
+        self.plates[p].w = math::sub(w_old, r);
+        self.plates[p].boost = math::sub(self.plates[p].boost, r);
+        self.plates[p].born_myr = self.time_myr;
+        let id = self.new_plate(math::add(w_old, r), drive, r);
+        debug_assert_eq!(id, new_id);
+        for c in moved {
+            self.plate[c] = id;
+        }
+        true
     }
 
     /// Fast isostatic elevation (m, relative to mantle reference) — before sea-level solve.
@@ -768,4 +1457,66 @@ pub fn isostasy(crust: u8, thick: f32, age: f32, g_rel: f32) -> f32 {
         };
         -depth.min(6500.0) + (thick - OCEAN_THICKNESS).max(0.0) * lift
     }
+}
+
+/// Unit tangent at `p` pointing toward `q`.
+#[inline]
+fn tangent_to(p: Vec3, q: Vec3) -> Vec3 {
+    let d = math::sub(q, p);
+    math::normalize(math::sub(d, math::scale(p, math::dot(d, p))))
+}
+
+/// Hop distance (in cells, through continental crust) from each continental cell to the
+/// nearest oceanic cell: 1 = coastal margin, capped at 8. Oceanic cells get 0.
+pub fn coast_hops(mesh: &SphereMesh, crust: &[u8]) -> Vec<u8> {
+    const MAX: u8 = 8;
+    let n = mesh.len();
+    let mut h = vec![0u8; n];
+    let mut frontier = Vec::new();
+    for c in 0..n {
+        if is_cont(crust[c]) {
+            h[c] = MAX;
+            if mesh
+                .neighbors(c)
+                .iter()
+                .any(|&nb| !is_cont(crust[nb as usize]))
+            {
+                h[c] = 1;
+                frontier.push(c);
+            }
+        }
+    }
+    for k in 2..MAX {
+        let mut next = Vec::new();
+        for &c in &frontier {
+            for &nb in mesh.neighbors(c) {
+                let nb = nb as usize;
+                if h[nb] == MAX {
+                    h[nb] = k;
+                    next.push(nb);
+                }
+            }
+        }
+        frontier = next;
+    }
+    h
+}
+
+/// Equilibrium thickness (km) of stable continental crust by distance from the coast:
+/// stretched passive margins form shelves (≈ −200 m), interiors stand ≈ +450…+600 m.
+#[inline]
+pub fn margin_target(hops: u8, craton: bool) -> f32 {
+    // A graded ramp keeps elevation monotonic in distance from the coast, so wherever the
+    // sea-level solve lands it cuts the continent along a margin-parallel contour.
+    let t = match hops {
+        0 | 1 => 30.8,
+        2 => 32.2,
+        3 => 33.4,
+        4 => 34.4,
+        5 => 35.2,
+        6 => 35.8,
+        7 => 36.2,
+        _ => 36.5,
+    };
+    if craton && hops >= 6 { t - 0.3 } else { t }
 }

@@ -1,4 +1,10 @@
 //! Plate and continent initialisation from user seeds (SPEC §6.2 "Initialization").
+//!
+//! Continents are compact, coherent masses: each is the sub-level set of a smooth shape
+//! field (one to three warped elliptical lobes plus mild coastline noise), filled in order
+//! of the field up to the continent's area budget, then cleaned of stray shards and holes.
+//! Procedural layouts vary between seeds: an assembled supercontinent, a hemisphere-
+//! dominant cluster, or widely dispersed continents.
 
 use crate::config::{ContinentSeed, WorldConfig};
 use crate::graph;
@@ -7,39 +13,119 @@ use crate::mesh::SphereMesh;
 use crate::noise;
 use crate::rng::Key;
 
-use super::sim::SimState;
-use super::{CONT_THICKNESS, CrustType, OCEAN_THICKNESS, PlateState, cm_per_yr_to_rad_per_myr};
+use super::sim::{SimState, coast_hops, margin_target};
+use super::{CrustType, OCEAN_THICKNESS, PlateState, cm_per_yr_to_rad_per_myr};
 
-/// Procedural continent seeds when the user placed none: 3–7 continents of varied size.
+/// Procedural continent seeds when the user placed none. The layout is one of:
+/// an assembled supercontinent (seeds packed in a small cap), a hemisphere-dominant
+/// cluster, or dispersed continents; sizes are heavy-tailed (one or two big masses).
 pub fn auto_seeds(key: Key) -> Vec<ContinentSeed> {
     let mut rng = key.derive("auto-seeds").rng();
-    let n = 3 + rng.below(5);
-    let mut seeds: Vec<ContinentSeed> = Vec::new();
-    while seeds.len() < n {
-        // Best of 24 candidates: farthest from existing seeds (spread continents out).
-        let mut p = rng.unit_vector();
+    let mode = rng.next_f64();
+    let (n, cap) = if mode < 0.3 {
+        (3 + rng.below(4), rng.range(0.4, 0.65))
+    } else if mode < 0.62 {
+        (3 + rng.below(4), rng.range(0.9, 1.3))
+    } else {
+        (3 + rng.below(5), math::PI)
+    };
+    let center = rng.unit_vector();
+    let (e, nn) = math::tangent_basis(center);
+    let cos_cap = math::cos(cap);
+    let mut pts: Vec<Vec3> = Vec::new();
+    while pts.len() < n {
+        // Best of 24 candidates inside the cap: farthest from existing seeds.
+        let mut p = center;
         let mut best = -1.0;
         for _ in 0..24 {
-            let q = rng.unit_vector();
-            let d = seeds
+            let z = rng.range(cos_cap, 1.0);
+            let t = rng.range(0.0, math::TAU);
+            let r = math::sqrt((1.0 - z * z).max(0.0));
+            let q = math::normalize(math::add(
+                math::scale(center, z),
+                math::add(
+                    math::scale(e, r * math::cos(t)),
+                    math::scale(nn, r * math::sin(t)),
+                ),
+            ));
+            let d = pts
                 .iter()
-                .map(|s| math::angle(math::from_lat_lon(s.lat, s.lon), q))
+                .map(|&s| math::angle(s, q))
                 .fold(math::PI, f64::min);
             if d > best {
                 best = d;
                 p = q;
             }
         }
-        let (lat, lon) = math::to_lat_lon(p);
-        seeds.push(ContinentSeed {
-            lat,
-            lon,
-            size: rng.range(0.4, 1.6),
-            craton_age_myr: rng.range(1000.0, 3000.0),
-            drift: None,
-        });
+        pts.push(p);
     }
-    seeds
+    let mut sizes: Vec<f64> = (0..n).map(|_| rng.range(0.3, 1.0)).collect();
+    let big = rng.below(n);
+    sizes[big] *= rng.range(1.6, 3.2);
+    if n >= 5 && rng.next_f64() < 0.5 {
+        sizes[(big + 1) % n] *= rng.range(1.3, 2.0);
+    }
+    pts.iter()
+        .zip(sizes)
+        .map(|(&p, size)| {
+            let (lat, lon) = math::to_lat_lon(p);
+            ContinentSeed {
+                lat,
+                lon,
+                size,
+                craton_age_myr: rng.range(1000.0, 3000.0),
+                drift: None,
+            }
+        })
+        .collect()
+}
+
+/// One elliptical lobe of a continent's shape field.
+struct Lobe {
+    c: Vec3,
+    u: Vec3,
+    v: Vec3,
+    /// Semi-axis factors (area-preserving: `su · sv = 1`).
+    su: f64,
+    sv: f64,
+    scale: f64,
+}
+
+impl Lobe {
+    fn new(c: Vec3, theta: f64, aspect: f64, scale: f64) -> Self {
+        let (e, n) = math::tangent_basis(c);
+        let u = math::add(
+            math::scale(e, math::cos(theta)),
+            math::scale(n, math::sin(theta)),
+        );
+        let v = math::cross(c, u);
+        let a = math::sqrt(aspect);
+        Self {
+            c,
+            u,
+            v,
+            su: a,
+            sv: 1.0 / a,
+            scale,
+        }
+    }
+
+    /// Normalised elliptical distance of `q` from the lobe centre (1 ≈ lobe edge).
+    fn dist(&self, q: Vec3) -> f64 {
+        let d = math::dot(q, self.c);
+        if d <= 0.0 {
+            return 10.0;
+        }
+        let x = math::dot(q, self.u);
+        let y = math::dot(q, self.v);
+        let s = math::sqrt(x * x + y * y);
+        if s < 1e-12 {
+            return 0.0;
+        }
+        let ang = math::acos(d.clamp(-1.0, 1.0));
+        let (x, y) = (x / s * ang / self.su, y / s * ang / self.sv);
+        math::sqrt(x * x + y * y) / self.scale
+    }
 }
 
 /// Builds the initial simulation state on `mesh`.
@@ -55,10 +141,14 @@ pub fn initial_state(config: &WorldConfig, mesh: &SphereMesh, key: Key) -> SimSt
     let noise_seed = key.derive("init-noise").0;
     let total_area: f64 = mesh.area.iter().sum();
 
-    // --- Continents: competitive noisy flood fill with per-continent area budgets.
-    let seed_cells: Vec<usize> = seeds
+    // --- Continents: smooth shape fields filled in order up to per-continent budgets.
+    let seed_pts: Vec<Vec3> = seeds
         .iter()
-        .map(|s| mesh.nearest(math::from_lat_lon(s.lat, s.lon), None) as usize)
+        .map(|s| math::from_lat_lon(s.lat, s.lon))
+        .collect();
+    let seed_cells: Vec<usize> = seed_pts
+        .iter()
+        .map(|&p| mesh.nearest(p, None) as usize)
         .collect();
     let size_sum: f64 = seeds
         .iter()
@@ -73,44 +163,109 @@ pub fn initial_state(config: &WorldConfig, mesh: &SphereMesh, key: Key) -> SimSt
                 * total_area
         })
         .collect();
-    let mut used = vec![0.0; seeds.len()];
-    let mut claimed = vec![u32::MAX; n];
-    let cont_seeds: Vec<(usize, u32)> = seed_cells
+    let mut srng = key.derive("continent-shapes").rng();
+    let lobes: Vec<Vec<Lobe>> = seed_pts
         .iter()
-        .enumerate()
-        .map(|(i, &c)| (c, i as u32))
+        .zip(&budget)
+        .map(|(&c, &b)| {
+            let r = math::sqrt(b / math::PI);
+            let mut v = vec![Lobe::new(
+                c,
+                srng.range(0.0, math::TAU),
+                srng.range(1.0, 2.4),
+                r,
+            )];
+            for _ in 0..srng.below(3) {
+                let (e, nn) = math::tangent_basis(c);
+                let a = srng.range(0.0, math::TAU);
+                let axis = math::add(math::scale(e, math::cos(a)), math::scale(nn, math::sin(a)));
+                let lc = math::rotate(c, axis, srng.range(0.45, 0.85) * r);
+                v.push(Lobe::new(
+                    lc,
+                    srng.range(0.0, math::TAU),
+                    srng.range(1.0, 2.0),
+                    r * srng.range(0.45, 0.75),
+                ));
+            }
+            v
+        })
         .collect();
-    let noisy = |c: usize, f: f64, s: u64| {
-        let p = math::scale(mesh.points[c], f);
-        noise::fbm(s, noise::warp(s ^ 0x77, p, 0.6, 2), 4, 2.0, 0.5)
-    };
-    let continent = graph::grow_regions(
-        mesh,
-        &cont_seeds,
-        |_, a, b| mesh.dist(a, b) * (1.0 + 1.6 * (0.5 + 0.5 * noisy(b, 2.5, noise_seed)).powi(2)),
-        |l, c| {
-            let li = l as usize;
-            if used[li] >= budget[li] {
-                return false;
+    // Low-frequency warp bends the lobes; mild mid-frequency noise adds bays and capes.
+    let ws = noise_seed ^ 0x77;
+    let mut cand: Vec<(f64, u32, u32)> = Vec::new();
+    for (c, &p) in mesh.points.iter().enumerate() {
+        let q = math::normalize(math::scale(
+            noise::warp(ws, math::scale(p, 1.4), 0.5, 2),
+            1.0 / 1.4,
+        ));
+        let coast = 0.12 * noise::fbm(noise_seed ^ 0x5, math::scale(p, 4.0), 3, 2.0, 0.5);
+        for (i, ls) in lobes.iter().enumerate() {
+            let s = ls.iter().map(|l| l.dist(q)).fold(f64::INFINITY, f64::min) + coast;
+            if s < 3.0 {
+                cand.push((s, i as u32, c as u32));
             }
-            for &nb in mesh.neighbors(c) {
-                let nb = nb as usize;
-                if claimed[nb] != u32::MAX && claimed[nb] != l {
-                    return false;
-                }
-                for &nb2 in mesh.neighbors(nb) {
-                    let v = claimed[nb2 as usize];
-                    if v != u32::MAX && v != l {
-                        return false;
-                    }
+        }
+    }
+    cand.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)).then(a.1.cmp(&b.1)));
+    let mut used = vec![0.0; seeds.len()];
+    let mut thr = vec![0.0f64; seeds.len()];
+    let mut continent = vec![u32::MAX; n];
+    let mut score = vec![f64::INFINITY; n];
+    for &(s, i, c) in &cand {
+        let (i, c) = (i as usize, c as usize);
+        if continent[c] != u32::MAX || used[i] >= budget[i] {
+            continue;
+        }
+        continent[c] = i as u32;
+        score[c] = s;
+        used[i] += mesh.area[c];
+        thr[i] = s;
+    }
+    // Every seed cell belongs to its own continent.
+    for (i, &c) in seed_cells.iter().enumerate() {
+        if continent[c] == u32::MAX {
+            continent[c] = i as u32;
+            score[c] = 0.0;
+        }
+    }
+    // Keep each continent's main body (the piece holding its seed, or the largest).
+    let (comp_id, comps) = graph::components(mesh, |c| continent[c] != u32::MAX);
+    let mut keep_comp = vec![false; comps.len()];
+    for (k, comp) in comps.iter().enumerate() {
+        let l = continent[comp[0] as usize];
+        let holds_seed = comp
+            .iter()
+            .any(|&c| seed_cells.get(continent[c as usize] as usize) == Some(&(c as usize)));
+        let mono = comp.iter().all(|&c| continent[c as usize] == l);
+        keep_comp[k] = holds_seed || comp.len() >= 150 || !mono;
+    }
+    for c in 0..n {
+        if continent[c] != u32::MAX && !keep_comp[comp_id[c] as usize] {
+            continent[c] = u32::MAX;
+        }
+    }
+    // Fill small enclosed holes (lakes in the crust map) with the surrounding continent.
+    let (_, holes) = graph::components(mesh, |c| continent[c] == u32::MAX);
+    for hole in holes {
+        if hole.len() > 40 {
+            continue;
+        }
+        let mut owner = u32::MAX;
+        for &c in &hole {
+            for &nb in mesh.neighbors(c as usize) {
+                let l = continent[nb as usize];
+                if l != u32::MAX && (owner == u32::MAX || l < owner) {
+                    owner = l;
                 }
             }
-            claimed[c] = l;
-            let l = li;
-            used[l] += mesh.area[c];
-            true
-        },
-    );
+        }
+        if owner != u32::MAX {
+            for &c in &hole {
+                continent[c as usize] = owner;
+                score[c as usize] = thr[owner as usize];
+            }
+        }
+    }
 
     // --- Plates: continental seeds + Poisson-distributed oceanic seeds.
     let mut rng = key.derive("plates").rng();
@@ -142,6 +297,10 @@ pub fn initial_state(config: &WorldConfig, mesh: &SphereMesh, key: Key) -> SimSt
         plate_seeds.push((c, plate_seeds.len() as u32));
     }
     let n_plates = plate_seeds.len();
+    let noisy = |c: usize, f: f64, s: u64| {
+        let p = math::scale(mesh.points[c], f);
+        noise::fbm(s, noise::warp(s ^ 0x77, p, 0.6, 2), 4, 2.0, 0.5)
+    };
     // Continental plates claim their own continent cheaply, so each continent sits inside
     // one plate with passive oceanic margins around it.
     let plate = graph::grow_regions(
@@ -163,7 +322,7 @@ pub fn initial_state(config: &WorldConfig, mesh: &SphereMesh, key: Key) -> SimSt
         |_, _| true,
     );
 
-    // --- Kinematics.
+    // --- Kinematics: the initial mantle drive (user drift, or a random pole).
     let mut plates = Vec::with_capacity(n_plates);
     for (i, &(cell, _)) in plate_seeds.iter().enumerate() {
         let is_cont = i < seeds.len();
@@ -196,34 +355,55 @@ pub fn initial_state(config: &WorldConfig, mesh: &SphereMesh, key: Key) -> SimSt
             w,
             alive: true,
             born_myr: 0.0,
+            drive: w,
+            boost: [0.0; 3],
         });
     }
 
-    // --- Crust.
+    // --- Crust: cratons at the cores, passive-margin thickness profile toward coasts.
     let age_seed = key.derive("ocean-age").0;
     let mut crust = vec![CrustType::Oceanic as u8; n];
-    let mut thick = vec![OCEAN_THICKNESS; n];
     let mut age = vec![0f32; n];
-    // Distance from each continent's seed, to form old thick cratons at the core.
     for c in 0..n {
         let p = mesh.points[c];
         if continent[c] != u32::MAX {
             let l = continent[c] as usize;
-            let d = mesh.dist(c, seed_cells[l]) / (budget[l] / math::PI).sqrt().max(1e-6);
-            let craton = d < 0.45;
+            let craton = score[c] < 0.5 * thr[l];
             crust[c] = if craton {
                 CrustType::Craton
             } else {
                 CrustType::Continental
             } as u8;
-            thick[c] = CONT_THICKNESS
-                + (1.2 * noise::fbm(noise_seed ^ 0x33, math::scale(p, 4.0), 3, 2.0, 0.5)) as f32;
             age[c] = seeds[l].craton_age_myr as f32 * if craton { 1.0 } else { 0.5 };
         } else {
             let v = 0.5 + 0.5 * noise::fbm(age_seed, math::scale(p, 2.0), 3, 2.0, 0.5);
             age[c] = (10.0 + 150.0 * v) as f32;
         }
     }
+    let hops = coast_hops(mesh, &crust);
+    let thick: Vec<f32> = (0..n)
+        .map(|c| {
+            if continent[c] == u32::MAX {
+                return OCEAN_THICKNESS;
+            }
+            let craton = crust[c] == CrustType::Craton as u8;
+            let base = margin_target(hops[c], craton);
+            // Broad interior highlands and basins that persist (slowly relaxing) in time.
+            let interior = math::smoothstep(5.0, 8.0, f64::from(hops[c]));
+            let nz = noise::fbm(
+                noise_seed ^ 0x33,
+                math::scale(mesh.points[c], 3.0),
+                3,
+                2.0,
+                0.5,
+            );
+            (base + (interior * 2.4 * nz) as f32).max(base.min(35.3))
+        })
+        .collect();
+    let cont_area: f64 = (0..n)
+        .filter(|&c| continent[c] != u32::MAX)
+        .map(|c| mesh.area[c])
+        .sum();
 
     // --- Hotspots (fixed in the mantle frame).
     let mut hrng = key.derive("hotspots").rng();
@@ -253,6 +433,7 @@ pub fn initial_state(config: &WorldConfig, mesh: &SphereMesh, key: Key) -> SimSt
         src: Vec::new(),
         since_resample: 0,
         target_plates: n_plates as u32,
+        cont_target: cont_area / total_area,
     };
     st.resample();
     st

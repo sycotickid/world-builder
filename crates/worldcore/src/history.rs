@@ -288,6 +288,10 @@ impl History {
             let (kind, label) = match e.kind {
                 EventKind::Rift => ("rift", "Continental rift"),
                 EventKind::Collision | EventKind::Suture => ("collision", "Continental collision"),
+                // Recorded in `events` but not surfaced as timeline markers.
+                EventKind::SubductionStart | EventKind::Reorganisation | EventKind::Microplate => {
+                    continue;
+                }
             };
             out.push(Marker {
                 time_myr: e.time_myr,

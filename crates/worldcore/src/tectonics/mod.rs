@@ -75,7 +75,13 @@ pub struct Plate {
 pub struct PlateState {
     pub w: Vec3,
     pub alive: bool,
+    /// Time of the plate's last birth, rift or assembly (drives rifting incubation).
     pub born_myr: f64,
+    /// Mantle-convection drive (rad/Myr rotation vector), a slowly wandering random walk
+    /// redrawn at plate reorganisations.
+    pub drive: Vec3,
+    /// Transient rotation added after rifting / plate birth; decays over tens of Myr.
+    pub boost: Vec3,
 }
 
 impl PlateState {
