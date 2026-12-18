@@ -26,7 +26,7 @@ export interface WorldSummary {
   millis: number;
   /** History time this world represents (Myr). */
   timeMyr: number;
-  /** Stages present: "terrain" | "climate" | "hydrology" | "biomes" | "epoch" | "population". */
+  /** Stages present: "terrain" | "climate" | "hydrology" | "epoch" | "landforms" | "biomes" | "population". */
   stages: string[];
 }
 
@@ -109,6 +109,8 @@ export interface CellInfo {
   aridity: number | null;
   populationPerKm2: number | null;
   region: string | null;
+  /** Notable landform this cell belongs to (landforms stage). */
+  landform: { kind: string; reliefM: number; lengthKm: number } | null;
   nearestSettlement: { name: string; distanceKm: number } | null;
 }
 
@@ -206,7 +208,7 @@ export interface SavedProject {
 }
 
 /** Phase F stages that can be re-run from (SPEC §9 "Re-generate from stage"). */
-export type StageId = "terrain" | "climate" | "hydrology" | "epoch" | "biomes" | "population";
+export type StageId = "terrain" | "climate" | "hydrology" | "epoch" | "landforms" | "biomes" | "population";
 
 export interface EngineAPI {
   info(): Promise<EngineInfo>;

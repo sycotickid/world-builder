@@ -152,15 +152,14 @@ impl LandformKind {
     /// Maximum number of features of this kind per world.
     pub fn cap(self) -> usize {
         match self {
-            Self::FingerLake => 4,
-            Self::TerminalMoraine
-            | Self::OutwashPlain
+            // Sparse by design (user request): a world shows a handful of each.
+            Self::FingerLake
+            | Self::TerminalMoraine
             | Self::MoraineIsland
             | Self::Fjord
             | Self::Canyon
-            | Self::Delta => 3,
-            Self::Tombolo | Self::Karst | Self::DrumlinField | Self::Esker => 1,
-            _ => 2,
+            | Self::Delta => 2,
+            _ => 1,
         }
     }
 }
@@ -474,6 +473,12 @@ impl<'w> Sculpt<'w> {
         {
             return false;
         }
+        // The anchor must belong to the feature so `Landforms::at` resolves it.
+        let anchor = if cells.contains(&(anchor as u32)) {
+            anchor
+        } else {
+            cells[0] as usize
+        };
         let idx = self.features.len() as u32 + 1;
         let mut relief: f32 = 0.0;
         let (mut a, mut b) = (anchor, anchor);

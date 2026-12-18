@@ -92,6 +92,17 @@ function CellTable({ c }: { c: CellInfo }) {
           </table>
         </Section>
       )}
+      {c.landform && (
+        <Section title="Landform">
+          <table className="kv">
+            <tbody>
+              <Row k="Feature" v={c.landform.kind} />
+              <Row k="Relief" v={n(c.landform.reliefM, 0, " m")} />
+              <Row k="Extent" v={n(c.landform.lengthKm, 0, " km")} />
+            </tbody>
+          </table>
+        </Section>
+      )}
       {(c.populationPerKm2 !== null || c.region || c.nearestSettlement) && (
         <Section title="People">
           <table className="kv">

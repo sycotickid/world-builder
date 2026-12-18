@@ -14,16 +14,18 @@ pub enum Stage {
     Climate,
     Hydrology,
     Epoch,
+    Landforms,
     Biomes,
     Population,
 }
 
 impl Stage {
-    pub const ALL: [Stage; 6] = [
+    pub const ALL: [Stage; 7] = [
         Stage::Terrain,
         Stage::Climate,
         Stage::Hydrology,
         Stage::Epoch,
+        Stage::Landforms,
         Stage::Biomes,
         Stage::Population,
     ];
@@ -33,6 +35,7 @@ impl Stage {
             Stage::Climate => "climate",
             Stage::Hydrology => "hydrology",
             Stage::Epoch => "epoch",
+            Stage::Landforms => "landforms",
             Stage::Biomes => "biomes",
             Stage::Population => "population",
         }
@@ -50,6 +53,9 @@ pub fn present(world: &World) -> Vec<&'static str> {
     }
     if world.epoch.is_some() {
         v.push("epoch");
+    }
+    if world.landforms.is_some() {
+        v.push("landforms");
     }
     if world.life.is_some() {
         v.push("biomes");
@@ -70,6 +76,9 @@ pub fn clear_from(world: &mut World, from: Stage) {
     }
     if from <= Stage::Epoch {
         world.epoch = None;
+    }
+    if from <= Stage::Landforms {
+        world.landforms = None;
     }
     if from <= Stage::Biomes {
         world.life = None;
@@ -96,6 +105,9 @@ pub fn run_from(world: &mut World, from: Stage, ctx: &Ctx) -> StageResult<()> {
     }
     if from <= Stage::Epoch {
         world.epoch = Some(crate::epoch::simulate(world, ctx)?);
+    }
+    if from <= Stage::Landforms {
+        world.landforms = Some(crate::landforms::apply(world, ctx)?);
     }
     if from <= Stage::Biomes {
         world.life = Some(crate::biome::classify(world, ctx)?);

@@ -31,6 +31,14 @@ pub struct Settlement {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct LandformInfo {
+    pub kind: &'static str,
+    pub relief_m: f32,
+    pub length_km: f64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CellInfo {
     pub cell: u32,
     pub lat: f64,
@@ -53,6 +61,7 @@ pub struct CellInfo {
     pub aridity: Option<f32>,
     pub population_per_km2: Option<f32>,
     pub region: Option<String>,
+    pub landform: Option<LandformInfo>,
     pub nearest_settlement: Option<Settlement>,
 }
 
@@ -152,7 +161,36 @@ pub fn inspect(world: &World, lat: f64, lon: f64) -> CellInfo {
             .as_ref()
             .filter(|p| p.density.len() == world.mesh.len())
             .map(|p| p.density[c]),
-        region: None,
-        nearest_settlement: None,
+        region: world.people.as_ref().and_then(|p| {
+            let id = *p.region.get(c)?;
+            p.regions
+                .iter()
+                .find(|r| r.id == id)
+                .map(|r| r.name.clone())
+        }),
+        landform: world
+            .landforms
+            .as_ref()
+            .and_then(|l| l.at(c))
+            .map(|l| LandformInfo {
+                kind: l.kind.label(),
+                relief_m: l.relief_m,
+                length_km: l.length_km,
+            }),
+        nearest_settlement: world.people.as_ref().and_then(|p| {
+            let here = world.mesh.points[c];
+            p.settlements
+                .iter()
+                .filter(|s| !s.ruin)
+                .map(|s| {
+                    let q = math::from_lat_lon(f64::from(s.lat), f64::from(s.lon));
+                    (math::angle(here, q) * world.radius_km(), s)
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(d, s)| Settlement {
+                    name: s.name.clone(),
+                    distance_km: d,
+                })
+        }),
     }
 }

@@ -258,6 +258,32 @@ pub fn auto_labels(world: &World) -> Vec<AutoLabel> {
         }
     }
 
+    // Notable landforms (sparse by construction): "<stem> Canyon", "<stem> Fjord" …
+    if let Some(lf) = &world.landforms {
+        for l in &lf.features {
+            let c = l.name_hint_cell as usize;
+            let kind: String = l
+                .kind
+                .label()
+                .split(' ')
+                .map(|w| {
+                    let mut ch = w.chars();
+                    ch.next()
+                        .map(|f| f.to_ascii_uppercase().to_string() + ch.as_str())
+                        .unwrap_or_default()
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            out.push(AutoLabel {
+                lat: l.lat,
+                lon: l.lon,
+                text: format!("{} {kind}", name(world, FeatureKind::Settlement, c)),
+                kind: "landform",
+                rank: (l.length_km / 100.0) as f32,
+            });
+        }
+    }
+
     // Political / cultural regions.
     if let Some(p) = &world.people {
         for r in &p.regions {

@@ -296,7 +296,10 @@ impl Projection {
                 if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
                     return None;
                 }
-                Some(math::from_lat_lon(90.0 - y * 180.0, wrap_lon(x * 360.0 - 180.0)))
+                Some(math::from_lat_lon(
+                    90.0 - y * 180.0,
+                    wrap_lon(x * 360.0 - 180.0),
+                ))
             }
             Projection::Mercator => {
                 if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {

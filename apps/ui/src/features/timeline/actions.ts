@@ -5,7 +5,7 @@ import { attempt, runJob } from "../../lib/jobs";
 import { layerDef } from "../../lib/layers";
 import { store } from "../../store";
 
-const PHASE_F: StageId[] = ["terrain", "climate", "hydrology", "epoch", "biomes", "population"];
+const PHASE_F: StageId[] = ["terrain", "climate", "hydrology", "epoch", "landforms", "biomes", "population"];
 
 const frameCache = new Map<string, WorldSummary>();
 const worldCache = new Map<string, WorldSummary>();

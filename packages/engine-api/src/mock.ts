@@ -1211,6 +1211,7 @@ export class MockEngine implements EngineAPI {
       populationPerKm2: has("population") && land ? Math.round((rh % 1000) / 7) / 10 : null,
       region: has("population") && land ? `${makeName(rng(pl.id + w.seed))}ia` : null,
       nearestSettlement: near ? { name: near.name, distanceKm: Math.round(near.distanceKm) } : null,
+      landform: null,
     };
   }
 

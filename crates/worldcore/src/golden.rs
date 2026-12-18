@@ -42,6 +42,17 @@ pub fn stages(cfg: &WorldConfig) -> Vec<(&'static str, String)> {
         f.f32s(&e.ice).f32s(&e.aridity);
         v.push(("epoch", f.hex()));
     }
+    if let Some(lf) = &world.landforms {
+        let mut f = Fingerprint::default();
+        f.f32s(&world.elevation);
+        for l in &lf.features {
+            f.bytes(l.kind.id().as_bytes());
+            for c in &l.cells {
+                f.bytes(&c.to_le_bytes());
+            }
+        }
+        v.push(("landforms", f.hex()));
+    }
     if let Some(l) = &world.life {
         let mut f = Fingerprint::default();
         f.bytes(&l.biome).bytes(&l.koppen).f32s(&l.npp);
