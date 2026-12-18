@@ -26,6 +26,21 @@ pub(super) struct Routed {
     pub lakes: Vec<Lake>,
     /// Local net water per cell (m³/s): runoff on land, P − E on lakes.
     pub local_m3s: Vec<f64>,
+    /// One entry per lake (same order as `lakes`): the depression behind it, for breaching.
+    pub sites: Vec<Site>,
+    /// Open routing (every depression drains through its spill point) and the
+    /// epsilon-filled surface it descends on.
+    pub open_rcv: Vec<u32>,
+    pub filled: Vec<f64>,
+}
+
+/// The depression holding a lake.
+pub(super) struct Site {
+    pub members: Vec<u32>,
+    /// Deepest bed cell.
+    pub pit: usize,
+    /// Spill level of the full depression (m).
+    pub spill_level: f64,
 }
 
 struct Depression {
@@ -134,6 +149,7 @@ pub(super) fn route(world: &World, h: &[f64], water: &Water, nd: &[f64]) -> Rout
     let mut lake_level = vec![0.0f32; n];
     let mut lakes: Vec<Lake> = Vec::new();
     let mut endorheic: Vec<(usize, u32)> = Vec::new();
+    let mut site_dep: Vec<usize> = Vec::new();
     for &c in &up {
         let c = c as usize;
         if ocean(c) {
@@ -145,6 +161,7 @@ pub(super) fn route(world: &World, h: &[f64], water: &Water, nd: &[f64]) -> Rout
             let inflow = acc[c].max(0.0);
             let full_loss: f64 = d.members.iter().map(|&m| loss[m as usize]).sum();
             let id = lakes.len() as u32 + 1;
+            site_dep.push(di);
             if inflow >= full_loss {
                 let mut a = 0.0;
                 for &m in &d.members {
@@ -229,6 +246,7 @@ pub(super) fn route(world: &World, h: &[f64], water: &Water, nd: &[f64]) -> Rout
         }
     }
 
+    let open_rcv = rcv.clone();
     // Endorheic re-routing: lake cells drain to the deepest cell, the rest of the
     // depression drains into the lake.
     for &(di, id) in &endorheic {
@@ -254,12 +272,28 @@ pub(super) fn route(world: &World, h: &[f64], water: &Water, nd: &[f64]) -> Rout
         })
         .collect();
 
+    let mut deps: Vec<Option<Depression>> = deps.into_iter().map(Some).collect();
+    let sites = site_dep
+        .iter()
+        .map(|&di| {
+            let d = deps[di].take().expect("one lake per depression");
+            Site {
+                members: d.members,
+                pit: d.pit,
+                spill_level: d.level,
+            }
+        })
+        .collect();
+
     Routed {
         flow_to: rcv,
         lake,
         lake_level,
         lakes,
         local_m3s,
+        sites,
+        open_rcv,
+        filled: fe.filled,
     }
 }
 

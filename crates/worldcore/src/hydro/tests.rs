@@ -243,3 +243,51 @@ fn uplift_and_strong_erosion_stay_sane() {
     let hy = w.hydro.as_ref().unwrap();
     assert_eq!(flow::upstream_order(&hy.flow_to).len(), n);
 }
+
+#[test]
+fn lakes_cover_little_land() {
+    let w = simulated();
+    let hy = w.hydro.as_ref().unwrap();
+    let land: f64 = (0..w.mesh.len())
+        .filter(|&c| w.is_land(c))
+        .map(|c| w.cell_area_km2(c))
+        .sum();
+    let lakes: f64 = hy.lakes.iter().map(|l| l.area_km2).sum();
+    let open: f64 = hy
+        .lakes
+        .iter()
+        .filter(|l| !l.endorheic)
+        .map(|l| l.area_km2)
+        .sum();
+    eprintln!(
+        "lakes {:.2}% of land (open {:.2}%)",
+        100.0 * lakes / land,
+        100.0 * open / land
+    );
+    assert!(
+        lakes < 0.04 * land,
+        "lakes cover {lakes:.0} of {land:.0} km²"
+    );
+}
+
+#[test]
+fn breaching_is_idempotent() {
+    // Re-running the outlet incision on the finished surface leaves lakes in place: the
+    // equilibrium depth depends only on the bed, not on how often it is applied.
+    let w = simulated();
+    let mut h: Vec<f64> = w.elevation.iter().map(|&e| f64::from(e)).collect();
+    let nd = flow::neighbor_dists(&w.mesh, w.radius_km() * 1000.0);
+    let water = water::balance(w, &h, &w.elevation);
+    let routed = lakes::route(w, &h, &water, &nd);
+    let before: f64 = routed.lakes.iter().map(|l| l.area_km2).sum();
+    breach::carve(w, &mut h, &water, &routed);
+    let after: f64 = lakes::route(w, &h, &water, &nd)
+        .lakes
+        .iter()
+        .map(|l| l.area_km2)
+        .sum();
+    assert!(
+        after > 0.8 * before,
+        "lake area {before:.0} -> {after:.0} km²"
+    );
+}

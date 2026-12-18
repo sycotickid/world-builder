@@ -11,10 +11,14 @@
 //! 3. Depressions and lakes (`lakes`): Priority-Flood (Barnes 2014) on the final surface;
 //!    each depression's water balance decides between an open lake (filled to the spill
 //!    point) and an endorheic lake (level where inflow equals evaporation).
+//!    Outlet incision (`breach`): open lakes cut their outlet down to an equilibrium depth
+//!    that only structure (glacial scour, rift grabens, subsidence) keeps large, and noise
+//!    pits are breached; then the surface is routed again.
 //! 4. Flow routing, discharge, Strahler order and basins (`flow`).
 //!
 //! [`river_polylines`] vectorises the river network for rendering and export.
 
+mod breach;
 mod erosion;
 mod flood;
 mod flow;
@@ -31,6 +35,9 @@ use crate::progress::{Ctx, StageResult};
 use crate::world::World;
 
 pub const NO_FLOW: u32 = u32::MAX;
+
+/// Route → carve outlets → re-route rounds (nested basins emerge after the first cut).
+const BREACH_PASSES: usize = 3;
 
 #[derive(Clone, Debug, Default)]
 pub struct Hydrology {
@@ -95,11 +102,26 @@ pub fn simulate(world: &mut World, ctx: &Ctx) -> StageResult<()> {
     world.elevation = h.iter().map(|&e| e as f32).collect();
     world.elevation_changed();
     // Snap to the stored f32 surface so routing sees exactly what consumers see.
-    let h: Vec<f64> = world.elevation.iter().map(|&e| f64::from(e)).collect();
+    let mut h: Vec<f64> = world.elevation.iter().map(|&e| f64::from(e)).collect();
 
     let water = water::balance(world, &h, &ref_elev);
     ctx.report("hydrology", 0.85);
-    let routed = lakes::route(world, &h, &water, &nd);
+    let mut routed = lakes::route(world, &h, &water, &nd);
+    // Outlet incision is erosion too: none when erosion is switched off.
+    let passes = if world.config.hydrology.erosion_strength > 0.0 {
+        BREACH_PASSES
+    } else {
+        0
+    };
+    for _ in 0..passes {
+        ctx.check()?;
+        if breach::carve(world, &mut h, &water, &routed) == 0 {
+            break;
+        }
+        routed = lakes::route(world, &h, &water, &nd);
+    }
+    world.elevation = h.iter().map(|&e| e as f32).collect();
+    world.elevation_changed();
     ctx.check()?;
     ctx.report("hydrology", 0.95);
 

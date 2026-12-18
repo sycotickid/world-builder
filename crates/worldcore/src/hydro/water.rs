@@ -12,6 +12,9 @@ use crate::world::World;
 const LAPSE: f64 = 0.0065;
 /// Soil water holding capacity (mm).
 const SOIL_MAX: f64 = 150.0;
+/// Extra open-water evaporation in fully arid climates (fraction of the temperature-based
+/// estimate).
+const ARID_EVAP_BOOST: f64 = 0.6;
 /// Mid-month day of year.
 const MID_DOY: [f64; 12] = [
     15.0, 46.0, 74.0, 105.0, 135.0, 162.0, 198.0, 228.0, 258.0, 288.0, 318.0, 344.0,
@@ -115,11 +118,19 @@ fn bucket(t: &[f64; 12], p: &[f64; 12], lat_rad: f64) -> (f64, f64) {
     }
     // Perennial snow accumulation leaves as glacier discharge.
     runoff += (snow - snow_start).max(0.0);
-    let evap: f64 = t
+    let evap_t: f64 = t
         .iter()
         .map(|&x| if x > 0.0 { 20.0 + 5.5 * x } else { 0.0 })
         .sum();
-    (runoff, evap)
+    // Dry air over desert lakes (advection, the oasis effect) evaporates far more than
+    // the temperature alone suggests: up to `ARID_EVAP_BOOST` more where P ≪ E.
+    let p_ann: f64 = p.iter().sum();
+    let dry = if evap_t > 0.0 {
+        (1.0 - p_ann / evap_t).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (runoff, evap_t * (1.0 + ARID_EVAP_BOOST * dry))
 }
 
 /// Water balance on surface `h` (m). `ref_elev` is the surface the climate fields were
