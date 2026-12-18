@@ -34,8 +34,12 @@ const KCAP: f64 = 3.0e4;
 const MAX_DEP: f64 = 30.0;
 /// Glacial valley widening rate per step.
 const WG: f64 = 0.03;
-/// Shelf depth: river mouths shallower than this build deltas up to `DELTA_TOP`.
+/// Shelf depth: marine deposition happens on shelves shallower than this.
 const SHELF: f64 = 300.0;
+/// River mouths shallower than this build subaerial deltas up to `DELTA_TOP`; deeper
+/// shelf mouths only shoal (to half their depth), so wide shelves do not silt up into
+/// new coastal land everywhere.
+const DELTA_DEPTH: f64 = 80.0;
 const DELTA_TOP: f64 = 2.0;
 /// Epsilon for Priority-Flood filling (m).
 const EPS: f64 = 1e-4;
@@ -178,8 +182,10 @@ pub(super) fn run(
             if vol <= 0.0 {
                 continue;
             }
-            let top = if h_init[c] > -SHELF {
+            let top = if h_init[c] > -DELTA_DEPTH {
                 DELTA_TOP
+            } else if h_init[c] > -SHELF {
+                h_init[c] * 0.5
             } else {
                 -SHELF * 0.5
             };
