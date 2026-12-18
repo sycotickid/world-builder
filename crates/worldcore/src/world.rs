@@ -4,6 +4,8 @@
 
 use std::sync::{Arc, OnceLock};
 
+use rayon::prelude::*;
+
 use crate::config::WorldConfig;
 use crate::math::{self, Vec3};
 use crate::mesh::SphereMesh;
@@ -53,6 +55,7 @@ impl World {
     pub fn relief(&self) -> &[f32] {
         self.relief.get_or_init(|| {
             (0..self.mesh.len())
+                .into_par_iter()
                 .map(|c| {
                     let e = self.elevation[c];
                     self.mesh

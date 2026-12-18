@@ -150,6 +150,7 @@ impl Env {
 
         // Distance to the present coast (km), both sides.
         let coastal: Vec<bool> = (0..n)
+            .into_par_iter()
             .map(|c| {
                 world.is_land(c)
                     && mesh
@@ -210,12 +211,14 @@ impl Env {
             _ => vec![0.6; n],
         };
         let npp: Vec<f32> = (0..n)
+            .into_par_iter()
             .map(|c| match &world.life {
                 Some(l) if l.npp.len() == n && world.is_land(c) => l.npp[c],
                 _ => miami_npp(temp[c], precip[c]),
             })
             .collect();
         let arid: Vec<f32> = (0..n)
+            .into_par_iter()
             .map(|c| match &world.epoch {
                 Some(e) if e.aridity.len() == n && world.is_land(c) => e.aridity[c],
                 _ => precip[c] / pet(temp[c]),
@@ -229,6 +232,7 @@ impl Env {
             .collect();
         let dwater = graph::distance_field(mesh, sources, |c| potential_land[c], 400.0 / radius_km);
         let fresh: Vec<f32> = (0..n)
+            .into_par_iter()
             .map(|c| {
                 let d = if dwater[c].is_finite() {
                     dwater[c] * radius_km as f32
@@ -247,6 +251,7 @@ impl Env {
             .collect();
 
         let soil: Vec<f32> = (0..n)
+            .into_par_iter()
             .map(|c| {
                 let base = match &world.life {
                     Some(l) if l.soil.len() == n && world.is_land(c) => l.soil[c],
@@ -279,6 +284,7 @@ impl Env {
             }
         };
         let alluvial: Vec<f32> = (0..n)
+            .into_par_iter()
             .map(|c| {
                 if !world.is_land(c) || water.lake[c] {
                     return 0.0;
@@ -306,6 +312,7 @@ impl Env {
             .collect();
         // Transport access 0–1: navigable rivers, coasts, bays, mouths and confluences.
         let access: Vec<f32> = (0..n)
+            .into_par_iter()
             .map(|c| {
                 if !world.is_land(c) {
                     return 0.0;
@@ -390,6 +397,7 @@ impl Env {
             .collect();
 
         let mobility: Vec<f32> = (0..n)
+            .into_par_iter()
             .map(|c| {
                 if !potential_land[c] {
                     return 0.0;

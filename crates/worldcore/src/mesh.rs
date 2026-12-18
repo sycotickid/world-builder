@@ -6,6 +6,8 @@
 //! triangles to the projection pole. All triangles are oriented counter-clockwise when
 //! seen from outside the sphere.
 
+use rayon::prelude::*;
+
 use crate::math::{self, Vec3};
 use crate::rng::Key;
 
@@ -27,11 +29,15 @@ pub struct SphereMesh {
     pub area: Vec<f64>,
     /// Mean angular spacing between sites (radians).
     pub spacing: f64,
+    /// Nearest-cell hints on an equirectangular grid of `lookup_w × lookup_h` bins.
     lookup: Vec<u32>,
+    lookup_w: usize,
+    lookup_h: usize,
 }
 
-const LOOKUP_W: usize = 512;
-const LOOKUP_H: usize = 256;
+/// Minimum lookup grid height. Finer meshes get a proportionally finer grid (bins about
+/// one cell spacing at the equator) so unhinted walks stay O(1) steps at any resolution.
+const LOOKUP_MIN_H: usize = 256;
 
 /// Cell counts for the quality presets (SPEC §3.2).
 pub fn cells_for_quality(q: crate::config::Quality) -> usize {
@@ -51,13 +57,13 @@ impl SphereMesh {
         let mut points = fibonacci(n, key, jitter);
         let mut mesh = Self::from_points(points.clone());
         for _ in 0..relax {
-            for (c, p) in points.iter_mut().enumerate() {
+            points.par_iter_mut().enumerate().for_each(|(c, p)| {
                 let mut acc = [0.0; 3];
                 for &t in mesh.cell_tris(c) {
                     acc = math::add(acc, mesh.circumcenters[t as usize]);
                 }
                 *p = math::normalize(acc);
-            }
+            });
             // Keep the projection pole stable so the triangulation stays well-conditioned.
             mesh = Self::from_points(points.clone());
         }
@@ -87,7 +93,7 @@ impl SphereMesh {
         let n = points.len();
         let triangles = triangulate(&points);
         let circumcenters: Vec<Vec3> = triangles
-            .iter()
+            .par_iter()
             .map(|t| {
                 let (a, b, c) = (
                     points[t[0] as usize],
@@ -120,8 +126,6 @@ impl SphereMesh {
 
         // Order incident triangles CCW around each vertex by chaining shared edges:
         // for vertex a, tri (a, nx, pv) is followed by the tri whose `nx` equals this `pv`.
-        let mut tris = vec![0u32; raw_tris.len()];
-        let mut nbr = vec![0u32; raw_tris.len()];
         let rot = |t: &[u32; 3], a: u32| -> (u32, u32) {
             if t[0] == a {
                 (t[1], t[2])
@@ -131,35 +135,63 @@ impl SphereMesh {
                 (t[0], t[1])
             }
         };
-        for a in 0..n {
-            let (s, e) = (off[a] as usize, off[a + 1] as usize);
-            let local = &raw_tris[s..e];
-            // Deterministic start: the incident triangle with the smallest index.
-            let mut cur = *local.iter().min().expect("vertex without triangles");
-            for k in 0..(e - s) {
-                let (nx, pv) = rot(&triangles[cur as usize], a as u32);
-                tris[s + k] = cur;
-                nbr[s + k] = nx;
-                if k + 1 < e - s {
-                    cur = *local
-                        .iter()
-                        .find(|&&t| rot(&triangles[t as usize], a as u32).0 == pv)
-                        .expect("non-manifold triangulation");
+        // Vertices are processed in blocks that own contiguous slot ranges (reordered in
+        // place, no per-vertex allocation).
+        let mut tris = raw_tris;
+        let mut nbr = vec![0u32; tris.len()];
+        const BLOCK: usize = 4096;
+        type Part<'a> = (usize, usize, &'a mut [u32], &'a mut [u32]);
+        let mut parts: Vec<Part> = Vec::with_capacity(n.div_ceil(BLOCK));
+        {
+            let (mut tr, mut nr) = (&mut tris[..], &mut nbr[..]);
+            for a0 in (0..n).step_by(BLOCK) {
+                let a1 = (a0 + BLOCK).min(n);
+                let len = (off[a1] - off[a0]) as usize;
+                let (x, r) = std::mem::take(&mut tr).split_at_mut(len);
+                tr = r;
+                let (y, r) = std::mem::take(&mut nr).split_at_mut(len);
+                nr = r;
+                parts.push((a0, a1, x, y));
+            }
+        }
+        parts.into_par_iter().for_each(|(a0, a1, tr, nr)| {
+            let base = off[a0] as usize;
+            let mut local = Vec::new();
+            for a in a0..a1 {
+                let (s, e) = (off[a] as usize - base, off[a + 1] as usize - base);
+                local.clear();
+                local.extend_from_slice(&tr[s..e]);
+                // Deterministic start: the incident triangle with the smallest index.
+                let mut cur = *local.iter().min().expect("vertex without triangles");
+                for k in 0..(e - s) {
+                    let (nx, pv) = rot(&triangles[cur as usize], a as u32);
+                    tr[s + k] = cur;
+                    nr[s + k] = nx;
+                    if k + 1 < e - s {
+                        cur = *local
+                            .iter()
+                            .find(|&&t| rot(&triangles[t as usize], a as u32).0 == pv)
+                            .expect("non-manifold triangulation");
+                    }
                 }
             }
-        }
+        });
 
         // Voronoi cell areas: fan of spherical triangles (site, cc_k, cc_k+1).
-        let mut area = vec![0.0; n];
-        for (c, ar) in area.iter_mut().enumerate() {
-            let p = points[c];
-            let ts = &tris[off[c] as usize..off[c + 1] as usize];
-            for k in 0..ts.len() {
-                let a = circumcenters[ts[k] as usize];
-                let b = circumcenters[ts[(k + 1) % ts.len()] as usize];
-                *ar += spherical_triangle_area(p, a, b);
-            }
-        }
+        let area: Vec<f64> = (0..n)
+            .into_par_iter()
+            .map(|c| {
+                let p = points[c];
+                let ts = &tris[off[c] as usize..off[c + 1] as usize];
+                let mut ar = 0.0;
+                for k in 0..ts.len() {
+                    let a = circumcenters[ts[k] as usize];
+                    let b = circumcenters[ts[(k + 1) % ts.len()] as usize];
+                    ar += spherical_triangle_area(p, a, b);
+                }
+                ar
+            })
+            .collect();
 
         let spacing = math::sqrt(4.0 * math::PI / n as f64);
         let mut mesh = SphereMesh {
@@ -172,24 +204,42 @@ impl SphereMesh {
             area,
             spacing,
             lookup: Vec::new(),
+            lookup_w: 0,
+            lookup_h: 0,
         };
         mesh.build_lookup();
         mesh
     }
 
     fn build_lookup(&mut self) {
-        let mut lookup = vec![0u32; LOOKUP_W * LOOKUP_H];
+        let h = LOOKUP_MIN_H.max(math::sqrt(self.len() as f64 / 2.0) as usize);
+        let w = 2 * h;
+        let lat = |y: usize| 90.0 - (y as f64 + 0.5) * 180.0 / h as f64;
+        let lon = |x: usize| (x as f64 + 0.5) * 360.0 / w as f64 - 180.0;
+        // Each row walks left to right starting from the first bin of the row above;
+        // resolving the first column serially makes the rows independent.
+        let mut first = Vec::with_capacity(h);
         let mut hint = 0u32;
-        for y in 0..LOOKUP_H {
-            let lat = 90.0 - (y as f64 + 0.5) * 180.0 / LOOKUP_H as f64;
-            for x in 0..LOOKUP_W {
-                let lon = (x as f64 + 0.5) * 360.0 / LOOKUP_W as f64 - 180.0;
-                hint = self.walk(math::from_lat_lon(lat, lon), hint);
-                lookup[y * LOOKUP_W + x] = hint;
-            }
-            hint = lookup[y * LOOKUP_W];
+        for y in 0..h {
+            hint = self.walk(math::from_lat_lon(lat(y), lon(0)), hint);
+            first.push(hint);
         }
+        let mut lookup = vec![0u32; w * h];
+        lookup
+            .par_chunks_mut(w)
+            .zip(first.par_iter())
+            .enumerate()
+            .for_each(|(y, (row, &f))| {
+                let mut hint = f;
+                row[0] = f;
+                for (x, v) in row.iter_mut().enumerate().skip(1) {
+                    hint = self.walk(math::from_lat_lon(lat(y), lon(x)), hint);
+                    *v = hint;
+                }
+            });
         self.lookup = lookup;
+        self.lookup_w = w;
+        self.lookup_h = h;
     }
 
     /// Greedy walk on the Delaunay graph; converges to the nearest site.
@@ -215,9 +265,10 @@ impl SphereMesh {
     /// Coarse starting cell for a position (lat/lon grid lookup).
     pub fn lookup_hint(&self, p: Vec3) -> u32 {
         let (lat, lon) = math::to_lat_lon(p);
-        let y = (((90.0 - lat) / 180.0 * LOOKUP_H as f64) as usize).min(LOOKUP_H - 1);
-        let x = (((lon + 180.0) / 360.0 * LOOKUP_W as f64) as usize).min(LOOKUP_W - 1);
-        self.lookup[y * LOOKUP_W + x]
+        let (w, h) = (self.lookup_w, self.lookup_h);
+        let y = (((90.0 - lat) / 180.0 * h as f64) as usize).min(h - 1);
+        let x = (((lon + 180.0) / 360.0 * w as f64) as usize).min(w - 1);
+        self.lookup[y * w + x]
     }
 
     /// Nearest cell to `p`. Pass the previous result as `hint` for coherent queries, or `None`.
@@ -281,6 +332,7 @@ pub fn fibonacci(n: usize, key: Key, jitter: f64) -> Vec<Vec3> {
     let golden = math::PI * (3.0 - math::sqrt(5.0));
     let spacing = math::sqrt(4.0 * math::PI / n as f64);
     (0..n)
+        .into_par_iter()
         .map(|i| {
             let z = 1.0 - 2.0 * (i as f64 + 0.5) / n as f64;
             let r = math::sqrt(1.0 - z * z);

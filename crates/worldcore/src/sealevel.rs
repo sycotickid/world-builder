@@ -1,10 +1,13 @@
 //! Sea-level solve (SPEC §6.4): find the level at which the area-weighted fraction of
 //! cells below it equals the target ocean fraction.
 
+use rayon::prelude::*;
+
 /// Returns the raw elevation that becomes the new sea level (subtract it to re-reference).
 pub fn solve(raw: &[f32], area: &[f64], ocean_fraction: f64) -> f32 {
     let mut idx: Vec<u32> = (0..raw.len() as u32).collect();
-    idx.sort_by(|&a, &b| raw[a as usize].total_cmp(&raw[b as usize]).then(a.cmp(&b)));
+    // A total order (ties broken by index), so the parallel sort is deterministic.
+    idx.par_sort_unstable_by(|&a, &b| raw[a as usize].total_cmp(&raw[b as usize]).then(a.cmp(&b)));
     let total: f64 = area.iter().sum();
     let target = ocean_fraction.clamp(0.0, 1.0) * total;
     let mut acc = 0.0;

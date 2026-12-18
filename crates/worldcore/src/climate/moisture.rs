@@ -62,8 +62,6 @@ pub struct MoistureInput<'a> {
 pub struct MoistureOutput {
     /// mm per month.
     pub precip: Vec<[f64; 12]>,
-    /// Evaporation mm per month.
-    pub evap: Vec<[f64; 12]>,
 }
 
 /// Saturation column water vapour (mm) at surface temperature.
@@ -111,9 +109,19 @@ pub fn simulate(inp: &MoistureInput) -> MoistureOutput {
             [g[0] / r, g[1] / r]
         })
         .collect();
+    // The transport state lives in a spatially coherent cell order (slot k holds cell
+    // `order[k]`) so the stencil gathers and walks hit cache. Every cell is computed with
+    // the same operands in the same order, so results do not depend on the permutation.
+    let order = spatial_order(geo);
+    let mut pos = vec![0u32; n];
+    for (k, &c) in order.iter().enumerate() {
+        pos[c as usize] = k as u32;
+    }
     let mut precip = vec![[0.0; 12]; n];
-    let mut evap = vec![[0.0; 12]; n];
-    let mut w: Vec<f64> = (0..n).map(|c| 0.5 * w_sat(inp.t_surf[c][0])).collect();
+    let mut w: Vec<f64> = order
+        .iter()
+        .map(|&c| 0.5 * w_sat(inp.t_surf[c as usize][0]))
+        .collect();
     let mut soil: Vec<f64> = vec![2.0 / DAY; n];
     let soil_k = DT / SOIL_TAU;
     // Spin up through November and December first so January starts from a winter state.
@@ -122,9 +130,10 @@ pub fn simulate(inp: &MoistureInput) -> MoistureOutput {
         // Warm anomalies (warm pools, summer continents) destabilise the column; cold ones
         // (upwelling coasts, winter continents) suppress convection.
         let zonal = zonal_profile(geo, |c| inp.sst[c][m]);
-        let cells: Vec<Cell> = (0..n)
-            .into_par_iter()
-            .map(|c| {
+        let cells: Vec<Cell> = order
+            .par_iter()
+            .map(|&c| {
+                let c = c as usize;
                 let p = mesh.points[c];
                 let dep = math::normalize(math::sub(p, math::scale(u3[c], DT / r)));
                 // Transient eddies mix moisture (strongest along storm tracks, more zonally
@@ -143,14 +152,13 @@ pub fn simulate(inp: &MoistureInput) -> MoistureOutput {
                     math::add(dep, off_e),
                     math::sub(dep, off_e),
                 ];
-                let mut hint = Some(c as u32);
                 for (k, q) in taps.into_iter().enumerate() {
-                    let (t, w, near) = mesh.locate(math::normalize(q), hint);
-                    if k == 0 {
-                        hint = Some(near);
-                    }
+                    // Taps lie many cells away at fine resolution: start from the mesh's
+                    // lat/lon lookup (O(1) walk) rather than walking from `c`. The greedy
+                    // walk ends at the nearest site whatever the start.
+                    let (t, w, _) = mesh.locate(math::normalize(q), None);
                     let sw = if k == 0 { 0.4 } else { 0.15 };
-                    tri[k] = t;
+                    tri[k] = t.map(|v| pos[v as usize]);
                     wt[k] = [w[0] * sw, w[1] * sw, w[2] * sw];
                 }
                 let u = inp.transport[c][m];
@@ -198,7 +206,6 @@ pub fn simulate(inp: &MoistureInput) -> MoistureOutput {
         let steps = if pass == 0 { inp.steps * 2 } else { inp.steps };
         let avg_from = steps / 2;
         let mut p_acc = vec![0.0; n];
-        let mut e_acc = vec![0.0; n];
         let mut w_next = vec![0.0; n];
         const CHUNK: usize = 4096;
         for step in 0..steps {
@@ -208,9 +215,8 @@ pub fn simulate(inp: &MoistureInput) -> MoistureOutput {
                 .par_chunks_mut(CHUNK)
                 .zip(soil.par_chunks_mut(CHUNK))
                 .zip(p_acc.par_chunks_mut(CHUNK))
-                .zip(e_acc.par_chunks_mut(CHUNK))
                 .enumerate()
-                .for_each(|(ci, (((wn_c, sm_c), pa_c), ea_c))| {
+                .for_each(|(ci, ((wn_c, sm_c), pa_c))| {
                     for i in 0..wn_c.len() {
                         let k = &cells[ci * CHUNK + i];
                         let mut wd = 0.0;
@@ -235,7 +241,6 @@ pub fn simulate(inp: &MoistureInput) -> MoistureOutput {
                         sm_c[i] += (pr - sm_c[i]) * soil_k;
                         if acc {
                             pa_c[i] += pr;
-                            ea_c[i] += e;
                         }
                     }
                 });
@@ -244,10 +249,35 @@ pub fn simulate(inp: &MoistureInput) -> MoistureOutput {
         if pass > 1 {
             let scale = DAY * DAYS_PER_MONTH / (steps - avg_from) as f64;
             for c in 0..n {
-                precip[c][m] = p_acc[c] * scale;
-                evap[c][m] = e_acc[c] * scale;
+                precip[c][m] = p_acc[pos[c] as usize] * scale;
             }
         }
     }
-    MoistureOutput { precip, evap }
+    MoistureOutput { precip }
+}
+
+/// Cells sorted along a Z-order curve over latitude/longitude bins of about one cell
+/// spacing (ties by cell id). Only memory locality depends on it, never results.
+fn spatial_order(geo: &Geo) -> Vec<u32> {
+    let n = geo.len();
+    let h = (math::sqrt(n as f64 / 2.0) as u32).clamp(1, 1 << 15);
+    let spread = |v: u32| -> u64 {
+        let mut x = u64::from(v);
+        x = (x | (x << 16)) & 0x0000_ffff_0000_ffff;
+        x = (x | (x << 8)) & 0x00ff_00ff_00ff_00ff;
+        x = (x | (x << 4)) & 0x0f0f_0f0f_0f0f_0f0f;
+        x = (x | (x << 2)) & 0x3333_3333_3333_3333;
+        (x | (x << 1)) & 0x5555_5555_5555_5555
+    };
+    let mut keyed: Vec<(u64, u32)> = (0..n)
+        .into_par_iter()
+        .map(|c| {
+            let y = ((geo.lat[c].to_degrees() + 90.0) / 180.0 * f64::from(h)) as u32;
+            let x = ((geo.lon_deg[c] + 180.0) / 360.0 * f64::from(2 * h)) as u32;
+            let key = spread(y.min(h - 1)) | (spread(x.min(2 * h - 1)) << 1);
+            (key, c as u32)
+        })
+        .collect();
+    keyed.par_sort_unstable();
+    keyed.into_iter().map(|(_, c)| c).collect()
 }
