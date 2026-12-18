@@ -350,6 +350,7 @@ fn synthetic_fixtures_are_used() {
         koppen: vec![0; n],
         npp: vec![1400.0; n],
         soil: vec![0.9; n],
+        snowline_m: vec![4000.0; n],
     });
     let mut flow_to = vec![NO_FLOW; n];
     let mut order = vec![0u8; n];
@@ -382,6 +383,7 @@ fn synthetic_fixtures_are_used() {
         lakes: Vec::new(),
         sediment: vec![0.0; n],
         basin: vec![0; n],
+        runoff_mm: vec![0.0; n],
     });
     let p = run(&w);
     // Uniformly benign climate raises capacity across the land.

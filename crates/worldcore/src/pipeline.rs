@@ -117,7 +117,29 @@ fn run_climate(_world: &mut World, _ctx: &Ctx) -> StageResult<()> {
     Ok(())
 }
 
-fn run_population(_world: &mut World, _ctx: &Ctx) -> StageResult<()> {
-    // Wired when the population stage (M10) lands.
+/// Recent-epoch climate as seen by the population model.
+struct EpochHistory<'a> {
+    world: &'a World,
+    epoch: &'a crate::epoch::RecentEpoch,
+}
+
+impl crate::population::ClimateHistory for EpochHistory<'_> {
+    fn k_modifier(&self, cell: usize, kyr_bp: f32) -> f32 {
+        self.epoch.k_modifier(self.world, cell, kyr_bp)
+    }
+    fn sea_level_m(&self, kyr_bp: f32) -> f32 {
+        self.epoch.sample_at(kyr_bp).sea_level_m
+    }
+}
+
+fn run_population(world: &mut World, ctx: &Ctx) -> StageResult<()> {
+    let people = match &world.epoch {
+        Some(epoch) => {
+            let h = EpochHistory { world, epoch };
+            crate::population::simulate(world, &h, ctx)?
+        }
+        None => crate::population::simulate(world, &crate::population::FlatHistory, ctx)?,
+    };
+    world.people = Some(people);
     Ok(())
 }

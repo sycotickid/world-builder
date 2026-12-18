@@ -40,6 +40,14 @@ pub fn stages(cfg: &WorldConfig) -> Vec<(&'static str, String)> {
         f.bytes(&l.biome).bytes(&l.koppen).f32s(&l.npp);
         v.push(("biomes", f.hex()));
     }
+    if let Some(p) = &world.people {
+        let mut f = Fingerprint::default();
+        f.f32s(&p.density);
+        for r in &p.region {
+            f.bytes(&r.to_le_bytes());
+        }
+        v.push(("population", f.hex()));
+    }
     v
 }
 
