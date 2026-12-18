@@ -9,6 +9,7 @@
 pub mod biome;
 pub mod climate;
 pub mod config;
+pub mod detail;
 pub mod epoch;
 pub mod golden;
 pub mod graph;
