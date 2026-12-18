@@ -29,6 +29,7 @@ pub struct World {
     pub landforms: Option<crate::landforms::Landforms>,
     detail_seed: u64,
     relief: OnceLock<Vec<f32>>,
+    bathy_grad: OnceLock<Vec<[f32; 3]>>,
 }
 
 impl World {
@@ -48,6 +49,7 @@ impl World {
             landforms: None,
             detail_seed,
             relief: OnceLock::new(),
+            bathy_grad: OnceLock::new(),
         }
     }
 
@@ -77,6 +79,94 @@ impl World {
     /// Invalidates derived caches after `elevation` changes.
     pub fn elevation_changed(&mut self) {
         self.relief = OnceLock::new();
+        self.bathy_grad = OnceLock::new();
+    }
+
+    /// Per-cell gradient of the bathymetry `min(elevation, 0)` (m per radian, a tangent
+    /// vector), by least squares over the neighbours. Cached like [`World::relief`]
+    /// (computed outside `OnceLock::get_or_init`: no rayon job inside an initialiser).
+    fn bathy_grad(&self) -> &[[f32; 3]] {
+        if let Some(g) = self.bathy_grad.get() {
+            return g;
+        }
+        let b = |c: usize| f64::from(self.elevation[c].min(0.0));
+        let g: Vec<[f32; 3]> = (0..self.mesh.len())
+            .into_par_iter()
+            .map(|c| {
+                let pc = self.mesh.points[c];
+                let (e, n) = math::tangent_basis(pc);
+                let (mut sxx, mut sxy, mut syy, mut sxz, mut syz) = (0.0, 0.0, 0.0, 0.0, 0.0);
+                for &j in self.mesh.neighbors(c) {
+                    let d = math::sub(self.mesh.points[j as usize], pc);
+                    let (x, y) = (math::dot(d, e), math::dot(d, n));
+                    let z = b(j as usize) - b(c);
+                    sxx += x * x;
+                    sxy += x * y;
+                    syy += y * y;
+                    sxz += x * z;
+                    syz += y * z;
+                }
+                let det = sxx * syy - sxy * sxy;
+                if det.abs() < 1e-30 {
+                    return [0.0; 3];
+                }
+                let gx = (sxz * syy - syz * sxy) / det;
+                let gy = (syz * sxx - sxz * sxy) / det;
+                let v = math::add(math::scale(e, gx), math::scale(n, gy));
+                [v[0] as f32, v[1] as f32, v[2] as f32]
+            })
+            .collect();
+        let _ = self.bathy_grad.set(g);
+        self.bathy_grad.get().expect("just set")
+    }
+
+    /// Warm the lazy caches (relief, bathymetry gradients) before parallel rendering.
+    pub fn warm_caches(&self) {
+        let _ = (self.relief(), self.bathy_grad());
+    }
+
+    /// Smooth sea-floor depth for colouring water at `p` (m, negative), where the detailed
+    /// surface is sea. Linear interpolation across the coarse mesh draws shelf contours
+    /// as straight triangle-edge zigzags; instead the bathymetry is sampled through a
+    /// broad domain warp (about 0.4 cell, on top of [`World::coast_warp`]) and
+    /// interpolated quadratically from per-vertex gradients (continuous across triangle
+    /// edges, curved contours), kept within the triangle's depth range, plus the sub-cell
+    /// detail. Pure function of the world and `p`. Never above `-0.5` m, so the sea stays
+    /// sea; the coastline itself is unchanged. `hint` speeds up the mesh lookup.
+    pub fn sea_depth(&self, p: Vec3, hint: Option<u32>) -> (f32, u32) {
+        let f = 1.1 / self.mesh.spacing;
+        let q = math::scale(self.coast_warp(p), f);
+        let q = math::normalize(noise::warp(
+            self.detail_seed ^ 0x5E1F,
+            q,
+            0.4 * self.mesh.spacing * f,
+            3,
+        ));
+        let (t, w, c) = self.mesh.locate(q, hint);
+        let grad = self.bathy_grad();
+        let relief = self.relief();
+        let b = |k: usize| f64::from(self.elevation[k].min(0.0));
+        let (mut v, mut r) = (0.0f64, 0.0f64);
+        for i in 0..3 {
+            let k = t[i] as usize;
+            let g = grad[k];
+            let d = math::sub(q, self.mesh.points[k]);
+            let lin = f64::from(g[0]) * d[0] + f64::from(g[1]) * d[1] + f64::from(g[2]) * d[2];
+            // Each vertex's planar estimate stays within its neighbourhood's depth range
+            // (per vertex, so the blend stays continuous across triangle edges).
+            let (lo, hi) = self
+                .mesh
+                .neighbors(k)
+                .iter()
+                .fold((b(k), b(k)), |(lo, hi), &j| {
+                    (lo.min(b(j as usize)), hi.max(b(j as usize)))
+                });
+            v += w[i] * (b(k) + lin).clamp(lo, hi);
+            r += w[i] * f64::from(relief[k]);
+        }
+        let base = v as f32;
+        let e = base + self.detail_with_relief(p, r, base);
+        (e.min(-0.5), c)
     }
 
     /// Sub-cell procedural elevation detail at `p` near cell `c` (SPEC §3.2 Tier B, §7.4).
@@ -92,7 +182,11 @@ impl World {
     /// [`World::coast_warp`] instead. In mountains, ridged noise (valleys and crests) takes
     /// over from rolling fBm.
     pub fn detail_at(&self, p: Vec3, c: usize, base: f32) -> f32 {
-        let relief = f64::from(self.relief()[c]);
+        self.detail_with_relief(p, f64::from(self.relief()[c]), base)
+    }
+
+    /// [`World::detail_at`] with the local relief (m) given by the caller.
+    fn detail_with_relief(&self, p: Vec3, relief: f64, base: f32) -> f32 {
         let amp = 30.0 + 0.3 * relief;
         let k = math::smoothstep(0.0, 1.2 * amp, f64::from(base).abs());
         if k <= 0.0 {

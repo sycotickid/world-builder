@@ -110,7 +110,7 @@ export interface CellInfo {
   populationPerKm2: number | null;
   region: string | null;
   /** Notable landform this cell belongs to (landforms stage). */
-  landform: { kind: string; reliefM: number; lengthKm: number } | null;
+  landform: { kind: string; name: string; labelled: boolean; reliefM: number; lengthKm: number } | null;
   nearestSettlement: { name: string; distanceKm: number } | null;
 }
 

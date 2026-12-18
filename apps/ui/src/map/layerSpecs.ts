@@ -202,6 +202,16 @@ export function vectorLayers(id: VectorToggle, fonts: Fonts | null): SlottedLaye
             id: "v-labels",
             type: "symbol",
             source,
+            // Landform labels by notability tier (1 = most notable): a world can name up
+            // to 150, so the smaller ones appear only as the map zooms in.
+            filter: [
+              "any",
+              ["!=", ["get", "kind"], "landform"],
+              ["<=", ["to-number", ["get", "tier"], 1], 1],
+              ["all", ["<=", ["to-number", ["get", "tier"], 1], 2], [">=", ["zoom"], 2.5]],
+              ["all", ["<=", ["to-number", ["get", "tier"], 1], 3], [">=", ["zoom"], 3.5]],
+              [">=", ["zoom"], 4.5],
+            ],
             layout: {
               "text-field": ["get", "text"],
               "text-font": [
@@ -218,7 +228,13 @@ export function vectorLayers(id: VectorToggle, fonts: Fonts | null): SlottedLaye
               "text-transform": ["match", ["get", "kind"], ["continent", "ocean", "range"], "uppercase", "none"],
               "text-letter-spacing": ["match", ["get", "kind"], "continent", 0.3, "ocean", 0.25, "range", 0.2, 0.02],
               "text-max-width": 9,
-              "symbol-sort-key": ["match", ["get", "kind"], "continent", 0, "ocean", 1, "sea", 2, "range", 3, "river", 4, "city", 5, 6],
+              "symbol-sort-key": [
+                "match",
+                ["get", "kind"],
+                "continent", 0, "ocean", 1, "sea", 2, "range", 3, "river", 4, "city", 5,
+                "landform", ["+", 6, ["*", 0.1, ["to-number", ["get", "tier"], 1]]],
+                6,
+              ],
               "text-optional": true,
             },
             paint: {

@@ -225,6 +225,8 @@ The planet is a sphere throughout. No flat-map shortcuts are taken in the simula
 
   "hydrology": { "erosionStrength": 1.0, "riverThresholdM3s": 50, "lakeEvaporationFactor": 1.0 },
 
+  "landforms": { "maxLabelled": 30, "perKindCap": null }, // map labels 10–150; optional per-kind limit (§6.8b)
+
   "population": {
     "detail": "medium",                     // off | low | medium | high | extreme
     "eras": true,                           // historical eras; depth follows `detail` (§6.10.1)
@@ -488,6 +490,8 @@ Each kind has a cap (typically 0–3 per world) and is recorded with a name anch
 - **Coastal:** wave energy and longshore drift build spits, barriers and tombolos.
 
 **Detection.** A detection pass then classifies these results into the `Landforms` record, keeping labels and the inspector working.
+
+**How many are recorded and labelled.** On Standard the processes leave about 250–600 raw candidates. Those of notable physical size (minimum extent per kind) are claimed round-robin: the strongest of every kind first (kinds in `ALL` order), then the second strongest, and so on. Every candidate that is not mostly covered by an earlier claim is **recorded** as a `Landform` (≈120–180 on the `terraforge` and `alpha` seeds), so the inspector and exports see all of them. There is no per-kind limit unless `landforms.perKindCap` is set. `Some(n)` scales the classic caps (4; 3 for drumlins, eskers and scablands) by n/4, so 4 reproduces them. Rule-placed calderas, mesas and karst always keep their cap of 2. `landforms.maxLabelled` (default 30, range 10–150, clamped) limits only the **map labels**. Placed features come first, then the largest detected feature of each kind, then the second largest, and so on by notability (`Landform::label_rank`). Unlabelled features keep a generated name in the inspector. Labels carry a zoom `tier` by label rank: the first 15 show at every zoom, up to 30 from zoom 2.5, up to 75 from 3.5 and the rest from 4.5. Recording all features costs nothing extra in sculpting, because processes act on the terrain before detection; the stage takes about 0.5 s on Standard.
 
 ### 6.9 Biomes, Köppen, soils, NPP
 - Full **Köppen–Geiger** classification from monthly T and P.

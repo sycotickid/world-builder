@@ -6,8 +6,9 @@
 //! canyon systems yield separately named parts. A candidate is kept when it is notable
 //! in physical terms (depth, volume, extent), so counts follow from the simulation and
 //! do not depend on the mesh resolution. When a world produces more notable features than
-//! a map can name, the largest of each kind are kept first (`MAX_FEATURES`); the per-kind
-//! caps are only a safety limit.
+//! a map can label, all are still recorded; the `landforms.maxLabelled` most notable (the
+//! largest of each kind first) get a `label_rank`. `landforms.perKindCap` optionally
+//! limits each kind (off by default).
 
 use super::basins::NewLake;
 use super::{LandformKind as K, Sculpt, Trace};
@@ -143,19 +144,33 @@ pub(super) fn run(s: &mut Sculpt<'_>, t: &Trace, lakes: &[NewLake]) {
             .then(b.score.total_cmp(&a.score))
             .then(a.anchor.cmp(&b.anchor))
     });
-    // Notable candidates that are not mostly covered by a stronger feature.
-    let mut taken = vec![false; s.n()];
-    let mut kept: Vec<(Cand, f32)> = Vec::new();
+    // Notable candidates (minimum physical extent), claimed round-robin: the strongest of
+    // every kind first (kinds in `ALL` order), then the second strongest, … so a common
+    // kind's many small members never crowd out a rarer kind's best one.
+    let mut notable: Vec<(Cand, f32, usize)> = Vec::new();
     for c in cands {
         let ext = extent_km(s, &c.cells);
         if ext < min_extent_km(c.kind) {
             continue;
         }
+        let r = notable.iter().filter(|(k, ..)| k.kind == c.kind).count();
+        notable.push((c, ext, r));
+    }
+    let pos = |k: K| K::ALL.iter().position(|&x| x == k);
+    notable.sort_by(|a, b| a.2.cmp(&b.2).then(pos(a.0.kind).cmp(&pos(b.0.kind))));
+    // Those not mostly covered by a stronger feature are all recorded;
+    // `landforms.perKindCap` optionally limits each kind.
+    let mut taken = vec![false; s.n()];
+    let mut kept: Vec<(Cand, f32)> = Vec::new();
+    for (c, ext, _) in notable {
         let open = |x: usize| s.free(x) && !taken[x];
         let free = c.cells.iter().filter(|&&x| open(x)).count();
+        if free * 2 < c.cells.len() || !open(c.anchor) {
+            continue;
+        }
         let n_kind = kept.iter().filter(|(k, _)| k.kind == c.kind).count()
             + s.features.iter().filter(|f| f.kind == c.kind).count();
-        if free * 2 < c.cells.len() || !open(c.anchor) || n_kind >= c.kind.cap() {
+        if n_kind >= s.cap(c.kind) {
             continue;
         }
         for &x in &c.cells {
@@ -164,9 +179,9 @@ pub(super) fn run(s: &mut Sculpt<'_>, t: &Trace, lakes: &[NewLake]) {
         let notability = ext / min_extent_km(c.kind).max(100.0);
         kept.push((c, notability));
     }
-    // Name only the most notable ones on the whole world: the largest of each kind first,
-    // then the second largest, …, each round by notability.
-    let budget = MAX_FEATURES.saturating_sub(s.features.len());
+    // Map labels go to the most notable ones on the whole world: the rule-placed features
+    // first, then the largest detected feature of each kind, then the second largest, …,
+    // each round by notability.
     let mut seen: Vec<K> = Vec::new();
     let rank: Vec<usize> = kept
         .iter()
@@ -183,20 +198,30 @@ pub(super) fn run(s: &mut Sculpt<'_>, t: &Trace, lakes: &[NewLake]) {
             .then(kept[b].1.total_cmp(&kept[a].1))
             .then(a.cmp(&b))
     });
-    let mut pick = vec![false; kept.len()];
-    for &i in order.iter().take(budget) {
-        pick[i] = true;
-    }
+    let placed = s.features.len();
+    let mut feature_of = vec![None; kept.len()];
     for (i, (c, _)) in kept.into_iter().enumerate() {
-        if pick[i] {
-            let cells: Vec<u32> = c.cells.iter().map(|&x| x as u32).collect();
-            s.record(c.kind, cells, c.anchor, c.score);
+        let cells: Vec<u32> = c.cells.iter().map(|&x| x as u32).collect();
+        if s.record(c.kind, cells, c.anchor, c.score) {
+            feature_of[i] = Some(s.features.len() - 1);
+        }
+    }
+    let max = s.max_labelled();
+    let mut next = 0u32;
+    for f in s.features.iter_mut().take(placed.min(max)) {
+        f.label_rank = Some(next);
+        next += 1;
+    }
+    for &i in &order {
+        if next as usize >= max {
+            break;
+        }
+        if let Some(f) = feature_of[i] {
+            s.features[f].label_rank = Some(next);
+            next += 1;
         }
     }
 }
-
-/// Most features named on one world: the map stays readable and each name stays rare.
-const MAX_FEATURES: usize = 30;
 
 fn glacial(s: &Sculpt<'_>, t: &Trace, lakes: &[NewLake], out: &mut Vec<Cand>) {
     if !t.lgm_ice.iter().any(|&b| b) {

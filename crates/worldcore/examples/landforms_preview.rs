@@ -2,7 +2,10 @@
 //! `landforms::apply`, and writes a world map with feature markers plus a before / after /
 //! difference crop (hillshaded, with lakes and rivers) around every detected feature.
 //!
-//! `cargo run -p terraforge-worldcore --release --example landforms_preview -- <out_dir> [seed,seed,…] [draft|standard|high]`
+//! `cargo run -p terraforge-worldcore --release --example landforms_preview -- <out_dir> [seed,seed,…] [draft|standard|high] [max_labelled,…]`
+//!
+//! With a `max_labelled` list (e.g. `30,60,150`) only the recorded / labelled feature
+//! counts per setting (and with `perKindCap = 4`) are printed, without images.
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -26,6 +29,10 @@ fn main() {
         Some("high") => Quality::High,
         _ => Quality::Standard,
     };
+    let counts: Vec<u32> = args
+        .next()
+        .map(|s| s.split(',').filter_map(|v| v.parse().ok()).collect())
+        .unwrap_or_default();
     std::fs::create_dir_all(&out).unwrap();
     for seed in seeds.split(',') {
         let cfg = WorldConfig {
@@ -36,6 +43,45 @@ fn main() {
         let t = Instant::now();
         let before = build(&cfg);
         eprintln!("[{seed}] world to epoch: {:.2?}", t.elapsed());
+        if !counts.is_empty() {
+            for (m, cap) in counts.iter().map(|&m| (m, None)).chain([(30, Some(4))]) {
+                let mut w = before.clone();
+                w.config.landforms.max_labelled = m;
+                w.config.landforms.per_kind_cap = cap;
+                let t = Instant::now();
+                let lf = landforms::apply(&mut w, &Ctx::silent()).unwrap();
+                let ms = t.elapsed().as_millis();
+                let kinds: Vec<String> = lf
+                    .summary()
+                    .iter()
+                    .map(|(k, n)| format!("{} {n}", k.id()))
+                    .collect();
+                let lab: Vec<String> = lf
+                    .labelled()
+                    .iter()
+                    .map(|f| f.kind.id().to_string())
+                    .collect();
+                let mut lab_kinds: Vec<(String, usize)> = Vec::new();
+                for k in lab {
+                    match lab_kinds.iter_mut().find(|(x, _)| *x == k) {
+                        Some(e) => e.1 += 1,
+                        None => lab_kinds.push((k, 1)),
+                    }
+                }
+                println!(
+                    "{seed} max_labelled={m} per_kind_cap={cap:?}: {} recorded, {} labelled, {ms} ms\n  recorded [{}]\n  labelled [{}]",
+                    lf.features.len(),
+                    lf.labelled().len(),
+                    kinds.join(", "),
+                    lab_kinds
+                        .iter()
+                        .map(|(k, n)| format!("{k} {n}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+            }
+            continue;
+        }
         let mut after = before.clone();
         let t = Instant::now();
         let lf = landforms::apply(&mut after, &Ctx::silent()).unwrap();

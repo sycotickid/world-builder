@@ -1,5 +1,5 @@
 /** Config editors. Props-driven so the Fork dialog can reuse them on a copy of the config. */
-import type { PopulationDetail, Quality, WorldConfig } from "@terraforge/engine-api";
+import { defaultConfig, LANDFORMS_MAX_LABELLED_RANGE, type PopulationDetail, type Quality, type WorldConfig } from "@terraforge/engine-api";
 import { Advanced, Num, Segmented, Select, Toggle } from "../../components/controls";
 import { useStore } from "../../store";
 import { randomSeeds } from "./presets";
@@ -428,6 +428,7 @@ export function TimelineSection({ cfg, edit }: SectionProps) {
 }
 
 export function ClimateSection({ cfg, edit }: SectionProps) {
+  const lf = { ...defaultConfig().landforms, ...cfg.landforms };
   return (
     <>
       <Toggle
@@ -475,6 +476,33 @@ export function ClimateSection({ cfg, edit }: SectionProps) {
         onChange={(v) => edit((c) => void (c.hydrology.lakeEvaporationFactor = v))}
         tip="Evaporation multiplier for lakes. Higher values shrink lakes and create more salt pans and endorheic basins."
       />
+      <h3>Landforms</h3>
+      <Num
+        label="Labelled landforms"
+        min={LANDFORMS_MAX_LABELLED_RANGE.min}
+        max={LANDFORMS_MAX_LABELLED_RANGE.max}
+        step={1}
+        value={lf.maxLabelled}
+        onChange={(v) => edit((c) => void (c.landforms = { ...lf, ...c.landforms, maxLabelled: Math.round(v) }))}
+        tip="How many canyons, fjords, deltas, moraines and other landforms get a map label; the largest of each kind are labelled first. Every notable feature is still generated and shown in the inspector. The simulation usually yields about 70–175 notable features on Standard, so very high values may label fewer than requested."
+      />
+      <Toggle
+        label="Limit per kind"
+        checked={lf.perKindCap !== null}
+        onChange={(v) => edit((c) => void (c.landforms = { ...lf, ...c.landforms, perKindCap: v ? 4 : null }))}
+        tip="Caps how many features of each kind are generated (e.g. at most 4 alluvial fans). Off: every notable feature the simulation produces is kept."
+      />
+      {lf.perKindCap !== null && (
+        <Num
+          label="Per kind"
+          min={1}
+          max={50}
+          step={1}
+          value={lf.perKindCap}
+          onChange={(v) => edit((c) => void (c.landforms = { ...lf, ...c.landforms, perKindCap: Math.round(v) }))}
+          tip="Most features per common kind (rarer kinds such as eskers and drumlins scale down; calderas, mesas and karst stay at 2)."
+        />
+      )}
     </>
   );
 }

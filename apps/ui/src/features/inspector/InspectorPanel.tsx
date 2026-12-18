@@ -96,6 +96,7 @@ function CellTable({ c }: { c: CellInfo }) {
         <Section title="Landform">
           <table className="kv">
             <tbody>
+              <Row k="Name" v={c.landform.name ? `${c.landform.name}${c.landform.labelled ? "" : " (no map label)"}` : null} />
               <Row k="Feature" v={c.landform.kind} />
               <Row k="Relief" v={n(c.landform.reliefM, 0, " m")} />
               <Row k="Extent" v={n(c.landform.lengthKm, 0, " km")} />

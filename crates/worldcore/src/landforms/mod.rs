@@ -20,9 +20,11 @@
 //!
 //! A detection pass (`detect`) then classifies the simulated changes (incision depth,
 //! overdeepenings, deposits, new land) into `Landform` records: candidates of notable
-//! physical size, ranked by significance; when a world yields more than a map can name
-//! (about 30), the largest of each kind are named first. Calderas are still placed by
-//! rule; mesas and karst stay rule-based too (`volcanic`).
+//! physical size that are not mostly covered by a stronger feature. Every one is
+//! recorded (no per-kind limit unless `landforms.perKindCap` is set); the map labels only
+//! the `landforms.maxLabelled` most notable (default 30, range 10–150): the largest of
+//! each kind first, then the second largest, and so on (`Landform::label_rank`).
+//! Calderas are still placed by rule; mesas and karst stay rule-based too (`volcanic`).
 //!
 //! Hydrology stays consistent (`edit`, `basins`): incision lowers cells along the flow
 //! graph monotonically, closed basins left by the processes become registered lakes or
@@ -170,8 +172,27 @@ impl LandformKind {
         }
     }
 
-    /// Safety limit on features of this kind per world. Counts come from the detection
-    /// thresholds; the cap only guards against a runaway kind.
+    /// Rule-placed kinds (not detected from the process simulation).
+    pub fn placed(self) -> bool {
+        matches!(self, Self::Caldera | Self::Mesa | Self::Karst)
+    }
+
+    /// Limit on features of this kind per world for the optional `per_kind_cap` setting:
+    /// `None` → unlimited for detected kinds; `Some(n)` → the classic cap scaled by
+    /// `n / 4` (at least 1). Rule-placed kinds always keep their classic cap (they are
+    /// placed by suitability rules, not detected).
+    pub fn cap_for(self, per_kind_cap: Option<u32>) -> usize {
+        let base = self.cap();
+        if self.placed() {
+            return base;
+        }
+        match per_kind_cap {
+            None => usize::MAX,
+            Some(n) => (base * n as usize).div_ceil(4).max(1),
+        }
+    }
+
+    /// Classic per-kind cap (`per_kind_cap = Some(4)`).
     pub fn cap(self) -> usize {
         match self {
             Self::Caldera | Self::Mesa | Self::Karst => 2,
@@ -198,6 +219,9 @@ pub struct Landform {
     pub length_km: f64,
     /// Suitability score that selected the feature (higher = more typical).
     pub score: f32,
+    /// Position in the map-label order (0 = most notable) when the feature is among the
+    /// `landforms.maxLabelled` labelled ones; `None` = recorded but not labelled.
+    pub label_rank: Option<u32>,
 }
 
 /// Output of the landforms stage.
@@ -217,6 +241,17 @@ impl Landforms {
             Some(&i) if i > 0 => self.features.get(i as usize - 1),
             _ => None,
         }
+    }
+
+    /// Features labelled on the map, in label order (most notable first).
+    pub fn labelled(&self) -> Vec<&Landform> {
+        let mut v: Vec<&Landform> = self
+            .features
+            .iter()
+            .filter(|f| f.label_rank.is_some())
+            .collect();
+        v.sort_by_key(|f| f.label_rank);
+        v
     }
 
     pub fn count(&self, kind: LandformKind) -> usize {
@@ -604,8 +639,7 @@ impl<'w> Sculpt<'w> {
         anchor: usize,
         score: f32,
     ) -> bool {
-        if cells.is_empty() || self.features.iter().filter(|f| f.kind == kind).count() >= kind.cap()
-        {
+        if cells.is_empty() || self.at_cap(kind) {
             return false;
         }
         // The anchor must belong to the feature so `Landforms::at` resolves it.
@@ -649,6 +683,7 @@ impl<'w> Sculpt<'w> {
             relief_m: relief,
             length_km,
             score,
+            label_rank: None,
         });
         true
     }
@@ -677,7 +712,17 @@ impl<'w> Sculpt<'w> {
     }
 
     pub fn at_cap(&self, kind: LandformKind) -> bool {
-        self.features.iter().filter(|f| f.kind == kind).count() >= kind.cap()
+        self.features.iter().filter(|f| f.kind == kind).count() >= self.cap(kind)
+    }
+
+    /// Most landforms labelled on this world (config, clamped to 10–150).
+    pub fn max_labelled(&self) -> usize {
+        self.w.config.landforms.max_labelled()
+    }
+
+    /// Per-kind limit for this world's `per_kind_cap` setting.
+    pub fn cap(&self, kind: LandformKind) -> usize {
+        kind.cap_for(self.w.config.landforms.per_kind_cap)
     }
 
     fn finish(&mut self) {

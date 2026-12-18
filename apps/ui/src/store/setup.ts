@@ -10,7 +10,9 @@ export const createSetupSlice: Slice<SetupSlice> = (set) => ({
       fn(c);
       return { config: c };
     }),
-  replaceConfig: (config) => set({ config: structuredClone(config), selectedSeed: null }),
+  // Configs saved before a section existed get its defaults.
+  replaceConfig: (config) =>
+    set({ config: { ...defaultConfig(), ...structuredClone(config), landforms: { ...defaultConfig().landforms, ...config.landforms } }, selectedSeed: null }),
   projectName: "Untitled world",
   setProjectName: (projectName) => set({ projectName }),
   selectedSeed: null,

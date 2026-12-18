@@ -33,6 +33,10 @@ pub struct Settlement {
 #[serde(rename_all = "camelCase")]
 pub struct LandformInfo {
     pub kind: &'static str,
+    /// Generated name (also for features without a map label).
+    pub name: String,
+    /// Whether the feature carries a map label (`landforms.maxLabelled`).
+    pub labelled: bool,
     pub relief_m: f32,
     pub length_km: f64,
 }
@@ -174,6 +178,8 @@ pub fn inspect(world: &World, lat: f64, lon: f64) -> CellInfo {
             .and_then(|l| l.at(c))
             .map(|l| LandformInfo {
                 kind: l.kind.label(),
+                name: crate::labels::landform_name(world, l),
+                labelled: l.label_rank.is_some(),
                 relief_m: l.relief_m,
                 length_km: l.length_km,
             }),

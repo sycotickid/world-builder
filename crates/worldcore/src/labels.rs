@@ -22,6 +22,38 @@ pub struct AutoLabel {
     pub kind: &'static str,
     /// Larger = more important (used for collision priority and min zoom).
     pub rank: f32,
+    /// Zoom tier for landform labels (1 = most notable, shown first; up to 4), 0 for
+    /// other kinds. Keeps a world with many named landforms readable when zoomed out.
+    pub tier: u8,
+}
+
+/// Display name of a landform ("<stem> Canyon", "<stem> Fjord" …), labelled or not.
+pub fn landform_name(world: &World, l: &crate::landforms::Landform) -> String {
+    let kind: String = l
+        .kind
+        .label()
+        .split(' ')
+        .map(|w| {
+            let mut ch = w.chars();
+            ch.next()
+                .map(|f| f.to_ascii_uppercase().to_string() + ch.as_str())
+                .unwrap_or_default()
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let c = l.name_hint_cell as usize;
+    format!("{} {kind}", name(world, FeatureKind::Settlement, c))
+}
+
+/// Landform label tier from its label order (0-based): the 15 most notable show at every
+/// zoom, then up to 30, 75 and the rest as the map zooms in.
+fn landform_tier(order: usize) -> u8 {
+    match order {
+        0..15 => 1,
+        15..30 => 2,
+        30..75 => 3,
+        _ => 4,
+    }
 }
 
 const SYL: [&str; 24] = [
@@ -91,6 +123,7 @@ fn label(world: &World, cell: usize, text: String, kind: &'static str, rank: f32
         text,
         kind,
         rank,
+        tier: 0,
     }
 }
 
@@ -258,28 +291,18 @@ pub fn auto_labels(world: &World) -> Vec<AutoLabel> {
         }
     }
 
-    // Notable landforms (sparse by construction): "<stem> Canyon", "<stem> Fjord" …
+    // Notable landforms: only the `landforms.maxLabelled` most notable carry a label;
+    // "<stem> Canyon", "<stem> Fjord" …
     if let Some(lf) = &world.landforms {
-        for l in &lf.features {
-            let c = l.name_hint_cell as usize;
-            let kind: String = l
-                .kind
-                .label()
-                .split(' ')
-                .map(|w| {
-                    let mut ch = w.chars();
-                    ch.next()
-                        .map(|f| f.to_ascii_uppercase().to_string() + ch.as_str())
-                        .unwrap_or_default()
-                })
-                .collect::<Vec<_>>()
-                .join(" ");
+        for l in lf.labelled() {
+            let order = l.label_rank.unwrap_or(u32::MAX) as usize;
             out.push(AutoLabel {
                 lat: l.lat,
                 lon: l.lon,
-                text: format!("{} {kind}", name(world, FeatureKind::Settlement, c)),
+                text: landform_name(world, l),
                 kind: "landform",
                 rank: (l.length_km / 100.0) as f32,
+                tier: landform_tier(order),
             });
         }
     }
@@ -309,6 +332,7 @@ pub fn auto_labels(world: &World) -> Vec<AutoLabel> {
                 text: r.name.clone(),
                 kind: "region",
                 rank: (r.population / 1e5) as f32,
+                tier: 0,
             });
         }
     }
