@@ -55,6 +55,128 @@ fn hypsometry(label: &str, world: &World) {
     eprintln!("{line}");
 }
 
+/// Elevation against distance from the coast on the current surface: mean land elevation
+/// per distance bin, the share of deep interior (> 500 km) standing ≥ 1500 m, and the
+/// number of distinct interior highlands (connected ≥ 1500 m regions > 500 km inland,
+/// over 20 cells).
+fn profile(world: &World) {
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+    let mesh = &world.mesh;
+    let n = mesh.len();
+    let r = world.radius_km();
+    let land = |c: usize| world.elevation[c] >= 0.0;
+    // Multi-source Dijkstra from every sea cell (distances in metres as integers).
+    let mut dist = vec![u64::MAX; n];
+    let mut heap = BinaryHeap::new();
+    for (c, d) in dist.iter_mut().enumerate() {
+        if !land(c) {
+            *d = 0;
+            heap.push(Reverse((0u64, c)));
+        }
+    }
+    while let Some(Reverse((d, c))) = heap.pop() {
+        if d > dist[c] {
+            continue;
+        }
+        let p = mesh.points[c];
+        for &nb in mesh.neighbors(c) {
+            let nb = nb as usize;
+            let q = mesh.points[nb];
+            let dot = (p[0] * q[0] + p[1] * q[1] + p[2] * q[2]).clamp(-1.0, 1.0);
+            let nd = d + (worldcore::math::acos(dot) * r * 1000.0) as u64;
+            if nd < dist[nb] {
+                dist[nb] = nd;
+                heap.push(Reverse((nd, nb)));
+            }
+        }
+    }
+    let km = |c: usize| dist[c] as f64 / 1000.0;
+    const BINS: [(f64, f64); 5] = [
+        (0.0, 100.0),
+        (100.0, 300.0),
+        (300.0, 700.0),
+        (700.0, 1500.0),
+        (1500.0, f64::INFINITY),
+    ];
+    let all: f64 = (0..n).filter(|&c| land(c)).map(|c| mesh.area[c]).sum();
+    let mut line = String::from("[profile] mean elev by coast distance:");
+    for (lo, hi) in BINS {
+        let (mut s, mut a) = (0.0, 0.0);
+        for c in (0..n).filter(|&c| land(c) && km(c) >= lo && km(c) < hi) {
+            s += f64::from(world.elevation[c]) * mesh.area[c];
+            a += mesh.area[c];
+        }
+        let mean = if a > 0.0 { s / a } else { 0.0 };
+        if hi.is_finite() {
+            line += &format!(" {lo:.0}-{hi:.0}km {mean:.0} m ({:.0}%)", 100.0 * a / all);
+        } else {
+            line += &format!(" >{lo:.0}km {mean:.0} m ({:.0}%)", 100.0 * a / all);
+        }
+    }
+    let deep = |c: usize| land(c) && km(c) > 500.0;
+    let high = |c: usize| deep(c) && world.elevation[c] >= 1500.0;
+    let deep_a: f64 = (0..n).filter(|&c| deep(c)).map(|c| mesh.area[c]).sum();
+    let high_a: f64 = (0..n).filter(|&c| high(c)).map(|c| mesh.area[c]).sum();
+    // Distinct interior highlands, and the large landmasses that have a deep interior.
+    let mut seen = vec![false; n];
+    let mut ranges = Vec::new();
+    for s in 0..n {
+        if seen[s] || !high(s) {
+            continue;
+        }
+        let mut stack = vec![s];
+        seen[s] = true;
+        let mut size = 0usize;
+        while let Some(c) = stack.pop() {
+            size += 1;
+            for &nb in mesh.neighbors(c) {
+                let nb = nb as usize;
+                if !seen[nb] && high(nb) {
+                    seen[nb] = true;
+                    stack.push(nb);
+                }
+            }
+        }
+        if size > 20 {
+            ranges.push(size);
+        }
+    }
+    let mut seen = vec![false; n];
+    let mut big = 0;
+    for s in 0..n {
+        if seen[s] || !deep(s) {
+            continue;
+        }
+        let mut stack = vec![s];
+        seen[s] = true;
+        let mut size = 0usize;
+        while let Some(c) = stack.pop() {
+            size += 1;
+            for &nb in mesh.neighbors(c) {
+                let nb = nb as usize;
+                if !seen[nb] && deep(nb) {
+                    seen[nb] = true;
+                    stack.push(nb);
+                }
+            }
+        }
+        if size > 200 {
+            big += 1;
+        }
+    }
+    ranges.sort_unstable_by(|a, b| b.cmp(a));
+    line += &format!(
+        " | interior >500km: {:.0}% of land, {:.1}% >=1500 m | interior ranges {} (cells {:?}) over {} deep interiors",
+        100.0 * deep_a / all,
+        100.0 * high_a / deep_a.max(1e-12),
+        ranges.len(),
+        &ranges[..ranges.len().min(8)],
+        big
+    );
+    eprintln!("{line}");
+}
+
 /// Prints what the deep-time surface model produced: young vs old orogens, sediment in
 /// basins and on margins, and uplifted sediment-covered plateaus.
 fn surface_stats(world: &World, g: &worldcore::tectonics::Geology) {
@@ -186,6 +308,7 @@ fn main() {
         world.mesh.len()
     );
     hypsometry("synth", &world);
+    profile(&world);
     if let Some(g) = world.geology.as_ref().filter(|g| !g.relief_m.is_empty()) {
         let mut rw = world.clone();
         rw.elevation = g.relief_m.clone();
@@ -212,6 +335,7 @@ fn main() {
             .expect("not cancelled");
         eprintln!("epoch+biomes+population {:.2?}", t.elapsed());
         hypsometry("final", &world);
+        profile(&world);
     }
 
     // Optional regional view: PREVIEW_VIEW="lat_north,lat_south,lon_west,lon_east".

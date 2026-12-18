@@ -49,6 +49,47 @@ const KAPPA: f32 = 0.006;
 const FLEX: f32 = 0.25;
 /// Largest eustatic sea-level anomaly from basin-volume changes (m).
 const EUSTASY_M: f32 = 80.0;
+/// Swell over fully blanketed mantle (m at Earth gravity): the African superswell.
+const BLANKET_M: f64 = 800.0;
+/// Time for the mantle under a stationary continent to warm (or cool once it leaves).
+const BLANKET_MYR: f64 = 70.0;
+
+/// Insulation target per cell: grows with depth into a continent, saturating ≈ 1600 km
+/// from the sea, so only large continents (supercontinents) blanket the mantle fully.
+fn blanket_target(st: &SimState, hops: &[u8], c: usize) -> f32 {
+    if is_cont(st.crust[c]) {
+        math::smoothstep(4.0, 15.0, f64::from(hops[c])) as f32
+    } else {
+        0.0
+    }
+}
+
+/// Advances thermal blanketing by `dt`: relaxes toward the insulation target, then
+/// spreads laterally (the warm mantle domes broadly, ≈ 1000 km).
+fn update_blanket(st: &mut SimState, mesh: &SphereMesh, dt: f64) {
+    let n = mesh.len();
+    let hops = coast_hops(mesh, &st.crust);
+    if st.blanket.len() != n {
+        st.blanket = (0..n).map(|c| blanket_target(st, &hops, c)).collect();
+    }
+    let e = (1.0 - math::exp(-dt / BLANKET_MYR)) as f32;
+    for c in 0..n {
+        let t = blanket_target(st, &hops, c);
+        st.blanket[c] += (t - st.blanket[c]) * e;
+    }
+    for _ in 0..3 {
+        let b = &st.blanket;
+        let next: Vec<f32> = (0..n)
+            .into_par_iter()
+            .map(|c| {
+                let nb = mesh.neighbors(c);
+                let m: f32 = nb.iter().map(|&j| b[j as usize]).sum::<f32>() / nb.len() as f32;
+                0.5 * b[c] + 0.5 * m
+            })
+            .collect();
+        st.blanket = next;
+    }
+}
 
 /// Rock erodibility: 0.2 (old hard basement) … 0.6 (volcanic) … 1 (soft sediment cover).
 pub fn erodibility(crust: u8, age: f32, sed: f32, exhum: f32) -> f32 {
@@ -178,7 +219,15 @@ pub fn equilibrium(st: &SimState, mesh: &SphereMesh, g: f32, t: f64) -> Vec<f32>
             } else {
                 0.0
             };
-            local[c] + flex + (mantle_topo(&bl, &st.hotspots, mesh.points[c]) * gk) as f32
+            // Convex in the insulation: the swell is a broad dome peaking over the
+            // deepest interior rather than a uniform lift.
+            let blanket = st
+                .blanket
+                .get(c)
+                .map_or(0.0, |&b| BLANKET_M * f64::from(b) * f64::from(b));
+            local[c]
+                + flex
+                + ((mantle_topo(&bl, &st.hotspots, mesh.points[c]) + blanket) * gk) as f32
         })
         .collect()
 }
@@ -189,6 +238,8 @@ pub fn init(st: &mut SimState, mesh: &SphereMesh, g_rel: f64, ocean_fraction: f6
     st.sed = vec![0.0; n];
     st.exhum = vec![0.0; n];
     st.upl = vec![0.0; n];
+    st.blanket = Vec::new();
+    update_blanket(st, mesh, 0.0);
     // Old continental interiors start with a thin veneer of platform strata.
     for c in 0..n {
         if is_cont(st.crust[c]) && st.crust[c] != CrustType::VolcanicArc as u8 {
@@ -361,7 +412,8 @@ fn wetness(p: Vec3, hops: u8, height: f32) -> f64 {
     let itcz = bell((z / 0.28) * (z / 0.28));
     let storm = bell(((z - 0.77) / 0.24) * ((z - 0.77) / 0.24));
     let cold = 1.0 - 0.6 * math::smoothstep(0.82, 0.996, z);
-    let inland = 1.0 - 0.5 * math::smoothstep(2.0, 8.0, f64::from(hops));
+    // Moisture rains out inland: deep interiors are dry and erode slowly.
+    let inland = 1.0 - 0.65 * math::smoothstep(2.0, 10.0, f64::from(hops));
     let oro = 1.0 + 0.4 * math::smoothstep(300.0, 2500.0, f64::from(height));
     (0.28 + 1.1 * itcz + 0.65 * storm) * cold * inland * oro
 }
@@ -373,6 +425,7 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
     let dt = p.dt;
     let g = p.g_rel as f32;
     let t = st.time_myr + dt;
+    update_blanket(st, mesh, dt);
     let mut h = equilibrium(st, mesh, g, t);
 
     // Tectonic and mantle-driven surface uplift since the last step (exponentially

@@ -98,6 +98,9 @@ pub struct SimState {
     pub water_volume: f64,
     /// Seed of the drifting mantle swells (dynamic topography); fixed for the timeline.
     pub dyn_seed: u64,
+    /// Thermal blanketing in the mantle frame (fixed mesh, 0…1): mantle under large,
+    /// long-stationary continental interiors warms and swells them into broad plateaus.
+    pub blanket: Vec<f32>,
 }
 
 /// Per-plate area totals (steradians) and area-weighted centroid sums.
@@ -572,21 +575,39 @@ impl SimState {
         let mut hop = vec![u8::MAX; n];
         let mut rate = vec![0f32; n];
         let mut collide = vec![false; n];
+        // Flat-slab strength (0…1): young, buoyant ocean floor subducting fast under a
+        // continent does not sink steeply but underplates it, so shortening steps far
+        // inland (Laramide, Sierras Pampeanas) and the arc shuts off.
+        let mut flat = vec![0f32; n];
         let mut frontier: Vec<usize> = Vec::new();
         for c in 0..n {
             if info.kind[c] == Boundary::Convergent as u8 && info.closing_cm[c] > 0.2 {
                 hop[c] = 0;
                 rate[c] = info.closing_cm[c].min(15.0);
                 collide[c] = info.across_cont[c] && is_cont(self.crust[c]);
+                if !collide[c] && is_cont(self.crust[c]) {
+                    let slab_age = mesh
+                        .neighbors(c)
+                        .iter()
+                        .map(|&j| j as usize)
+                        .filter(|&j| self.plate[j] != self.plate[c] && !is_cont(self.crust[j]))
+                        .map(|j| self.age[j])
+                        .fold(f32::INFINITY, f32::min);
+                    if slab_age.is_finite() {
+                        flat[c] = (math::smoothstep(40.0, 12.0, f64::from(slab_age))
+                            * math::smoothstep(2.0, 6.0, f64::from(rate[c])))
+                            as f32;
+                    }
+                }
                 frontier.push(c);
             }
         }
-        // Arcs reach 3 cells inland; collision stress reaches 8 (far-field intracontinental
-        // shortening, Tian Shan style).
+        // Arcs reach 4 cells inland; collision and flat-slab stress reach 8 (far-field
+        // intracontinental shortening, Tian Shan / Laramide style).
         for h in 1..=8u8 {
             let mut next = Vec::new();
             for &c in &frontier {
-                if h > 3 && !collide[c] {
+                if h > 4 && !collide[c] && flat[c] < 0.05 {
                     continue;
                 }
                 for &nb in mesh.neighbors(c) {
@@ -595,6 +616,7 @@ impl SimState {
                         hop[nb] = h;
                         rate[nb] = rate[c];
                         collide[nb] = collide[c];
+                        flat[nb] = flat[c];
                         next.push(nb);
                     }
                 }
@@ -608,33 +630,51 @@ impl SimState {
             }
             let r = rate[c] / 5.0;
             let ct = CrustType::from_u8(self.crust[c]);
-            let growth = if collide[c] && hop[c] > 3 {
-                // Far field: shortening localises in weak zones (old belts, noise-patchy).
-                if !ct.is_continental() {
-                    continue;
-                }
-                let weak = if ct == CrustType::Orogen || ct == CrustType::Rift {
+            // Far field: shortening localises in weak zones (old belts, noise-patchy).
+            let weak = || {
+                if ct == CrustType::Orogen || ct == CrustType::Rift {
                     1.0
                 } else {
                     let q = math::scale(mesh.points[c], 6.0);
                     math::smoothstep(
-                        -0.1,
+                        0.05,
                         0.3,
                         noise::fbm(self.dyn_seed ^ 0x7153, q, 3, 2.0, 0.5),
                     ) as f32
-                };
-                [0.24, 0.21, 0.18, 0.15, 0.12][hop[c] as usize - 4] * weak
+                }
+            };
+            let far = (collide[c] && hop[c] > 3) || (!collide[c] && hop[c] > 4);
+            if far && !ct.is_continental() {
+                continue;
+            }
+            let growth = if collide[c] && hop[c] > 3 {
+                [0.30, 0.27, 0.24, 0.20, 0.16][hop[c] as usize - 4] * weak()
             } else if collide[c] {
                 // Continental collision: broad thickening peaking near the suture.
                 [0.70, 0.55, 0.32, 0.12][hop[c] as usize]
             } else if ct.is_continental() {
-                // Andean arc: volcanic belt 1–3 cells inland. Great ranges need fast
-                // convergence; slow or oblique margins build only modest coastal hills.
-                [0.06, 0.28, 0.36, 0.22][hop[c] as usize]
-                    * math::smoothstep(1.5, 5.0, f64::from(rate[c])) as f32
-            } else {
+                // Andean arc: volcanic belt 2–3 cells (≈ 150–350 km) inland of the trench
+                // behind a lower forearc. Great ranges need fast convergence; slow or
+                // oblique margins build only modest hills. A flat slab silences the arc
+                // and moves the shortening inland.
+                let h = hop[c] as usize;
+                let arc = if h <= 4 {
+                    [0.02, 0.10, 0.34, 0.32, 0.12][h]
+                        * math::smoothstep(1.5, 5.0, f64::from(rate[c])) as f32
+                } else {
+                    0.0
+                };
+                let fs = if h >= 3 {
+                    [0.0, 0.0, 0.0, 0.10, 0.20, 0.22, 0.20, 0.16, 0.12][h] * weak()
+                } else {
+                    0.0
+                };
+                arc * (1.0 - 0.7 * flat[c]) + fs * flat[c]
+            } else if hop[c] <= 3 {
                 // Intra-oceanic arc: grows slowly, so island arcs need long-lived subduction.
                 [0.0, 0.10, 0.12, 0.03][hop[c] as usize]
+            } else {
+                0.0
             } * r
                 * mh
                 * dt as f32;
@@ -646,7 +686,11 @@ impl SimState {
             } else if ct == CrustType::Oceanic && self.thick[c] > 14.0 {
                 self.crust[c] = CrustType::VolcanicArc as u8; // island arc → accreted crust
             } else if ct.is_continental() && ct != CrustType::Orogen && self.thick[c] > 38.0 {
-                self.crust[c] = CrustType::VolcanicArc as u8;
+                self.crust[c] = if far || flat[c] > 0.5 {
+                    CrustType::Orogen as u8
+                } else {
+                    CrustType::VolcanicArc as u8
+                };
             }
         }
 
@@ -1621,17 +1665,17 @@ pub fn margin_target(hops: u8, craton: bool) -> f32 {
         2 => 32.2,
         3 => 33.4,
         4 => 34.4,
-        5 => 35.4,
-        6 => 36.1,
-        7 => 36.6,
-        8 => 37.0,
-        9 => 37.4,
-        10 => 37.8,
-        11 => 38.1,
-        12 => 38.4,
-        13 => 38.7,
-        14 => 38.9,
-        _ => 39.1,
+        5 => 34.9,
+        6 => 35.2,
+        7 => 35.5,
+        8 => 35.7,
+        9 => 35.9,
+        10 => 36.1,
+        11 => 36.3,
+        12 => 36.5,
+        13 => 36.7,
+        14 => 36.8,
+        _ => 36.9,
     };
     if craton && hops >= 6 { t - 0.3 } else { t }
 }
