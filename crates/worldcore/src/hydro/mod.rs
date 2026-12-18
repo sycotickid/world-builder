@@ -1,4 +1,34 @@
-//! Hydrology & erosion (SPEC §6.7). Implemented in M5.
+//! Hydrology & erosion (SPEC §6.7).
+//!
+//! Pipeline ([`simulate`]):
+//! 1. Climatic water balance per cell: monthly Thornthwaite PET, soil bucket with snow
+//!    pack, runoff (`water`). Falls back to a synthetic latitude climate when the climate
+//!    stage has not run.
+//! 2. Landscape evolution (`erosion`): FastScape implicit stream power with runoff-weighted
+//!    drainage area and tectonic uplift, hillslope diffusion, talus (thermal) erosion,
+//!    glacial valley deepening/widening and fjords, and sediment transport with deposition
+//!    (fans, floodplains, deltas).
+//! 3. Depressions and lakes (`lakes`): Priority-Flood (Barnes 2014) on the final surface;
+//!    each depression's water balance decides between an open lake (filled to the spill
+//!    point) and an endorheic lake (level where inflow equals evaporation).
+//! 4. Flow routing, discharge, Strahler order and basins (`flow`).
+//!
+//! [`river_polylines`] vectorises the river network for rendering and export.
+
+mod erosion;
+mod flood;
+mod flow;
+mod lakes;
+mod rivers;
+mod water;
+
+#[cfg(test)]
+mod tests;
+
+pub use rivers::{RiverLine, river_polylines};
+
+use crate::progress::{Ctx, StageResult};
+use crate::world::World;
 
 pub const NO_FLOW: u32 = u32::MAX;
 
@@ -12,21 +42,91 @@ pub struct Hydrology {
     pub order: Vec<u8>,
     /// Lake id per cell (0 = none).
     pub lake: Vec<u32>,
-    /// Water surface elevation of lake cells (m).
+    /// Water surface elevation of lake cells (m); 0 for non-lake cells.
     pub lake_level: Vec<f32>,
     pub lakes: Vec<Lake>,
     /// Sediment thickness (m).
     pub sediment: Vec<f32>,
-    /// Drainage basin id (outlet cell).
+    /// Drainage basin id: the mouth cell (last land cell before the sea) or the endorheic
+    /// sink cell. Ocean cells carry their own id.
     pub basin: Vec<u32>,
+    /// Mean annual runoff (mm/yr) from the water balance (land cells).
+    pub runoff_mm: Vec<f32>,
 }
 
 #[derive(Clone, Debug)]
 pub struct Lake {
+    /// 1-based id (matches `Hydrology::lake`).
     pub id: u32,
+    /// Water surface elevation (m).
     pub level: f32,
     pub endorheic: bool,
     pub salt: bool,
+    /// Cell the lake drains into (open lakes); `NO_FLOW` for endorheic lakes.
     pub outlet: u32,
     pub area_km2: f64,
+    /// Deepest cell of the lake bed (endorheic sink; good label anchor).
+    pub center: u32,
+    /// Maximum depth (m).
+    pub depth_m: f32,
+    /// Inflow from the catchment (m³/s).
+    pub inflow_m3s: f32,
+    /// Outflow through the outlet (m³/s); 0 for endorheic lakes.
+    pub outflow_m3s: f32,
+}
+
+/// Runs erosion, lakes and flow routing. Modifies `world.elevation` and sets `world.hydro`.
+pub fn simulate(world: &mut World, ctx: &Ctx) -> StageResult<()> {
+    ctx.report("hydrology", 0.0);
+    let mesh = world.mesh.clone();
+    let radius_m = world.radius_km() * 1000.0;
+    let nd = flow::neighbor_dists(&mesh, radius_m);
+    let ref_elev = world.elevation.clone();
+    let mut h: Vec<f64> = ref_elev.iter().map(|&e| f64::from(e)).collect();
+
+    // Water balance on the initial surface drives erosion.
+    let water0 = water::balance(world, &h, &ref_elev);
+    ctx.check()?;
+    ctx.report("hydrology", 0.05);
+
+    let sediment = erosion::run(world, &mut h, &water0, &nd, ctx)?;
+    ctx.check()?;
+
+    world.elevation = h.iter().map(|&e| e as f32).collect();
+    world.elevation_changed();
+    // Snap to the stored f32 surface so routing sees exactly what consumers see.
+    let h: Vec<f64> = world.elevation.iter().map(|&e| f64::from(e)).collect();
+
+    let water = water::balance(world, &h, &ref_elev);
+    ctx.report("hydrology", 0.85);
+    let routed = lakes::route(world, &h, &water, &nd);
+    ctx.check()?;
+    ctx.report("hydrology", 0.95);
+
+    let n = mesh.len();
+    let up = flow::upstream_order(&routed.flow_to);
+    let is_ocean = |c: usize| h[c] < 0.0;
+    let discharge = flow::accumulate(&up, &routed.flow_to, &routed.local_m3s, &is_ocean);
+    let threshold = world.config.hydrology.river_threshold_m3s as f32;
+    let mut order = flow::strahler(&up, &routed.flow_to, &discharge, threshold, &is_ocean);
+    for c in 0..n {
+        if routed.lake[c] != 0 {
+            order[c] = 0;
+        }
+    }
+    let basin = flow::basins(&up, &routed.flow_to, &is_ocean);
+
+    world.hydro = Some(Hydrology {
+        flow_to: routed.flow_to,
+        discharge,
+        order,
+        lake: routed.lake,
+        lake_level: routed.lake_level,
+        lakes: routed.lakes,
+        sediment: sediment.iter().map(|&s| s as f32).collect(),
+        basin,
+        runoff_mm: water.runoff_mm,
+    });
+    ctx.report("hydrology", 1.0);
+    Ok(())
 }

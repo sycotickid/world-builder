@@ -1,0 +1,198 @@
+//! Climatic water balance: monthly temperature/precipitation (from the climate stage or a
+//! synthetic latitude climate), Thornthwaite PET, a soil bucket with snow pack, runoff and
+//! open-water evaporation.
+
+use rayon::prelude::*;
+
+use crate::graph;
+use crate::math;
+use crate::world::World;
+
+/// Environmental lapse rate (°C per m).
+const LAPSE: f64 = 0.0065;
+/// Soil water holding capacity (mm).
+const SOIL_MAX: f64 = 150.0;
+/// Mid-month day of year.
+const MID_DOY: [f64; 12] = [
+    15.0, 46.0, 74.0, 105.0, 135.0, 162.0, 198.0, 228.0, 258.0, 288.0, 318.0, 344.0,
+];
+const MONTH_DAYS: [f64; 12] = [
+    31.0, 28.0, 31.0, 30.0, 31.0, 30.0, 31.0, 31.0, 30.0, 31.0, 30.0, 31.0,
+];
+
+pub(super) struct Water {
+    /// Annual runoff (mm/yr).
+    pub runoff_mm: Vec<f32>,
+    /// Annual precipitation (mm/yr).
+    pub precip_mm: Vec<f32>,
+    /// Annual open-water evaporation (mm/yr), including `lake_evaporation_factor`.
+    pub lake_evap_mm: Vec<f32>,
+    /// Annual mean temperature (°C) at the current surface.
+    pub temp_ann: Vec<f32>,
+}
+
+/// Synthetic annual mean sea-level temperature (°C) by latitude.
+fn synth_temp(lat: f64) -> f64 {
+    let a = lat.abs();
+    28.0 - 0.003 * a * a - 0.25 * a
+}
+
+/// Synthetic annual precipitation (mm) by latitude: wet tropics and mid-latitude storm
+/// tracks, dry subtropics and poles.
+fn synth_precip(lat: f64) -> f64 {
+    let a = lat.abs();
+    let t = lat / 12.0;
+    let m = (a - 55.0) / 14.0;
+    let s = (a - 25.0) / 8.0;
+    (250.0 + 1800.0 * math::exp(-t * t) + 800.0 * math::exp(-m * m))
+        * (1.0 - 0.5 * math::exp(-s * s))
+}
+
+/// Daylength (hours) at latitude/day of year.
+fn daylength(lat_rad: f64, doy: f64) -> f64 {
+    let decl = 23.44f64.to_radians() * math::sin(math::TAU * (284.0 + doy) / 365.0);
+    let x = (-math::tan(lat_rad) * math::tan(decl)).clamp(-1.0, 1.0);
+    24.0 * math::acos(x) / math::PI
+}
+
+/// Thornthwaite potential evapotranspiration (mm/month).
+fn thornthwaite(t: &[f64; 12], lat_rad: f64) -> [f64; 12] {
+    let i: f64 = t
+        .iter()
+        .filter(|&&x| x > 0.0)
+        .map(|&x| math::pow(x / 5.0, 1.514))
+        .sum();
+    let mut pet = [0.0; 12];
+    if i <= 0.0 {
+        return pet;
+    }
+    let a = 6.75e-7 * i * i * i - 7.71e-5 * i * i + 1.792e-2 * i + 0.49239;
+    for m in 0..12 {
+        let tm = t[m];
+        if tm <= 0.0 {
+            continue;
+        }
+        let base = if tm >= 26.5 {
+            -415.85 + 32.24 * tm - 0.43 * tm * tm
+        } else {
+            16.0 * math::pow(10.0 * tm / i, a)
+        };
+        pet[m] = base.max(0.0) * (daylength(lat_rad, MID_DOY[m]) / 12.0) * (MONTH_DAYS[m] / 30.0);
+    }
+    pet
+}
+
+/// Annual (runoff, open-water evaporation) in mm from monthly T (°C), P (mm).
+fn bucket(t: &[f64; 12], p: &[f64; 12], lat_rad: f64) -> (f64, f64) {
+    let pet = thornthwaite(t, lat_rad);
+    let mut soil = SOIL_MAX * 0.5;
+    let mut snow = 0.0;
+    let mut runoff = 0.0;
+    let mut snow_start = 0.0;
+    for pass in 0..2 {
+        if pass == 1 {
+            snow_start = snow;
+        }
+        for m in 0..12 {
+            let mut water = 0.0;
+            if t[m] < 0.0 {
+                snow += p[m];
+            } else {
+                water += p[m];
+                let melt = snow * (t[m] / 4.0).clamp(0.0, 1.0);
+                snow -= melt;
+                water += melt;
+            }
+            let avail = soil + water;
+            let et = pet[m].min(avail);
+            soil = avail - et;
+            let ro = (soil - SOIL_MAX).max(0.0);
+            soil -= ro;
+            if pass == 1 {
+                runoff += ro;
+            }
+        }
+    }
+    // Perennial snow accumulation leaves as glacier discharge.
+    runoff += (snow - snow_start).max(0.0);
+    let evap: f64 = t
+        .iter()
+        .map(|&x| if x > 0.0 { 20.0 + 5.5 * x } else { 0.0 })
+        .sum();
+    (runoff, evap)
+}
+
+/// Water balance on surface `h` (m). `ref_elev` is the surface the climate fields were
+/// computed for (temperatures are lapse-rate corrected for elevation changes).
+pub(super) fn balance(world: &World, h: &[f64], ref_elev: &[f32]) -> Water {
+    let mesh = &world.mesh;
+    let n = mesh.len();
+    let evap_factor = world.config.hydrology.lake_evaporation_factor.max(0.0);
+    let climate = world
+        .climate
+        .as_ref()
+        .filter(|c| c.temp.len() == n && c.precip.len() == n);
+    // Continentality for the synthetic climate: drier far from the sea.
+    let coast_km: Vec<f32> = if climate.is_none() {
+        let r = world.radius_km();
+        graph::distance_field(mesh, (0..n).filter(|&c| h[c] < 0.0), |_| true, 3000.0 / r)
+            .into_iter()
+            .map(|d| {
+                if d.is_finite() {
+                    (f64::from(d) * r) as f32
+                } else {
+                    3000.0
+                }
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let rows: Vec<(f32, f32, f32, f32)> = (0..n)
+        .into_par_iter()
+        .map(|c| {
+            let p3 = mesh.points[c];
+            let lat_rad = math::asin(p3[2].clamp(-1.0, 1.0));
+            let lat = lat_rad.to_degrees();
+            let land_h = h[c].max(0.0);
+            let mut t = [0.0; 12];
+            let mut p = [0.0; 12];
+            if let Some(cl) = climate {
+                let dz = land_h - f64::from(ref_elev[c]).max(0.0);
+                for m in 0..12 {
+                    t[m] = f64::from(cl.temp[c][m]) - LAPSE * dz;
+                    p[m] = f64::from(cl.precip[c][m]).max(0.0);
+                }
+            } else {
+                let tann = synth_temp(lat) - LAPSE * land_h;
+                let amp = 0.25 * lat.abs();
+                let sign = if lat >= 0.0 { 1.0 } else { -1.0 };
+                let cont = 0.4 + 0.6 * math::exp(-f64::from(coast_km[c]) / 1200.0);
+                let pann = synth_precip(lat) * cont;
+                for m in 0..12 {
+                    t[m] = tann - sign * amp * math::cos(math::TAU * m as f64 / 12.0);
+                    p[m] = pann / 12.0;
+                }
+            }
+            let (ro, ev) = bucket(&t, &p, lat_rad);
+            let tann = t.iter().sum::<f64>() / 12.0;
+            (
+                ro as f32,
+                p.iter().sum::<f64>() as f32,
+                (ev * evap_factor) as f32,
+                tann as f32,
+            )
+        })
+        .collect();
+    Water {
+        runoff_mm: rows.iter().map(|r| r.0).collect(),
+        precip_mm: rows.iter().map(|r| r.1).collect(),
+        lake_evap_mm: rows.iter().map(|r| r.2).collect(),
+        temp_ann: rows.iter().map(|r| r.3).collect(),
+    }
+}
+
+/// Converts mm/yr over `area_km2` into m³/s.
+pub(super) fn mm_to_m3s(mm: f64, area_km2: f64) -> f64 {
+    mm * area_km2 * 1000.0 / 31_557_600.0
+}
