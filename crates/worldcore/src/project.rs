@@ -296,14 +296,14 @@ impl Projection {
                 if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
                     return None;
                 }
-                Some(math::from_lat_lon(90.0 - y * 180.0, x * 360.0 - 180.0))
+                Some(math::from_lat_lon(90.0 - y * 180.0, wrap_lon(x * 360.0 - 180.0)))
             }
             Projection::Mercator => {
                 if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
                     return None;
                 }
                 let lat = math::atan(math::sinh(math::PI * (1.0 - 2.0 * y))).to_degrees();
-                Some(math::from_lat_lon(lat, x * 360.0 - 180.0))
+                Some(math::from_lat_lon(lat, wrap_lon(x * 360.0 - 180.0)))
             }
             Projection::Robinson => {
                 let (xm, ym) = (ROB_XS * math::PI, ROB_YS);
