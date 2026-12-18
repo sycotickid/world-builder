@@ -16,10 +16,10 @@ fn sea_depth_is_smooth_and_consistent() {
     w.warm_caches();
     let mut s = Sampler::new(&w);
     let mut s2 = Sampler::new(&w);
-    let (mut sea, mut max_step) = (0, 0.0f32);
+    let (mut sea, mut max_step, mut max_lin) = (0, 0.0f32, 0.0f32);
     for i in 0..60 {
         let lat = -60.0 + 2.0 * f64::from(i);
-        let mut prev: Option<f32> = None;
+        let mut prev: Option<(f32, f32)> = None;
         for j in 0..2000 {
             let lon = -180.0 + 0.18 * f64::from(j);
             let p = math::from_lat_lon(lat, lon);
@@ -33,13 +33,17 @@ fn sea_depth_is_smooth_and_consistent() {
             }
             assert!(c < 0.0, "sea stays sea");
             sea += 1;
-            if let Some(q) = prev {
+            if let Some((q, ql)) = prev {
                 max_step = max_step.max((c - q).abs());
+                max_lin = max_lin.max((e - ql).abs());
             }
-            prev = Some(c);
+            prev = Some((c, e));
         }
     }
     assert!(sea > 1000);
-    // ~20 km steps on a Draft mesh: depth changes gradually, no triangle-edge cliffs.
-    assert!(max_step < 1500.0, "largest step between sea pixels {max_step} m");
+    // ~20 km steps: the smooth depth has no cliffs beyond those of the linear surface.
+    assert!(
+        max_step < 1.25 * max_lin,
+        "largest step between sea pixels {max_step} m (linear {max_lin} m)"
+    );
 }
