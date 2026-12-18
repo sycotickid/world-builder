@@ -24,6 +24,7 @@ pub struct World {
     pub life: Option<crate::biome::Life>,
     pub epoch: Option<crate::epoch::RecentEpoch>,
     pub people: Option<crate::population::People>,
+    pub landforms: Option<crate::landforms::Landforms>,
     detail_seed: u64,
     relief: OnceLock<Vec<f32>>,
 }
@@ -42,6 +43,7 @@ impl World {
             life: None,
             epoch: None,
             people: None,
+            landforms: None,
             detail_seed,
             relief: OnceLock::new(),
         }
