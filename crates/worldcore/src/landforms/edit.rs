@@ -394,7 +394,13 @@ pub(super) fn finalize(s: &mut Sculpt<'_>) {
         // No lower outlet: breach the raised receiver back down to this cell (rivers cut
         // through new ridges); fill only where a lake rim protects the receiver.
         let r = s.hy.as_ref().expect("set").flow_to[c] as usize;
-        let target = s.e[c];
+        // Never cut the receiver below its own receiver: that would just move the uphill
+        // step downstream and let lower/raise ping-pong between neighbours.
+        let rr = s.hy.as_ref().expect("set").flow_to[r];
+        let mut target = s.e[c];
+        if rr != NO_FLOW && s.e[rr as usize] >= 0.0 {
+            target = target.max(s.e[rr as usize] + 0.01);
+        }
         s.lower(r, target);
         if s.e[r] <= s.e[c] + 0.01 {
             work.insert(r);

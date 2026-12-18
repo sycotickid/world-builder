@@ -62,7 +62,8 @@ fn hydro_stays_valid() {
     validate_hydro(w).unwrap();
     assert!(!lf.features.is_empty(), "no landforms on a glaciated world");
     // Sculpting must not leave rivers running uphill where they did not before.
-    assert!(uphill_count(w) <= uphill_count(base()) + 5);
+    let (after, before) = (uphill_count(w), uphill_count(base()));
+    assert!(after <= before + 5, "uphill receivers {before} -> {after}");
     // New lakes are registered consistently.
     let hy = w.hydro.as_ref().unwrap();
     for lk in &hy.lakes {

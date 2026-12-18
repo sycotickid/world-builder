@@ -152,14 +152,16 @@ impl LandformKind {
     /// Maximum number of features of this kind per world.
     pub fn cap(self) -> usize {
         match self {
-            // Sparse by design (user request): a world shows a handful of each.
-            Self::FingerLake
-            | Self::TerminalMoraine
+            // ~20–30 features per world: rare, but present (user feedback).
+            Self::FingerLake => 4,
+            Self::TerminalMoraine
+            | Self::OutwashPlain
             | Self::MoraineIsland
             | Self::Fjord
             | Self::Canyon
-            | Self::Delta => 2,
-            _ => 1,
+            | Self::Delta => 3,
+            Self::Tombolo | Self::Karst | Self::DrumlinField | Self::Esker => 1,
+            _ => 2,
         }
     }
 }
