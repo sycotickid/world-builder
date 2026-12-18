@@ -224,6 +224,8 @@ impl Landforms {
 /// `world.hydro` valid and returns the feature list. Kinds whose inputs are missing
 /// (no epoch → no glacial features, no hydrology → no river features, …) are skipped.
 pub fn apply(world: &mut World, ctx: &Ctx) -> StageResult<Landforms> {
+    // `Instant` panics on wasm32-unknown-unknown; timing is native-only diagnostics.
+    #[cfg(not(target_arch = "wasm32"))]
     let t0 = std::time::Instant::now();
     ctx.report("landforms", 0.0);
     let hydro = world.hydro.take();
@@ -260,7 +262,10 @@ pub fn apply(world: &mut World, ctx: &Ctx) -> StageResult<Landforms> {
     Ok(Landforms {
         features,
         cell_feature,
+        #[cfg(not(target_arch = "wasm32"))]
         elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+        #[cfg(target_arch = "wasm32")]
+        elapsed_ms: 0.0,
     })
 }
 

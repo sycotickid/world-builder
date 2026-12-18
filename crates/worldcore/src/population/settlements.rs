@@ -1,11 +1,17 @@
-//! Settlements (SPEC §6.10 Medium+): local maxima of peak density × site bonus
-//! (confluences, river mouths, sheltered bays, passes, oases), Poisson-thinned with a
-//! minimum spacing, sized by Zipf rank, tiered city/town/village, with occupation timelines
-//! (founding, abandonment → ruins) read off the density snapshots, and colony lineages.
+//! Settlements (SPEC §6.10 Medium+): central-place siting over the simulated density. Sites
+//! are taken best-first by peak density × site bonus^1.5 (confluences, river mouths,
+//! sheltered bays, passes, oases, rivers, coasts). Each cell expects a number of sites
+//! proportional to its *people* (not its area), and each site needs a clear radius that
+//! shrinks as √(1/density): dense river and coast cores fill with closely spaced towns,
+//! thinly settled land gets a few scattered villages, and large gaps remain between
+//! clusters. Sizes follow Zipf rank-size by catchment with a primate city per settlement
+//! cluster; tiers are city/town/village. Occupation timelines (founding, abandonment → ruins)
+//! are read off the density snapshots, plus colony lineages.
 
 use std::collections::VecDeque;
 
 use crate::config::PopulationDetail;
+use crate::math;
 use crate::rng::Key;
 use crate::world::World;
 
@@ -15,6 +21,10 @@ use super::{Settlement, SettlementTier, SiteKind, dequantize, latlon};
 
 /// Density (people/km²) a site needs to count as an occupied settlement.
 pub const OCCUPIED: f32 = 1.0;
+/// One settlement per `PEOPLE_PER_SITE_DENSITY × SITE_AREA_KM2` people (≈ 1.2 M): the
+/// expected number of sites in a cell is its population over that, times site quality.
+const PEOPLE_PER_SITE_DENSITY: f32 = 400.0;
+const SITE_AREA_KM2: f32 = 3000.0;
 
 fn site_kinds(env: &Env, c: usize) -> Vec<SiteKind> {
     let w = &env.water;
@@ -62,72 +72,79 @@ pub fn place(
     let mesh = &*world.mesh;
     let n = mesh.len();
     let key = key.derive("settlements");
-    let score: Vec<f32> = (0..n)
-        .map(|c| {
-            if world.is_land(c) && rec.peak[c] >= OCCUPIED {
-                rec.peak[c] * env.site_bonus(c)
-            } else {
-                0.0
-            }
-        })
-        .collect();
+    // Central-place siting. Sites are taken best-first (peak density × site bonus^1.5); each
+    // needs a clear radius that shrinks with local density (√(D_ref / d), so the number of
+    // settlements per area follows the population, not the land area) and is accepted with a
+    // probability that falls with density. Dense river/coast cores fill with closely spaced
+    // towns; thinly settled land gets a few scattered villages, and large gaps remain.
+    let scale = (env.radius_km / 6371.0) as f32;
+    let spacing = env.spacing_km as f32;
+    let peak = |c: usize| rec.peak[c].max(rec.density[c]);
     let mut cand: Vec<u32> = (0..n as u32)
-        .filter(|&c| {
-            let c = c as usize;
-            if score[c] <= 0.0 {
-                return false;
-            }
-            let local_max = mesh.neighbors(c).iter().all(|&j| {
-                let j = j as usize;
-                score[j] < score[c] || (score[j] == score[c] && j > c)
-            });
-            local_max || env.site_bonus(c) >= 1.5
-        })
+        .filter(|&c| world.is_land(c as usize) && peak(c as usize) >= OCCUPIED)
         .collect();
+    let score = |c: usize| {
+        let b = env.site_bonus(c);
+        peak(c) * b * b.sqrt()
+    };
     cand.sort_by(|&a, &b| {
-        score[b as usize]
-            .total_cmp(&score[a as usize])
+        score(b as usize)
+            .total_cmp(&score(a as usize))
             .then(a.cmp(&b))
     });
-    let settled = (0..n).filter(|&c| score[c] > 0.0).count();
-    let target = (settled / 25).clamp(30, 1500);
-    let hops = ((100.0 / env.spacing_km).round() as usize).max(1);
-    let sref = cand
-        .get(cand.len() / 10)
-        .map_or(1.0, |&c| score[c as usize])
-        .max(1e-6);
+    let r_min = (1.6 * spacing).max(40.0 * scale);
+    let r_max = (900.0 * scale).max(3.0 * r_min);
+    let radius =
+        |c: usize| (r_min * (PEOPLE_PER_SITE_DENSITY / peak(c)).sqrt()).clamp(r_min, r_max);
+    let cap = (cand.len() / 12).clamp(30, 1500);
 
-    let mut blocked = vec![false; n];
+    // Distance (km) to the nearest placed site, updated by a bounded flood from each site.
+    let mut near = vec![f32::INFINITY; n];
     let mut sites: Vec<u32> = Vec::new();
     let mut queue = VecDeque::new();
+    let mut place_site = |c: usize, near: &mut Vec<f32>, sites: &mut Vec<u32>| {
+        sites.push(c as u32);
+        near[c] = 0.0;
+        queue.clear();
+        queue.push_back(c);
+        while let Some(x) = queue.pop_front() {
+            for &j in mesh.neighbors(x) {
+                let j = j as usize;
+                let d = mesh.dist(c, j) as f32 * env.radius_km as f32;
+                if d < near[j] && d <= r_max {
+                    near[j] = d;
+                    queue.push_back(j);
+                }
+            }
+        }
+    };
     for &c in &cand {
-        if sites.len() >= target {
+        if sites.len() >= cap {
             break;
         }
         let cu = c as usize;
-        if blocked[cu] {
+        if near[cu] < radius(cu) {
             continue;
         }
-        // Poisson thinning: strong sites almost always survive.
-        let p = (0.3 + 0.7 * (score[cu] / sref).sqrt()).min(1.0);
+        // Expected sites in this cell ∝ its people (× site quality), not its area.
+        let lambda = peak(cu) * env.area_km2[cu] / (PEOPLE_PER_SITE_DENSITY * SITE_AREA_KM2)
+            * env.site_bonus(cu)
+            / 1.5;
+        let p = lambda.min(1.0);
         if key.unit(u64::from(c), 0, 0) >= f64::from(p) {
             continue;
         }
-        sites.push(c);
-        // Block the spacing neighbourhood.
-        queue.clear();
-        queue.push_back((cu, 0usize));
-        blocked[cu] = true;
-        while let Some((x, d)) = queue.pop_front() {
-            if d == hops {
-                continue;
+        place_site(cu, &mut near, &mut sites);
+    }
+    // Small or thinly settled worlds still get a minimum of sites.
+    if sites.len() < 30 {
+        for &c in &cand {
+            if sites.len() >= 30 {
+                break;
             }
-            for &j in mesh.neighbors(x) {
-                let j = j as usize;
-                if !blocked[j] {
-                    blocked[j] = true;
-                    queue.push_back((j, d + 1));
-                }
+            let cu = c as usize;
+            if near[cu] >= r_min {
+                place_site(cu, &mut near, &mut sites);
             }
         }
     }
@@ -202,7 +219,9 @@ pub fn place(
         s.id = i as u32;
     }
 
-    // Zipf rank-size among living settlements, by present catchment.
+    // Rank-size: Zipf by present catchment, then primacy (the leading place of each
+    // settlement cluster draws on its whole hinterland), then final ranks and tiers.
+    let cluster = clusters(world, env, &out);
     let mut living: Vec<(f32, usize)> = out
         .iter()
         .enumerate()
@@ -217,13 +236,28 @@ pub fn place(
     living.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
     let nl = living.len();
     let p1 = living.first().map_or(0.0, |x| 0.3 * x.0);
+    let mut primate = vec![false; cluster.iter().map(|&c| c as usize + 1).max().unwrap_or(0)];
+    let mut sized: Vec<(f32, usize)> = living
+        .iter()
+        .enumerate()
+        .map(|(r, &(catch, i))| {
+            let mut size = (p1 / (r + 1) as f32).min(catch * 0.8).max(50.0);
+            let k = cluster[i] as usize;
+            if !primate[k] {
+                primate[k] = true;
+                size *= 1.6;
+            }
+            (size, i)
+        })
+        .collect();
+    sized.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
     let n_city = ((nl as f32 * 0.03).ceil() as usize).max(1);
     let n_town = ((nl as f32 * 0.2).ceil() as usize).max(2);
-    for (r, &(catch, i)) in living.iter().enumerate() {
+    for (r, &(size, i)) in sized.iter().enumerate() {
         let rank = r + 1;
         let s = &mut out[i];
         s.rank = rank as u32;
-        s.population = (p1 / rank as f32).min(catch * 0.8).max(50.0);
+        s.population = size;
         s.tier = if rank <= n_city {
             SettlementTier::City
         } else if rank <= n_town {
@@ -286,6 +320,57 @@ pub fn place(
             }
             out[i].colony_of = best.map(|b| b.1);
         }
+    }
+    out
+}
+
+/// Link distance (km) for settlement clusters: about two core spacings.
+pub fn cluster_link_km(env: &Env) -> f32 {
+    let scale = (env.radius_km / 6371.0) as f32;
+    (220.0 * scale).max(2.6 * env.spacing_km as f32)
+}
+
+/// Single-linkage clusters of settlements (cluster id per settlement, ids dense from 0 in
+/// order of each cluster's first member). Settlements on different landmasses never link.
+pub fn clusters(world: &World, env: &Env, settlements: &[Settlement]) -> Vec<u32> {
+    let ns = settlements.len();
+    let mut parent: Vec<usize> = (0..ns).collect();
+    fn find(p: &mut [usize], mut x: usize) -> usize {
+        while p[x] != x {
+            p[x] = p[p[x]];
+            x = p[x];
+        }
+        x
+    }
+    let max_ang = f64::from(cluster_link_km(env)) / env.radius_km;
+    let cos_max = math::cos(max_ang);
+    let pts: Vec<[f64; 3]> = settlements
+        .iter()
+        .map(|s| world.mesh.points[s.cell as usize])
+        .collect();
+    for a in 0..ns {
+        let la = env.landmass[settlements[a].cell as usize];
+        for b in a + 1..ns {
+            if math::dot(pts[a], pts[b]) >= cos_max
+                && env.landmass[settlements[b].cell as usize] == la
+            {
+                let (ra, rb) = (find(&mut parent, a), find(&mut parent, b));
+                if ra != rb {
+                    parent[ra.max(rb)] = ra.min(rb);
+                }
+            }
+        }
+    }
+    let mut id = vec![u32::MAX; ns];
+    let mut next = 0u32;
+    let mut out = vec![0u32; ns];
+    for (i, o) in out.iter_mut().enumerate() {
+        let r = find(&mut parent, i);
+        if id[r] == u32::MAX {
+            id[r] = next;
+            next += 1;
+        }
+        *o = id[r];
     }
     out
 }
