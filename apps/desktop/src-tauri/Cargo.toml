@@ -13,7 +13,11 @@ crate-type = ["rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+base64 = "0.22"
 png = "0.18.1"
 serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
 terraforge-worldcore = { path = "../../../crates/worldcore" }
+terraforge-worldexport = { version = "0.1.0", path = "../../../crates/worldexport" }
