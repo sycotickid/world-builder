@@ -3,6 +3,7 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
   Annotations,
   CellInfo,
+  DetailStatus,
   EngineAPI,
   EngineInfo,
   ExportRequest,
@@ -13,11 +14,13 @@ import type {
   SavedProject,
   StageId,
   SunState,
+  TileDetail,
   Timeline,
   VectorKind,
   WorldConfig,
   WorldSummary,
 } from "./index";
+import { tileQuery } from "./tiles";
 
 /**
  * Custom URI schemes are exposed differently per webview: WebView2 (Windows) and Android
@@ -135,7 +138,13 @@ export class NativeEngine implements EngineAPI {
   projectFromRecipe(recipe: string): Promise<ProjectInfo> {
     return invoke("project_from_recipe", { recipe });
   }
-  tileUrl(worldId: string, layer: LayerId): string {
-    return `${this.tileBase}/${worldId}/${encodeURIComponent(layer)}/{z}/{x}/{y}.png`;
+  tileUrl(worldId: string, layer: LayerId, detail?: TileDetail): string {
+    return `${this.tileBase}/${worldId}/${encodeURIComponent(layer)}/{z}/{x}/{y}.png${tileQuery(detail)}`;
+  }
+  detailStatus(): Promise<DetailStatus> {
+    return invoke("detail_status");
+  }
+  detailClear(): Promise<void> {
+    return invoke("detail_clear");
   }
 }

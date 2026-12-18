@@ -104,6 +104,9 @@ pub struct RasterDef {
     pub crop: Option<CropDef>,
     /// Corner-aligned samples (for `2ⁿ + 1` heightmaps).
     pub point_registration: bool,
+    /// Detail-erosion relief (ridges, spurs, valleys) for heightmap, colour, hillshade and
+    /// normal exports at ≤ ~2 km per pixel (ignored for coarser rasters). Off by default.
+    pub detail_erosion: bool,
 }
 
 impl Default for RasterDef {
@@ -114,6 +117,7 @@ impl Default for RasterDef {
             height: 2048,
             crop: None,
             point_registration: false,
+            detail_erosion: false,
         }
     }
 }
@@ -139,6 +143,18 @@ impl RasterDef {
             });
         spec.validate()?;
         Ok(spec)
+    }
+
+    /// [`RasterDef::spec`] with detail erosion turned on when requested and the pixel size
+    /// allows it. Also returns the detail resolution used (km).
+    pub fn spec_for(&self, world: &World) -> Result<(RasterSpec, Option<f64>)> {
+        let mut spec = self.spec()?;
+        let km = if self.detail_erosion {
+            spec.enable_detail(world)
+        } else {
+            None
+        };
+        Ok((spec, km))
     }
 }
 
@@ -355,7 +371,7 @@ pub fn run_export_to(
             raster,
             hillshade,
         } => {
-            let (layer, spec) = (parse_layer(layer)?, raster.spec()?);
+            let (layer, (spec, _)) = (parse_layer(layer)?, raster.spec_for(world)?);
             let p = file("png");
             if *hillshade {
                 // Coarse pixels flatten slopes: scale the z-factor with ground size per pixel.
@@ -373,7 +389,7 @@ pub fn run_export_to(
             format,
             options,
         } => {
-            let spec = raster.spec()?;
+            let (spec, detail_km) = raster.spec_for(world)?;
             let (enc, ext) = match format {
                 HeightFormat::Png16 => {
                     let p = file("png");
@@ -408,7 +424,7 @@ pub fn run_export_to(
                 }
             };
             let p = file("json");
-            let meta = serde_json::json!({
+            let mut meta = serde_json::json!({
                 "file": format!("{name}.{ext}"),
                 "width": spec.width,
                 "height": spec.height,
@@ -421,11 +437,14 @@ pub fn run_export_to(
                 "seed": world.config.seed,
                 "engineVersion": worldcore::ENGINE_VERSION,
             });
+            if let Some(km) = detail_km {
+                meta["detailErosionKm"] = serde_json::json!(km);
+            }
             write_json(out, &p, &meta)?;
             written.push(p);
         }
         ExportKind::NormalMap { raster, strength } => {
-            let spec = raster.spec()?;
+            let spec = raster.spec_for(world)?.0;
             let p = file("png");
             maps::write_normal_map(world, &spec, *strength, out.create(&p)?, progress)?;
             written.push(p);

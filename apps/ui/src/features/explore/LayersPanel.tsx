@@ -1,6 +1,8 @@
 import { Num, Section, Segmented, Toggle } from "../../components/controls";
 import { LAYER_GROUPS, layerAvailable, layerDef, MONTHS, VECTOR_DEFS } from "../../lib/layers";
+import { engine } from "../../engine";
 import { useStore } from "../../store";
+import { saveDetailRelief } from "../../store/map";
 import { PHASE_F_STAGES, rerunFrom } from "../timeline/actions";
 
 const STEPS = [50, 100, 250, 500, 1000, 2000];
@@ -96,6 +98,21 @@ export function LayersPanel() {
         )}
         <Toggle label="3D terrain" checked={s.terrain3d} onChange={(terrain3d) => s.setMap({ terrain3d })} tip="Extrudes land elevation. Tilt the map with right-drag or Ctrl+drag." />
         {s.terrain3d && <Num label="Exaggeration" unit="×" min={0.2} max={10} step={0.1} value={s.terrainExaggeration} onChange={(v) => s.setMap({ terrainExaggeration: v })} />}
+        {engine.detailStatus && (
+          <>
+            <Toggle
+              label="Detailed mountains (erosion)"
+              checked={s.detailRelief}
+              onChange={(detailRelief) => {
+                saveDetailRelief(detailRelief);
+                if (!detailRelief) void engine.detailClear?.();
+                s.setMap({ detailRelief });
+              }}
+              tip="When zoomed in (≤ ~2 km per pixel), mountains get ridges, side spurs and dendritic valleys from an erosion simulation, refined 4 km → 1 km → 250 m as you zoom. Solved in the background: tiles sharpen a few seconds after they first appear."
+            />
+            {s.detailRelief && s.detailPending > 0 && <p className="hint">Eroding mountains… {s.detailPending} patch(es) queued</p>}
+          </>
+        )}
       </Section>
 
       <Section title="Sun & date">

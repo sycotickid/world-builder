@@ -354,7 +354,27 @@ pub fn tile(world_id: &str, layer: &str, z: u8, x: u32, y: u32) -> Result<Vec<u8
     with_state(|s| worldhost::tiles::tile(s, world_id, layer, z, x, y)).map_err(|(_, m)| err(m))
 }
 
-/// Tile by route path `/{worldId}/{layer}/{z}/{x}/{y}.png` (layer may be percent-encoded).
+/// Background detail-erosion progress (JSON `DetailStatus`).
+#[wasm_bindgen]
+pub fn detail_status() -> String {
+    serde_json::to_string(&with_state(|s| s.detail.status())).expect("serializable")
+}
+
+/// Solves one queued detail-erosion patch (the worker calls this when idle, so a tile
+/// request never waits for more than one patch). Returns whether more work is queued.
+#[wasm_bindgen]
+pub fn detail_step() -> bool {
+    with_state(|s| s.detail.step())
+}
+
+/// Drops queued detail-erosion work (detailed mountains turned off).
+#[wasm_bindgen]
+pub fn detail_clear() {
+    with_state(|s| s.detail.clear_queue());
+}
+
+/// Tile by route path `/{worldId}/{layer}/{z}/{x}/{y}.png[?detail=1&v=N]` (layer may be
+/// percent-encoded).
 #[wasm_bindgen]
 pub fn tile_path(path: &str) -> Result<Vec<u8>, JsError> {
     with_state(|s| worldhost::tiles::route(s, path)).map_err(|(_, m)| err(m))

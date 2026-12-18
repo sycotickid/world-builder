@@ -32,6 +32,9 @@ pub struct UiExportRequest {
     pub vectors: Option<Vec<String>>,
     pub title: Option<String>,
     pub hillshade: Option<bool>,
+    /// Detail-erosion relief for heightmap, colour, hillshade and normal exports at
+    /// ≤ ~2 km/px (opt-in).
+    pub detail_erosion: Option<bool>,
     pub branch_id: Option<u32>,
     pub from_myr: Option<f64>,
     pub to_myr: Option<f64>,
@@ -79,6 +82,7 @@ fn raster(r: &UiExportRequest) -> RasterDef {
             .map(|bounds| CropDef::Bounds { bounds }),
         // 2ⁿ+1 sizes (game-engine heightmaps) are corner-registered.
         point_registration: r.width % 2 == 1 && r.height % 2 == 1,
+        detail_erosion: r.detail_erosion.unwrap_or(false),
     }
 }
 

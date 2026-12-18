@@ -37,6 +37,8 @@ pub struct AppState {
     projects: RwLock<HashMap<String, Arc<Project>>>,
     jobs: Mutex<HashMap<String, Arc<AtomicBool>>>,
     next: AtomicU64,
+    /// Detail-erosion patches for deep-zoom tiles (background solver + cache).
+    pub detail: crate::detail::DetailService,
 }
 
 impl AppState {

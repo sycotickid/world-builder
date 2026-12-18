@@ -6,6 +6,7 @@
 #![deny(clippy::disallowed_methods)]
 
 pub mod api;
+pub mod detail;
 pub mod export;
 pub mod stagevec;
 pub mod state;

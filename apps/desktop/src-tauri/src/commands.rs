@@ -285,6 +285,18 @@ pub fn cancel_job(state: State<'_, AppState>, job_id: String) {
     state.cancel(&job_id);
 }
 
+/// Background detail-erosion progress (map tiles poll this to refresh deep-zoom tiles).
+#[tauri::command]
+pub fn detail_status(state: State<'_, AppState>) -> worldhost::detail::DetailStatus {
+    state.detail.status()
+}
+
+/// Drops queued detail-erosion work (the user turned detailed mountains off).
+#[tauri::command]
+pub fn detail_clear(state: State<'_, AppState>) {
+    state.detail.clear_queue();
+}
+
 // ---------------------------------------------------------------------------------------
 // explorer
 

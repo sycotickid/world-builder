@@ -23,6 +23,14 @@ interface Props {
   map: MlMap;
 }
 
+/** Layers whose tiles change with detail erosion (`Layer::uses_elevation` in worldcore). */
+const ELEVATION_LAYER = /^(elevation|steps|dem|dem-bathy|satellite)(:|$)/;
+
+/** Tile URL; elevation-based layers carry the detail-erosion flag and version. */
+function tileUrl(worldId: string, layer: string, detailOn: boolean, version: number): string {
+  return engine.tileUrl(worldId, layer, ELEVATION_LAYER.test(layer) ? { on: detailOn, version } : undefined);
+}
+
 function rasterSwap(map: MlMap, key: "base" | "overlay", url: string | null, slot: Slot, opacity: number): void {
   swapSource(map, key, url, {
     source: (u) => ({ type: "raster", tiles: [u], tileSize: 256, maxzoom: 14 }),
@@ -61,20 +69,22 @@ export function RasterSync({ map }: Props) {
   const sun = useStore((s) => s.sunState);
   const terrain = useStore((s) => s.terrain3d);
   const terrainEx = useStore((s) => s.terrainExaggeration);
+  const detailOn = useStore((s) => s.detailRelief);
+  const detailVersion = useStore((s) => s.detailVersion);
 
   useEffect(() => {
-    const url = worldId ? engine.tileUrl(worldId, resolveLayer(base, month, stepM)) : null;
+    const url = worldId ? tileUrl(worldId, resolveLayer(base, month, stepM), detailOn, detailVersion) : null;
     rasterSwap(map, "base", url, "base", store().baseOpacity);
-  }, [map, worldId, base, month, stepM]);
+  }, [map, worldId, base, month, stepM, detailOn, detailVersion]);
 
   useEffect(() => {
     for (const id of allLayers(map, "base")) map.setPaintProperty(id, "raster-opacity", baseOpacity);
   }, [map, baseOpacity]);
 
   useEffect(() => {
-    const url = worldId && overlay ? engine.tileUrl(worldId, resolveLayer(overlay, month, stepM)) : null;
+    const url = worldId && overlay ? tileUrl(worldId, resolveLayer(overlay, month, stepM), detailOn, detailVersion) : null;
     rasterSwap(map, "overlay", url, "overlay", store().overlayOpacity);
-  }, [map, worldId, overlay, month, stepM]);
+  }, [map, worldId, overlay, month, stepM, detailOn, detailVersion]);
 
   useEffect(() => {
     for (const id of allLayers(map, "overlay")) map.setPaintProperty(id, "raster-opacity", overlayOpacity);
@@ -82,7 +92,7 @@ export function RasterSync({ map }: Props) {
 
   // Hillshade from the bathymetric DEM.
   useEffect(() => {
-    swapSource(map, "hillshade", worldId ? engine.tileUrl(worldId, "dem-bathy") : null, {
+    swapSource(map, "hillshade", worldId ? tileUrl(worldId, "dem-bathy", detailOn, detailVersion) : null, {
       source: demSource,
       layer: (source, id) => ({
         id,
@@ -93,14 +103,14 @@ export function RasterSync({ map }: Props) {
       slot: "hillshade",
     });
     applyHillshadeStyle(map);
-  }, [map, worldId]);
+  }, [map, worldId, detailOn, detailVersion]);
 
   useEffect(() => applyHillshadeStyle(map), [map, hillshade, hsEx, sun]);
 
   // 3D terrain from the land-only DEM (a source in use by terrain cannot be removed, so detach first).
   const terrainSrc = useRef<{ id: string; url: string } | null>(null);
   useEffect(() => {
-    const url = worldId && terrain ? engine.tileUrl(worldId, "dem") : null;
+    const url = worldId && terrain ? tileUrl(worldId, "dem", detailOn, detailVersion) : null;
     if (terrainSrc.current?.url !== url) {
       if (map.getTerrain()) map.setTerrain(null);
       if (terrainSrc.current && map.getSource(terrainSrc.current.id)) map.removeSource(terrainSrc.current.id);
@@ -112,7 +122,7 @@ export function RasterSync({ map }: Props) {
       }
     }
     if (terrainSrc.current) map.setTerrain({ source: terrainSrc.current.id, exaggeration: terrainEx });
-  }, [map, worldId, terrain, terrainEx]);
+  }, [map, worldId, terrain, terrainEx, detailOn, detailVersion]);
 
   return null;
 }
@@ -299,6 +309,58 @@ export function ViewSync({ map }: Props) {
     const def = layerDef(base);
     if (world && def && def.stage && !world.stages.includes(def.stage)) store().setMap({ baseLayer: "elevation" });
   }, [world, base]);
+
+  return null;
+}
+
+/**
+ * Detail-erosion refresh: polls the engine's background solver and, when newly solved patches
+ * are available, bumps the tile-URL version so deep-zoom tiles re-render (double-buffered, no
+ * flash). While work is still pending, refreshes are spaced out so panning does not reload the
+ * view every second; the last refresh happens as soon as the queue drains.
+ */
+export function DetailSync({ map }: Props) {
+  const worldId = useStore((s) => s.world?.id ?? null);
+  const on = useStore((s) => s.detailRelief);
+
+  useEffect(() => {
+    const status = engine.detailStatus?.bind(engine);
+    if (!on || !worldId || !status) {
+      store().setMap({ detailPending: 0 });
+      return;
+    }
+    let stopped = false;
+    let busy = false;
+    let lastSwap = 0;
+    const poll = async () => {
+      if (busy || stopped) return;
+      busy = true;
+      try {
+        const st = await status();
+        if (stopped) return;
+        const s = store();
+        if (s.detailPending !== st.pending) s.setMap({ detailPending: st.pending });
+        const now = performance.now();
+        // Shallow views have no detail tiles: keep their URLs (and tile cache) stable.
+        const deep = map.getZoom() >= 5;
+        if (deep && st.version !== s.detailVersion && (st.pending === 0 || now - lastSwap > 4000)) {
+          lastSwap = now;
+          s.setMap({ detailVersion: st.version });
+        }
+      } catch {
+        // engine busy or gone; try again next tick
+      } finally {
+        busy = false;
+      }
+    };
+    const timer = window.setInterval(() => void poll(), 1000);
+    map.on("zoomend", poll);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+      map.off("zoomend", poll);
+    };
+  }, [map, worldId, on]);
 
   return null;
 }

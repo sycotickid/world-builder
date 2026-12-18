@@ -1,9 +1,10 @@
 import type { ExportKind, ProjectionId } from "@terraforge/engine-api";
 import { Num, ProgressBar, Section, Select, Toggle } from "../../components/controls";
+import { engineKind } from "../../engine";
 import { getMap, viewBounds } from "../../map/instance";
 import { useStore } from "../../store";
 import { chooseOutput, runExport } from "./actions";
-import { canCrop, EXPORT_VECTORS, isCentered, KIND_GROUPS, KINDS, PROJECTIONS, RESOLUTIONS } from "./kinds";
+import { canCrop, detailEstimate, EXPORT_VECTORS, isCentered, KIND_GROUPS, KINDS, PROJECTIONS, RESOLUTIONS } from "./kinds";
 
 export function ExportPanel() {
   const d = useStore((s) => s.exportDraft);
@@ -172,7 +173,7 @@ export function ExportPanel() {
         </Section>
       )}
 
-      {(has("heightmap") || has("step") || has("vectors") || has("title") || has("hillshade")) && (
+      {(has("heightmap") || has("step") || has("vectors") || has("title") || has("hillshade") || has("detail")) && (
         <Section title="Options">
           {has("heightmap") && (
             <>
@@ -210,6 +211,17 @@ export function ExportPanel() {
             </div>
           )}
           {has("hillshade") && <Toggle label="Blend hillshade" checked={!!d.hillshade} onChange={(hillshade) => set({ hillshade })} />}
+          {has("detail") && (
+            <>
+              <Toggle
+                label="Detail erosion"
+                checked={!!d.detailErosion}
+                onChange={(detailErosion) => set({ detailErosion })}
+                tip="Ridge-and-spur mountains with dendritic valleys from a stream-power erosion solve (≤ 2 km per pixel only). Much slower than a plain export."
+              />
+              {d.detailErosion && <p className="hint">{detailEstimate(d, engineKind === "wasm").text}</p>}
+            </>
+          )}
         </Section>
       )}
 

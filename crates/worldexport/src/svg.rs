@@ -142,7 +142,7 @@ pub fn write_step_map_svg<W: Write>(
     let grid_spec = RasterSpec {
         width: gw,
         height: gh,
-        ..*spec
+        ..spec.clone()
     };
     let mut grid = Vec::with_capacity(gw as usize * gh as usize);
     raster::sample_heights(world, &grid_spec, |y0, rows| {

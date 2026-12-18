@@ -1,6 +1,6 @@
 import type { ExportKind, ProjectionId } from "@terraforge/engine-api";
 
-export type ExportOpt = "layer" | "projection" | "resolution" | "crop" | "heightmap" | "step" | "vectors" | "title" | "hillshade" | "history" | "range";
+export type ExportOpt = "layer" | "projection" | "resolution" | "crop" | "heightmap" | "step" | "vectors" | "title" | "hillshade" | "history" | "range" | "detail";
 
 export interface KindMeta {
   label: string;
@@ -17,15 +17,15 @@ const MAP_OPTS: ExportOpt[] = ["projection", "resolution", "crop"];
 const COLOR_LAYERS = ["satellite", "biome", "elevation", "koppen", "temperature:annual", "precipitation:annual", "population", "regions", "plates"];
 
 export const KINDS: Record<ExportKind, KindMeta> = {
-  heightmapPng16: { label: "Heightmap · 16-bit PNG", group: "Heightmap", ext: "png", opts: [...MAP_OPTS, "heightmap"] },
-  heightmapR16: { label: "Heightmap · R16 RAW", group: "Heightmap", ext: "r16", opts: [...MAP_OPTS, "heightmap"], note: "Little-endian unsigned 16-bit; use 2ⁿ+1 sizes for Unity/Unreal." },
-  heightmapR32: { label: "Heightmap · R32 RAW", group: "Heightmap", ext: "r32", opts: [...MAP_OPTS, "heightmap"] },
-  heightmapGeoTiff: { label: "Heightmap · float32 GeoTIFF", group: "Heightmap", ext: "tif", opts: [...MAP_OPTS, "heightmap"] },
+  heightmapPng16: { label: "Heightmap · 16-bit PNG", group: "Heightmap", ext: "png", opts: [...MAP_OPTS, "heightmap", "detail"] },
+  heightmapR16: { label: "Heightmap · R16 RAW", group: "Heightmap", ext: "r16", opts: [...MAP_OPTS, "heightmap", "detail"], note: "Little-endian unsigned 16-bit; use 2ⁿ+1 sizes for Unity/Unreal." },
+  heightmapR32: { label: "Heightmap · R32 RAW", group: "Heightmap", ext: "r32", opts: [...MAP_OPTS, "heightmap", "detail"] },
+  heightmapGeoTiff: { label: "Heightmap · float32 GeoTIFF", group: "Heightmap", ext: "tif", opts: [...MAP_OPTS, "heightmap", "detail"] },
   terrainTiles: { label: "Terrain-RGB tiles", group: "Heightmap", ext: null, opts: [], note: "Terrarium-encoded XYZ tile pyramid." },
-  colorMap: { label: "Colour map", group: "Maps", ext: "png", opts: ["layer", ...MAP_OPTS, "hillshade"], layers: COLOR_LAYERS },
+  colorMap: { label: "Colour map", group: "Maps", ext: "png", opts: ["layer", ...MAP_OPTS, "hillshade", "detail"], layers: COLOR_LAYERS },
   stepMapPng: { label: "Elevation step map · PNG", group: "Maps", ext: "png", opts: [...MAP_OPTS, "step"] },
   stepMapSvg: { label: "Elevation step map · SVG", group: "Maps", ext: "svg", opts: [...MAP_OPTS, "step"] },
-  normalMap: { label: "Normal map", group: "Maps", ext: "png", opts: MAP_OPTS },
+  normalMap: { label: "Normal map", group: "Maps", ext: "png", opts: [...MAP_OPTS, "detail"] },
   splatMaps: { label: "Splat / mask maps", group: "Maps", ext: null, opts: MAP_OPTS, note: "RGBA sets: biome weights, water, snow, rock." },
   cubeMap: { label: "Cube map (6 faces)", group: "Maps", ext: null, opts: ["layer", "resolution"], layers: COLOR_LAYERS },
   poster: { label: "Poster", group: "Maps", ext: "png", opts: ["layer", ...MAP_OPTS, "vectors", "title", "hillshade"], layers: COLOR_LAYERS },
@@ -81,4 +81,41 @@ export function isCentered(p: ProjectionId): boolean {
 
 export function canCrop(p: ProjectionId): boolean {
   return p === "equirectangular" || p === "mercator";
+}
+
+/** Pixels coarser than this (km) ignore detail erosion (`worldcore::detail_view::MAX_PIXEL_KM`). */
+export const DETAIL_MAX_PIXEL_KM = 2.6;
+
+/** Rough ground size (km) of one export pixel at the raster centre. */
+export function exportPixelKm(d: { projection: ProjectionId; width: number; crop?: [number, number, number, number]; radiusDeg?: number }, radiusKm = 6371): number {
+  const kmPerDeg = (Math.PI * radiusKm) / 180;
+  if (d.crop && canCrop(d.projection)) {
+    const [w, s, e, n] = d.crop;
+    const span = (e < w ? e + 360 : e) - w;
+    return (span * kmPerDeg * Math.cos((((s + n) / 2) * Math.PI) / 180)) / Math.max(1, d.width);
+  }
+  if (d.projection === "azimuthalEquidistant") return (2 * (d.radiusDeg ?? 30) * kmPerDeg) / Math.max(1, d.width);
+  if (d.projection === "orthographic") return (2 * radiusKm) / Math.max(1, d.width);
+  return (2 * Math.PI * radiusKm) / Math.max(1, d.width);
+}
+
+/**
+ * Detail-erosion hint for an export: whether it applies, the cascade resolution used and a rough
+ * upper-bound time (whole raster area treated as rugged land; measured on a 24-thread desktop,
+ * expect 2–3× on 8 cores and much more on the web).
+ */
+export function detailEstimate(
+  d: { projection: ProjectionId; width: number; height: number; crop?: [number, number, number, number]; radiusDeg?: number },
+  web: boolean,
+): { ok: boolean; text: string } {
+  const px = exportPixelKm(d);
+  if (px > DETAIL_MAX_PIXEL_KM) return { ok: false, text: `${px.toFixed(1)} km/px is too coarse: crop to a region or raise the resolution to ≤ 2 km/px.` };
+  let level = px > 0.9 ? 0 : px > 0.35 ? 1 : 2;
+  if (web) level = Math.min(level, 1);
+  const res = ["4 km", "1 km", "250 m"][level]!;
+  const secPerMkm2 = [6, 12, 140][level]! * (web ? 4 : 1);
+  const areaMkm2 = (d.width * px * d.height * px) / 1e6;
+  const s = areaMkm2 * secPerMkm2;
+  const fmt = (t: number) => (t < 90 ? `${Math.max(1, Math.round(t))} s` : `${Math.round(t / 60)} min`);
+  return { ok: true, text: `${px.toFixed(2)} km/px → ${res} erosion; up to ~${fmt(s)}–${fmt(3 * s)} (only rugged land is eroded).` };
 }

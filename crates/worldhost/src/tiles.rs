@@ -18,8 +18,12 @@ pub enum TileError {
 
 pub type RouteError = (TileError, String);
 
-/// Parses a tile path (leading/trailing slashes ignored) and renders it.
+/// Parses a tile path (leading/trailing slashes ignored) and renders it. An optional query
+/// string selects detail erosion: `?detail=1` (any `v=` parameter is a cache-busting
+/// version from [`crate::detail::DetailStatus`] and is ignored here).
 pub fn route(state: &AppState, path: &str) -> Result<Vec<u8>, RouteError> {
+    let (path, query) = path.split_once('?').unwrap_or((path, ""));
+    let detail = query.split('&').any(|kv| kv == "detail=1");
     let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
     let [world_id, layer, z, x, y] = parts.as_slice() else {
         return Err((TileError::NotFound, format!("bad tile path: {path}")));
@@ -35,10 +39,10 @@ pub fn route(state: &AppState, path: &str) -> Result<Vec<u8>, RouteError> {
     if z > MAX_ZOOM || x >= 1 << z || y >= 1 << z {
         return Err(bad("tile coordinates"));
     }
-    tile(state, world_id, &percent_decode(layer), z, x, y)
+    tile_with(state, world_id, &percent_decode(layer), z, x, y, detail)
 }
 
-/// Renders one tile as PNG.
+/// Renders one tile as PNG (plain sampler).
 pub fn tile(
     state: &AppState,
     world_id: &str,
@@ -46,6 +50,20 @@ pub fn tile(
     z: u8,
     x: u32,
     y: u32,
+) -> Result<Vec<u8>, RouteError> {
+    tile_with(state, world_id, layer, z, x, y, false)
+}
+
+/// Renders one tile as PNG; with `detail`, deep-zoom elevation layers use detail-eroded
+/// heights as far as they are solved (see [`crate::detail`]).
+pub fn tile_with(
+    state: &AppState,
+    world_id: &str,
+    layer: &str,
+    z: u8,
+    x: u32,
+    y: u32,
+    detail: bool,
 ) -> Result<Vec<u8>, RouteError> {
     let rgba = if world_id == "none" {
         worldcore::tile::test_pattern_rgba(z, x, y, TILE_SIZE)
@@ -55,7 +73,14 @@ pub fn tile(
             .ok_or_else(|| (TileError::NotFound, format!("unknown world {world_id}")))?;
         let layer = Layer::parse(layer)
             .ok_or_else(|| (TileError::NotFound, format!("unknown layer {layer}")))?;
-        render::render_tile(&world, layer, z, x, y, TILE_SIZE)
+        let eroded = if detail {
+            state
+                .detail
+                .render_tile(world_id, &world, layer, z, x, y, TILE_SIZE)
+        } else {
+            None
+        };
+        eroded.unwrap_or_else(|| render::render_tile(&world, layer, z, x, y, TILE_SIZE))
     };
     encode_png(&rgba, TILE_SIZE, TILE_SIZE).map_err(|e| (TileError::Internal, e.to_string()))
 }
