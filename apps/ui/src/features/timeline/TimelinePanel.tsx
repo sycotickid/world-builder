@@ -32,6 +32,8 @@ const MARKER_STYLE: Record<Marker["kind"], { icon: string; color: string; name: 
   snowball: { icon: "❄", color: "#e0f2ff", name: "Snowball risk" },
   rift: { icon: "⋀", color: "#ef476f", name: "Rift" },
   collision: { icon: "✕", color: "#ffd166", name: "Collision" },
+  reorganisation: { icon: "↻", color: "#90e0ef", name: "Plate reorganisation" },
+  subduction: { icon: "⌄", color: "#c77dff", name: "Subduction begins" },
 };
 
 function useWidth(ref: RefObject<HTMLDivElement | null>): number {

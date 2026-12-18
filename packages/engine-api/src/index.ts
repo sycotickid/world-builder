@@ -54,7 +54,7 @@ export interface Metrics {
 
 export interface Marker {
   timeMyr: number;
-  kind: "supercontinent" | "dispersal" | "snowball" | "rift" | "collision";
+  kind: "supercontinent" | "dispersal" | "snowball" | "rift" | "collision" | "reorganisation" | "subduction";
   label: string;
   lat: number | null;
   lon: number | null;
