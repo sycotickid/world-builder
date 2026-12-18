@@ -1,0 +1,304 @@
+/**
+ * Null-rendering components that keep MapLibre sources/layers in step with the store.
+ * Sources are updated in place (`setData`, paint/layout properties) or double-buffered for tiled
+ * sources (see ./buffered.ts); the map itself is never recreated.
+ */
+import type { Map as MlMap } from "maplibre-gl";
+import { useEffect, useRef } from "react";
+import { engine } from "../engine";
+import { annProps, applyOverrides } from "../lib/annotations";
+import { errorText } from "../lib/errors";
+import { densify, terminatorPolygon } from "../lib/geo";
+import { layerDef, resolveLayer, VECTOR_DEFS, vectorKind } from "../lib/layers";
+import { EMPTY_FC, fetchVectors } from "../lib/vectorCache";
+import { store, useStore } from "../store";
+import type { VectorToggle } from "../store/types";
+import { allLayers, swapSource } from "./buffered";
+import type { Fonts } from "./glyphs";
+import { vectorLayers } from "./layerSpecs";
+import { setupFeatures } from "./setupFeatures";
+import { addLayerAt, ensureGeoJson, setGeoJson, setVisible, type Slot } from "./slots";
+
+interface Props {
+  map: MlMap;
+}
+
+function rasterSwap(map: MlMap, key: "base" | "overlay", url: string | null, slot: Slot, opacity: number): void {
+  swapSource(map, key, url, {
+    source: (u) => ({ type: "raster", tiles: [u], tileSize: 256, maxzoom: 14 }),
+    layer: (source, id) => ({ id, type: "raster", source, paint: { "raster-fade-duration": 0, "raster-opacity": opacity } }),
+    slot,
+  });
+}
+
+function demSource(url: string) {
+  return { type: "raster-dem" as const, tiles: [url], tileSize: 256, encoding: "terrarium" as const, maxzoom: 12 };
+}
+
+/** Applies hillshade paint/visibility from the store to every buffered hillshade layer. */
+export function applyHillshadeStyle(map: MlMap): void {
+  const s = store();
+  for (const id of allLayers(map, "hillshade")) {
+    map.setLayoutProperty(id, "visibility", s.hillshade ? "visible" : "none");
+    map.setPaintProperty(id, "hillshade-exaggeration", s.hillshadeExaggeration);
+    const sun = s.sunState;
+    map.setPaintProperty(id, "hillshade-illumination-anchor", sun ? "map" : "viewport");
+    map.setPaintProperty(id, "hillshade-illumination-direction", sun ? sun.azimuthDeg : 335);
+    map.setPaintProperty(id, "hillshade-illumination-altitude", sun ? Math.max(1, Math.min(90, sun.elevationDeg)) : 45);
+  }
+}
+
+export function RasterSync({ map }: Props) {
+  const worldId = useStore((s) => s.world?.id ?? null);
+  const base = useStore((s) => s.baseLayer);
+  const month = useStore((s) => s.month);
+  const stepM = useStore((s) => s.stepM);
+  const baseOpacity = useStore((s) => s.baseOpacity);
+  const overlay = useStore((s) => s.overlayLayer);
+  const overlayOpacity = useStore((s) => s.overlayOpacity);
+  const hillshade = useStore((s) => s.hillshade);
+  const hsEx = useStore((s) => s.hillshadeExaggeration);
+  const sun = useStore((s) => s.sunState);
+  const terrain = useStore((s) => s.terrain3d);
+  const terrainEx = useStore((s) => s.terrainExaggeration);
+
+  useEffect(() => {
+    const url = worldId ? engine.tileUrl(worldId, resolveLayer(base, month, stepM)) : null;
+    rasterSwap(map, "base", url, "base", store().baseOpacity);
+  }, [map, worldId, base, month, stepM]);
+
+  useEffect(() => {
+    for (const id of allLayers(map, "base")) map.setPaintProperty(id, "raster-opacity", baseOpacity);
+  }, [map, baseOpacity]);
+
+  useEffect(() => {
+    const url = worldId && overlay ? engine.tileUrl(worldId, resolveLayer(overlay, month, stepM)) : null;
+    rasterSwap(map, "overlay", url, "overlay", store().overlayOpacity);
+  }, [map, worldId, overlay, month, stepM]);
+
+  useEffect(() => {
+    for (const id of allLayers(map, "overlay")) map.setPaintProperty(id, "raster-opacity", overlayOpacity);
+  }, [map, overlayOpacity]);
+
+  // Hillshade from the bathymetric DEM.
+  useEffect(() => {
+    swapSource(map, "hillshade", worldId ? engine.tileUrl(worldId, "dem-bathy") : null, {
+      source: demSource,
+      layer: (source, id) => ({
+        id,
+        type: "hillshade",
+        source,
+        paint: { "hillshade-shadow-color": "#1a1410", "hillshade-highlight-color": "#fffaf0" },
+      }),
+      slot: "hillshade",
+    });
+    applyHillshadeStyle(map);
+  }, [map, worldId]);
+
+  useEffect(() => applyHillshadeStyle(map), [map, hillshade, hsEx, sun]);
+
+  // 3D terrain from the land-only DEM (a source in use by terrain cannot be removed, so detach first).
+  const terrainSrc = useRef<{ id: string; url: string } | null>(null);
+  useEffect(() => {
+    const url = worldId && terrain ? engine.tileUrl(worldId, "dem") : null;
+    if (terrainSrc.current?.url !== url) {
+      if (map.getTerrain()) map.setTerrain(null);
+      if (terrainSrc.current && map.getSource(terrainSrc.current.id)) map.removeSource(terrainSrc.current.id);
+      terrainSrc.current = null;
+      if (url) {
+        const id = `terrain-src-${Date.now().toString(36)}`;
+        map.addSource(id, demSource(url));
+        terrainSrc.current = { id, url };
+      }
+    }
+    if (terrainSrc.current) map.setTerrain({ source: terrainSrc.current.id, exaggeration: terrainEx });
+  }, [map, worldId, terrain, terrainEx]);
+
+  return null;
+}
+const warned = new Set<string>();
+
+export function VectorSync({ map, fonts }: Props & { fonts: Fonts | null }) {
+  const world = useStore((s) => s.world);
+  const vectors = useStore((s) => s.vectors);
+  const contourStep = useStore((s) => s.contourStep);
+  const month = useStore((s) => s.month);
+  const annotations = useStore((s) => s.annotations);
+  const selectedLabel = useStore((s) => s.selectedLabel);
+  const loaded = useRef<Partial<Record<VectorToggle, string>>>({});
+  const rawLabels = useRef<GeoJSON.FeatureCollection>(EMPTY_FC);
+
+  // Sources and layers once (hidden until toggled).
+  useEffect(() => {
+    for (const def of VECTOR_DEFS) {
+      ensureGeoJson(map, `v-${def.id}`);
+      for (const { layer, slot, text } of vectorLayers(def.id, fonts)) {
+        if (text && !fonts) continue;
+        addLayerAt(map, layer, slot);
+        setVisible(map, layer.id, false);
+      }
+    }
+  }, [map, fonts]);
+
+  useEffect(() => {
+    for (const def of VECTOR_DEFS) {
+      const available = !!world && (def.stage === null || world.stages.includes(def.stage));
+      const on = vectors[def.id] && available;
+      for (const { layer } of vectorLayers(def.id, fonts)) setVisible(map, layer.id, on);
+      if (!on || !world) continue;
+      const kind = vectorKind(def.id, { contourStep, month });
+      const key = `${world.id}|${kind}`;
+      if (loaded.current[def.id] === key) continue;
+      loaded.current[def.id] = key;
+      fetchVectors(world.id, kind).then(
+        (fc) => {
+          if (loaded.current[def.id] !== key) return;
+          if (def.id === "labels") {
+            rawLabels.current = fc;
+            setGeoJson(map, "v-labels", applyOverrides(fc, store().annotations));
+          } else setGeoJson(map, `v-${def.id}`, fc);
+        },
+        (e: unknown) => {
+          loaded.current[def.id] = undefined;
+          const w = `${def.id}:${errorText(e)}`;
+          if (!warned.has(w)) {
+            warned.add(w);
+            store().pushToast("error", `Vectors "${kind}": ${errorText(e)}`);
+          }
+        },
+      );
+    }
+  }, [map, fonts, world, vectors, contourStep, month]);
+
+  // Auto-label overrides follow the annotation collection.
+  useEffect(() => {
+    setGeoJson(map, "v-labels", applyOverrides(rawLabels.current, annotations));
+  }, [map, annotations]);
+
+  useEffect(() => {
+    if (map.getLayer("v-labels-selected")) map.setFilter("v-labels-selected", ["==", ["get", "key"], selectedLabel ?? "__none__"]);
+  }, [map, selectedLabel]);
+
+  return null;
+}
+
+export function AnnotationSync({ map }: Props) {
+  const annotations = useStore((s) => s.annotations);
+  const selected = useStore((s) => s.selectedAnn);
+  const tool = useStore((s) => s.tool);
+  const draft = useStore((s) => s.draft);
+  const measure = useStore((s) => s.measure);
+
+  useEffect(() => {
+    const features: GeoJSON.Feature[] = [];
+    for (const f of annotations.features) {
+      const p = annProps(f);
+      if (p && f.geometry) features.push({ ...f, properties: { ...p, selected: p.id === selected } });
+    }
+    setGeoJson(map, "ann", { type: "FeatureCollection", features });
+  }, [map, annotations, selected]);
+
+  useEffect(() => {
+    const pts = tool.startsWith("measure") ? measure : draft;
+    const closed = tool === "polygon" || tool === "measure-area";
+    const features: GeoJSON.Feature[] = pts.map((p) => ({ type: "Feature", properties: {}, geometry: { type: "Point", coordinates: p } }));
+    if (pts.length >= 2) {
+      const line = densify(pts, closed);
+      features.push({
+        type: "Feature",
+        properties: {},
+        geometry: closed && pts.length >= 3 ? { type: "Polygon", coordinates: [line] } : { type: "LineString", coordinates: line },
+      });
+    }
+    setGeoJson(map, "draft", { type: "FeatureCollection", features });
+  }, [map, tool, draft, measure]);
+
+  return null;
+}
+
+export function SetupSync({ map }: Props) {
+  const tab = useStore((s) => s.tab);
+  const config = useStore((s) => s.config);
+  const selected = useStore((s) => s.selectedSeed);
+
+  useEffect(() => {
+    const show = tab === "setup";
+    for (const id of ["setup-seed", "setup-arrow", "setup-spawn"]) setVisible(map, id, show);
+    if (show) setGeoJson(map, "setup", setupFeatures(config, selected));
+  }, [map, tab, config, selected]);
+
+  return null;
+}
+
+export function InspectSync({ map }: Props) {
+  const cell = useStore((s) => s.cell);
+  useEffect(() => {
+    setGeoJson(
+      map,
+      "inspect-pt",
+      cell ? { type: "Feature", properties: {}, geometry: { type: "Point", coordinates: [cell.lon, cell.lat] } } : EMPTY_FC,
+    );
+  }, [map, cell]);
+  return null;
+}
+
+export function SunSync({ map }: Props) {
+  const worldId = useStore((s) => s.world?.id ?? null);
+  const enabled = useStore((s) => s.sunEnabled);
+  const day = useStore((s) => s.dayOfYear);
+  const hour = useStore((s) => s.hourUtc);
+  const terminator = useStore((s) => s.terminator);
+  const sun = useStore((s) => s.sunState);
+
+  useEffect(() => {
+    if (!enabled || !worldId) {
+      store().setMap({ sunState: null });
+      return;
+    }
+    let timer = 0;
+    let token = 0;
+    const query = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        const my = ++token;
+        const c = map.getCenter();
+        engine.sun(worldId, day, hour, c.lat, c.lng).then(
+          (s) => my === token && store().setMap({ sunState: s }),
+          (e: unknown) => store().pushToast("error", `Sun position: ${errorText(e)}`),
+        );
+      }, 120);
+    };
+    query();
+    map.on("moveend", query);
+    return () => {
+      window.clearTimeout(timer);
+      map.off("moveend", query);
+    };
+  }, [map, worldId, enabled, day, hour]);
+
+  useEffect(() => {
+    const on = terminator && !!sun;
+    setVisible(map, "terminator", on);
+    if (on && sun) setGeoJson(map, "terminator", terminatorPolygon(sun.lat, sun.lon));
+  }, [map, terminator, sun]);
+
+  return null;
+}
+
+export function ViewSync({ map }: Props) {
+  const projection = useStore((s) => s.projection);
+  const world = useStore((s) => s.world);
+  const base = useStore((s) => s.baseLayer);
+
+  useEffect(() => {
+    map.setProjection({ type: projection });
+  }, [map, projection]);
+
+  // Keep the base layer valid for the world on display.
+  useEffect(() => {
+    const def = layerDef(base);
+    if (world && def && def.stage && !world.stages.includes(def.stage)) store().setMap({ baseLayer: "elevation" });
+  }, [world, base]);
+
+  return null;
+}

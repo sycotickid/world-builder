@@ -1,35 +1,49 @@
-import type { EngineInfo } from "@terraforge/engine-api";
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
+import { ChronicleDrawer } from "./features/chronicle/ChronicleDrawer";
+import { loadAnnotations, scheduleSave } from "./features/labels/actions";
+import { PhaseFProgress } from "./features/timeline/PhaseFProgress";
+import { TimelinePanel } from "./features/timeline/TimelinePanel";
+import { LeftPanel } from "./components/LeftPanel";
+import { Toasts } from "./components/Toasts";
+import { TopBar } from "./components/TopBar";
 import { engine } from "./engine";
-import { MapView } from "./MapView";
-import { Sidebar } from "./Sidebar";
+import { errorText } from "./lib/errors";
+import { MapView } from "./map/MapView";
 import { useStore } from "./store";
 
 export function App() {
-  const [info, setInfo] = useState<EngineInfo | null>(null);
-  const error = useStore((s) => s.error);
-  const busy = useStore((s) => s.busy);
-
   useEffect(() => {
-    engine.info().then(setInfo, (e: unknown) => useStore.getState().setError(`engine unavailable: ${String(e)}`));
+    engine.info().then(
+      (i) => useStore.getState().setEngineInfo(i),
+      (e: unknown) => useStore.getState().pushToast("error", `Engine unavailable: ${errorText(e)}`),
+    );
+
+    // Annotations follow finished worlds and persist (debounced) on edit.
+    const unsub = useStore.subscribe((s, prev) => {
+      if (s.world?.id !== prev.world?.id || s.worldKind !== prev.worldKind) {
+        void loadAnnotations(s.worldKind === "finished" ? (s.world?.id ?? null) : null);
+      } else if (s.annotations !== prev.annotations && s.annotationsWorld && s.annotationsWorld === prev.annotationsWorld) {
+        scheduleSave();
+      }
+    });
+    return unsub;
   }, []);
 
   return (
     <div className="app">
-      <Sidebar />
-      <main className="stage">
-        <MapView />
-        <div className="hud">
-          <strong>Terraforge</strong>
-          {info && (
-            <span className="muted">
-              engine {info.engineVersion} · {info.host} · {info.threads} threads
-            </span>
-          )}
-          {busy && <span className="busy">{busy}</span>}
-          {error && <span className="hud-error">{error}</span>}
-        </div>
-      </main>
+      <TopBar />
+      <div className="workspace">
+        <LeftPanel />
+        <main className="stage">
+          <div className="map-wrap">
+            <MapView />
+            <PhaseFProgress />
+            <ChronicleDrawer />
+          </div>
+          <TimelinePanel />
+        </main>
+      </div>
+      <Toasts />
     </div>
   );
 }

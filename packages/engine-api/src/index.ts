@@ -228,6 +228,11 @@ export interface EngineAPI {
   /** Re-runs Phase F from `stage` with a patched config. Returns a new world id. */
   rerunFrom(worldId: string, stage: StageId, config: WorldConfig, onProgress: (e: ProgressEvent) => void): Promise<WorldSummary>;
   cancel(jobId: string): Promise<void>;
+  /**
+   * Optional: summary of an already-registered (e.g. finished) world, so the UI can reopen worlds
+   * listed in `BranchInfo.worlds`. Without it the UI synthesises a summary from the project config.
+   */
+  worldSummary?(worldId: string): Promise<WorldSummary>;
 
   inspect(worldId: string, lat: number, lon: number): Promise<CellInfo>;
   vectors(worldId: string, kind: VectorKind): Promise<GeoJSON.FeatureCollection>;

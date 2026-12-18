@@ -1,0 +1,66 @@
+import { isNative } from "../engine";
+import { cancelJob } from "../lib/jobs";
+import { useStore } from "../store";
+import { ProgressBar } from "./controls";
+
+export function TopBar() {
+  const project = useStore((s) => s.project);
+  const projectName = useStore((s) => s.projectName);
+  const job = useStore((s) => s.job);
+  const info = useStore((s) => s.engineInfo);
+  const world = useStore((s) => s.world);
+  const worldKind = useStore((s) => s.worldKind);
+  const worldRef = useStore((s) => s.worldRef);
+  const setChronicle = useStore((s) => s.setChronicleOpen);
+  const config = useStore((s) => s.config);
+  const timelineOpen = useStore((s) => s.timelineOpen);
+  const setDock = useStore((s) => s.setTimelineDock);
+  const hasChronicle = !!world && worldKind === "finished" && world.stages.includes("population") && config.population.eras;
+
+  return (
+    <header className="topbar">
+      <div className="brand">
+        <strong>Terraforge</strong>
+        <span className="project-name">{project?.name ?? projectName}</span>
+        {world && (
+          <span className="chip">
+            {worldKind === "finished" ? "Finished world" : worldKind === "frame" ? "History frame" : "Plate preview"}
+            {worldRef ? ` · ${worldRef.timeMyr} Myr` : ""}
+          </span>
+        )}
+      </div>
+
+      <div className="status">
+        {job ? (
+          <>
+            <span className="job-label">{job.label}</span>
+            <span className="muted">
+              {job.stage}
+              {job.timeMyr != null ? ` · ${job.timeMyr.toFixed(0)} Myr` : ""}
+            </span>
+            <ProgressBar fraction={job.fraction} />
+            <span className="muted small">{Math.round(job.fraction * 100)}%</span>
+            <button className="danger small" onClick={() => void cancelJob()} disabled={!job.jobId}>
+              Cancel
+            </button>
+          </>
+        ) : (
+          <span className="muted small">Ready</span>
+        )}
+      </div>
+
+      <div className="topbar-right">
+        <button className="small" disabled={!hasChronicle} onClick={() => setChronicle(true)} title="Historical eras of this world">
+          Chronicle
+        </button>
+        <button className="small" onClick={() => setDock({ open: !timelineOpen })}>
+          {timelineOpen ? "Hide timeline" : "Timeline"}
+        </button>
+        <span className="engine-info muted small" title={info ? `app ${info.appVersion}` : ""}>
+          {!isNative && <span className="badge">MOCK</span>}
+          {info ? `engine ${info.engineVersion} · ${info.host} · ${info.threads} threads` : "engine…"}
+        </span>
+      </div>
+    </header>
+  );
+}
