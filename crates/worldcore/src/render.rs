@@ -108,9 +108,36 @@ impl<'w> Sampler<'w> {
 
     /// Elevation with sub-cell procedural detail (deterministic, zoom-independent).
     pub fn elevation(&mut self, p: Vec3) -> f32 {
-        let (t, w, c) = self.locate(p);
+        let (t, w, c) = self.locate(self.world.coast_warp(p));
         let base = self.interp(t, w, |i| self.world.elevation[i]);
-        base + self.world.detail(p, c as usize)
+        base + self.world.detail_at(p, c as usize, base)
+    }
+
+    /// Lambertian hillshade factor at `p` (1 = flat ground; light from the north-west at
+    /// 45°), from the detailed surface sampled `step` radians apart. Land only; sea is 1.
+    /// `exaggeration` scales slopes (≈ 10–30 suits planet-scale views).
+    pub fn hillshade(&mut self, p: Vec3, step: f64, exaggeration: f64) -> f32 {
+        let e0 = f64::from(self.elevation(p));
+        if e0 < 0.0 {
+            return 1.0;
+        }
+        let (east, north) = math::tangent_basis(p);
+        let at = |s: &mut Self, d: Vec3| {
+            f64::from(s.elevation(math::normalize(math::add(p, math::scale(d, step))))).max(0.0)
+        };
+        let (ee, en) = (at(self, east), at(self, north));
+        let (ew, es) = (
+            at(self, math::scale(east, -1.0)),
+            at(self, math::scale(north, -1.0)),
+        );
+        let run = 2.0 * step * self.world.radius_km() * 1000.0;
+        let dzdx = (ee - ew) / run * exaggeration;
+        let dzdy = (en - es) / run * exaggeration;
+        // Surface normal (-dzdx, -dzdy, 1) against a light from azimuth 315°, altitude 45°.
+        let l = [-0.5, 0.5, math::sqrt(0.5)];
+        let nl = math::sqrt(dzdx * dzdx + dzdy * dzdy + 1.0);
+        let shade = (-dzdx * l[0] - dzdy * l[1] + l[2]) / nl / l[2];
+        shade.clamp(0.35, 1.3) as f32
     }
 
     /// Returns the RGBA colour of `layer` at unit-sphere position `p`.
@@ -191,7 +218,7 @@ impl<'w> Sampler<'w> {
                     }
                     Layer::Soil => rgb(palette::SEQUENTIAL.at(self.interp(t, w, |i| life.soil[i]))),
                     _ => {
-                        let e = self.interp(t, w, |i| world.elevation[i]) + world.detail(p, c);
+                        let e = self.elevation(p);
                         rgb(crate::biome::satellite_color(world, p, c, e))
                     }
                 }

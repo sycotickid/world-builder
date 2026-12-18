@@ -71,14 +71,44 @@ impl World {
     /// Sub-cell procedural elevation detail at `p` near cell `c` (SPEC §3.2 Tier B, §7.4).
     /// Deterministic and independent of zoom, so tiles and exports agree.
     pub fn detail(&self, p: Vec3, c: usize) -> f32 {
+        self.detail_at(p, c, self.elevation[c])
+    }
+
+    /// [`World::detail`] for a point whose interpolated base elevation is `base` (m).
+    ///
+    /// Detail fades out toward sea level, so it never scatters single-pixel islets and
+    /// ponds along coasts; coastline shape at sub-cell scale comes from
+    /// [`World::coast_warp`] instead. In mountains, ridged noise (valleys and crests) takes
+    /// over from rolling fBm.
+    pub fn detail_at(&self, p: Vec3, c: usize, base: f32) -> f32 {
         let relief = f64::from(self.relief()[c]);
-        let freq = 2.5 / self.mesh.spacing;
-        let q = math::scale(p, freq);
-        let rough = noise::fbm(self.detail_seed, q, 5, 2.07, 0.5);
+        let amp = 30.0 + 0.3 * relief;
+        let k = math::smoothstep(0.0, 1.2 * amp, f64::from(base).abs());
+        if k <= 0.0 {
+            return 0.0;
+        }
+        let q = math::scale(p, 2.5 / self.mesh.spacing);
+        let rough = noise::fbm(self.detail_seed, q, 4, 2.07, 0.47);
         let ridges = noise::ridged(self.detail_seed ^ 0x5bd1, q, 4, 2.13, 0.55) - 0.5;
         let mountain = (relief / 1500.0).min(1.0);
-        let amp = 30.0 + 0.3 * relief;
-        (amp * (rough * (1.0 - mountain) + (ridges * 1.4 + rough * 0.3) * mountain)) as f32
+        let full = rough * (1.0 - mountain) + (ridges * 1.4 + rough * 0.3) * mountain;
+        (amp * full * k) as f32
+    }
+
+    /// Where to sample the interpolated base surface for point `p`: a smooth domain warp
+    /// of about a fifth of a cell. It bends coastlines (and contours) into coherent
+    /// sub-cell bays and headlands, and hides mesh triangles, without creating new islets
+    /// (a gentle warp only deforms shapes; it does not tear them).
+    pub fn coast_warp(&self, p: Vec3) -> Vec3 {
+        let f = 2.0 / self.mesh.spacing;
+        let q = math::scale(p, f);
+        let w = noise::warp(
+            self.detail_seed ^ 0xC0A5,
+            q,
+            0.22 * self.mesh.spacing * f,
+            3,
+        );
+        math::normalize(w)
     }
 
     pub fn radius_km(&self) -> f64 {
