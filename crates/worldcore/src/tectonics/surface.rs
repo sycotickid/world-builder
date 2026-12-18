@@ -9,8 +9,11 @@
 //!   rock erodibility and a latitude/continentality precipitation proxy.
 //! * **Hillslope diffusion** between land parcels.
 //! * **Sediment routing:** eroded volume travels down the drainage network, filling closed
-//!   depressions (intracratonic and foreland basins), dropping on low-gradient plains, and
-//!   building shelves and continental rises where rivers reach the sea.
+//!   depressions (intracratonic and foreland basins), dropping on low-gradient plains
+//!   only up to their graded profile, and building shelves and continental rises where
+//!   rivers reach the sea.
+//! * **Wave planation:** the sea bevels coastal land toward sea level (fast on soft
+//!   cover, slow on basement), so coasts retreat into low coastal plains.
 //!
 //! Eroded rock thins the crust (so the surface rebounds isostatically and old ranges wear
 //! down slowly); deposits thicken a sediment layer that is advected with the parcel.
@@ -45,6 +48,11 @@ const K_FLUVIAL: f64 = 0.05;
 const DROP_REF: f64 = 1000.0;
 /// Hillslope diffusion (fraction of neighbour differences per Myr).
 const KAPPA: f32 = 0.006;
+/// Graded slope of an alluvial plain (m/m): rivers aggrade no higher above their outlet.
+const GRADE: f64 = 0.0002;
+/// Wave planation of coastal land: share of its height above sea level cut per Myr at
+/// erodibility 1 (soft cover); hard basement retreats ≈ 5× slower.
+const WAVE: f64 = 0.08;
 /// Share of a regional load deficit expressed as flexural depression.
 const FLEX: f32 = 0.25;
 /// Largest eustatic sea-level anomaly from basin-volume changes (m).
@@ -525,11 +533,41 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
         dep[c] = diff[c].max(0.0);
     }
 
-    // Sediment routing, upstream first.
     let sed_lift = SED_LIFT / g;
     let spacing_m = mesh.spacing * p.radius_km * 1000.0;
     let mut qs = vec![0.0f64; n];
     let mut sea_in = vec![0.0f64; n];
+
+    // Wave planation: the sea cuts back cliffs and headlands, bevelling coastal land
+    // toward sea level (soft cover retreats fast, hard basement slowly). The debris goes
+    // to the deepest adjacent sea cell and builds the shelf with the river load.
+    for c in 0..n {
+        if h[c] < sl {
+            continue;
+        }
+        let mut sink: Option<usize> = None;
+        for &j in mesh.neighbors(c) {
+            let j = j as usize;
+            if h[j] < sl && sink.is_none_or(|s| h[j] < h[s]) {
+                sink = Some(j);
+            }
+        }
+        let Some(s) = sink else { continue };
+        let k = f64::from(erodibility(st.crust[c], st.age[c], st.sed[c], st.exhum[c]));
+        // Surface lowering this step, then the column that must go to achieve it
+        // (sediment first, then rock; each rebounds isostatically).
+        let lower = ((WAVE * k * dt).min(0.5) * f64::from(h[c] - sl)) as f32;
+        let sed_left = (st.sed[c] - removed[c]).max(0.0);
+        let from_sed = (lower / sed_lift).min(sed_left);
+        let from_rock = (lower - from_sed * sed_lift) / (ROCK_LIFT / g);
+        let cut = from_sed + from_rock;
+        if cut > 0.0 {
+            removed[c] += cut;
+            sea_in[s] += f64::from(cut) * mesh.area[c];
+        }
+    }
+
+    // Sediment routing, upstream first.
     for &c in stack.iter().rev() {
         let c = c as usize;
         let a = mesh.area[c];
@@ -541,9 +579,14 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
                 let cap = f64::from((fill[c] - h[c]) / sed_lift) * a;
                 vol.min(cap)
             } else {
-                // Low-gradient plains keep part of the load (alluvial and foreland fill).
+                // Low-gradient plains keep part of the load (alluvial and foreland fill),
+                // but a river aggrades only up to its graded profile above its outlet:
+                // beyond that it bypasses the plain and the load goes on to the sea.
                 let s = f64::from(h[c] - h[r].max(sl)) / spacing_m;
-                vol * 0.2 * (1.0 - math::smoothstep(0.0003, 0.003, s))
+                let graded = h[r].max(sl) + (GRADE * spacing_m) as f32;
+                let room = (graded - h[c] - dep[c] * sed_lift).max(0.0);
+                let cap = f64::from(room / sed_lift) * a;
+                (vol * 0.2 * (1.0 - math::smoothstep(0.0003, 0.003, s))).min(cap)
             };
             dep[c] += (take / a) as f32;
             vol -= take;

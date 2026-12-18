@@ -114,6 +114,26 @@ fn profile(world: &World) {
             line += &format!(" >{lo:.0}km {mean:.0} m ({:.0}%)", 100.0 * a / all);
         }
     }
+    // Coastal band split by crust: belts (orogen / arc) vs. the rest (plains, shields).
+    if let Some(g) = world.geology.as_ref() {
+        use worldcore::tectonics::CrustType;
+        let belt = |c: usize| {
+            g.crust[c] == CrustType::Orogen as u8 || g.crust[c] == CrustType::VolcanicArc as u8
+        };
+        let coastal = |c: usize| land(c) && km(c) < 100.0;
+        for (name, sel) in [("belts", true), ("other", false)] {
+            let (mut s, mut a) = (0.0, 0.0);
+            for c in (0..n).filter(|&c| coastal(c) && belt(c) == sel) {
+                s += f64::from(world.elevation[c]) * mesh.area[c];
+                a += mesh.area[c];
+            }
+            line += &format!(
+                " [coast {name} {:.0} m, {:.0}%]",
+                s / a.max(1e-12),
+                100.0 * a / all
+            );
+        }
+    }
     let deep = |c: usize| land(c) && km(c) > 500.0;
     let high = |c: usize| deep(c) && world.elevation[c] >= 1500.0;
     let deep_a: f64 = (0..n).filter(|&c| deep(c)).map(|c| mesh.area[c]).sum();

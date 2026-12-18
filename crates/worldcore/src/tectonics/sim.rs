@@ -123,6 +123,9 @@ const RESAMPLE_EVERY: u32 = 5;
 const LOWER_CRUST_FLOW_MYR: f64 = 250.0;
 /// Relaxation time (Myr) of an arc's thick crust once subduction beneath it has stopped.
 const RELIC_ARC_MYR: f64 = 45.0;
+/// Thickest continental crust (km): doubled crust under the greatest collisional
+/// plateaus (Tibet, ≈ 75–80 km).
+pub const MAX_THICKNESS: f32 = 80.0;
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct CrustRef {
@@ -539,7 +542,8 @@ impl SimState {
                                 continue;
                             }
                             // Continental collision: crust stacks at a finite rate (capped), orogen forms.
-                            cell.thick = (cell.thick + 0.012 * h as f32 * rf.thick[ls]).min(75.0);
+                            cell.thick =
+                                (cell.thick + 0.012 * h as f32 * rf.thick[ls]).min(MAX_THICKNESS);
                             cell.crust = CrustType::Orogen as u8;
                             cell.collision = Some((wp, lp));
                         }
@@ -659,7 +663,7 @@ impl SimState {
                 // and moves the shortening inland.
                 let h = hop[c] as usize;
                 let arc = if h <= 4 {
-                    [0.02, 0.10, 0.34, 0.32, 0.12][h]
+                    [0.0, 0.05, 0.34, 0.32, 0.12][h]
                         * math::smoothstep(1.5, 5.0, f64::from(rate[c])) as f32
                 } else {
                     0.0
@@ -678,7 +682,7 @@ impl SimState {
             } * r
                 * mh
                 * dt as f32;
-            self.thick[c] = (self.thick[c] + growth).min(75.0);
+            self.thick[c] = (self.thick[c] + growth).min(MAX_THICKNESS);
             if collide[c] {
                 if ct.is_continental() && self.thick[c] > 40.0 {
                     self.crust[c] = CrustType::Orogen as u8;
@@ -702,7 +706,7 @@ impl SimState {
             } else {
                 30.0
             };
-            self.thick[c] = self.thick[c].max(target).min(75.0);
+            self.thick[c] = self.thick[c].max(target).min(MAX_THICKNESS);
         }
 
         // Continental crust relaxes toward a passive-margin profile (thinned, stretched

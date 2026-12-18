@@ -21,6 +21,9 @@ const K_F: f64 = 4.0e-8;
 const GLACIAL_MULT: f64 = 3.0;
 /// Annual mean temperature below which a cell is glaciated (°C).
 const GLACIAL_T: f64 = -2.0;
+/// Annual mean temperature (°C) around which glacier ice turns cold-based (frozen to
+/// its bed) and stops scouring faster than rivers.
+const COLD_BASED_T: f64 = -12.0;
 /// Maximum fjord depth below sea level (m).
 const FJORD_DEPTH: f64 = 300.0;
 /// Hillslope diffusion, dimensionless per neighbour per Myr.
@@ -131,7 +134,16 @@ pub(super) fn run(
                 0.0
             };
             let base = hn[r].max(floor);
-            let k = if glacial[c] { K_F * GLACIAL_MULT } else { K_F };
+            let k = if glacial[c] {
+                // Warm-based ice near the snowline slides and scours (the glacial
+                // buzzsaw); far colder summit ice is frozen to its bed and protects the
+                // highest peaks.
+                let t = f64::from(water.temp_ann[c]) - LAPSE * (h[c].max(0.0) - h_init[c].max(0.0));
+                let warm = 1.0 - crate::math::smoothstep(COLD_BASED_T + 3.0, COLD_BASED_T - 3.0, t);
+                K_F * (1.0 + (GLACIAL_MULT - 1.0) * warm)
+            } else {
+                K_F
+            };
             let f = k * dt_yr * a[c].sqrt() / ndist(mesh, nd, c, r);
             let new = if h0 > base {
                 (h0 + f * base) / (1.0 + f)

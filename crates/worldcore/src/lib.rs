@@ -37,4 +37,4 @@ pub mod vector;
 pub mod world;
 
 /// Bumped whenever an algorithm change alters generated output (SPEC §4.5).
-pub const ENGINE_VERSION: &str = "0.8.1";
+pub const ENGINE_VERSION: &str = "0.9.0";
