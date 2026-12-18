@@ -1,13 +1,21 @@
 //! Moisture transport and precipitation (SPEC §6.6.5). Column water vapour `W` (mm) is
-//! advected semi-Lagrangian along the monthly wind and relaxed to a monthly steady state:
-//! `W⁺ = (W(departure) + E·Δt)/(1 + k·Δt)`, `P = k·W⁺` plus any excess over saturation.
-//! The precipitation rate `k` combines orographic lift, low-level convergence (ITCZ,
-//! monsoons), fronts along the storm tracks and convection; descent and divergence dry.
+//! advected semi-Lagrangian along the monthly lower-tropospheric (steering) wind, mixed by
+//! transient eddies, and relaxed to a monthly steady state:
+//! `W⁺ = (W(departure)·cont + E·Δt)/(1 + k·Δt)`, `P = k·W⁺` plus any excess over saturation.
+//!
+//! The precipitation rate `k` has a dynamic part (orographic lift, low-level convergence,
+//! fronts along the storm tracks) and a thermodynamic part (ITCZ and local convection), both
+//! scaled by the column relative humidity `r = W/W_sat`: humid columns rain efficiently, dry
+//! ones carry their vapour further inland. Descending (lee) air dries.
+//!
+//! Evaporation over the sea follows SST and wind speed. Over land, evapotranspiration recycles
+//! a share of the recent rainfall (a soil-moisture memory of about a month) up to the
+//! potential rate, so vegetated interiors stay humid far from the coast.
 
 use rayon::prelude::*;
 
 use super::atmosphere::sat_vapour_hpa;
-use super::circulation::Itcz;
+use super::circulation::{Itcz, zonal_profile};
 use super::ebm::sea_ice;
 use super::geom::Geo;
 use crate::math::{self, smoothstep};
@@ -16,8 +24,16 @@ const DAY: f64 = 86_400.0;
 pub const DAYS_PER_MONTH: f64 = 365.25 / 12.0;
 const DT: f64 = 8.0 * 3600.0;
 /// Eddy moisture diffusivity (m²/s): background and storm-track increment.
-const EDDY_K0: f64 = 9e5;
-const EDDY_K1: f64 = 1.5e6;
+const EDDY_K0: f64 = 2.0e6;
+const EDDY_K1: f64 = 6.0e6;
+/// Ocean evaporation scale (mm/day at 20 °C SST and calm-ish wind).
+const E_OCEAN: f64 = 1.85;
+/// Share of recent rainfall returned by evapotranspiration (land), and the soil-moisture
+/// memory time scale.
+const RECYCLE: f64 = 0.65;
+const SOIL_TAU: f64 = 40.0 * DAY;
+/// Column relative humidity at which the humidity factor is 1.
+const R_REF: f64 = 0.55;
 
 pub struct MoistureInput<'a> {
     pub geo: &'a Geo<'a>,
@@ -30,7 +46,10 @@ pub struct MoistureInput<'a> {
     pub t_surf: &'a [[f64; 12]],
     /// Sea-surface temperature (°C) for ocean evaporation.
     pub sst: &'a [[f64; 12]],
+    /// Surface wind (m/s), for evaporation.
     pub wind: &'a [[[f64; 2]; 12]],
+    /// Lower-tropospheric steering wind (m/s) that carries the vapour.
+    pub transport: &'a [[[f64; 2]; 12]],
     pub itcz: &'a Itcz,
     /// Storm-track factor per cell and month.
     pub storm: &'a [[f64; 12]],
@@ -53,6 +72,32 @@ fn w_sat(t: f64) -> f64 {
     1.5 + 1.6 * sat_vapour_hpa(t)
 }
 
+/// Precipitation efficiency factor from column relative humidity.
+#[inline]
+fn humidity_factor(r: f64) -> f64 {
+    let x = r / R_REF;
+    (x * x).min(3.5)
+}
+
+/// Departure points sampled per cell: the advected point and four eddy-mixing offsets.
+const TAPS: usize = 5;
+
+struct Cell {
+    tri: [[u32; 3]; TAPS],
+    wt: [[f64; 3]; TAPS],
+    /// Rate (s⁻¹) from lift: orography, convergence, fronts (humidity-scaled partly).
+    k_dyn: f64,
+    /// Rate (s⁻¹) from ITCZ and convection (humidity-scaled fully).
+    k_th: f64,
+    /// Lee drying factor.
+    lee: f64,
+    e_ocean: f64,
+    pet: f64,
+    wsat: f64,
+    /// Continuity factor 1 − ∇·u Δt: convergence piles vapour up, divergence dilutes.
+    cont: f64,
+}
+
 pub fn simulate(inp: &MoistureInput) -> MoistureOutput {
     let geo = inp.geo;
     let mesh = geo.mesh;
@@ -69,43 +114,48 @@ pub fn simulate(inp: &MoistureInput) -> MoistureOutput {
     let mut precip = vec![[0.0; 12]; n];
     let mut evap = vec![[0.0; 12]; n];
     let mut w: Vec<f64> = (0..n).map(|c| 0.5 * w_sat(inp.t_surf[c][0])).collect();
-    let mut p_prev: Vec<f64> = vec![2.0 / DAY; n];
-    // Spin up through December first so January starts from a December state.
-    for (pass, m) in std::iter::once(11).chain(0..12).enumerate() {
-        let u3: Vec<[f64; 3]> = (0..n).map(|c| geo.to3(c, inp.wind[c][m])).collect();
-        struct Cell {
-            tri: [[u32; 3]; 3],
-            wt: [[f64; 3]; 3],
-            rate: f64,
-            e_ocean: f64,
-            pet: f64,
-            wsat: f64,
-            /// Continuity factor 1 − ∇·u Δt: convergence piles vapour up, divergence dilutes.
-            cont: f64,
-        }
+    let mut soil: Vec<f64> = vec![2.0 / DAY; n];
+    let soil_k = DT / SOIL_TAU;
+    // Spin up through November and December first so January starts from a winter state.
+    for (pass, m) in [10, 11].into_iter().chain(0..12).enumerate() {
+        let u3: Vec<[f64; 3]> = (0..n).map(|c| geo.to3(c, inp.transport[c][m])).collect();
+        // Warm anomalies (warm pools, summer continents) destabilise the column; cold ones
+        // (upwelling coasts, winter continents) suppress convection.
+        let zonal = zonal_profile(geo, |c| inp.sst[c][m]);
         let cells: Vec<Cell> = (0..n)
             .into_par_iter()
             .map(|c| {
                 let p = mesh.points[c];
                 let dep = math::normalize(math::sub(p, math::scale(u3[c], DT / r)));
-                // Transient eddies mix moisture meridionally (strongest along storm tracks):
-                // sample the departure field at ±s north/south, s = √(4·K·Δt).
+                // Transient eddies mix moisture (strongest along storm tracks, more zonally
+                // than meridionally): sample the departure field at offsets √(4·K·Δt).
                 let k_eddy = EDDY_K0 + EDDY_K1 * inp.storm[c][m];
                 let s = math::sqrt(4.0 * k_eddy * DT) / r;
-                let off = math::scale(geo.north[c], s);
-                let mut tri = [[0u32; 3]; 3];
-                let mut wt = [[0.0; 3]; 3];
-                for (k, q) in [dep, math::add(dep, off), math::sub(dep, off)]
-                    .into_iter()
-                    .enumerate()
-                {
-                    let (t, w, _) = mesh.locate(math::normalize(q), Some(c as u32));
-                    let sw = if k == 0 { 0.5 } else { 0.25 };
+                let off_n = math::scale(geo.north[c], s);
+                let east = math::normalize(math::cross(geo.north[c], p));
+                let off_e = math::scale(east, 1.3 * s);
+                let mut tri = [[0u32; 3]; TAPS];
+                let mut wt = [[0.0; 3]; TAPS];
+                let taps = [
+                    dep,
+                    math::add(dep, off_n),
+                    math::sub(dep, off_n),
+                    math::add(dep, off_e),
+                    math::sub(dep, off_e),
+                ];
+                let mut hint = Some(c as u32);
+                for (k, q) in taps.into_iter().enumerate() {
+                    let (t, w, near) = mesh.locate(math::normalize(q), hint);
+                    if k == 0 {
+                        hint = Some(near);
+                    }
+                    let sw = if k == 0 { 0.4 } else { 0.15 };
                     tri[k] = t;
                     wt[k] = [w[0] * sw, w[1] * sw, w[2] * sw];
                 }
-                let u = inp.wind[c][m];
-                let speed = math::sqrt(u[0] * u[0] + u[1] * u[1]);
+                let u = inp.transport[c][m];
+                let us = inp.wind[c][m];
+                let speed = math::sqrt(us[0] * us[0] + us[1] * us[1]);
                 let div = match inp.div {
                     Some(d) => d[c][m],
                     None => geo.div(&u3, c) / r,
@@ -115,30 +165,33 @@ pub fn simulate(inp: &MoistureInput) -> MoistureOutput {
                 let land = inp.land[c];
                 let lat = geo.lat[c].to_degrees();
                 let d_itcz = (lat - inp.itcz.at(m, geo.lon_deg[c])) / 7.0;
-                let mut rate = 0.1 / DAY / (1.0 + div.max(0.0) / 5e-6)
-                    + 2.0 * (-div).max(0.0)
-                    + 0.45 / DAY * math::exp(-d_itcz * d_itcz)
-                    + 0.6 / DAY * inp.storm[c][m]
-                    + 0.3 / DAY * smoothstep(20.0, 30.0, t) * (0.6 + 0.4 * land)
+                let k_dyn = 1.8 * (-div).max(0.0)
+                    + 0.8 / DAY * inp.storm[c][m]
                     + 0.6 * w_oro.max(0.0) / 2500.0;
-                // Descending (lee) air warms and dries.
-                rate *= math::exp(-(-w_oro).max(0.0) / 0.08);
+                let k_th = 0.35 / DAY / (1.0 + div.max(0.0) / 8e-6)
+                    + 0.35 / DAY * math::exp(-d_itcz * d_itcz)
+                    + 0.3 / DAY * smoothstep(14.0, 27.0, t) * (0.7 + 0.5 * land);
+                let k_th = k_th * math::exp(0.2 * (inp.sst[c][m] - zonal[c])).clamp(0.35, 2.5);
+                let lee = math::exp(-(-w_oro).max(0.0) / 0.08);
                 let sst = inp.sst[c][m];
                 let e_ocean = (1.0 - land)
                     * (1.0 - sea_ice(sst))
-                    * 3.6
-                    * math::pow(sat_vapour_hpa(sst) / es20, 0.75)
-                    * (0.5 + 0.07 * speed)
+                    * E_OCEAN
+                    // Open water never cools below freezing (−1.8 °C) under cold air.
+                    * math::pow(sat_vapour_hpa(sst.max(-1.8)) / es20, 0.75)
+                    * (0.35 + 0.09 * speed)
                     / DAY;
-                let pet = land * (0.2 + 0.16 * t.max(0.0)) / DAY;
+                let pet = land * (0.25 + 0.17 * t.max(0.0)) / DAY;
                 Cell {
                     tri,
                     wt,
-                    rate,
+                    k_dyn,
+                    k_th,
+                    lee,
                     e_ocean,
                     pet,
                     wsat: w_sat(t),
-                    cont: (1.0 - 0.6 * div * DT).clamp(0.3, 2.0),
+                    cont: (1.0 - if div > 0.0 { 0.15 } else { 0.35 } * div * DT).clamp(0.3, 2.0),
                 }
             })
             .collect();
@@ -153,28 +206,33 @@ pub fn simulate(inp: &MoistureInput) -> MoistureOutput {
             let w_old = &w;
             w_next
                 .par_chunks_mut(CHUNK)
-                .zip(p_prev.par_chunks_mut(CHUNK))
+                .zip(soil.par_chunks_mut(CHUNK))
                 .zip(p_acc.par_chunks_mut(CHUNK))
                 .zip(e_acc.par_chunks_mut(CHUNK))
                 .enumerate()
-                .for_each(|(ci, (((wn_c, pp_c), pa_c), ea_c))| {
+                .for_each(|(ci, (((wn_c, sm_c), pa_c), ea_c))| {
                     for i in 0..wn_c.len() {
                         let k = &cells[ci * CHUNK + i];
                         let mut wd = 0.0;
-                        for s in 0..3 {
+                        for s in 0..TAPS {
                             wd += w_old[k.tri[s][0] as usize] * k.wt[s][0]
                                 + w_old[k.tri[s][1] as usize] * k.wt[s][1]
                                 + w_old[k.tri[s][2] as usize] * k.wt[s][2];
                         }
-                        let e = k.e_ocean + (0.6 * pp_c[i]).min(k.pet);
-                        let mut wn = (wd * k.cont + e * DT) / (1.0 + k.rate * DT);
-                        let mut pr = k.rate * wn;
+                        let r = wd / k.wsat;
+                        // Bulk formula: evaporation grows with the humidity deficit of the air.
+                        let e = k.e_ocean * ((1.4 - r).clamp(0.2, 1.2) / 0.8)
+                            + (RECYCLE * sm_c[i]).min(k.pet);
+                        let h = humidity_factor(r);
+                        let rate = (k.k_dyn * (0.35 + 0.65 * h) + k.k_th * h) * k.lee;
+                        let mut wn = (wd * k.cont + e * DT) / (1.0 + rate * DT);
+                        let mut pr = rate * wn;
                         if wn > k.wsat {
                             pr += (wn - k.wsat) / DT;
                             wn = k.wsat;
                         }
                         wn_c[i] = wn;
-                        pp_c[i] = pr;
+                        sm_c[i] += (pr - sm_c[i]) * soil_k;
                         if acc {
                             pa_c[i] += pr;
                             ea_c[i] += e;
@@ -183,7 +241,7 @@ pub fn simulate(inp: &MoistureInput) -> MoistureOutput {
                 });
             std::mem::swap(&mut w, &mut w_next);
         }
-        if pass > 0 {
+        if pass > 1 {
             let scale = DAY * DAYS_PER_MONTH / (steps - avg_from) as f64;
             for c in 0..n {
                 precip[c][m] = p_acc[c] * scale;

@@ -47,7 +47,7 @@ pub fn snow(t_surface: f64) -> f64 {
 #[inline]
 pub fn surface_albedo(t: f64, land: f64, zland: f64, arid: f64, lapse: f64) -> f64 {
     let a_o = lerp(0.08, 0.55, sea_ice(t));
-    let a_l = lerp(lerp(0.15, 0.32, arid), 0.62, snow(t - lapse * zland));
+    let a_l = lerp(lerp(0.13, 0.27, arid), 0.62, snow(t - lapse * zland));
     lerp(a_o, a_l, land)
 }
 

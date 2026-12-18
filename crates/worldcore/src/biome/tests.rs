@@ -1,6 +1,7 @@
 use super::koppen::{self, KOPPEN_COUNT, KOPPEN_OCEAN};
 use super::*;
 use crate::config::{Quality, WorldConfig};
+use crate::palette;
 use crate::progress::Ctx;
 use crate::terrain;
 

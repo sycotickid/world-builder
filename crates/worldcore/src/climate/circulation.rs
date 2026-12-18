@@ -15,7 +15,13 @@ pub const ITCZ_BINS: usize = 72;
 /// Belt pressure amplitude (hPa).
 const BELT_HPA: f64 = 10.0;
 /// Thermal low/high response (hPa per K of anomaly from the zonal mean).
-const THERMAL_HPA_PER_K: f64 = 0.55;
+const THERMAL_HPA_PER_K: f64 = 0.8;
+/// Share of the annual-mean thermal anomaly kept in the pressure field.
+const THERMAL_ANNUAL_KEEP: f64 = 0.3;
+/// Share of the land surface friction felt by the moisture-carrying steering flow, and its
+/// speed-up over the surface wind.
+const TRANSPORT_LAND_FRICTION: f64 = 0.3;
+const TRANSPORT_GAIN: f64 = 1.25;
 /// Rayleigh surface friction (s⁻¹) over ocean and land.
 const R_OCEAN: f64 = 5.0e-5;
 const R_LAND: f64 = 1.3e-4;
@@ -185,10 +191,21 @@ pub fn pressure(
 ) -> Vec<[f64; 12]> {
     let n = geo.len();
     let mut out = vec![[0.0; 12]; n];
+    // Thermal anomaly from the zonal mean, per month. Most of its annual-mean part is
+    // removed: persistent anomalies (cold highlands, ice) are shallow and barely move the
+    // surface circulation, while the seasonal land–sea contrast drives monsoons.
+    let anom: Vec<Vec<f64>> = (0..12)
+        .map(|m| {
+            let zonal = zonal_profile(geo, |c| t[c][m]);
+            (0..n).map(|c| t[c][m] - zonal[c]).collect()
+        })
+        .collect();
+    let anom_ann: Vec<f64> = (0..n)
+        .map(|c| anom.iter().map(|a| a[c]).sum::<f64>() / 12.0)
+        .collect();
     for m in 0..12 {
-        let zonal = zonal_profile(geo, |c| t[c][m]);
         let mut thermal: Vec<f64> = (0..n)
-            .map(|c| -THERMAL_HPA_PER_K * (t[c][m] - zonal[c]))
+            .map(|c| -THERMAL_HPA_PER_K * (anom[m][c] - (1.0 - THERMAL_ANNUAL_KEEP) * anom_ann[c]))
             .collect();
         geo.smooth(&mut thermal, 12, None);
         let season = if tilt_deg > 0.5 {
@@ -247,6 +264,20 @@ pub fn surface_wind(
     let s = math::sqrt(u[0] * u[0] + u[1] * u[1]);
     let k = 1.0 / math::sqrt(1.0 + (s / max_speed) * (s / max_speed));
     [u[0] * k, u[1] * k]
+}
+
+/// Lower-tropospheric (≈ 850 hPa) steering wind that carries moisture: the same balance
+/// with boundary-layer friction mostly removed over land, and somewhat faster.
+pub fn transport_wind(grad: [f64; 2], lat_rad: f64, land: f64, rho: f64, omega: f64) -> [f64; 2] {
+    let u = surface_wind(
+        grad,
+        lat_rad,
+        TRANSPORT_LAND_FRICTION * land,
+        rho,
+        omega,
+        30.0,
+    );
+    [TRANSPORT_GAIN * u[0], TRANSPORT_GAIN * u[1]]
 }
 
 /// Topographic steering: the upslope component is partly deflected along the range and

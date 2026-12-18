@@ -7,12 +7,12 @@
 
 pub mod climate_input;
 pub mod koppen;
+mod satellite;
 
 use rayon::prelude::*;
 
-use crate::math::{self, Vec3};
-use crate::noise;
-use crate::palette::{self, Ramp, Rgb};
+use crate::math;
+use crate::palette::Rgb;
 use crate::progress::{Ctx, StageResult};
 use crate::world::World;
 
@@ -20,6 +20,10 @@ pub use climate_input::{
     ClimateStats, climate_for, fallback_climate, pet_thornthwaite, stats as climate_stats,
 };
 pub use koppen::{KOPPEN_COUNT, KOPPEN_OCEAN, koppen_code, koppen_color};
+pub use satellite::{
+    DETAIL_SHADE_STEP, is_playa, light_dir, satellite_color, satellite_color_with,
+    wants_detail_shading,
+};
 
 #[derive(Clone, Debug, Default)]
 pub struct Life {
@@ -101,29 +105,6 @@ const MAP_COLORS: [Rgb; id::COUNT] = [
     [18, 104, 38],
     [84, 156, 164],
     [62, 120, 96],
-];
-
-/// True-colour base tones for the satellite view.
-const SAT_COLORS: [Rgb; id::COUNT] = [
-    [12, 44, 96],
-    [32, 66, 92],
-    [240, 243, 248],
-    [124, 120, 96],
-    [126, 118, 104],
-    [36, 58, 38],
-    [42, 66, 40],
-    [60, 90, 46],
-    [30, 64, 38],
-    [138, 138, 88],
-    [112, 108, 70],
-    [176, 158, 124],
-    [166, 138, 96],
-    [214, 182, 132],
-    [128, 124, 68],
-    [70, 90, 44],
-    [24, 58, 26],
-    [52, 74, 50],
-    [34, 66, 42],
 ];
 
 pub fn biome_name(b: u8) -> &'static str {
@@ -368,7 +349,7 @@ pub fn classify(world: &World, ctx: &Ctx) -> StageResult<Life> {
                 .neighbors(c)
                 .iter()
                 .any(|&nb| world.elevation[nb as usize] < 0.0);
-            let lake = hydro.is_some_and(|h| h.lake[c] != 0);
+            let lake = hydro.is_some_and(|h| h.lake[c] != 0 && !is_playa(world, h, h.lake[c]));
             let inputs = BiomeInputs {
                 stats: st,
                 ai,
@@ -419,196 +400,6 @@ pub fn classify(world: &World, ctx: &Ctx) -> StageResult<Life> {
     }
     ctx.report("biomes", 1.0);
     Ok(life)
-}
-
-// ---------------------------------------------------------------------------------------
-// Satellite (true-colour) rendering.
-
-const SAT_SEED: u64 = 0x5A7E_111E_C010_0125;
-
-/// Water colour by depth (m, negative).
-const SEA: Ramp = Ramp(&[
-    (-6000.0, [4, 14, 40]),
-    (-3500.0, [7, 24, 62]),
-    (-1500.0, [10, 36, 86]),
-    (-400.0, [14, 56, 108]),
-    (-120.0, [22, 88, 128]),
-    (-40.0, [36, 122, 142]),
-    (0.0, [64, 150, 156]),
-]);
-
-const LAKE_RGB: [f32; 3] = [30.0, 62.0, 86.0];
-const ROCK_RGB: [f32; 3] = [112.0, 104.0, 96.0];
-const SNOW_RGB: [f32; 3] = [244.0, 246.0, 250.0];
-const SEA_ICE_RGB: [f32; 3] = [222.0, 230.0, 238.0];
-const DRY_RGB: [f32; 3] = [176.0, 156.0, 112.0];
-
-#[inline]
-fn f3(c: Rgb) -> [f32; 3] {
-    [f32::from(c[0]), f32::from(c[1]), f32::from(c[2])]
-}
-
-#[inline]
-fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
-    let t = t.clamp(0.0, 1.0);
-    [
-        a[0] + (b[0] - a[0]) * t,
-        a[1] + (b[1] - a[1]) * t,
-        a[2] + (b[2] - a[2]) * t,
-    ]
-}
-
-#[inline]
-fn to_rgb(c: [f32; 3]) -> Rgb {
-    [
-        c[0].clamp(0.0, 255.0).round() as u8,
-        c[1].clamp(0.0, 255.0).round() as u8,
-        c[2].clamp(0.0, 255.0).round() as u8,
-    ]
-}
-
-/// Ground colour of a land cell from its biome, with NPP controlling vegetation density.
-fn ground_rgb(life: &Life, c: usize) -> [f32; 3] {
-    use id::*;
-    let b = life.biome[c];
-    let base = f3(SAT_COLORS
-        .get(b as usize)
-        .copied()
-        .unwrap_or([120, 120, 100]));
-    match b {
-        TEMPERATE_GRASSLAND | TROPICAL_SAVANNA | XERIC_SHRUBLAND | MEDITERRANEAN | TUNDRA
-        | ALPINE => {
-            let v = (life.npp[c] / 1600.0).clamp(0.0, 1.0);
-            mix(DRY_RGB, base, 0.35 + 0.65 * v)
-        }
-        _ => base,
-    }
-}
-
-/// Realistic true-colour look. Cheap enough to run per pixel: one triangle location from
-/// the nearest-cell hint, two noise lookups and a handful of blends.
-pub fn satellite_color(world: &World, p: Vec3, c: usize, elevation: f32) -> Rgb {
-    let n = world.mesh.len();
-    let Some(life) = world.life.as_ref().filter(|l| l.biome.len() == n) else {
-        return palette::elevation(elevation);
-    };
-    let fine = noise::simplex3(SAT_SEED, math::scale(p, 240.0)) as f32;
-    let epoch = world.epoch.as_ref().filter(|e| e.ice.len() == n);
-
-    if elevation < 0.0 {
-        let mut col = f3(SEA.at(elevation));
-        col = mix(
-            col,
-            [col[0] * 1.08, col[1] * 1.08, col[2] * 1.08],
-            0.5 + 0.5 * fine,
-        );
-        if let Some(e) = epoch {
-            let si = e.sea_ice[c];
-            if si > 0.02 {
-                // Pack-ice edge: a crisp, wavy margin rather than a dithered fade.
-                let floe = noise::simplex3(SAT_SEED ^ 0x1CE, math::scale(p, 45.0)) as f32;
-                let cover = si + 0.18 * floe + 0.04 * fine;
-                let edge = math::smoothstep(0.35, 0.5, f64::from(cover)) as f32;
-                let tone = 0.92 + 0.08 * fine;
-                col = mix(col, SEA_ICE_RGB.map(|v| v * tone), edge);
-            }
-        }
-        return to_rgb(col);
-    }
-    if life.biome[c] == id::LAKE
-        || world
-            .hydro
-            .as_ref()
-            .is_some_and(|h| h.lake.len() == n && h.lake[c] != 0)
-    {
-        let col = mix(LAKE_RGB, [40.0, 80.0, 104.0], 0.5 + 0.5 * fine);
-        return to_rgb(col);
-    }
-
-    let mesh = &world.mesh;
-    let (tri, w, _) = mesh.locate(p, Some(c as u32));
-    // Irregular natural borders: perturb the barycentric weights with low-frequency noise
-    // and sharpen them so neighbouring biomes interlock instead of forming polygons.
-    let warp = noise::simplex3(SAT_SEED ^ 0x9E37, math::scale(p, 70.0));
-    let mut ww = [0f64; 3];
-    let mut wsum = 0.0;
-    for i in 0..3 {
-        let sign = if (tri[i].wrapping_mul(2_654_435_761) >> 15) & 1 == 0 {
-            1.0
-        } else {
-            -1.0
-        };
-        let x = (w[i] * (1.0 + 0.9 * warp * sign)).max(0.0);
-        ww[i] = x * x * x;
-        wsum += ww[i];
-    }
-    let mut col = [0f32; 3];
-    let mut snowline = 0f32;
-    let mut relief = 0f32;
-    let mut ice = 0f32;
-    let relief_field = world.relief();
-    for i in 0..3 {
-        let v = tri[i] as usize;
-        // Ocean vertices borrow the colour of the nearest (land) cell.
-        let src = if world.elevation[v] < 0.0 { c } else { v };
-        let g = if wsum > 0.0 {
-            (ww[i] / wsum) as f32
-        } else {
-            (1.0 / 3.0) as f32
-        };
-        let rgb = ground_rgb(life, src);
-        col[0] += rgb[0] * g;
-        col[1] += rgb[1] * g;
-        col[2] += rgb[2] * g;
-        let wi = w[i] as f32;
-        snowline += life.snowline_m[src] * wi;
-        relief += relief_field[v] * wi;
-        if let Some(e) = epoch {
-            ice += e.ice[src] * wi;
-        }
-    }
-
-    // Bare rock on steep, high terrain.
-    let sm =
-        |a: f32, b: f32, x: f32| math::smoothstep(f64::from(a), f64::from(b), f64::from(x)) as f32;
-    let rock = sm(400.0, 2000.0, relief) * sm(800.0, 3500.0, elevation) * 0.85;
-    col = mix(col, ROCK_RGB, rock + 0.15 * fine * rock);
-
-    // Snow and ice.
-    let snow = sm(snowline - 200.0, snowline + 250.0, elevation + 150.0 * fine).max(sm(
-        0.35,
-        0.8,
-        ice + 0.15 * fine,
-    ));
-    col = mix(col, SNOW_RGB, snow);
-
-    // Relief shading from the Delaunay triangle's plane (sun from the north-west).
-    let r_m = world.radius_km() * 1000.0;
-    let exag = 25.0;
-    let pos = |i: usize| {
-        let v = tri[i] as usize;
-        let h = f64::from(world.elevation[v].max(0.0));
-        math::scale(mesh.points[v], 1.0 + exag * h / r_m)
-    };
-    let (a, b, cc) = (pos(0), pos(1), pos(2));
-    let mut nrm = math::normalize(math::cross(math::sub(b, a), math::sub(cc, a)));
-    if math::dot(nrm, p) < 0.0 {
-        nrm = math::scale(nrm, -1.0);
-    }
-    let (east, north) = math::tangent_basis(p);
-    let light = math::normalize(math::add(
-        math::scale(p, 1.0),
-        math::add(math::scale(north, 0.7), math::scale(east, -0.7)),
-    ));
-    let flat = math::dot(p, light);
-    let shade = if tri[0] == tri[1] {
-        1.0
-    } else {
-        (math::dot(nrm, light) / flat).clamp(0.55, 1.35) as f32
-    };
-    let tex = 1.0 + 0.07 * fine;
-    let k = shade * tex;
-    to_rgb([col[0] * k, col[1] * k, col[2] * k])
 }
 
 #[cfg(test)]

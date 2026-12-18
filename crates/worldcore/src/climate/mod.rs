@@ -77,8 +77,10 @@ impl Climate {
 /// W/m² of EBM heating per K of SST anomaly.
 const OCEAN_COUPLING: f64 = 3.0;
 /// Seasonal-anomaly amplification over land: at the coast and deep inland (added).
-const CONT_COAST: f64 = 0.6;
-const CONT_INLAND: f64 = 1.4;
+const CONT_COAST: f64 = 0.9;
+const CONT_INLAND: f64 = 1.1;
+/// Seasonal range (K) at which the amplification is halved.
+const CONT_RANGE_K: f64 = 15.0;
 
 /// Circulation diagnosed from an EBM state on the coarse grid.
 struct Circ {
@@ -89,6 +91,8 @@ struct Circ {
     pgrad: Vec<[[f64; 3]; 12]>,
     /// Coarse surface wind (east, north).
     wind: Vec<[[f64; 2]; 12]>,
+    /// Coarse steering wind for moisture transport.
+    twind: Vec<[[f64; 2]; 12]>,
 }
 
 struct Setup<'a> {
@@ -140,12 +144,26 @@ fn diagnose(s: &Setup, geo: &Geo, t: &[[f64; 12]], land: &[f64]) -> Circ {
             })
         })
         .collect();
+    let twind = (0..geo.len())
+        .map(|c| {
+            std::array::from_fn(|m| {
+                circulation::transport_wind(
+                    geo.to2(c, pgrad[c][m]),
+                    geo.lat[c],
+                    land[c],
+                    s.rad.air_density,
+                    s.omega,
+                )
+            })
+        })
+        .collect();
     Circ {
         belts,
         itcz,
         pressure,
         pgrad,
         wind,
+        twind,
     }
 }
 
@@ -293,6 +311,7 @@ pub fn simulate(world: &World, ctx: &Ctx) -> StageResult<Climate> {
             t_surf: &ts,
             sst: &st1.monthly,
             wind: &circ1.wind,
+            transport: &circ1.twind,
             itcz: &circ1.itcz,
             storm: &storm,
             steps: 24,
@@ -386,6 +405,11 @@ pub fn simulate(world: &World, ctx: &Ctx) -> StageResult<Climate> {
         .zip(&continentality)
         .map(|(m, &g)| {
             let ann = m.iter().sum::<f64>() / 12.0;
+            // Saturating: weak (ocean-damped) cycles are amplified most; a cycle the EBM
+            // already resolves (large continent interiors) much less.
+            let range = m.iter().fold(f64::MIN, |a, &b| a.max(b))
+                - m.iter().fold(f64::MAX, |a, &b| a.min(b));
+            let g = 1.0 + (g - 1.0) * CONT_RANGE_K / (CONT_RANGE_K + range);
             std::array::from_fn(|k| ann + (m[k] - ann) * g)
         })
         .collect();
@@ -430,6 +454,21 @@ pub fn simulate(world: &World, ctx: &Ctx) -> StageResult<Climate> {
             })
         })
         .collect();
+    let twind_f: Vec<[[f64; 2]; 12]> = (0..nf)
+        .into_par_iter()
+        .map(|c| {
+            std::array::from_fn(|m| {
+                let u = circulation::transport_wind(
+                    fgeo.to2(c, pg_cols[m][c]),
+                    fgeo.lat[c],
+                    land_f[c],
+                    s.rad.air_density,
+                    s.omega,
+                );
+                circulation::deflect(u, gz_f[c])
+            })
+        })
+        .collect();
     let storm_f = storm_field(&fgeo, &jets2);
     // Large-scale convergence from the coarse wind (smooth), and smoothed relief for lift.
     let div_f: Vec<[f64; 12]> = {
@@ -456,6 +495,7 @@ pub fn simulate(world: &World, ctx: &Ctx) -> StageResult<Climate> {
         t_surf: &t_surf,
         sst: &t_sl,
         wind: &wind_f,
+        transport: &twind_f,
         itcz: &circ2.itcz,
         storm: &storm_f,
         steps: 36,
