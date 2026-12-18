@@ -33,7 +33,8 @@ use worldcore::render::{self, Layer};
 use worldcore::world::World;
 
 /// Finest level served on map tiles (web stops at 1 km: ~25 MB of solver scratch per patch).
-pub const MAX_LEVEL: usize = if cfg!(target_arch = "wasm32") { 1 } else { 2 };
+// 250 m (level 2) is off until the solver stops showing D8 herringbone at that scale.
+pub const MAX_LEVEL: usize = 1;
 /// Memory cap for cached patches across worlds.
 pub const CAP_BYTES: usize = if cfg!(target_arch = "wasm32") {
     96 << 20
