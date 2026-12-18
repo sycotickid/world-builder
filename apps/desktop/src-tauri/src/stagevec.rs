@@ -68,15 +68,20 @@ pub fn vectors(world: &World, name: &str, arg: Option<&str>) -> Result<Option<St
             p.settlements
                 .iter()
                 .map(|s| {
-                    let tier = match s.tier {
-                        worldcore::population::SettlementTier::City => "city",
-                        worldcore::population::SettlementTier::Town => "town",
-                        worldcore::population::SettlementTier::Village => "village",
+                    // 1 = largest … 4 = ruin (UI contract).
+                    let (tier, class) = if s.ruin {
+                        (4, "ruin")
+                    } else {
+                        match s.tier {
+                            worldcore::population::SettlementTier::City => (1, "city"),
+                            worldcore::population::SettlementTier::Town => (2, "town"),
+                            worldcore::population::SettlementTier::Village => (3, "village"),
+                        }
                     };
                     point(
                         f64::from(s.lat),
                         f64::from(s.lon),
-                        json!({"name": s.name, "tier": tier, "population": s.population, "rank": s.rank,
+                        json!({"name": s.name, "tier": tier, "class": class, "population": s.population, "rank": s.rank,
                                "port": s.port, "ruin": s.ruin, "region": s.region, "foundedKyrBp": s.founded_kyr_bp}),
                     )
                 })

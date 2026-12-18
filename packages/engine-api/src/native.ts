@@ -77,6 +77,9 @@ export class NativeEngine implements EngineAPI {
   rerunFrom(worldId: string, stage: StageId, config: WorldConfig, onProgress: (e: ProgressEvent) => void): Promise<WorldSummary> {
     return invoke("rerun_from", { worldId, stage, config, onProgress: channel(onProgress) });
   }
+  worldSummary(worldId: string): Promise<WorldSummary> {
+    return invoke("world_summary", { worldId });
+  }
   cancel(jobId: string): Promise<void> {
     return invoke("cancel_job", { jobId });
   }

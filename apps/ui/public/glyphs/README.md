@@ -1,23 +1,11 @@
-# Label glyphs (to be populated)
+# Label glyphs
 
-MapLibre renders text from SDF glyph PBFs. The UI loads them from
+MapLibre renders text from SDF glyph PBFs loaded from `/glyphs/{fontstack}/{range}.pbf`.
 
-    /glyphs/{fontstack}/{range}.pbf
+Shipped stacks: `Noto Sans Regular`, `Noto Sans Bold`, `Noto Sans Italic` (prebuilt by
+[openmaptiles/fonts](https://github.com/openmaptiles/fonts) v2.0). Only the Latin, Greek,
+Cyrillic, Latin Extended Additional and General Punctuation ranges are included
+(`0-1279`, `7680-8447`); generated names use these scripts. Copy further ranges from the same
+release if needed.
 
-and expects these single-font stacks (one folder each, 256 ranges `0-255.pbf` … `65280-65535.pbf`):
-
-| Folder              | Used for                                   |
-|---------------------|--------------------------------------------|
-| `Noto Sans Regular` | settlements, ranges, annotations (required) |
-| `Noto Sans Bold`    | continent labels (falls back to Regular)    |
-| `Noto Sans Italic`  | oceans, seas, rivers, lakes (falls back to Regular) |
-
-Noto Sans is licensed under the SIL Open Font License 1.1; ship `OFL.txt` alongside the PBFs.
-
-Generate them with e.g. [`build_pbf_glyphs`](https://github.com/stadiamaps/build_pbf_glyphs) or
-`fontnik`, or copy the prebuilt `Noto Sans *` stacks from
-[openmaptiles/fonts](https://github.com/openmaptiles/fonts) (OFL).
-
-If the folder is empty the app still works: `src/map/glyphs.ts` probes `0-255.pbf` at startup and
-skips all text layers (auto labels, settlement names, text annotations), and the Layers panel shows
-a notice.
+Noto Sans is licensed under the SIL Open Font License 1.1 (see `OFL.txt`).

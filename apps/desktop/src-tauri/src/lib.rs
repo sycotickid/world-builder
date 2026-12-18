@@ -37,6 +37,7 @@ pub fn run() {
             commands::frame_world,
             commands::finish_world,
             commands::rerun_from,
+            commands::world_summary,
             commands::cancel_job,
             commands::inspect,
             commands::vectors,

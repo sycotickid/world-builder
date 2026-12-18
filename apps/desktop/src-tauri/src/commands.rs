@@ -567,6 +567,12 @@ pub async fn rerun_from(
 }
 
 #[tauri::command]
+pub fn world_summary(state: State<'_, AppState>, world_id: String) -> R<WorldSummary> {
+    let w = state.get(&world_id).ok_or("unknown world")?;
+    Ok(summary(world_id, &w, 0))
+}
+
+#[tauri::command]
 pub fn cancel_job(state: State<'_, AppState>, job_id: String) {
     state.cancel(&job_id);
 }

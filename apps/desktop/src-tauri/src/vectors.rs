@@ -39,7 +39,7 @@ fn graticule(step: f64) -> Vec<Feature> {
             .collect();
         out.push(Feature::new(
             Geometry::LineString(pts),
-            json!({"kind": "parallel", "value": lat}),
+            json!({"kind": if lat.abs() < 1e-9 { "equator" } else { "parallel" }, "value": lat}),
         ));
         lat += step;
     }
@@ -62,10 +62,48 @@ fn plate_boundaries(world: &World) -> Vec<Feature> {
         if ind.iter().all(|&v| v == 0.0) {
             continue;
         }
-        out.extend(lines(
-            vector::isolines(&world.mesh, &ind, 0.5),
-            json!({"plate": p}),
-        ));
+        for l in vector::isolines(&world.mesh, &ind, 0.5) {
+            out.extend(split_by_boundary(world, &g.boundary, &l, p));
+        }
+    }
+    out
+}
+
+/// Splits a boundary line into runs of one boundary type (from the nearest cell).
+fn split_by_boundary(world: &World, boundary: &[u8], l: &Polyline, plate: u16) -> Vec<Feature> {
+    use worldcore::tectonics::Boundary;
+    let kind = |b: u8| match b {
+        x if x == Boundary::Convergent as u8 || x == Boundary::Subduction as u8 => "convergent",
+        x if x == Boundary::Divergent as u8 => "divergent",
+        _ => "transform",
+    };
+    let mut pts = l.points.clone();
+    if l.closed && !pts.is_empty() {
+        pts.push(pts[0]);
+    }
+    let feature = |run: Vec<[f64; 2]>, k: &str| {
+        Feature::new(Geometry::LineString(run), json!({"plate": plate, "kind": k, "type": k}))
+    };
+    let mut out = Vec::new();
+    let mut run: Vec<[f64; 2]> = Vec::new();
+    let mut cur = "";
+    let mut hint = None;
+    for p in pts {
+        let c = world.mesh.nearest(worldcore::math::from_lat_lon(p[0], p[1]), hint);
+        hint = Some(c);
+        let k = kind(boundary[c as usize]);
+        if k != cur && !run.is_empty() {
+            run.push(p);
+            if run.len() >= 2 {
+                out.push(feature(std::mem::take(&mut run), cur));
+            }
+            run.clear();
+        }
+        cur = k;
+        run.push(p);
+    }
+    if run.len() >= 2 {
+        out.push(feature(run, cur));
     }
     out
 }
