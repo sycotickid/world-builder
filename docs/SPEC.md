@@ -452,6 +452,35 @@ Runs after the recent epoch and before biomes. It scores suitability for distinc
 
 Each kind has a cap (typically 0–3 per world) and is recorded with a name anchor, so labels and the inspector can reference it.
 
+### 6.8b Emergent surface evolution (direction)
+
+**Goal.** Distinctive landforms should *emerge* from simulated processes, not be placed by rules. §6.8a placement is a stopgap; we judge progress by how much of the map comes from process. A world should carry roughly 20–30 notable features, found by *detecting* simulated results rather than by capping placements.
+
+**Deep time (during plate history, Draft mesh, advected with the crust).**
+- **Surface processes run every history step:**
+  - tectonic surface uplift (isostasy of thickened crust);
+  - stream-power fluvial erosion;
+  - hillslope diffusion;
+  - sediment routing and deposition into basins and onto margins;
+  - eustatic sea level.
+- **Carried per crust parcel** and exposed on `Geology`:
+  - eroded tectonic relief;
+  - sediment and strata thickness;
+  - rock erodibility (soft cover, hard basement, volcanic);
+  - cumulative recent uplift (≈ last 20 Myr);
+  - exhumation.
+- **What emerges:**
+  - old ranges wear down;
+  - sedimentary basins and passive-margin wedges build up;
+  - layered plateaus form, ready for incision.
+
+**Finished map (full resolution).**
+- **Fluvial:** stream-power incision with uplift history and layered erodibility gives knickpoints, canyons and gorges. Sediment transport and deposition build floodplains and deltas.
+- **Glacial:** a shallow-ice flow model of the LGM ice sheets erodes in proportion to sliding, which carves troughs, fjords and finger lakes. Debris carried to the margin forms moraines, and on a shelf these become moraine islands. Meltwater builds outwash plains and eskers.
+- **Coastal:** wave energy and longshore drift build spits, barriers and tombolos.
+
+**Detection.** A detection pass then classifies these results into the `Landforms` record, keeping labels and the inspector working.
+
 ### 6.9 Biomes, Köppen, soils, NPP
 - Full **Köppen–Geiger** classification from monthly T and P.
 - About 16 **Whittaker-style biomes**, plus alpine, wetland and mangrove variants and an O₂-driven fire modifier (savanna vs. forest).
