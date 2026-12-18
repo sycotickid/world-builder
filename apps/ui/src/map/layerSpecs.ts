@@ -34,23 +34,32 @@ export function vectorLayers(id: VectorToggle, fonts: Fonts | null): SlottedLaye
           },
         },
       ];
-    case "rivers":
-      return [
-        {
-          slot: "line",
-          layer: {
-            id: "v-rivers",
-            type: "line",
-            source,
-            layout: { "line-cap": "round", "line-join": "round" },
-            paint: {
-              "line-color": "#4aa3ff",
-              "line-width": ["interpolate", ["linear"], ["to-number", ["get", "order"], 1], 1, 0.5, 3, 1.4, 6, 3.4],
-              "line-opacity": 0.9,
-            },
+    case "rivers": {
+      // Zoom-graded network: trunk rivers always, tributaries only as you zoom in.
+      const order: ExpressionSpecification = ["to-number", ["get", "order"], 1];
+      const bands: [string, number, ExpressionSpecification][] = [
+        ["v-rivers", 0, [">=", order, 4]],
+        ["v-rivers-3", 2.4, ["==", order, 3]],
+        ["v-rivers-2", 3.8, ["==", order, 2]],
+        ["v-rivers-1", 5.2, ["<=", order, 1]],
+      ];
+      return bands.map(([id, minzoom, filter]) => ({
+        slot: "line" as const,
+        layer: {
+          id,
+          type: "line" as const,
+          source,
+          minzoom,
+          filter,
+          layout: { "line-cap": "round" as const, "line-join": "round" as const },
+          paint: {
+            "line-color": "#4aa3ff",
+            "line-width": ["interpolate", ["linear"], order, 1, 0.5, 3, 1.4, 6, 3.4] as ExpressionSpecification,
+            "line-opacity": 0.9,
           },
         },
-      ];
+      }));
+    }
     case "lakes":
       return [
         {
@@ -139,8 +148,19 @@ export function vectorLayers(id: VectorToggle, fonts: Fonts | null): SlottedLaye
             id: "v-settlements",
             type: "circle",
             source,
+            // Cities at any zoom, towns from z3, villages and ruins from z4.5.
+            filter: [
+              "any",
+              ["<=", ["to-number", ["get", "tier"], 4], 1],
+              ["all", ["<=", ["to-number", ["get", "tier"], 4], 2], [">=", ["zoom"], 3]],
+              [">=", ["zoom"], 4.5],
+            ],
             paint: {
-              "circle-radius": ["match", ["to-number", ["get", "tier"], 4], 1, 6, 2, 4.5, 3, 3.2, 2.2],
+              "circle-radius": [
+                "*",
+                ["match", ["to-number", ["get", "tier"], 4], 1, 6, 2, 4.5, 3, 3.2, 2.2],
+                ["interpolate", ["linear"], ["zoom"], 1, 0.6, 4, 1],
+              ],
               "circle-color": ["match", ["to-number", ["get", "tier"], 4], 1, "#ffffff", 2, "#ffe8b0", "#ffd27a"],
               "circle-stroke-color": "#1b1b1b",
               "circle-stroke-width": 1,
@@ -155,7 +175,12 @@ export function vectorLayers(id: VectorToggle, fonts: Fonts | null): SlottedLaye
             type: "symbol",
             source,
             minzoom: 1.5,
-            filter: ["<=", ["to-number", ["get", "tier"], 4], 3],
+            filter: [
+              "any",
+              ["<=", ["to-number", ["get", "tier"], 4], 1],
+              ["all", ["<=", ["to-number", ["get", "tier"], 4], 2], [">=", ["zoom"], 3.5]],
+              ["all", ["<=", ["to-number", ["get", "tier"], 4], 3], [">=", ["zoom"], 5]],
+            ],
             layout: {
               "text-field": ["get", "name"],
               "text-font": [f.regular],

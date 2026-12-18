@@ -286,10 +286,26 @@ pub fn auto_labels(world: &World) -> Vec<AutoLabel> {
 
     // Political / cultural regions.
     if let Some(p) = &world.people {
+        // Group cells by region once; anchor each label on its own land (a centroid of a
+        // curved or coastal region can fall in the sea).
+        let mut members: std::collections::BTreeMap<u16, Vec<u32>> = Default::default();
+        if p.region.len() == n {
+            for (c, &rid) in p.region.iter().enumerate() {
+                if world.is_land(c) {
+                    members.entry(rid).or_default().push(c as u32);
+                }
+            }
+        }
         for r in &p.regions {
+            let (lat, lon) = match members.get(&r.id) {
+                Some(cells) if !cells.is_empty() => {
+                    math::to_lat_lon(world.mesh.points[anchor(world, cells)])
+                }
+                _ => (f64::from(r.centroid[0]), f64::from(r.centroid[1])),
+            };
             out.push(AutoLabel {
-                lat: f64::from(r.centroid[0]),
-                lon: f64::from(r.centroid[1]),
+                lat,
+                lon,
                 text: r.name.clone(),
                 kind: "region",
                 rank: (r.population / 1e5) as f32,
