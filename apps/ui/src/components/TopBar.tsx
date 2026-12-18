@@ -2,6 +2,7 @@ import { isNative } from "../engine";
 import { cancelJob } from "../lib/jobs";
 import { useStore } from "../store";
 import { ProgressBar } from "./controls";
+import { UpdateButton } from "./UpdateButton";
 
 export function TopBar() {
   const project = useStore((s) => s.project);
@@ -50,6 +51,7 @@ export function TopBar() {
       </div>
 
       <div className="topbar-right">
+        <UpdateButton />
         <button className="small" disabled={!hasChronicle} onClick={() => setChronicle(true)} title="Historical eras of this world">
           Chronicle
         </button>
