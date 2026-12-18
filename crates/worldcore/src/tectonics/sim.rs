@@ -118,6 +118,8 @@ const RESAMPLE_EVERY: u32 = 5;
 /// spreading. Most thinning of ranges comes from erosion (`surface`); this was 85 Myr when
 /// it stood in for erosion too.
 const LOWER_CRUST_FLOW_MYR: f64 = 250.0;
+/// Relaxation time (Myr) of an arc's thick crust once subduction beneath it has stopped.
+const RELIC_ARC_MYR: f64 = 45.0;
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct CrustRef {
@@ -579,9 +581,14 @@ impl SimState {
                 frontier.push(c);
             }
         }
-        for h in 1..=3u8 {
+        // Arcs reach 3 cells inland; collision stress reaches 8 (far-field intracontinental
+        // shortening, Tian Shan style).
+        for h in 1..=8u8 {
             let mut next = Vec::new();
             for &c in &frontier {
+                if h > 3 && !collide[c] {
+                    continue;
+                }
                 for &nb in mesh.neighbors(c) {
                     let nb = nb as usize;
                     if hop[nb] == u8::MAX && self.plate[nb] == self.plate[c] {
@@ -601,12 +608,30 @@ impl SimState {
             }
             let r = rate[c] / 5.0;
             let ct = CrustType::from_u8(self.crust[c]);
-            let growth = if collide[c] {
+            let growth = if collide[c] && hop[c] > 3 {
+                // Far field: shortening localises in weak zones (old belts, noise-patchy).
+                if !ct.is_continental() {
+                    continue;
+                }
+                let weak = if ct == CrustType::Orogen || ct == CrustType::Rift {
+                    1.0
+                } else {
+                    let q = math::scale(mesh.points[c], 6.0);
+                    math::smoothstep(
+                        -0.1,
+                        0.3,
+                        noise::fbm(self.dyn_seed ^ 0x7153, q, 3, 2.0, 0.5),
+                    ) as f32
+                };
+                [0.24, 0.21, 0.18, 0.15, 0.12][hop[c] as usize - 4] * weak
+            } else if collide[c] {
                 // Continental collision: broad thickening peaking near the suture.
                 [0.70, 0.55, 0.32, 0.12][hop[c] as usize]
             } else if ct.is_continental() {
-                // Andean arc: volcanic belt 1–3 cells inland.
-                [0.06, 0.24, 0.30, 0.14][hop[c] as usize]
+                // Andean arc: volcanic belt 1–3 cells inland. Great ranges need fast
+                // convergence; slow or oblique margins build only modest coastal hills.
+                [0.06, 0.28, 0.36, 0.22][hop[c] as usize]
+                    * math::smoothstep(1.5, 5.0, f64::from(rate[c])) as f32
             } else {
                 // Intra-oceanic arc: grows slowly, so island arcs need long-lived subduction.
                 [0.0, 0.10, 0.12, 0.03][hop[c] as usize]
@@ -641,6 +666,7 @@ impl SimState {
         let hops = coast_hops(mesh, &self.crust);
         let ek = (1.0 - math::exp(-dt / LOWER_CRUST_FLOW_MYR)) as f32;
         let ef = (1.0 - math::exp(-dt / 18.0)) as f32;
+        let er = (1.0 - math::exp(-dt / RELIC_ARC_MYR)) as f32;
         let esl = (1.0 - math::exp(-dt / 250.0)) as f32;
         let es = (1.0 - math::exp(-dt / 60.0)) as f32;
         for c in 0..n {
@@ -653,6 +679,11 @@ impl SimState {
                 // climate. Only a gentle lower-crustal flow remains for very thick crust.
                 self.thick[c] = match ct {
                     CrustType::Rift => th,
+                    CrustType::VolcanicArc if hop[c] == u8::MAX => {
+                        // Relic arc: the hot, thick arc crust relaxes and subsides once
+                        // subduction stops.
+                        th + (tgt - th) * er
+                    }
                     CrustType::Orogen | CrustType::VolcanicArc => {
                         if th > tgt {
                             th - (th - tgt) * ek
@@ -661,7 +692,9 @@ impl SimState {
                         }
                     }
                     _ => {
-                        if th < tgt - 2.0 || (hops[c] <= 5 && th < tgt + 1.5) {
+                        // Passive margins (and anything thinner than the profile) relax
+                        // to the stretched-margin profile: low coastal plains and shelves.
+                        if th < tgt - 2.0 || hops[c] <= 5 {
                             th + (tgt - th) * ef
                         } else if th > tgt {
                             th - (th - tgt) * ek
@@ -670,6 +703,13 @@ impl SimState {
                         }
                     }
                 };
+                if ct == CrustType::VolcanicArc
+                    && hop[c] == u8::MAX
+                    && self.thick[c] < 38.0
+                    && key.unit(c as u64, 12, 0) < dt / 30.0
+                {
+                    self.crust[c] = CrustType::Continental as u8;
+                }
                 if ct == CrustType::Orogen && self.thick[c] < 38.0 {
                     self.crust[c] = CrustType::Continental as u8;
                 }
@@ -1108,6 +1148,10 @@ impl SimState {
 
         // Subduction initiation at an old passive margin: the old ocean floor next to a
         // continent breaks away as a new plate that starts sinking under the continent.
+        // (Rifting above may have added plates: refresh the per-plate totals.)
+        if changed {
+            stats = self.plate_stats(mesh);
+        }
         let alive_count = self.alive_plates();
         if alive_count < 40 && key.unit(0, 70, 0) < dt / 60.0 * mh {
             let mut best: Option<(u64, usize, usize)> = None;
@@ -1529,9 +1573,9 @@ fn tangent_to(p: Vec3, q: Vec3) -> Vec3 {
 }
 
 /// Hop distance (in cells, through continental crust) from each continental cell to the
-/// nearest oceanic cell: 1 = coastal margin, capped at 8. Oceanic cells get 0.
+/// nearest oceanic cell: 1 = coastal margin, capped at 16. Oceanic cells get 0.
 pub fn coast_hops(mesh: &SphereMesh, crust: &[u8]) -> Vec<u8> {
-    const MAX: u8 = 8;
+    const MAX: u8 = 16;
     let n = mesh.len();
     let mut h = vec![0u8; n];
     let mut frontier = Vec::new();
@@ -1565,7 +1609,9 @@ pub fn coast_hops(mesh: &SphereMesh, crust: &[u8]) -> Vec<u8> {
 }
 
 /// Equilibrium thickness (km) of stable continental crust by distance from the coast:
-/// stretched passive margins form shelves (≈ −200 m), interiors stand ≈ +450…+600 m.
+/// stretched passive margins form shelves (≈ −200 m), and the land rises gently over
+/// ≈ 1500 km inland (thicker, older lithosphere toward continental interiors), so large
+/// continents are not one flat plain cut by the sea-level solve.
 #[inline]
 pub fn margin_target(hops: u8, craton: bool) -> f32 {
     // A graded ramp keeps elevation monotonic in distance from the coast, so wherever the
@@ -1575,10 +1621,17 @@ pub fn margin_target(hops: u8, craton: bool) -> f32 {
         2 => 32.2,
         3 => 33.4,
         4 => 34.4,
-        5 => 35.6,
-        6 => 36.4,
-        7 => 36.9,
-        _ => 37.3,
+        5 => 35.4,
+        6 => 36.1,
+        7 => 36.6,
+        8 => 37.0,
+        9 => 37.4,
+        10 => 37.8,
+        11 => 38.1,
+        12 => 38.4,
+        13 => 38.7,
+        14 => 38.9,
+        _ => 39.1,
     };
     if craton && hops >= 6 { t - 0.3 } else { t }
 }

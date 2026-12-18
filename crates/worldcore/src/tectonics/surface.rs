@@ -38,7 +38,7 @@ const SHELF_DEPTH: f32 = 80.0;
 const RECENT_MYR: f64 = 20.0;
 /// Fluvial erodibility (per Myr per √(cell-equivalent discharge)) at erodibility 1, for a
 /// drop of `DROP_REF` to the receiver.
-const K_FLUVIAL: f64 = 0.07;
+const K_FLUVIAL: f64 = 0.05;
 /// Slope exponent n = 2: erosion per unit drop grows with the drop (≈ slope at the
 /// history mesh's spacing), so steep ranges wear fast while plains and old, worn-down
 /// belts linger.
@@ -46,7 +46,7 @@ const DROP_REF: f64 = 1000.0;
 /// Hillslope diffusion (fraction of neighbour differences per Myr).
 const KAPPA: f32 = 0.006;
 /// Share of a regional load deficit expressed as flexural depression.
-const FLEX: f32 = 0.45;
+const FLEX: f32 = 0.25;
 /// Largest eustatic sea-level anomaly from basin-volume changes (m).
 const EUSTASY_M: f32 = 80.0;
 
@@ -86,20 +86,26 @@ struct Blob {
     amp: f64,
 }
 
-/// Dynamic-topography sources at time `t`: a dozen broad swells and sags that drift
+/// Dynamic-topography sources at time `t`: twenty broad mantle swells (up to ≈ 1.6 km,
+/// plume heads and superswells) and sags (to ≈ −0.8 km, over sinking slabs) that drift
 /// slowly in the mantle frame and wax and wane over 150–400 Myr.
 fn blobs(seed: u64, t: f64) -> Vec<Blob> {
     let k = Key(seed);
-    (0..12u64)
+    (0..20u64)
         .map(|i| {
             let p0 = math::normalize([k.signed(i, 1, 0), k.signed(i, 1, 1), k.signed(i, 1, 2)]);
             let axis = math::normalize([k.signed(i, 2, 0), k.signed(i, 2, 1), k.signed(i, 2, 2)]);
             let omega = (0.0015 + 0.0035 * k.unit(i, 3, 0)) * k.signed(i, 3, 1).signum();
-            let r = 0.11 + 0.17 * k.unit(i, 4, 0);
+            let r = 0.12 + 0.16 * k.unit(i, 4, 0);
             let period = 150.0 + 250.0 * k.unit(i, 5, 0);
             let phase = k.unit(i, 6, 0) * math::TAU;
             let u = k.unit(i, 7, 0);
-            let amp = (300.0 + 1000.0 * u * u) * math::sin(math::TAU * t / period + phase);
+            let cycle = 0.5 + 0.5 * math::sin(math::TAU * t / period + phase);
+            let amp = if i % 5 < 4 {
+                (900.0 + 1200.0 * u) * (0.4 + 0.6 * cycle)
+            } else {
+                -(300.0 + 500.0 * u) * cycle
+            };
             Blob {
                 center: math::rotate(p0, axis, omega * t),
                 r2: r * r,

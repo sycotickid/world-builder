@@ -409,7 +409,7 @@ fn cell_terms(
         let q = math::add(q, math::scale(sd, math::dot(q, sd) * 1.8));
         let wq = noise::warp(s.mountains ^ 0x51, q, 0.35, 2);
         let ridge = noise::ridged(s.mountains, wq, 6, 2.05, 0.5);
-        let amp = (0.32 * (b0 - 400.0 * gk).max(0.0) + 800.0 * gk * ridge_w) * ridge_w;
+        let amp = (0.45 * (b0 - 400.0 * gk).max(0.0) + 1100.0 * gk * ridge_w) * ridge_w;
         detail += amp * (ridge * 2.0 - 0.8) * (0.8 + 0.4 * (1.0 - erod));
     }
 

@@ -83,6 +83,18 @@ fn surface_stats(world: &World, g: &worldcore::tectonics::Geology) {
         &|c| g.relief_m[c] > 1000.0 && g.sediment_m[c] > 500.0 && g.uplift_recent_m[c] > 100.0,
         &rel,
     );
+    let (thick, _) = mean(&|c| g.relief_m[c] >= 0.0, &|c| g.thickness[c]);
+    let (low_t, lowf) = mean(&|c| g.relief_m[c] >= 0.0 && g.relief_m[c] < 200.0, &|c| {
+        g.thickness[c]
+    });
+    let (low_s, _) = mean(&|c| g.relief_m[c] >= 0.0 && g.relief_m[c] < 200.0, &sed);
+    let (low_x, _) = mean(&|c| g.relief_m[c] >= 0.0 && g.relief_m[c] < 200.0, &|c| {
+        g.exhumation_m[c]
+    });
+    eprintln!(
+        "[crust] land thickness {thick:.1} km | lowlands <200 m: {:.1}% of sphere, {low_t:.1} km crust, {low_s:.0} m sediment, {low_x:.0} m exhumed",
+        100.0 * lowf
+    );
     eprintln!(
         "[surface] young orogens {:.0} m ({:.2}% of sphere) | old orogens {:.0} m ({:.2}%) | \
          sediment: land {:.0} m, shelf {:.0} m ({:.1}% shelf) | basins >2 km fill {:.0} m \

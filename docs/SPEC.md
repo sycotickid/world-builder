@@ -304,7 +304,13 @@ Phase F stages are cached by `hash(config subset, upstream hashes)`. Changing a 
 5. **Rifting events.** The chance of splitting a plate grows with plate area, continental share and time since assembly. The split runs along a noise-perturbed great-circle path through weak zones such as old sutures.
 6. **Hotspots.** Fixed mantle plumes create island chains and flood basalts.
 7. **Crust aging.** Old oceanic crust (older than about 180 Myr) is preferentially subducted.
-8. **Coarse erosion** (every 5 steps). A few stream-power iterations (§6.7) let old orogens wear down.
+8. **Surface evolution** (every step, on the Draft mesh). Each parcel carries a surface height, a sediment thickness, an exhumation depth and recent uplift, all advected with its plate.
+   - *Uplift:* Airy isostasy of the crust (§6.4), flexural foreland moats beside heavy ranges, and dynamic topography from about 20 slowly drifting mantle swells (up to ≈ 1.6 km, waxing and waning over 150–400 Myr) and sags (to ≈ −0.8 km), plus hotspot swells.
+   - *Erosion:* implicit stream power (`n = 2`, closed-form per receiver) on a priority-flood drainage graph, with latitude- and distance-from-coast wetness and per-parcel erodibility (soft sediment to hard basement). Hillslope diffusion smooths short scales. Eroded rock thins the crust, so ranges rebound and wear down over 100+ Myr instead of vanishing.
+   - *Sediment routing:* load fills closed basins to their spill level, a share settles on low-gradient plains, and the rest builds marine shelves to about 80 m below sea level. Sediment loads the crust (isostatic subsidence).
+   - *Crust evolution feeding the surface:* passive margins thin toward shelves and the stable crust thickens gently over ≈ 1500 km inland, so interiors stand higher than coasts. Relic volcanic arcs relax toward cratonic thickness (e-folding ≈ 45 Myr) and become ordinary continental crust. Continental collisions propagate thickening up to 8 cells (≈ 450 km) into the upper plate along noise-weighted weak zones (Tian Shan-style intracontinental ranges). Andean arcs need fast convergence to build great ranges.
+   - *Eustasy:* sea level solved for the target ocean fraction plus a bounded (±80 m) water-volume anomaly that relaxes over 60 Myr.
+   - The result (`relief_m`, `sediment_m`, `erodibility`, `uplift_recent_m`, `exhumation_m`) drives the broad terrain form in synthesis (§6.4) and the landform classifiers, so Phase F only adds the finished-map detail.
 9. **Optional carbon cycle** (`co2Evolution: tectonic`). CO₂ rises with volcanic outgassing (ridge length and arc activity) and falls with silicate weathering (∝ exposed mountain area × warmth × runoff from a cheap annual climate). This gives greenhouse and icehouse swings through history.
 10. **History capture** (see §6.3).
 
@@ -357,6 +363,7 @@ Project
 - **Ocean depth:** Parsons & Sclater, `d(t) ≈ 2600 + 345·√t` m for young crust, flattening after.
 - **Shelves:** passive-margin shelves with slope breaks.
 - **Sea level:** binary-searched on the area-weighted hypsometric curve to hit `oceanFraction`.
+- **Broad form from the history:** when the history ran, the large-scale land surface is the simulated surface (`relief_m`, §6.2 step 8), upsampled, rather than a fresh isostasy evaluation. Low, flat ground near sea level is smoothed (≈ 150 km) into coastal plains, and coast noise scales with local slope so flooded flats do not fray into islands. The noise below adds only texture on that form.
 - **Feature-aware detail.** All noise is **3D**, evaluated on unit-sphere positions: OpenSimplex2, Worley/Voronoi, fBm, ridged multifractal, domain warp.
 
 | Context | Noise treatment |
@@ -425,7 +432,7 @@ Output: `tempMonthly`, `precipMonthly`, `windMonthly`, jets, currents.
 2. **Flow routing.** Single-flow steepest descent for rivers. Multiple-flow-direction (MFD) for wetness only.
 3. **Runoff.** `P − ET` (Thornthwaite PET, water-limited), accumulated into monthly discharge.
 4. **Erosion.**
-   - **FastScape implicit stream power** (Braun & Willett 2013): `∂h/∂t = U − K·A^m·S^n + D∇²h`.
+   - **FastScape implicit stream power** (Braun & Willett 2013): `∂h/∂t = U − K·A^m·S^n + D∇²h`. Deep-time erosion already ran during the history (§6.2 step 8), so this finished-map pass is light: it cuts valleys and drainage at full resolution without wearing the ranges down a second time.
    - Thermal (talus) erosion.
    - Sediment transport and deposition: fans, floodplains, deltas.
    - Glacial erosion: U-shaped valleys and fjords.
