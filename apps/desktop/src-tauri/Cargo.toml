@@ -1,0 +1,19 @@
+[package]
+name = "terraforge-desktop"
+description = "Terraforge desktop shell (Tauri v2)."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+name = "terraforge_desktop"
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+png = "0.18.1"
+serde = { version = "1.0.230", features = ["derive"] }
+tauri = { version = "2", features = [] }
+terraforge-worldcore = { path = "../../../crates/worldcore" }

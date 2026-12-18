@@ -1,0 +1,19 @@
+[workspace]
+resolver = "3"
+members = ["crates/worldcore", "apps/desktop/src-tauri"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Determinism: never enable `target-cpu=native` or FMA-implying target features.
+# The simulation core must produce identical bits on every x86-64 / aarch64 / wasm32 host.
+
+# Simulation code is unusably slow unoptimized; keep it fast even in dev builds.
+[profile.dev.package.terraforge-worldcore]
+opt-level = 3
+
+[profile.release]
+codegen-units = 1
+lto = "thin"

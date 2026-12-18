@@ -1,0 +1,714 @@
+# Terraforge: Technical Specification
+
+**Status:** Draft v0.3, 2026-12-17 (private project)
+**Scope:** Terraforge is a procedural planet generator, delivered **first as a Windows desktop app (Tauri v2)** and later as a browser build from the same codebase. It simulates tectonics, climate, hydrology, erosion and population spread, keeps a replayable plate history, and lets the user explore, label and export the result.
+
+### Changelog
+- **v0.3:** named Terraforge (private). Windows-only for v1, web later. Historical eras added as an optional population feature that scales with the detail tier (§6.10.1).
+- **v0.2**
+  - Desktop-first (Tauri).
+  - Variable planet radius.
+  - User-placed continental plate seeds; atmosphere composition inputs; human spawn points.
+  - Population detail tiers (Low to Extreme).
+  - Goal steering replaced by **history replay and branching**.
+  - Licensing resolved.
+- **v0.1:** initial draft.
+
+---
+
+## 1. Goals and non-goals
+
+### Goals
+1. **Physically motivated, believable output.** Continents, mountain belts, rain shadows, river networks, deserts and settlement patterns should come out of simulated processes. Hand-tuned noise alone should not be what creates them.
+2. **Fully deterministic.** The same `(engineVersion, config, seed)` produces bit-identical worlds on every supported machine: Windows x64 in v1, then the browser build. The core is written so macOS and Linux can be added later without output drift.
+3. **User-defined starting conditions.** The user places the continental plates, sets the planet and atmosphere parameters, and optionally chooses humanity's spawn points.
+4. **History you can navigate.** Plate history is recorded as it runs. The user can scrub to any moment, **finish a full world at that time**, **continue** the simulation, or **fork** it with changed parameters.
+5. **Local-first.** No server compute and no account. A "Standard" world should build in about 60 s or less on a mid-range 2024 laptop.
+6. **Explorable.** Globe and flat map, smooth zoom from planet scale to roughly 1 km/px, layer toggles, inspection, labeling.
+7. **Exportable.** Heightmaps (16-bit/float), color maps, elevation-step maps, vector layers and game-engine-ready assets, from finished worlds and from any history frame.
+
+### Non-goals (v1)
+- Real geophysical accuracy (no mantle convection CFD, no GCM).
+- Individual-person simulation, politics or written history. Population is a density field. At the Extreme tier it adds coarse migrating **groups** (bands), not individuals.
+- Multiplayer or cloud accounts. Sharing means sharing a recipe string or a `.world` file.
+- Caves, overhangs or volumetric terrain. Terrain is a heightfield.
+- Automatic "reach Pangea" goal solving. The user finds the moment they want in the history instead, with the help of timeline markers (§6.3).
+
+---
+
+## 2. Architecture
+
+### 2.1 Overview
+
+```
+┌────────────────────────────────────────────────────────────────────────┐
+│  apps/ui  (React + TypeScript + Vite), the same UI for desktop and web │
+│  ├─ Setup: planet, atmosphere, plate-seed placement, spawn points      │
+│  ├─ Build progress (live stage previews, cancel)                       │
+│  ├─ Timeline (history scrubber, branch graph, frame markers)           │
+│  ├─ Explorer (MapLibre GL v5: globe + flat, terrain, labels)           │
+│  └─ Export dialog                                                      │
+│              │  EngineAPI (TypeScript interface)                       │
+│      ┌───────┴─────────────────────┐                                   │
+│  NativeEngine (desktop, v1)    WasmEngine (web, later)                 │
+├──────┼─────────────────────────────┼───────────────────────────────────┤
+│  apps/desktop (Tauri v2, Rust)  │  packages/wasm-engine (workers)      │
+│  ├─ IPC commands + Channels     │  ├─ Comlink worker pool              │
+│  ├─ `world` URI-scheme tiles    │  ├─ wasm-bindgen-rayon               │
+│  ├─ Project store (disk, mmap)  │  └─ OPFS store                       │
+│  └─ Native dialogs, updater     │                                      │
+├─────────────────────────────────┴──────────────────────────────────────┤
+│  crates/worldcore  (pure Rust; builds native + wasm32)                 │
+│  rng · noise · sphere mesh · tectonics · history/checkpoints           │
+│  isostasy · terrain · insolation · atmosphere · climate · ocean        │
+│  hydrology · erosion · biomes · population · raster · vector · encode  │
+└────────────────────────────────────────────────────────────────────────┘
+```
+
+`worldcore` has **no dependency on Tauri, the browser or I/O**. It takes buffers in and returns buffers out, so both hosts wrap the same deterministic core.
+
+### 2.2 Technology decisions
+
+| Concern | Choice | Rationale |
+|---|---|---|
+| Desktop shell | **Tauri v2, Windows x64 only in v1** | Small binaries and a native Rust backend: the core runs natively with real threads and large RAM, so there are no WASM memory limits. The webview is WebView2 (Chromium), so there is a single rendering engine to target. macOS and Linux are deferred. |
+| Simulation core | **Rust** (`worldcore`), native on desktop and `wasm32` for web later | One codebase, and the native build is roughly 1.5–3× faster than WASM. |
+| Parallelism | `rayon` with deterministic chunking | Same code path in native and `wasm-bindgen-rayon`. |
+| Math determinism | **`libm` crate for all transcendental functions** | `std` `f64::sin` etc. call the **platform** libm, which differs between Windows, macOS and Linux. A Clippy `disallowed_methods` lint bans them in `worldcore`. |
+| GPU | WebGL2 in the webview, **for rendering only** | GPU float results vary by vendor, so authoritative simulation never runs on the GPU. |
+| Map rendering | **MapLibre GL JS v5** | Provides globe and mercator projections, raster-dem terrain and hillshade, collision-aware symbol labels, and vector overlays. |
+| Tile delivery (desktop) | Tauri **async custom URI scheme** `world` | MapLibre fetches tiles as URLs, and Rust generates them on demand. On Windows the URL form is `http://world.localhost/...`. The engine builds URLs through `tileUrl()`, so other platforms can be added later. |
+| IPC | Tauri commands (control), `tauri::ipc::Channel` (progress and preview streaming), `tauri::ipc::Response` (raw binary) | Avoids JSON-encoding large arrays. |
+| UI | React 19, Zustand, Radix UI primitives, Tailwind | Mainstream and fast to iterate on. |
+| Storage (desktop) | Project directory on disk, binary field chunks (memory-mapped via `memmap2`), JSON manifests | Handles multi-GB High/Ultra projects. |
+| Archive / share | `.world` = ZIP (`zip` crate natively, `fflate` on web) | Portable. |
+| Encoders | `png` crate (16-bit), `tiff` crate (float32 GeoTIFF), custom RAW/R16/R32 | Native and streamed. |
+| File dialogs, updates | `tauri-plugin-dialog`, `tauri-plugin-fs`, `tauri-plugin-updater` | Standard. |
+| Testing | `cargo test` + `proptest`, Vitest, Playwright (UI against a mocked engine), cross-platform golden-hash CI | Enforces determinism. |
+| Web build (later) | Static hosting with COOP/COEP headers for SharedArrayBuffer | The same UI against `WasmEngine`. |
+
+---
+
+## 3. World representation
+
+The planet is a sphere throughout. No flat-map shortcuts are taken in the simulation, which avoids seams and polar singularities.
+
+### 3.1 Planet scale
+
+- **Radius:** user-adjustable from **0.3 to 2.0 Earth radii** (R⊕), default **1.0 R⊕** (6,371 km).
+- **Gravity:** derived by default from radius and bulk density (`g = (4/3)·π·G·ρ·R`, ρ default 5.51 g/cm³), with a manual override.
+- **Scaling rules.** The engine works in physical units, so the radius changes these things automatically:
+
+| Quantity | Scaling |
+|---|---|
+| Mesh cell spacing | ∝ R. Cell count is fixed per quality preset, so a bigger planet means coarser cells. Quality presets warn when spacing exceeds about 80 km. |
+| Max sustainable relief | ∝ 1/g (crustal strength limit). Mountains on low-gravity worlds are taller. |
+| Isostatic and ocean-depth profiles | Use g |
+| Coriolis parameter | Depends on rotation, not radius. Circulation-cell count uses the thermal Rossby number, which includes R. |
+| Plate speeds | Physical (cm/yr), so smaller planets reorganize faster in angular terms |
+| Default plate count | ∝ surface area, user-overridable |
+
+### 3.2 Two-tier spatial model
+
+**Tier A: simulation mesh (global, unstructured).**
+- Points come from a **Fibonacci lattice** on the unit sphere with seeded jitter, followed by 1–2 Lloyd relaxation passes.
+- The **spherical Delaunay triangulation** is computed as the 3D convex hull of the points (quickhull). Its dual is the **spherical Voronoi** diagram, and each Voronoi cell is a simulation cell.
+- Adjacency is stored as CSR, with cell areas, edge lengths and tangent-plane edge normals precomputed (scaled by R).
+
+| Preset | Cells | Spacing at 1 R⊕ | Notes |
+|---|---|---|---|
+| Draft | 40,962 | ~110 km | Iteration, < 10 s |
+| Standard | 163,842 | ~55 km | Default |
+| High | 655,362 | ~28 km | |
+| Ultra | 2,621,442 | ~14 km | Desktop only, ≥ 16 GB RAM recommended |
+
+**Tier B: raster detail (on demand, deterministic).**
+- A **cube-sphere** raster (6 faces × N², with N = 1024–8192 on desktop) is baked from Tier A by barycentric interpolation plus procedural amplification (§6.4).
+- Zoom levels past the baked resolution are synthesized **per tile** as a pure function `f(seed, TierA, TierB, tileId)`. Tiles have no stored state.
+
+### 3.3 Field storage (struct of arrays)
+
+| Field | Type | Notes |
+|---|---|---|
+| `pos` | f32×3 | Unit-sphere position |
+| `plateId` | u16 | |
+| `crustType` | u8 | Oceanic / continental / orogen / volcanic arc / rift / craton |
+| `crustThickness` | f32 | km |
+| `crustAge` | f32 | Myr |
+| `elevation` | f32 | m relative to sea level |
+| `bedrock`, `sediment` | f32 | m |
+| `tempMonthly` | f32×12 | °C |
+| `precipMonthly` | f32×12 | mm |
+| `windMonthly` | f32×2×12 | m/s, tangent plane |
+| `oceanCurrent` | f32×2 | |
+| `flowTo` | u32 | |
+| `discharge` | f32 | m³/s |
+| `lakeId` | u32 | |
+| `biome`, `koppen` | u8 | |
+| `npp` | f32 | gC/m²/yr |
+| `population` | f32 | people/km² |
+| `regionId` / `cultureId` | u16 | |
+
+**Memory:**
+- Standard: about 45 MB in core fields.
+- High: about 180 MB.
+- Ultra: about 720 MB, memory-mapped from disk so it does not all sit in RAM.
+- Monthly fields stay at Tier A only.
+
+---
+
+## 4. Determinism contract
+
+1. **Seeds.** The user seed is hashed with SplitMix64 into a root key. Stage, branch and fork keys are derived as `hash(parentKey, label, index)`.
+2. **Counter-based RNG.** Random values are pure functions `rand(key, cellId, step, channel)`, built on a PCG-style or Squirrel5-style integer hash, so results do not depend on thread scheduling.
+3. **Floating point.**
+   - IEEE f32/f64 basic operations only. These are deterministic on x86-64 (SSE2), aarch64 and wasm32.
+   - **No platform libm.** Transcendental functions come only from the `libm` crate, enforced by Clippy `disallowed_methods`.
+   - No `mul_add` and no `-C target-cpu=native` (no auto-FMA). The release profile is pinned.
+   - Parallel reductions use a fixed tree order: fixed chunk sizes, never dependent on the thread count.
+4. **Ordering.** No `HashMap` iteration in simulation logic (use `BTreeMap` or sorted vectors). Priority-queue ties are broken by cell id.
+5. **Versioning.** Any output-changing algorithm change bumps `engineVersion`, and projects record it. On a version mismatch, the user can open the project read-only or regenerate it.
+6. **Verification.** CI generates reference worlds (Draft preset, about 10 seeds, including history checkpoints and a resumed branch) on **Windows x64**. The core-only tests also run on a Linux x64 runner. They are cheap, and they catch platform-libm leaks early, before macOS/Linux or wasm32 (M11) are officially supported. A SHA-256 per stage is compared against golden hashes.
+
+---
+
+## 5. Configuration model
+
+```jsonc
+{
+  "engineVersion": "0.2.0",
+  "seed": "aurora-7",
+  "quality": "standard",                    // draft | standard | high | ultra
+
+  "planet": {
+    "radiusEarths": 1.0,                    // 0.3 – 2.0
+    "densityGcm3": 5.51,
+    "gravityOverride": null,                // m/s²; null = derived
+    "axialTiltDeg": 23.4,
+    "rotationPeriodHours": 24,
+    "orbitalEccentricity": 0.0167,
+    "perihelionLongitudeDeg": 283,
+    "solarConstant": 1361,                  // W/m² at mean orbital distance
+    "oceanFraction": 0.71                   // sea level is solved to hit this
+  },
+
+  "atmosphere": {
+    "surfacePressureBar": 1.0,              // 0.1 – 5
+    "co2Ppm": 280,
+    "ch4Ppb": 700,
+    "o2Fraction": 0.21,                     // affects habitability & wildfire-driven biomes
+    "aerosolOpticalDepth": 0.1,
+    "co2Evolution": "fixed"                 // fixed | tectonic (volcanic outgassing vs. weathering)
+  },
+
+  "tectonics": {
+    "continentalSeeds": [                   // user-placed; empty = procedural
+      { "lat": 12.0, "lon": -40.0, "size": 1.0, "cratonAgeMyr": 2500,
+        "drift": { "bearingDeg": 70, "cmPerYr": 3 } },   // drift optional; null = random
+      { "lat": -35.0, "lon": 95.0, "size": 0.6, "cratonAgeMyr": 1800, "drift": null }
+    ],
+    "oceanicPlateCount": "auto",            // or integer; fills around continental plates
+    "continentalCrustFraction": 0.35,
+    "mantleHeat": 1.0,
+    "hotspotCount": 8
+  },
+
+  "timeline": {
+    "durationMyr": 400,
+    "stepMyr": 2,
+    "frameIntervalMyr": 5,                  // scrub frames (lightweight)
+    "checkpointIntervalMyr": 25             // exact resumable state
+  },
+
+  "climate": { "iceAgeCycles": true, "variability": 0.5 },
+
+  "hydrology": { "erosionStrength": 1.0, "riverThresholdM3s": 50, "lakeEvaporationFactor": 1.0 },
+
+  "population": {
+    "detail": "medium",                     // off | low | medium | high | extreme
+    "eras": true,                           // historical eras; depth follows `detail` (§6.10.1)
+    "spawns": "auto",                       // auto | [ { lat, lon, startKyrBP, initialSize } ]
+    "simYears": 20000,
+    "techMobility": 0.5
+  }
+}
+```
+
+**Config UX rule:** every parameter has a sensible default, a tooltip that explains its physical meaning, and a "Randomize" option. The setup UI shows a few high-level controls, and an "Advanced" drawer exposes the rest.
+
+---
+
+## 6. Generation pipeline
+
+The pipeline has two phases:
+- **Phase H (history):** the tectonic simulation, which produces a timeline.
+- **Phase F (finish):** the per-snapshot stages that turn a single moment of that timeline into a complete world.
+
+```
+ PHASE H ─────────────────────────────────────────────────────────────
+  Seed & planet ─► Mesh ─► Plate init (user seeds) ─► Tectonic sim
+                                                     │ frames / checkpoints / metrics
+                                                     ▼
+                                       Timeline (branch tree)
+                                                     │  user picks time t
+ PHASE F (at time t) ─────────────────────────────────┼──────────────────
+                     Isostasy & sea level ◄──────────┘
+                           ▼
+                     Terrain synthesis
+                           ▼
+              Insolation ─► Atmosphere ─► Climate (T, P, wind, jets, currents)
+                           ▼
+                     Hydrology & erosion  ⇄ climate (1 re-pass)
+                           ▼
+                     Recent epoch (ice ages, floods, desertification)
+                           ▼
+                     Biomes, Köppen, soils, NPP
+                           ▼
+                     Population (tiered), settlements, routes, regions, names
+                           ▼
+                     Bake: rasters, vectors, labels  ──►  Finished World
+```
+
+Phase F stages are cached by `hash(config subset, upstream hashes)`. Changing a climate parameter therefore re-runs only climate and the stages after it.
+
+### 6.1 Mesh
+- Fibonacci lattice → jitter → Lloyd relaxation → convex hull → Voronoi dual → CSR adjacency.
+- A cube-face bucket grid serves as the spatial index for point location.
+
+### 6.2 Plate initialization and tectonic simulation
+
+**Initialization from user seeds**
+1. **Continental plates.** Each `continentalSeeds[i]` becomes a plate seed.
+   - Its continental crust is a domain-warped Worley blob centered on the seed, with area ∝ `size`. The blobs are normalized so their total matches `continentalCrustFraction`.
+   - The craton core (oldest and thickest crust, low relief, stable) is placed at the center.
+   - The plate grows by **weighted random flood fill** (priority = distance × noise) to about 1.5–3× the continent's area, so each continent sits inside a plate with **passive oceanic margins**.
+2. **Oceanic plates.** The rest of the sphere is partitioned procedurally:
+   - Seeds are placed by Poisson-disk sampling in uncovered regions (`oceanicPlateCount` or an automatic count by area), and the plates are grown by the same flood fill.
+   - A few small microplates are seeded along long boundaries to make the plate map less uniform.
+3. **Kinematics.** Each plate gets an Euler pole and an angular speed.
+   - A user `drift` (bearing and speed at the seed point) is converted into the Euler pole that produces it.
+   - Otherwise the pole is random. Oceanic-dominated plates move faster (slab pull), and speeds scale with `mantleHeat`.
+4. **No seeds placed:** the whole layout is procedural, like v0.1's random mode.
+
+**Setup-screen helpers:** click on the globe to add, move or remove seeds. Drag a seed's handle to set its size and drift arrow. Buttons: "Randomize ocean plates", "Preview plates" (instant Draft partition).
+
+**Per step** (default Δt = 2 Myr). This is a simplified version of **Cortial et al. 2019, "Procedural Tectonic Planets"**.
+1. **Advect.** Rotate each plate's crust samples about its Euler pole (Rodrigues rotation), then resample onto the fixed mesh.
+2. **Classify boundaries.** For each edge between plates, take the relative velocity along the edge normal: convergent, divergent or transform.
+3. **Convergent boundaries**
+   - *Oceanic–continental:* subduction, producing a trench and a volcanic arc 100–300 km inland.
+   - *Oceanic–oceanic:* the older plate subducts, producing an island arc.
+   - *Continental–continental:* **collision orogeny**. Crust thickens toward plateaus, the plates are sutured, and angular momentum is conserved.
+4. **Divergent boundaries.** New oceanic crust (age 0) forms at mid-ocean ridges. Continental divergence produces a rift valley and, if sustained, a new ocean basin.
+5. **Rifting events.** The chance of splitting a plate grows with plate area, continental share and time since assembly. The split runs along a noise-perturbed great-circle path through weak zones such as old sutures.
+6. **Hotspots.** Fixed mantle plumes create island chains and flood basalts.
+7. **Crust aging.** Old oceanic crust (older than about 180 Myr) is preferentially subducted.
+8. **Coarse erosion** (every 5 steps). A few stream-power iterations (§6.7) let old orogens wear down.
+9. **Optional carbon cycle** (`co2Evolution: tectonic`). CO₂ rises with volcanic outgassing (ridge length and arc activity) and falls with silicate weathering (∝ exposed mountain area × warmth × runoff from a cheap annual climate). This gives greenhouse and icehouse swings through history.
+10. **History capture** (see §6.3).
+
+**Fallback "Quick tectonics":** a static partition, boundary stress and distance-to-boundary elevation profiles. It still honors the user seeds but produces no history, only a single frame.
+
+### 6.3 History, replay and branching
+
+**Recorded data**
+
+| Record | Interval | Contents | Size (Standard) |
+|---|---|---|---|
+| **Frame** | `frameIntervalMyr` (5) | `plateId` u16, `crustType` u8, `elevation` f16 (from fast isostasy), `crustAge` f16, plate kinematics, CO₂ | ~1.3 MB/frame, compressed |
+| **Checkpoint** | `checkpointIntervalMyr` (25) | Full exact simulation state: crust sample arrays, plate kinematics, step index, carbon state | ~15 MB, compressed |
+| **Metrics** | every frame | Land fraction, continent count, largest-landmass share, total orogen length, mean plate speed, CO₂, est. global mean T | bytes |
+
+**Timeline UI**
+- A horizontal time axis with a scrubber. The globe shows the frame under the cursor (plates, boundaries, coarse elevation, crust age).
+- Metric sparklines sit under the axis.
+- **Auto markers** flag notable moments:
+  - "Supercontinent": largest-landmass share > 0.75.
+  - "Max dispersal": the continent count peaks.
+  - "Snowball risk": estimated global T < −5 °C.
+  - "Rift event" and "Collision event".
+- This replaces goal steering: to get a "Pangea" world, the user jumps to a Supercontinent marker.
+- Branches are shown as a simple graph, like git history.
+
+**Actions at a chosen time t**
+1. **Finish world here.** Runs Phase F on the state at t and produces a **Finished World** attached to that point (several finished worlds per timeline are allowed).
+2. **Continue.** Extends the current branch by N Myr with the same parameters. This is deterministic: identical to having chosen a longer duration at the start.
+3. **Fork.** Starts a new branch from t with changed parameters, such as mantle heat, CO₂, a forced rift between two clicked points, or an added hotspot. The branch key is `hash(parentBranchKey, t, forkIndex)`.
+4. **Export frame.** Exports plate map, crust age, coarse elevation and plate-boundary vectors directly from the frame, without finishing the world.
+
+**Exact resume at any frame.** Resuming at a time that is not a checkpoint loads the nearest earlier checkpoint and re-simulates forward to t. That is at most 12 steps, which takes seconds, and the result is bit-identical by the determinism contract.
+
+**Project data model**
+
+```
+Project
+ ├─ config (base)
+ ├─ Branch "main"  (key, parent: null, forkTime: 0, paramsPatch: {})
+ │    ├─ frames[], checkpoints[], metrics[]
+ │    └─ FinishedWorld @ t=400 Myr (Phase F outputs, user labels)
+ └─ Branch "hot-mantle" (parent: main, forkTime: 250, paramsPatch: {mantleHeat: 1.4})
+      ├─ frames[], checkpoints[], metrics[]
+      └─ FinishedWorld @ t=320 Myr
+```
+
+### 6.4 Isostasy, sea level, terrain synthesis
+- **Airy isostasy:** continental elevation comes from crust thickness and densities, scaled by g.
+- **Ocean depth:** Parsons & Sclater, `d(t) ≈ 2600 + 345·√t` m for young crust, flattening after.
+- **Shelves:** passive-margin shelves with slope breaks.
+- **Sea level:** binary-searched on the area-weighted hypsometric curve to hit `oceanFraction`.
+- **Feature-aware detail.** All noise is **3D**, evaluated on unit-sphere positions: OpenSimplex2, Worley/Voronoi, fBm, ridged multifractal, domain warp.
+
+| Context | Noise treatment |
+|---|---|
+| Young orogens | **Anisotropic ridged multifractal**, with ridges perpendicular to the convergence vector and amplitude ∝ uplift. Capped by the gravity-scaled relief limit. |
+| Old orogens | Low-amplitude, smoothed ridges |
+| Volcanic arcs / hotspots | Sparse Worley-F1 cones with calderas |
+| Rifts | Graben profile + en-echelon fault blocks |
+| Plateaus / mesas | Worley terracing + domain warp |
+| Abyssal plains / ridges | Low fBm + ridge-parallel abyssal hills |
+| Cratons | Very low relief, glacially scoured lake fields where glaciated |
+
+### 6.5 Insolation and solar geometry
+- Orbit: Kepler's equation gives the solar longitude λ.
+- Declination: `sin δ = sin ε · sin λ`.
+- Distance factor: `(ā/r)²`.
+- Daily-mean top-of-atmosphere insolation:
+  `Q = (S₀/π)(ā/r)²[h₀ sinφ sinδ + cosφ cosδ sin h₀]`, with `cos h₀ = −tanφ tanδ` (clamped for polar day and night).
+- Per-cell solar elevation and azimuth at any date and time. These drive explorer hillshade and the day/night terminator.
+
+### 6.6 Atmosphere and climate
+
+**Atmosphere → radiative parameters**
+- **Greenhouse forcing:**
+  - CO₂: `ΔF_CO2 = 5.35·ln(C/280)` W/m².
+  - CH₄: the standard square-root approximation.
+  - Pressure broadening adds forcing ∝ ln(p).
+  - Together these shift the outgoing longwave term in the energy balance model (EBM): `OLR = A − ΔF + B·T`.
+- **Heat transport:** meridional diffusion `D ∝ p` (a thicker atmosphere means smaller equator–pole contrast).
+- **Lapse rate:** derived from g and the heat capacity (moist-adjusted), about 6.5 K/km for Earth defaults.
+- **Aerosols** raise planetary albedo.
+- **O₂** does not affect the radiation. It feeds wildfire frequency (a biome modifier) and the habitability term for population.
+
+**Climate model.** Layered and interpretable, not a GCM.
+1. **2D Budyko–Sellers EBM:** `C·∂T/∂t = Q(1 − α) − OLR + ∇·(D∇T)`.
+   - Albedo responds to ice, desert, forest and ocean.
+   - Heat capacity is high over ocean and low over land (continentality).
+   - Integrate in monthly steps until the seasonal cycle converges.
+2. **Circulation.**
+   - Cell count per hemisphere comes from the thermal Rossby number (rotation, radius, temperature contrast).
+   - The ITCZ follows the thermal equator.
+   - Pressure belts sit at cell boundaries, plus continental thermal highs and lows (monsoons).
+   - Surface wind is geostrophic-ish with Coriolis turning and a friction angle.
+   - Topography steers wind along ranges, creates lee weakening and channels flow through gaps.
+3. **Jet streams.**
+   - The subtropical jet sits at the Hadley cell edge; the polar-front jet at the latitude of maximum temperature gradient.
+   - Both shift with the seasons. Meanders come from Rossby-wave curl noise.
+   - They drive storm tracks.
+4. **Ocean currents.**
+   - Per-basin Stommel barotropic streamfunction gives gyres and western boundary intensification.
+   - Circumpolar currents form where a channel is open.
+   - Coastal upwelling comes from Ekman transport.
+   - The resulting SST anomalies feed back into the EBM (2 passes).
+5. **Moisture.**
+   - Evaporation depends on SST and wind over ocean, and on soil moisture over land (recycling).
+   - Moisture is advected semi-Lagrangian along the monthly wind.
+   - Precipitation comes from orographic lift (giving rain shadows), convergence (ITCZ and monsoons), fronts (storm tracks) and convection.
+
+Output: `tempMonthly`, `precipMonthly`, `windMonthly`, jets, currents.
+
+### 6.7 Hydrology and erosion
+1. **Depressions and lakes.** **Priority-Flood** (Barnes 2014) finds depressions, and each one is judged by its water balance:
+   - Open lake: filled to the spill point, with an outlet.
+   - Endorheic lake: level where inflow equals evaporation.
+   - Playa or salt flat: small endorheic remnant.
+2. **Flow routing.** Single-flow steepest descent for rivers. Multiple-flow-direction (MFD) for wetness only.
+3. **Runoff.** `P − ET` (Thornthwaite PET, water-limited), accumulated into monthly discharge.
+4. **Erosion.**
+   - **FastScape implicit stream power** (Braun & Willett 2013): `∂h/∂t = U − K·A^m·S^n + D∇²h`.
+   - Thermal (talus) erosion.
+   - Sediment transport and deposition: fans, floodplains, deltas.
+   - Glacial erosion: U-shaped valleys and fjords.
+5. **Rivers.** Cells above the discharge threshold, with Strahler order and width ∝ `Q^0.5`.
+6. **Coupling.** One climate re-pass on the eroded terrain, then a final hydrology pass.
+
+### 6.8 Recent epoch: weather and events
+- **Ice ages:** Milankovitch-style cycles change ice sheets and sea level (about −120 m), which opens land bridges. They also leave moraines, glacial lakes and loess.
+- **ENSO-like variability** gives drought and flood frequencies.
+- **Floodplains and wetlands** are derived from slope, river order and discharge variance.
+- **Desertification and greening:** the aridity index `P/PET` evolves with a vegetation–albedo feedback. Paleo overlays mark former lakes and paleo-rivers.
+- **Permafrost, sea ice and glaciers** are derived from monthly T.
+
+### 6.9 Biomes, Köppen, soils, NPP
+- Full **Köppen–Geiger** classification from monthly T and P.
+- About 16 **Whittaker-style biomes**, plus alpine, wetland and mangrove variants and an O₂-driven fire modifier (savanna vs. forest).
+- **Miami-model NPP.**
+- **Soil fertility** from alluvial, volcanic, loess and glacial-till sources, with leaching penalties.
+
+### 6.10 Population (tiered)
+
+**Spawn points.**
+- With `spawns: "auto"`, the top-k carrying-capacity cells (with spacing) are chosen.
+- Otherwise the user places spawns on the globe in the setup screen, or in the Finished World before re-running population. Each spawn has a start time (kyr before present) and an initial size.
+- Spawns in uninhabitable cells (capacity K ≈ 0) are flagged in the UI.
+
+**Carrying capacity K** = f(NPP, soil, freshwater, coast, ruggedness, temperature comfort, O₂ habitability, flood and drought risk). The recent-epoch climate events move K over time.
+
+| Tier | Model | Outputs | Budget (Standard) |
+|---|---|---|---|
+| **Low** | Anisotropic **Fisher–KPP** reaction–diffusion, century steps. Diffusion is high along rivers and coasts and low across mountains and deserts. Sea crossings are gated by `techMobility`. | Density field | ~1 s |
+| **Medium** | Low + decadal steps + Zipf-thinned **settlements** (city/town/village, sited at confluences, mouths, bays, passes, oases) + **least-cost routes** + sea lanes | + settlements, roads | ~4 s |
+| **High** | Medium + cost-distance **regions/cultures** + Markov **naming** per culture + **migration snapshots** every 1 kyr (scrubbable) + climate-driven migration pulses | + regions, names, migration history | ~10 s |
+| **Extreme** | High + **band agents** (≤ 10k coarse groups) on the mesh graph, yearly steps. Bands follow K gradients, split at a size threshold, and carry a `cultureId` that drifts with distance and isolation, which drives a **language-drift naming** model. Settlement growth and abandonment history. Trade-route evolution. | + migration paths, culture tree, settlement timelines | ~60 s+ |
+
+Population runs within Phase F, so a world finished at any point in history gets its own population.
+
+#### 6.10.1 Historical eras (optional, `population.eras`)
+
+Eras are a **post-processing layer over the population run**. They are derived from what the simulation already produced, so they add no new randomness except naming.
+
+**Detection.**
+- Record time series per region (or per tier-appropriate unit): population, settlement count, carrying capacity K, and climate-event flags (droughts, floods, glacial advances, sea-level changes).
+- **Change-point detection** (PELT on log-population and K) splits each series into segments.
+- Segments are labelled by trajectory: *expansion*, *flourishing*, *contraction*, *collapse*, *migration*, *resettlement*.
+- Each segment is linked to likely causes, such as a climate event within its window or a neighbouring region's expansion.
+- Global eras are segments that line up across a majority of the population, such as a world-wide glacial-maximum contraction.
+
+**Depth scales with the population tier:**
+
+| Tier | Eras output |
+|---|---|
+| **Low** | 3–6 **global eras** from the world population curve, with deterministic names (e.g. "The Long Thaw", "The Dry Centuries"). One summary map per era. |
+| **Medium** | Global eras + **settlement lifecycles**: founding and abandonment dates, ruins as map features, abandoned routes. Era-boundary snapshots of settlements and routes. |
+| **High** | + **regional eras** per region/culture (rise, peak, decline). Era-scoped region names and borders. An era map for each boundary. An **event log** of notable shifts (e.g. "Drought drives the Vel peoples south, −8.2 kyr"). |
+| **Extreme** | + a full **chronicle**: culture splits and mergers (from the band agents' `cultureId` tree), named migrations with path geometry, settlement founding lineages (colony-of relationships), trade-route rise and fall, and per-era language drift in names (older eras use older name forms). |
+
+**Outputs:**
+- An era timeline in the timeline panel. It is a second, human-scale axis (kyr BP) that shows only within a Finished World.
+- Era map snapshots and the event log, which is searchable and click-to-locate on the map.
+- Ruins and paleo-settlement layers.
+- Export as JSON, plus Markdown for the chronicle.
+
+**Budget (Standard):** Low ~0.2 s, Medium ~0.5 s, High ~2 s, Extreme ~10 s, on top of the population run.
+
+### 6.11 Bake, vectorize, label
+- Tier B cube-sphere raster bake.
+- **Marching triangles** on the Delaunay mesh extract globally consistent coastlines, contours and biome boundaries.
+- **Marching squares** on tiles produce high-res contours and elevation-step polygons. Saddle cases are resolved by the cell-center average.
+- Lines are smoothed (Chaikin) and simplified (Douglas–Peucker per zoom level).
+- Rivers are traced from the flow graph, with meander perturbation at high zoom.
+- **Auto-labels:** continents, oceans and seas, mountain ranges (principal-axis line labels), rivers, lakes, deserts, islands, settlements and regions.
+
+---
+
+## 7. Explorer
+
+### 7.1 Views
+- **Globe** (MapLibre globe projection) and **flat map** (mercator). Extra projections are available in export and in the poster view.
+- **3D terrain** via terrain-RGB (Terrarium) DEM tiles, with hillshade lit by the planet's real sun position for a chosen date and time.
+- **Timeline panel** (§6.3), docked at the bottom. In a Finished World it highlights that world's point on its branch.
+
+### 7.2 Layers
+
+| Group | Layers |
+|---|---|
+| Terrain | Hypsometric tint, hillshade, elevation steps, contours, bathymetry, slope |
+| Geology | Plates, boundary types, crust age and type, hotspots |
+| Climate | Temperature, precipitation (monthly and annual), animated wind streamlines, jet streams, ocean currents, insolation, Köppen, aridity, snow and ice |
+| Water | Rivers, lakes, wetlands, floodplains, watersheds |
+| Life | Biomes, satellite-style blend, NPP, soils |
+| People | Density, settlements, routes, regions, migration paths (Extreme) |
+| Overlay | Graticule, scale bar, day/night terminator, labels |
+
+### 7.3 Interaction
+- **Inspector:** click a location to see every field, including a climograph.
+- **Labels:**
+  - Auto labels can be edited inline (rename, hide, move).
+  - User annotations include pins, text, lines and polygons.
+  - All of these are stored as a GeoJSON overlay on the Finished World, separate from generated data.
+- **Measure tool:** great-circle distance and area on the true radius.
+- **Search:** jump to a named feature.
+- **Recipe string:** a compressed config + seed + branch path that recreates the world exactly.
+
+### 7.4 Tiles
+- `world` URI scheme: `/{worldId}/{layer}/{z}/{x}/{y}`, handled asynchronously by a Rust thread pool.
+- z ≤ the baked level: resample from Tier B.
+- z > the baked level: the deterministic amplification kernel adds drainage-aligned ridged noise, river meanders and coastline detail.
+- An in-memory LRU cache with a disk spill in the project cache directory.
+
+---
+
+## 8. Export
+
+Exports run natively and stream to disk via a native save dialog. They are tiled internally, so there is no practical size limit (for example 32768 × 16384 equirectangular).
+
+| Export | Formats | Options |
+|---|---|---|
+| **Heightmap** | 16-bit PNG, R16/R32 RAW, float32 GeoTIFF, terrain-RGB tiles | Projection, crop, resolution (incl. 2ⁿ+1), normalized or meters, sea-level offset, bathymetry |
+| **Color map** | PNG / WebP | Biome, satellite, hypsometric, Köppen or political; hillshade blend |
+| **Elevation step map** | PNG + SVG | Bands or breaks, palette, contours |
+| **Normal map** | PNG | Strength |
+| **Splat/mask maps** | RGBA PNG sets | Biome weights, water, snow, rock |
+| **Vector** | GeoJSON, SVG | Coastlines, rivers, lakes, contours, plates, settlements, routes, regions, labels |
+| **Cube map** | 6 PNG faces | |
+| **Data fields** | CSV, raw arrays + JSON manifest | Any field |
+| **Poster** | PNG / SVG / PDF | Projection, title, legend, labels, graticule, scale |
+| **History frame** | PNG (plates, crust age, coarse elevation), GeoJSON boundaries | Any frame, no finishing required |
+| **History animation** | PNG sequence / WebM | Frame range, layer, projection |
+| **World / project** | `.world` (ZIP) | Finished World only, or the whole project with branches |
+
+**Projections:** equirectangular, mercator, Robinson, Mollweide, orthographic, cube faces, and a local azimuthal-equidistant crop for regional maps.
+
+---
+
+## 9. UX and orchestration
+
+1. **Setup**
+   - Screens: Planet (radius, orbit, rotation) → Atmosphere → **Continents** (click-to-place continental seeds, drift arrows, instant plate preview) → Climate & water → **People** (detail tier, spawn points) → Quality.
+   - Presets: Earth-like, Supercontinent start, Archipelago, Arid, Snowball, Water world, Thick-atmosphere hothouse, Random.
+2. **Build history.** Phase H runs with a live plate animation, and the timeline fills in as it goes. The run can be cancelled; completed frames are kept.
+3. **Pick and finish.** Scrub, use markers, then **Finish world here**. Phase F progress shows stage previews.
+4. **Iterate.** Edit any Phase F parameter and re-run from that stage. Fork history from any time.
+5. **Library.** Projects with thumbnails, branches and Finished Worlds.
+
+**Engine API** (shared by `NativeEngine` and `WasmEngine`):
+
+```ts
+interface EngineAPI {
+  createProject(cfg: WorldConfig): Promise<ProjectHandle>;
+  previewPlates(cfg: WorldConfig): Promise<PlatePreview>;              // instant, Draft
+  runHistory(p: ProjectHandle, branch: BranchId, onProgress: ProgressCb): Promise<void>;
+  continueBranch(p: ProjectHandle, branch: BranchId, addMyr: number, onProgress: ProgressCb): Promise<void>;
+  forkBranch(p: ProjectHandle, from: BranchId, tMyr: number, patch: Partial<WorldConfig>): Promise<BranchId>;
+  getFrame(p: ProjectHandle, branch: BranchId, tMyr: number): Promise<FrameData>;
+  getMetrics(p: ProjectHandle, branch: BranchId): Promise<MetricSeries>;
+  finishWorld(p: ProjectHandle, branch: BranchId, tMyr: number, onProgress: ProgressCb): Promise<WorldId>;
+  rerunFrom(w: WorldId, stage: StageId, patch: Partial<WorldConfig>, onProgress: ProgressCb): Promise<WorldId>;
+  cancel(jobId: string): void;
+  tileUrl(w: WorldId | FrameRef, layer: LayerId): string;              // template for MapLibre
+  inspect(w: WorldId, lat: number, lon: number): Promise<CellInfo>;
+  export(target: WorldId | FrameRef, req: ExportRequest, onProgress: ProgressCb): Promise<ExportResult>;
+}
+```
+
+On desktop, each method maps to a Tauri command. Progress and previews stream over a `Channel`, and bulk data is returned as raw `Response` bytes.
+
+---
+
+## 10. Performance budget (Standard, 8-core laptop, native)
+
+| Stage | Target |
+|---|---|
+| Mesh + plate init + preview | < 1 s |
+| **Phase H:** 400 Myr (200 steps) incl. frames, checkpoints, coarse erosion | < 15 s |
+| Resume from checkpoint (≤ 12 steps) | < 2 s |
+| **Phase F:** isostasy + terrain | < 2 s |
+| Climate | < 8 s |
+| Hydrology + erosion (+ climate re-pass) | < 8 s |
+| Recent epoch + biomes | < 4 s |
+| Population | 1 s (Low) to 60 s (Extreme) |
+| Bake + vectors + labels | < 5 s |
+| **Total** (Medium population) | **≈ 45 s** |
+
+Explorer targets: 60 fps, under 30 ms per amplified tile.
+
+---
+
+## 11. Repository layout
+
+```
+world-builder/
+├─ apps/
+│  ├─ ui/                     React app (shared by desktop & web)
+│  │  └─ src/features/{setup,history,build,explore,export,library}/
+│  ├─ desktop/                Tauri v2 shell
+│  │  ├─ src-tauri/           commands, URI-scheme tile handler, project store, export writers
+│  │  └─ tauri.conf.json
+│  └─ web/                    (later) web entry + WasmEngine wiring
+├─ packages/
+│  ├─ schema/                 WorldConfig types, zod validation, presets
+│  ├─ engine-api/             EngineAPI interface + NativeEngine (Tauri invoke) client
+│  └─ wasm-engine/            (later) workers + Comlink
+├─ crates/
+│  ├─ worldcore/              deterministic simulation core (no I/O)
+│  │  └─ src/{rng,noise,mesh,tectonics,history,isostasy,terrain,solar,atmosphere,
+│  │          climate,ocean,hydro,erosion,biome,population,raster,vector,encode}/
+│  └─ worldstore/             project/branch/frame/checkpoint persistence (native)
+├─ tests/golden/              cross-platform determinism hashes
+├─ e2e/                       Playwright UI tests
+└─ docs/SPEC.md
+```
+
+Tooling: pnpm workspaces, Cargo workspace, Tauri CLI v2, Biome, Vitest, Playwright, and GitHub Actions (a `windows-latest` app build, plus a Linux runner for core-only determinism tests). The product name is **Terraforge**, the bundle identifier `dev.terraforge.app`, and the crate and package prefix `terraforge-`. The repository directory keeps its current name.
+
+---
+
+## 12. Milestones
+
+| # | Milestone | Deliverable |
+|---|---|---|
+| **M0** | **Desktop skeleton** | Cargo + pnpm workspace. Tauri v2 app (Windows) boots the React UI with a MapLibre globe. The `world` URI scheme serves a test-pattern tile from Rust. An `EngineAPI` stub. |
+| M1 | Sphere + noise + determinism | Mesh, RNG, 3D noise suite, noise-only planet via tiles, `libm` lint, golden-hash CI |
+| M2 | Plates | Continental seed placement UI, oceanic fill, instant preview, Quick tectonics, isostasy, sea-level solve |
+| M3 | Tectonic history | Time-stepped sim, frames, checkpoints, metrics, timeline scrubber + markers, continue, fork, exact resume, frame export |
+| M4 | Climate | Insolation, atmosphere forcing, EBM, circulation, jets, currents, moisture |
+| M5 | Hydrology & erosion | Priority-Flood, lakes, discharge, FastScape, rivers, coupling |
+| M6 | Biomes | Köppen, biomes, NPP, soils, satellite-style color |
+| M7 | Explorer | Layers, inspector, labels and annotations, search, measure, 3D terrain, sun position |
+| M8 | Export | All raster, vector, poster and `.world` exports, history animation |
+| M9 | Recent epoch | Ice ages, floods, desertification, ENSO |
+| M10 | Population | Low → Medium → High → Extreme, spawn placement, historical eras per tier |
+| M11 | Web build | `worldcore` → WASM, `WasmEngine`, native/WASM hash parity, static deploy with COOP/COEP |
+| M12 | Polish | Presets, Ultra quality, `co2Evolution: tectonic`, updater, code signing |
+| Later | Other desktops | macOS and Linux builds (WKWebView / WebKitGTK testing, platform CI) |
+
+---
+
+## 13. Risks and mitigations
+
+| Risk | Mitigation |
+|---|---|
+| The tectonic sim is complex and slow | Ship Quick tectonics in M2. Run the history at Draft resolution and upsample crust properties for higher-quality Phase F. |
+| Cross-platform float drift (native OS libm, FMA, WASM) | `libm` only (lint enforced), no FMA, pinned target features, golden hashes on 3 OSes + wasm |
+| History storage grows large (long runs, many forks) | Frames f16 + zstd compressed. Checkpoints sparse, with deterministic re-sim between them. A "prune branch" action. |
+| Platform leaks block future macOS/Linux/web ports | Core-only determinism tests already run on Linux in CI. Platform code stays in `apps/desktop`. URLs go through `tileUrl()`. |
+| Memory at Ultra | Memory-mapped fields, Tier A only for monthly fields, a quality gate based on available RAM |
+| Climate looks "procedural" | Validate on a real Earth DEM fixture: zonal T/P and Köppen distribution against observed data |
+| Extreme population is slow | Bands on a coarsened graph, yearly steps only within the last N kyr, decadal before that |
+
+---
+
+## 14. Decisions log
+
+| # | Question | Decision |
+|---|---|---|
+| 1 | Planet radius | Adjustable from 0.3 to 2.0 R⊕, default 1.0. Gravity is derived from density unless overridden. Physical scaling rules are in §3.1. |
+| 2 | Starting-condition authoring | The user places **continental plate seeds** (position, size, craton age, optional drift), and oceanic plates are generated procedurally around them. Optional **human spawn points**. **Atmosphere inputs**: pressure, CO₂, CH₄, O₂, aerosols, optional tectonic carbon cycle. |
+| 3 | Population fidelity | Four tiers: **Low, Medium, High, Extreme** (§6.10) |
+| 4 | Desktop | **Tauri v2 desktop first.** The web build follows in M11 on the same core and UI. |
+| 5 | Output ownership | **Generated worlds and all exports belong to the user.** No third-party data is used; everything is procedural. Dependencies are permissively licensed: Tauri (MIT/Apache-2.0), MapLibre GL JS (BSD-3-Clause), Rust crates (MIT/Apache). The label font is bundled under the SIL OFL (e.g. Noto Sans), with MapLibre glyph PBFs generated at build time. Name-generator corpora are original. Exported images carry no attribution requirement. |
+| 6 | End-state targets | **Goal steering is dropped.** It is replaced by history replay: scrub, auto markers, finish world at any time, continue, fork (§6.3). |
+| 7 | Name and license | **Terraforge.** Private for now: no license file, `"private": true` in package manifests, `publish = false` in crates. |
+| 8 | Platforms | **Windows x64 only for v1.** Web build in M11. macOS and Linux later. |
+| 9 | Historical eras | A separate option (`population.eras`) whose depth scales with the population tier (§6.10.1) |
+
+### Remaining open questions
+None blocking. Revisit during M10: how eras are presented (a chronicle view vs. a timeline-only view).
+
+---
+
+## 15. References
+
+- Cortial, Peytavie, Galin, Guérin. *Procedural Tectonic Planets.* CGF 2019.
+- Braun, Willett. *A very efficient O(n), implicit and parallel method to solve the stream power equation.* Geomorphology 2013.
+- Barnes, Lehman, Mulla. *Priority-Flood.* Computers & Geosciences 2014.
+- Génevaux et al. *Terrain Generation Using Procedural Models Based on Hydrology.* SIGGRAPH 2013.
+- Cordonnier et al. *Large Scale Terrain Generation from Tectonic Uplift and Fluvial Erosion.* Eurographics 2016.
+- Budyko 1969; Sellers 1969: energy balance climate models.
+- Myhre et al. 1998: simplified greenhouse-gas radiative forcing expressions.
+- Berger 1978: long-term variations of daily insolation.
+- Parsons, Sclater 1977: ocean floor bathymetry vs. age.
+- Walker, Hays, Kasting 1981: silicate-weathering feedback.
+- Lieth 1975: Miami NPP model.
+- Kottek et al. 2006: Köppen–Geiger rules.
+- Stommel 1948: westward intensification.
+- Fisher 1937; Kolmogorov–Petrovsky–Piskunov 1937: reaction–diffusion spread.

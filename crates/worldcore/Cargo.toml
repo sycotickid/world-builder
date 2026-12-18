@@ -1,0 +1,12 @@
+[package]
+name = "terraforge-worldcore"
+description = "Deterministic planet simulation core for Terraforge (no I/O, no platform dependencies)."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+name = "worldcore"
+
+[dependencies]
+libm = "0.2"

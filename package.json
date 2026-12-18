@@ -1,0 +1,14 @@
+{
+  "name": "terraforge",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.24.0",
+  "scripts": {
+    "dev": "pnpm --filter @terraforge/desktop tauri dev",
+    "build": "pnpm --filter @terraforge/desktop tauri build",
+    "ui:dev": "pnpm --filter @terraforge/ui dev",
+    "typecheck": "pnpm -r typecheck",
+    "test:core": "cargo test -p terraforge-worldcore",
+    "lint:core": "cargo clippy -p terraforge-worldcore --all-targets -- -D warnings"
+  }
+}
