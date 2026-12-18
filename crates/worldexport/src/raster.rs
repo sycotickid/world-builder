@@ -1,9 +1,12 @@
 //! Projected raster sampling in fixed row chunks.
 
 use rayon::prelude::*;
+use std::sync::Arc;
 use worldcore::math::{self, Vec3};
 use worldcore::project::Projection;
-use worldcore::render::{Layer, Sampler};
+
+use worldcore::detail_view::{self, StreamingDetail};
+use worldcore::render::{ElevationDetail, Layer, Sampler};
 use worldcore::world::World;
 
 use crate::Result;
@@ -24,7 +27,7 @@ pub enum Registration {
 }
 
 /// A raster's geometry: projection, size, optional crop and registration.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RasterSpec {
     pub projection: Projection,
     pub width: u32,
@@ -33,7 +36,34 @@ pub struct RasterSpec {
     /// `worldcore::project`); `None` = the full image. See [`crop_from_bounds`].
     pub crop: Option<[f64; 4]>,
     pub registration: Registration,
+    /// Detail-erosion heights (opt-in, see [`DetailRef`]); `None` = the plain sampler.
+    pub detail: Option<DetailRef>,
 }
+
+/// Shared streaming detail-erosion source for one export (compared by identity).
+#[derive(Clone)]
+pub struct DetailRef(pub Arc<StreamingDetail>);
+
+impl PartialEq for DetailRef {
+    fn eq(&self, o: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &o.0)
+    }
+}
+
+impl std::fmt::Debug for DetailRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "DetailRef({} km)", self.0.res_km())
+    }
+}
+
+/// Memory cap for one export's detail patches.
+pub const DETAIL_CAP_BYTES: usize = if cfg!(target_arch = "wasm32") {
+    160 << 20
+} else {
+    768 << 20
+};
+/// Finest cascade level exports may use (the web build stops at 1 km).
+pub const DETAIL_MAX_LEVEL: usize = if cfg!(target_arch = "wasm32") { 1 } else { 2 };
 
 impl RasterSpec {
     pub fn new(projection: Projection, width: u32, height: u32) -> Self {
@@ -43,7 +73,67 @@ impl RasterSpec {
             height,
             crop: None,
             registration: Registration::Area,
+            detail: None,
         }
+    }
+
+    /// Ground size (km) of one pixel at the raster centre (horizontal neighbour), or
+    /// `None` when the centre is outside the projection domain.
+    pub fn pixel_km(&self, world: &World) -> Option<f64> {
+        let (cx, cy) = (
+            f64::from(self.width / 2)
+                .min(f64::from(self.width) - 2.0)
+                .max(0.0),
+            f64::from(self.height / 2),
+        );
+        let a = self.point(cx, cy)?;
+        let b = self.point(cx + 1.0, cy)?;
+        Some(ground_m(world, a, b) / 1000.0)
+    }
+
+    /// Turns on detail erosion when the pixel size allows it (≤ ~2 km). Returns the
+    /// resolution used (km), or `None` when the raster is too coarse.
+    pub fn enable_detail(&mut self, world: &World) -> Option<f64> {
+        let level = detail_view::level_for_pixel_km(self.pixel_km(world)?, DETAIL_MAX_LEVEL)?;
+        let d = StreamingDetail::new(level, DETAIL_CAP_BYTES);
+        let km = d.res_km();
+        self.detail = Some(DetailRef(Arc::new(d)));
+        Some(km)
+    }
+
+    /// Sampler for this raster (with its detail source, if any).
+    pub fn sampler<'a>(&'a self, world: &'a World) -> Sampler<'a> {
+        Sampler::with_detail(
+            world,
+            self.detail
+                .as_ref()
+                .map(|d| d.0.as_ref() as &dyn ElevationDetail),
+        )
+    }
+
+    /// Runs `f` for rows `[y0, y1)` under the detail source's solve-and-repeat passes
+    /// (just once without detail). See [`StreamingDetail::passes`].
+    pub fn detail_passes<T>(&self, world: &World, y0: i64, y1: i64, f: impl FnMut() -> T) -> T {
+        let Some(d) = &self.detail else {
+            let mut f = f;
+            return f();
+        };
+        // Sparse sample of the chunk (every 8th pixel, plus the last row/column); passes
+        // pick up whatever this misses.
+        let h = i64::from(self.height);
+        let mut sparse = Vec::new();
+        let mut ys: Vec<i64> = (y0.max(0)..y1.min(h)).step_by(8).collect();
+        ys.push((y1 - 1).clamp(0, h - 1));
+        let mut xs: Vec<u32> = (0..self.width).step_by(8).collect();
+        xs.push(self.width - 1);
+        for &y in &ys {
+            for &x in &xs {
+                if let Some(p) = self.point(f64::from(x), y as f64) {
+                    sparse.push(p);
+                }
+            }
+        }
+        d.0.passes(world, &sparse, f)
     }
 
     pub fn with_crop(mut self, crop: Option<[f64; 4]>) -> Self {
@@ -179,20 +269,22 @@ pub fn render_spec(
 ) -> Result<()> {
     spec.validate()?;
     for (y0, y1) in spec.chunks() {
-        let rows: Vec<Vec<u8>> = (y0..y1)
-            .into_par_iter()
-            .map(|py| {
-                let mut sampler = Sampler::new(world);
-                let mut row = Vec::with_capacity(spec.width as usize * 4);
-                for px in 0..spec.width {
-                    match spec.point(f64::from(px), f64::from(py)) {
-                        Some(p) => row.extend_from_slice(&sampler.pixel(layer, p)),
-                        None => row.extend_from_slice(&[0, 0, 0, 0]),
+        let rows: Vec<Vec<u8>> = spec.detail_passes(world, i64::from(y0), i64::from(y1), || {
+            (y0..y1)
+                .into_par_iter()
+                .map(|py| {
+                    let mut sampler = spec.sampler(world);
+                    let mut row = Vec::with_capacity(spec.width as usize * 4);
+                    for px in 0..spec.width {
+                        match spec.point(f64::from(px), f64::from(py)) {
+                            Some(p) => row.extend_from_slice(&sampler.pixel(layer, p)),
+                            None => row.extend_from_slice(&[0, 0, 0, 0]),
+                        }
                     }
-                }
-                row
-            })
-            .collect();
+                    row
+                })
+                .collect()
+        });
         sink(y0, &rows.concat())?;
     }
     Ok(())
@@ -212,19 +304,21 @@ pub fn render_image(world: &World, layer: Layer, spec: &RasterSpec) -> Result<Ve
 /// Rows outside `[0, height)` are clamped.
 pub fn height_rows(world: &World, spec: &RasterSpec, y0: i64, y1: i64) -> Vec<f32> {
     let h = i64::from(spec.height);
-    let rows: Vec<Vec<f32>> = (y0..y1)
-        .into_par_iter()
-        .map(|py| {
-            let py = py.clamp(0, h - 1) as f64;
-            let mut sampler = Sampler::new(world);
-            (0..spec.width)
-                .map(|px| match spec.point(f64::from(px), py) {
-                    Some(p) => sampler.elevation(p),
-                    None => f32::NAN,
-                })
-                .collect()
-        })
-        .collect();
+    let rows: Vec<Vec<f32>> = spec.detail_passes(world, y0, y1, || {
+        (y0..y1)
+            .into_par_iter()
+            .map(|py| {
+                let py = py.clamp(0, h - 1) as f64;
+                let mut sampler = spec.sampler(world);
+                (0..spec.width)
+                    .map(|px| match spec.point(f64::from(px), py) {
+                        Some(p) => sampler.elevation(p),
+                        None => f32::NAN,
+                    })
+                    .collect()
+            })
+            .collect()
+    });
     rows.concat()
 }
 

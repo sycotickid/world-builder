@@ -6,7 +6,7 @@ import { setMapInstance } from "./instance";
 import { attachInteractions } from "./interactions";
 import { overlayLayers } from "./layerSpecs";
 import { addLayerAt, ensureGeoJson, SLOT_LAYERS } from "./slots";
-import { AnnotationSync, InspectSync, RasterSync, SetupSync, SunSync, VectorSync, ViewSync } from "./sync";
+import { AnnotationSync, DetailSync, InspectSync, RasterSync, SetupSync, SunSync, VectorSync, ViewSync } from "./sync";
 
 const STYLE: maplibregl.StyleSpecification = {
   version: 8,
@@ -70,6 +70,7 @@ export function MapView() {
       {map && (
         <>
           <RasterSync map={map} />
+          <DetailSync map={map} />
           <VectorSync map={map} fonts={fonts} />
           <AnnotationSync map={map} />
           <SetupSync map={map} />

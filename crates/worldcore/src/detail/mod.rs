@@ -621,6 +621,78 @@ pub fn erode_region(world: &World, bbox: GeoBox, cascade: &Cascade) -> HeightGri
     }
 }
 
+// ---------------------------------------------------------------------------------------
+// Host integration (render/export-time use; see `crate::detail_view`).
+
+/// Like [`sample`], but `None` when a patch with non-zero weight at `p` is not in `patches`
+/// (so callers can render a fallback instead of panicking, and request the patch).
+pub fn try_sample(world: &World, prm: &DetailParams, patches: &PatchSet, p: Vec3) -> Option<f32> {
+    let grid = CubeGrid::new(world.radius_km(), prm.res_km);
+    let mut h = 0.0;
+    for (id, w, x, y) in patch_weights(&grid, prm, p) {
+        let patch = patches.get(&id)?;
+        h += w * patch.bilinear(&patch.height, x, y);
+    }
+    Some(h as f32)
+}
+
+/// Read-only counterpart of [`ensure_cascade`]: the patches it would solve, per level
+/// (index = level, coarsest first). Lets a host solve them off a shared cache that tile
+/// readers keep using meanwhile (solve level `k` with [`solve_patch`] against the cache's
+/// level `k - 1`, in order). Mirrors `ensure_cascade`'s parent-coverage sampling.
+pub fn plan_cascade(
+    world: &World,
+    cascade: &Cascade,
+    level: usize,
+    points: &[Vec3],
+    cache: &CascadeCache,
+) -> Vec<Vec<PatchId>> {
+    let empty = PatchSet::new();
+    let mut plan = vec![Vec::new(); level + 1];
+    let prm = &cascade.levels[level];
+    let need = needed(world, prm, points, cache.sets.get(level).unwrap_or(&empty));
+    if need.is_empty() {
+        return plan;
+    }
+    if level > 0 {
+        let grid = CubeGrid::new(world.radius_km(), prm.res_km);
+        let mut pts = Vec::new();
+        for &id in &need {
+            let (i0, j0, nx, ny) = domain(&grid, prm, id);
+            for y in 0..ny {
+                for x in 0..nx {
+                    let rim = x == 0 || y == 0 || x == nx - 1 || y == ny - 1;
+                    if rim || (x % 8 == 0 && y % 8 == 0) {
+                        pts.push(grid.point(
+                            id.face,
+                            (i0 + x as i64) as f64 + 0.5,
+                            (j0 + y as i64) as f64 + 0.5,
+                        ));
+                    }
+                }
+            }
+        }
+        let above = plan_cascade(world, cascade, level - 1, &pts, cache);
+        for (k, ids) in above.into_iter().enumerate() {
+            plan[k] = ids;
+        }
+    }
+    plan[level] = need;
+    plan
+}
+
+/// Patch ids of `level` with non-zero weight at any of `points` (sorted, deduplicated).
+pub fn patches_at(world: &World, prm: &DetailParams, points: &[Vec3]) -> Vec<PatchId> {
+    needed(world, prm, points, &PatchSet::new())
+}
+
+impl Patch {
+    /// Approximate heap size in bytes.
+    pub fn bytes(&self) -> usize {
+        (self.height.capacity() + self.area_km2.capacity()) * std::mem::size_of::<f32>()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

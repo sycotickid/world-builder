@@ -1,6 +1,7 @@
 import type {
   Annotations,
   CellInfo,
+  DetailStatus,
   EngineAPI,
   EngineInfo,
   ExportRequest,
@@ -11,11 +12,13 @@ import type {
   SavedProject,
   StageId,
   SunState,
+  TileDetail,
   Timeline,
   VectorKind,
   WorldConfig,
   WorldSummary,
 } from "./index";
+import { tileQuery } from "./tiles";
 
 /**
  * Web host (M11): the Rust engine compiled to WebAssembly (`crates/worldwasm`), running in a
@@ -200,8 +203,14 @@ export class WasmEngine implements EngineAPI {
     }
   }
 
-  tileUrl(worldId: string, layer: LayerId): string {
-    return `world://${worldId}/${encodeURIComponent(layer)}/{z}/{x}/{y}.png`;
+  tileUrl(worldId: string, layer: LayerId, detail?: TileDetail): string {
+    return `world://${worldId}/${encodeURIComponent(layer)}/{z}/{x}/{y}.png${tileQuery(detail)}`;
+  }
+  detailStatus(): Promise<DetailStatus> {
+    return this.json("detail_status", []);
+  }
+  async detailClear(): Promise<void> {
+    await this.call("detail_clear", []);
   }
 
   // ---- engine -----------------------------------------------------------------------------

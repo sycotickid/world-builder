@@ -186,6 +186,12 @@ export interface ExportRequest {
   vectors?: VectorKind[];
   title?: string;
   hillshade?: boolean;
+  /**
+   * Detail-erosion relief (ridges, spurs, dendritic valleys) for heightmap, colour, hillshade and
+   * normal exports at ≤ ~2 km per pixel; ignored for coarser rasters. Slow (minutes for large
+   * areas), off by default.
+   */
+  detailErosion?: boolean;
   /** History exports. */
   branchId?: number;
   fromMyr?: number;
@@ -260,8 +266,16 @@ export interface EngineAPI {
   recipe(projectId: string): Promise<string>;
   projectFromRecipe(recipe: string): Promise<ProjectInfo>;
 
-  /** XYZ tile URL template for a MapLibre source. `worldId = "none"` = test pattern. */
-  tileUrl(worldId: string, layer: LayerId): string;
+  /**
+   * XYZ tile URL template for a MapLibre source. `worldId = "none"` = test pattern. With
+   * `detail.on`, deep-zoom elevation-based layers use detail-eroded relief as it becomes ready;
+   * `detail.version` (from `detailStatus`) busts the tile cache when more of it is solved.
+   */
+  tileUrl(worldId: string, layer: LayerId, detail?: TileDetail): string;
+  /** Optional: progress of background detail-erosion solving (absent = not supported). */
+  detailStatus?(): Promise<DetailStatus>;
+  /** Optional: drops queued detail-erosion work. */
+  detailClear?(): Promise<void>;
 }
 
 /**
@@ -272,6 +286,26 @@ export interface EngineAPI {
  */
 export type LayerId = string;
 
+export interface TileDetail {
+  on: boolean;
+  version: number;
+}
+
+/** Background detail-erosion progress (`worldhost::detail::DetailStatus`). */
+export interface DetailStatus {
+  /** Bumped whenever solved patches become available. */
+  version: number;
+  /** Patches queued or being solved. */
+  pending: number;
+  patches: number;
+  bytes: number;
+  solved: number;
+  lastBatchMs: number;
+  /** Finest cascade level served (2 = 250 m desktop, 1 = 1 km web). */
+  maxLevel: number;
+}
+
 export { NativeEngine } from "./native";
 export { MockEngine } from "./mock";
 export { WasmEngine } from "./wasm";
+export { tileQuery } from "./tiles";

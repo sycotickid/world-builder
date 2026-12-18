@@ -46,6 +46,19 @@ pub enum Layer {
 }
 
 impl Layer {
+    /// Layers whose pixels depend on the detailed land elevation (and so change with
+    /// detail erosion).
+    pub fn uses_elevation(self) -> bool {
+        matches!(
+            self,
+            Self::Elevation
+                | Self::ElevationSteps(_)
+                | Self::Dem
+                | Self::DemBathy
+                | Self::Satellite
+        )
+    }
+
     /// Parses layer ids such as `elevation`, `temperature:annual`, `precipitation:6`, `steps:500`.
     pub fn parse(s: &str) -> Option<Self> {
         let (name, arg) = s.split_once(':').map_or((s, None), |(a, b)| (a, Some(b)));
@@ -83,15 +96,44 @@ impl Layer {
 
 const TRANSPARENT: [u8; 4] = [0, 0, 0, 0];
 
+/// Render/export-time source of detail-eroded heights (see `crate::detail_view`).
+///
+/// `eroded` returns the eroded height at `p`, or `None` when it is not available (yet);
+/// the sampler then keeps its plain procedural detail. Implementations must be pure for a
+/// given set of solved patches, so a pixel never depends on request order once its
+/// patches exist.
+pub trait ElevationDetail: Sync {
+    fn eroded(&self, world: &World, p: Vec3) -> Option<f32>;
+}
+
+/// Coarse local relief (m) below which detail erosion is not used, and above which it is
+/// used in full (smooth ramp in between). Flat land keeps the cheaper noise detail.
+pub const DETAIL_RELIEF_M: (f64, f64) = (350.0, 650.0);
+
 /// Per-pixel sampler with a coherent cell hint.
 pub struct Sampler<'w> {
     pub world: &'w World,
     hint: Option<u32>,
+    detail: Option<&'w dyn ElevationDetail>,
 }
 
 impl<'w> Sampler<'w> {
     pub fn new(world: &'w World) -> Self {
-        Self { world, hint: None }
+        Self {
+            world,
+            hint: None,
+            detail: None,
+        }
+    }
+
+    /// A sampler whose land elevation (and everything derived from it: hillshade, DEM,
+    /// satellite shading) uses detail-eroded heights where coarse relief is notable.
+    pub fn with_detail(world: &'w World, detail: Option<&'w dyn ElevationDetail>) -> Self {
+        Self {
+            world,
+            hint: None,
+            detail,
+        }
     }
 
     fn locate(&mut self, p: Vec3) -> ([u32; 3], [f64; 3], u32) {
@@ -110,7 +152,43 @@ impl<'w> Sampler<'w> {
     pub fn elevation(&mut self, p: Vec3) -> f32 {
         let (t, w, c) = self.locate(self.world.coast_warp(p));
         let base = self.interp(t, w, |i| self.world.elevation[i]);
-        base + self.world.detail_at(p, c as usize, base)
+        let e = base + self.world.detail_at(p, c as usize, base);
+        match self.detail {
+            None => e,
+            Some(d) => self.blend_detail(d, p, t, w, base, e),
+        }
+    }
+
+    /// Cross-fades the plain detailed elevation `e` towards the eroded surface where the
+    /// coarse surface is land with notable relief. Land stays land and sea is untouched,
+    /// so coastlines are exactly those of the plain sampler.
+    #[cold]
+    fn blend_detail(
+        &self,
+        d: &dyn ElevationDetail,
+        p: Vec3,
+        t: [u32; 3],
+        w: [f64; 3],
+        base: f32,
+        e: f32,
+    ) -> f32 {
+        if e <= 0.0 || base < 50.0 {
+            return e;
+        }
+        let relief = self.world.relief();
+        let r = f64::from(self.interp(t, w, |i| relief[i]));
+        let k = math::smoothstep(DETAIL_RELIEF_M.0, DETAIL_RELIEF_M.1, r)
+            * math::smoothstep(50.0, 250.0, f64::from(base));
+        if k <= 0.0 {
+            return e;
+        }
+        match d.eroded(self.world, p) {
+            Some(h) => {
+                let v = f64::from(e) + k * (f64::from(h) - f64::from(e));
+                v.max(1.0) as f32
+            }
+            None => e,
+        }
     }
 
     /// Elevation for colouring: where the detailed surface is sea, the smooth sea-floor
@@ -320,11 +398,24 @@ fn terrarium(e: f32) -> [u8; 4] {
 
 /// Renders an XYZ Web-Mercator tile as RGBA.
 pub fn render_tile(world: &World, layer: Layer, z: u8, x: u32, y: u32, size: u32) -> Vec<u8> {
+    render_tile_with(world, layer, z, x, y, size, None)
+}
+
+/// [`render_tile`] with an optional detail-erosion height source.
+pub fn render_tile_with(
+    world: &World,
+    layer: Layer,
+    z: u8,
+    x: u32,
+    y: u32,
+    size: u32,
+    detail: Option<&dyn ElevationDetail>,
+) -> Vec<u8> {
     let s = f64::from(size);
     let rows: Vec<Vec<u8>> = (0..size)
         .into_par_iter()
         .map(|py| {
-            let mut sampler = Sampler::new(world);
+            let mut sampler = Sampler::with_detail(world, detail);
             let lat = tile::tile_y_to_lat(f64::from(y) + (f64::from(py) + 0.5) / s, z);
             let mut row = Vec::with_capacity(size as usize * 4);
             for px in 0..size {

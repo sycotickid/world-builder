@@ -1,6 +1,7 @@
 # Detail-scale erosion: ridge-and-spur relief (prototype)
 
-Status: **prototype**, not wired into the pipeline, tiles or exports. Default world output
+Status: wired into deep-zoom map tiles and opt-in exports (render/export time only; see
+SPEC §7.4 and §8, `worldcore::detail_view`, `worldhost::detail`). Default world output
 and goldens are unchanged. Code: `crates/worldcore/src/detail/`, preview:
 `crates/worldcore/examples/spur_preview.rs`.
 

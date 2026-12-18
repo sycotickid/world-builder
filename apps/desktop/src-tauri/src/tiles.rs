@@ -8,7 +8,9 @@ use worldhost::state::AppState;
 use worldhost::tiles::{TileError, route};
 
 pub fn handle(state: &AppState, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
-    match route(state, request.uri().path()) {
+    let uri = request.uri();
+    let path = uri.path_and_query().map_or(uri.path(), |pq| pq.as_str());
+    match route(state, path) {
         Ok(body) => response(StatusCode::OK, "image/png", body),
         Err((kind, msg)) => {
             let status = match kind {

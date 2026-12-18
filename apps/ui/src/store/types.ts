@@ -120,6 +120,12 @@ export interface MapSlice {
   hillshadeExaggeration: number;
   terrain3d: boolean;
   terrainExaggeration: number;
+  /** Detail-erosion mountains on deep-zoom tiles (user setting, persisted). */
+  detailRelief: boolean;
+  /** Tile-URL version of solved detail patches (`EngineAPI.detailStatus`). */
+  detailVersion: number;
+  /** Detail patches queued or being solved (for a status hint). */
+  detailPending: number;
   projection: "globe" | "mercator";
   vectors: Record<VectorToggle, boolean>;
   contourStep: number;

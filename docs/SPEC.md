@@ -594,6 +594,13 @@ Eras are a **post-processing layer over the population run**. They are derived f
 - z ≤ the baked level: resample from Tier B.
 - z > the baked level: the deterministic amplification kernel adds drainage-aligned ridged noise, river meanders and coastline detail.
 - An in-memory LRU cache with a disk spill in the project cache directory.
+- **Detail erosion (deep zoom).** With `?detail=1` on the tile URL (the map's "Detailed mountains (erosion)" setting; default on for desktop, and on the web when the browser reports ≥ 4 GB), elevation-based layers (`elevation`, `steps`, `dem`, `dem-bathy`, `satellite`) at tile pixels ≤ ~2.6 km use the detail-erosion cascade (`worldcore::detail`, `docs/design/detail-erosion.md`): ridges, side spurs and dendritic valleys from a steady-state stream-power solve.
+  - Level by zoom (equatorial pixel size, zoom only, so neighbouring tiles agree): z6–7 → 4 km, z8 → 1 km, z ≥ 9 → 250 m (the web stops at 1 km).
+  - Applied on land where interpolated coarse relief exceeds ~350 m, fully above ~650 m (`render::DETAIL_RELIEF_M`); flat land, the sea and coastlines are exactly the plain sampler's.
+  - Never blocks a request: a tile renders from the patches already solved, plain elsewhere, and queues the missing patches. A background solver (desktop: one thread with its own rayon pool of half the cores; web: one patch per idle tick of the engine worker) fills a per-world patch cache (LRU, 640 MB desktop / 96 MB web, keyed by world id, level and patch). Each landed batch bumps a version reported by `EngineAPI.detailStatus()`; the UI polls it and puts the version in the tile URL (`&v=N`), so tiles re-render (tiles are served with immutable caching).
+  - The first deep zoom on a world also prefetches the 4 km level over rugged land within ~1500 km.
+  - A tile whose patches all exist is a pure function of `(world, layer, z, x, y)`: patches are pure functions of `(world, cascade, level, patch id)`, so request order never matters (`worldhost/tests/detail_tiles.rs`). World generation, goldens and plain tiles are unchanged.
+  - Rivers drawn at zoom still follow the coarse network (follow-up: route them along the eroded valleys).
 
 ---
 
@@ -617,6 +624,8 @@ Exports run natively and stream to disk via a native save dialog. They are tiled
 | **World / project** | `.world` (ZIP) | Finished World only, or the whole project with branches |
 
 **Projections:** equirectangular, mercator, Robinson, Mollweide, orthographic, cube faces, and a local azimuthal-equidistant crop for regional maps.
+
+**Detail erosion (opt-in).** Heightmap (all formats), colour map (with or without hillshade) and normal map exports take `detailErosion: true` (export dialog: "Detail erosion", with a pixel-size check and a rough time estimate). It applies only at ≤ ~2.6 km per pixel at the raster centre (the cascade level follows the pixel size as for tiles; 250 m on desktop, 1 km on the web); coarser rasters export as usual. Rows stream in the usual 64-row chunks sharing one patch cache (768 MB desktop / 160 MB web, finest level evicted first); each chunk is rendered, missing patches are solved, and the chunk is rendered again until a pass has no miss, so output never depends on chunk order or cache history. Heightmap metadata records `detailErosionKm`. Off by default; default exports are byte-identical to before (`worldexport/tests/detail_export.rs`). Expect seconds for a few hundred km at 1–4 km, minutes for large areas at 250 m.
 
 ---
 
@@ -644,7 +653,8 @@ interface EngineAPI {
   finishWorld(p: ProjectHandle, branch: BranchId, tMyr: number, onProgress: ProgressCb): Promise<WorldId>;
   rerunFrom(w: WorldId, stage: StageId, patch: Partial<WorldConfig>, onProgress: ProgressCb): Promise<WorldId>;
   cancel(jobId: string): void;
-  tileUrl(w: WorldId | FrameRef, layer: LayerId): string;              // template for MapLibre
+  tileUrl(w: WorldId | FrameRef, layer: LayerId, detail?: TileDetail): string; // template for MapLibre
+  detailStatus?(): Promise<DetailStatus>;                              // background detail erosion
   inspect(w: WorldId, lat: number, lon: number): Promise<CellInfo>;
   export(target: WorldId | FrameRef, req: ExportRequest, onProgress: ProgressCb): Promise<ExportResult>;
 }

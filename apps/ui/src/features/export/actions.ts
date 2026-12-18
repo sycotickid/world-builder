@@ -43,6 +43,7 @@ export function buildRequest(): ExportRequest {
   if (opts.has("vectors")) req.vectors = d.vectors ?? [];
   if (opts.has("title") && d.title) req.title = d.title;
   if (opts.has("hillshade")) req.hillshade = !!d.hillshade;
+  if (opts.has("detail") && d.detailErosion) req.detailErosion = true;
   if (opts.has("history")) {
     req.branchId = d.branchId ?? store().branchId;
     req.fromMyr = d.fromMyr ?? store().scrubMyr;

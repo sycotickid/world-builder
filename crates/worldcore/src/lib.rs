@@ -10,6 +10,7 @@ pub mod biome;
 pub mod climate;
 pub mod config;
 pub mod detail;
+pub mod detail_view;
 pub mod epoch;
 pub mod golden;
 pub mod graph;

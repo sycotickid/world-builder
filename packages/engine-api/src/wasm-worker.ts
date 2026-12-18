@@ -8,6 +8,8 @@
  *   → { type: "call", id, fn, args, progress?: boolean }
  *   ← { type: "progress", id, event } (JSON ProgressEvent string)
  *   ← { type: "result", id, value } | { type: "error", id, message }
+ *
+ * Between messages the worker solves queued detail-erosion patches (`detail_step`).
  */
 
 /** The wasm-bindgen glue (`wasm-bindgen --target web`), loaded at runtime. */
@@ -44,6 +46,27 @@ function message(e: unknown): string {
   return String(e);
 }
 
+/**
+ * Background detail-erosion solving (map tiles queue patches; see `crates/worldhost/src/detail.rs`).
+ * The worker is single-threaded, so patches are solved one at a time from a timer between
+ * messages: a tile request waits for at most one patch, never for a whole batch.
+ */
+let detailTimer: ReturnType<typeof setTimeout> | null = null;
+
+function scheduleDetail(delayMs = 40): void {
+  if (detailTimer !== null || !glue || typeof glue.detail_step !== "function") return;
+  detailTimer = setTimeout(() => {
+    detailTimer = null;
+    let more = false;
+    try {
+      more = (glue!.detail_step as () => boolean)();
+    } catch (err) {
+      console.warn("detail erosion step failed", err);
+    }
+    if (more) scheduleDetail();
+  }, delayMs);
+}
+
 scope.onmessage = async (e: MessageEvent) => {
   const msg = e.data as
     | { type: "init"; glueUrl: string; wasmUrl: string; cancel?: Int32Array }
@@ -77,4 +100,5 @@ scope.onmessage = async (e: MessageEvent) => {
   } catch (err) {
     scope.postMessage({ type: "error", id, message: message(err) });
   }
+  scheduleDetail();
 };
