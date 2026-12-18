@@ -30,6 +30,13 @@ pub fn stages(cfg: &WorldConfig) -> Vec<(&'static str, String)> {
         f.f32s(&h.discharge).bytes(&h.order);
     }
     v.push(("hydrology", f.hex()));
+    if let Some(c) = &world.climate {
+        let mut f = Fingerprint::default();
+        for (t, p) in c.temp.iter().zip(&c.precip) {
+            f.f32s(t).f32s(p);
+        }
+        v.push(("climate", f.hex()));
+    }
     if let Some(e) = &world.epoch {
         let mut f = Fingerprint::default();
         f.f32s(&e.ice).f32s(&e.aridity);

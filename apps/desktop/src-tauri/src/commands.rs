@@ -609,7 +609,7 @@ pub fn sun(
     let w = state.get(&world_id).ok_or("unknown world")?;
     let (lat, lon) = crate::stagevec::subsolar(&w, day_of_year, hour_utc);
     // Local azimuth/elevation of the sun at the map centre.
-    let (az, el) = crate::stagevec::sun_az_el(lat, lon, center_lat, center_lon);
+    let (az, el) = crate::stagevec::sun_az_el(&w, day_of_year, hour_utc, center_lat, center_lon);
     Ok(SunState {
         lat,
         lon,

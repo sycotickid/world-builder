@@ -147,6 +147,7 @@ pub fn fallback_climate(world: &World) -> Climate {
         insolation: vec![[0.0; 12]; n],
         jets: Vec::new(),
         global_mean_c: if area > 0.0 { (sum / area) as f32 } else { 0.0 },
+        ..Default::default()
     }
 }
 

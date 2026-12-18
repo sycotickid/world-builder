@@ -16,6 +16,7 @@ pub mod hashing;
 pub mod history;
 pub mod hydro;
 pub mod inspect;
+pub mod labels;
 pub mod math;
 pub mod mesh;
 pub mod noise;

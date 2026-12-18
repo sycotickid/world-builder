@@ -112,8 +112,8 @@ pub fn finish(world: &mut World, ctx: &Ctx) -> StageResult<()> {
     run_from(world, Stage::Climate, ctx)
 }
 
-fn run_climate(_world: &mut World, _ctx: &Ctx) -> StageResult<()> {
-    // Wired when the climate stage (M4) lands.
+fn run_climate(world: &mut World, ctx: &Ctx) -> StageResult<()> {
+    world.climate = Some(crate::climate::simulate(world, ctx)?);
     Ok(())
 }
 
