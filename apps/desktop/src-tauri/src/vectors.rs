@@ -82,14 +82,19 @@ fn split_by_boundary(world: &World, boundary: &[u8], l: &Polyline, plate: u16) -
         pts.push(pts[0]);
     }
     let feature = |run: Vec<[f64; 2]>, k: &str| {
-        Feature::new(Geometry::LineString(run), json!({"plate": plate, "kind": k, "type": k}))
+        Feature::new(
+            Geometry::LineString(run),
+            json!({"plate": plate, "kind": k, "type": k}),
+        )
     };
     let mut out = Vec::new();
     let mut run: Vec<[f64; 2]> = Vec::new();
     let mut cur = "";
     let mut hint = None;
     for p in pts {
-        let c = world.mesh.nearest(worldcore::math::from_lat_lon(p[0], p[1]), hint);
+        let c = world
+            .mesh
+            .nearest(worldcore::math::from_lat_lon(p[0], p[1]), hint);
         hint = Some(c);
         let k = kind(boundary[c as usize]);
         if k != cur && !run.is_empty() {

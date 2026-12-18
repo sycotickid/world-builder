@@ -38,4 +38,4 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy -p terraforge-worldcore --all-targets -- -D warnings
-      - run: cargo test -p terraforge-worldcore --release
+      - run: cargo test -p terraforge-worldcore -p terraforge-worldexport --release
