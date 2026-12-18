@@ -1,0 +1,18 @@
+[package]
+name = "terraforge-worldhost"
+description = "Host-side glue shared by the desktop (Tauri) and web (WASM) engines: project registry, DTOs, vectors, exports, tiles."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+name = "worldhost"
+
+[dependencies]
+base64 = "0.22"
+png = "0.18.1"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+terraforge-worldcore = { path = "../worldcore" }
+terraforge-worldexport = { path = "../worldexport" }
+zip = { version = "2.6.1", default-features = false }

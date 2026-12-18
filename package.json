@@ -9,6 +9,11 @@
     "ui:dev": "pnpm --filter @terraforge/ui dev",
     "typecheck": "pnpm -r typecheck",
     "test:core": "cargo test -p terraforge-worldcore",
-    "lint:core": "cargo clippy -p terraforge-worldcore --all-targets -- -D warnings"
+    "lint:core": "cargo clippy -p terraforge-worldcore --all-targets -- -D warnings",
+    "web:wasm": "node scripts/build-wasm.mjs",
+    "web:dev": "node scripts/build-wasm.mjs && pnpm --filter @terraforge/ui dev",
+    "web:build": "node scripts/build-wasm.mjs && pnpm --filter @terraforge/ui build:web",
+    "web:preview": "pnpm --filter @terraforge/ui preview:web",
+    "test:wasm-parity": "node scripts/build-wasm.mjs --node && node scripts/wasm-parity.mjs"
   }
 }

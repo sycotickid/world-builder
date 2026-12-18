@@ -1,8 +1,8 @@
 /**
  * EngineAPI: the single boundary between the UI and a simulation host (SPEC §9).
  *
- * `NativeEngine` talks to the Tauri desktop backend. A `WasmEngine` implementing the same
- * interface arrives with the web build (M11).
+ * `NativeEngine` talks to the Tauri desktop backend; `WasmEngine` runs the same Rust engine compiled
+ * to WebAssembly in a Web Worker (web build, M11); `MockEngine` is a TypeScript stand-in for UI work.
  */
 
 import type { WorldConfig } from "./config";
@@ -272,3 +272,4 @@ export type LayerId = string;
 
 export { NativeEngine } from "./native";
 export { MockEngine } from "./mock";
+export { WasmEngine } from "./wasm";

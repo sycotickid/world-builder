@@ -110,7 +110,7 @@ pub fn decode_recipe(s: &str) -> Result<ProjectFile, String> {
     let body = s
         .trim()
         .strip_prefix(RECIPE_PREFIX)
-        .ok_or("not a Terraforge recipe (expected TF1. prefix)")?;
+        .ok_or("not a Terracana recipe (expected TF1. prefix)")?;
     let json = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(body)
         .map_err(|e| format!("bad recipe encoding: {e}"))?;

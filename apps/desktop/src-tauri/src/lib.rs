@@ -2,16 +2,11 @@
 //! `world` URI scheme (map tiles).
 
 mod commands;
-mod export;
-mod stagevec;
-mod state;
-mod store;
 mod tiles;
-mod vectors;
 
 use tauri::Manager;
 
-use state::AppState;
+use worldhost::state::AppState;
 
 pub fn run() {
     tauri::Builder::default()

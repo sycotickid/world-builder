@@ -1,0 +1,400 @@
+import type {
+  Annotations,
+  CellInfo,
+  EngineAPI,
+  EngineInfo,
+  ExportRequest,
+  ExportResult,
+  LayerId,
+  ProgressEvent,
+  ProjectInfo,
+  SavedProject,
+  StageId,
+  SunState,
+  Timeline,
+  VectorKind,
+  WorldConfig,
+  WorldSummary,
+} from "./index";
+
+/**
+ * Web host (M11): the Rust engine compiled to WebAssembly (`crates/worldwasm`), running in a
+ * dedicated Web Worker (`wasm-worker.ts`).
+ *
+ * - Calls are message-passing RPC; long jobs stream `ProgressEvent`s back.
+ * - Cancellation uses a `SharedArrayBuffer` flag polled by the engine (the worker is busy for
+ *   the whole job, so it cannot receive a message). Needs cross-origin isolation (COOP/COEP);
+ *   without it jobs still run but cannot be cancelled.
+ * - Map tiles: `world://{worldId}/{layer}/{z}/{x}/{y}.png`, served by `registerProtocol`
+ *   (MapLibre `addProtocol`) and rendered in the worker.
+ * - Exports are downloaded by the browser (several files are zipped by the engine).
+ * - The project library lives in IndexedDB.
+ *
+ * The WASM bundle is served from `{base}wasm/` (`worldwasm.js` + `worldwasm_bg.wasm`, built by
+ * `pnpm web:build` / `pnpm web:wasm`).
+ */
+
+type Pending = {
+  resolve: (v: unknown) => void;
+  reject: (e: Error) => void;
+  onProgress?: (e: ProgressEvent) => void;
+};
+
+type AddProtocolFn = (
+  scheme: string,
+  loader: (params: { url: string }, abort: AbortController) => Promise<{ data: ArrayBuffer }>,
+) => void;
+
+interface ExportBundle {
+  files: string[];
+  millis: number;
+  download: { name: string; bytes: Uint8Array };
+}
+
+interface ProjectFileJson {
+  name: string;
+  thumbnail?: string | null;
+}
+
+interface LibraryRecord {
+  id: string;
+  name: string;
+  modified: string;
+  thumbnail: string | null;
+  /** `ProjectFile` JSON. */
+  file: string;
+}
+
+const DB_NAME = "terraforge";
+const STORE = "projects";
+const MAX_TILES_IN_FLIGHT = 2;
+
+/** Directory holding the WASM bundle, relative to the page. */
+export function wasmBase(): string {
+  const base = (import.meta as { env?: { BASE_URL?: string } }).env?.BASE_URL ?? "/";
+  return new URL(`${base}wasm/`, location.href).href;
+}
+
+let shared: WasmEngine | null = null;
+
+export class WasmEngine implements EngineAPI {
+  private readonly worker: Worker;
+  private readonly ready: Promise<EngineInfo>;
+  private readonly pending = new Map<number, Pending>();
+  private nextId = 1;
+  private readonly cancelFlag: Int32Array | null;
+  /** Job id of the running job (from its progress events). */
+  private currentJob: string | null = null;
+  /** Live project id → IndexedDB record id (so re-saving overwrites). */
+  private readonly savedAs = new Map<string, string>();
+  /** Files picked with `pickOpenPath`, by pseudo-path. */
+  private readonly uploads = new Map<string, string>();
+  private uploadCounter = 0;
+  private tileQueue: { path: string; abort: AbortController; resolve: (d: ArrayBuffer) => void; reject: (e: Error) => void }[] = [];
+  private tilesInFlight = 0;
+
+  /**
+   * True when the WASM bundle is deployed next to the page (checked with a HEAD request; a
+   * dev-server SPA fallback answering with HTML does not count).
+   */
+  static async available(): Promise<boolean> {
+    if (typeof Worker === "undefined" || typeof WebAssembly === "undefined") return false;
+    try {
+      const r = await fetch(`${wasmBase()}worldwasm_bg.wasm`, { method: "HEAD" });
+      return r.ok && (r.headers.get("content-type") ?? "").includes("wasm");
+    } catch {
+      return false;
+    }
+  }
+
+  /** Registers the `world://` tile protocol with MapLibre (`maplibregl.addProtocol`). */
+  static registerProtocol(addProtocol: AddProtocolFn, engine: WasmEngine): void {
+    shared = engine;
+    addProtocol("world", (params, abort) => {
+      const e = shared;
+      if (!e) return Promise.reject(new Error("WASM engine not started"));
+      return e.tile(params.url.replace(/^world:\/\//, "/"), abort);
+    });
+  }
+
+  constructor(base = wasmBase()) {
+    this.worker = new Worker(new URL("./wasm-worker.ts", import.meta.url), { type: "module", name: "terraforge-engine" });
+    const isolated = typeof SharedArrayBuffer !== "undefined" && (globalThis as { crossOriginIsolated?: boolean }).crossOriginIsolated === true;
+    this.cancelFlag = isolated ? new Int32Array(new SharedArrayBuffer(4)) : null;
+    this.ready = new Promise<EngineInfo>((resolve, reject) => {
+      this.pending.set(0, { resolve: (v) => resolve(JSON.parse(v as string) as EngineInfo), reject });
+    });
+    this.worker.onmessage = (e: MessageEvent) => this.onMessage(e.data);
+    this.worker.onerror = (e: ErrorEvent) => {
+      const err = new Error(`engine worker error: ${e.message}`);
+      for (const p of this.pending.values()) p.reject(err);
+      this.pending.clear();
+    };
+    this.worker.postMessage({
+      type: "init",
+      glueUrl: `${base}worldwasm.js`,
+      wasmUrl: `${base}worldwasm_bg.wasm`,
+      cancel: this.cancelFlag ?? undefined,
+    });
+  }
+
+  private onMessage(msg: { type: string; id?: number; value?: unknown; message?: string; event?: string; info?: string }): void {
+    if (msg.type === "ready") {
+      this.pending.get(0)?.resolve(msg.info);
+      this.pending.delete(0);
+      return;
+    }
+    const p = this.pending.get(msg.id ?? -1);
+    if (!p) return;
+    if (msg.type === "progress") {
+      const ev = JSON.parse(msg.event ?? "{}") as ProgressEvent;
+      this.currentJob = ev.jobId;
+      p.onProgress?.(ev);
+      return;
+    }
+    this.pending.delete(msg.id ?? -1);
+    if (msg.type === "result") p.resolve(msg.value);
+    else p.reject(new Error(msg.message ?? "engine error"));
+  }
+
+  private async call<T>(fn: string, args: unknown[], onProgress?: (e: ProgressEvent) => void): Promise<T> {
+    await this.ready;
+    const id = this.nextId++;
+    return new Promise<T>((resolve, reject) => {
+      this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, onProgress });
+      this.worker.postMessage({ type: "call", id, fn, args });
+    });
+  }
+
+  private async json<T>(fn: string, args: unknown[], onProgress?: (e: ProgressEvent) => void): Promise<T> {
+    const s = await this.call<string>(fn, args, onProgress);
+    return JSON.parse(s) as T;
+  }
+
+  // ---- tiles ------------------------------------------------------------------------------
+
+  /** Queues a tile render; aborted requests that have not started are dropped. */
+  private tile(path: string, abort: AbortController): Promise<{ data: ArrayBuffer }> {
+    return new Promise<ArrayBuffer>((resolve, reject) => {
+      this.tileQueue.push({ path, abort, resolve, reject });
+      this.pumpTiles();
+    }).then((data) => ({ data }));
+  }
+
+  private pumpTiles(): void {
+    while (this.tilesInFlight < MAX_TILES_IN_FLIGHT && this.tileQueue.length) {
+      // Newest first: the latest view matters most while panning.
+      const t = this.tileQueue.pop()!;
+      if (t.abort.signal.aborted) {
+        t.reject(new DOMException("aborted", "AbortError"));
+        continue;
+      }
+      this.tilesInFlight++;
+      this.call<Uint8Array>("tile_path", [t.path])
+        .then((bytes) => t.resolve(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer))
+        .catch((e: Error) => t.reject(e))
+        .finally(() => {
+          this.tilesInFlight--;
+          this.pumpTiles();
+        });
+    }
+  }
+
+  tileUrl(worldId: string, layer: LayerId): string {
+    return `world://${worldId}/${encodeURIComponent(layer)}/{z}/{x}/{y}.png`;
+  }
+
+  // ---- engine -----------------------------------------------------------------------------
+
+  info(): Promise<EngineInfo> {
+    return this.ready;
+  }
+  previewPlates(config: WorldConfig): Promise<WorldSummary> {
+    return this.json("preview_plates", [JSON.stringify(config)]);
+  }
+  createProject(config: WorldConfig, name: string): Promise<ProjectInfo> {
+    return this.json("create_project", [JSON.stringify(config), name]);
+  }
+  getProject(projectId: string): Promise<ProjectInfo> {
+    return this.json("get_project", [projectId]);
+  }
+  async runHistory(projectId: string, branchId: number, untilMyr: number, onProgress: (e: ProgressEvent) => void): Promise<void> {
+    await this.call("run_history", [projectId, branchId, untilMyr], onProgress);
+  }
+  async continueBranch(projectId: string, branchId: number, addMyr: number, onProgress: (e: ProgressEvent) => void): Promise<void> {
+    await this.call("continue_branch", [projectId, branchId, addMyr], onProgress);
+  }
+  forkBranch(projectId: string, fromBranch: number, tMyr: number, config: WorldConfig, name: string): Promise<ProjectInfo> {
+    return this.json("fork_branch", [projectId, fromBranch, tMyr, JSON.stringify(config), name]);
+  }
+  getTimeline(projectId: string, branchId: number): Promise<Timeline> {
+    return this.json("get_timeline", [projectId, branchId]);
+  }
+  frameWorld(projectId: string, branchId: number, tMyr: number): Promise<WorldSummary> {
+    return this.json("frame_world", [projectId, branchId, tMyr]);
+  }
+  finishWorld(
+    projectId: string,
+    branchId: number,
+    tMyr: number,
+    config: WorldConfig | null,
+    onProgress: (e: ProgressEvent) => void,
+  ): Promise<WorldSummary> {
+    return this.json("finish_world", [projectId, branchId, tMyr, config ? JSON.stringify(config) : undefined], onProgress);
+  }
+  rerunFrom(worldId: string, stage: StageId, config: WorldConfig, onProgress: (e: ProgressEvent) => void): Promise<WorldSummary> {
+    return this.json("rerun_from", [worldId, stage, JSON.stringify(config)], onProgress);
+  }
+  worldSummary(worldId: string): Promise<WorldSummary> {
+    return this.json("world_summary", [worldId]);
+  }
+  async cancel(jobId: string): Promise<void> {
+    if (this.cancelFlag && (this.currentJob === null || this.currentJob === jobId)) Atomics.store(this.cancelFlag, 0, 1);
+  }
+
+  inspect(worldId: string, lat: number, lon: number): Promise<CellInfo> {
+    return this.json("inspect", [worldId, lat, lon]);
+  }
+  vectors(worldId: string, kind: VectorKind): Promise<GeoJSON.FeatureCollection> {
+    return this.json("vectors", [worldId, kind]);
+  }
+  sun(worldId: string, dayOfYear: number, hourUtc: number, centerLat: number, centerLon: number): Promise<SunState> {
+    return this.json("sun", [worldId, dayOfYear, hourUtc, centerLat, centerLon]);
+  }
+  chronicle(worldId: string): Promise<string> {
+    return this.call("chronicle", [worldId]);
+  }
+  getAnnotations(worldId: string): Promise<Annotations> {
+    return this.json("get_annotations", [worldId]);
+  }
+  async saveAnnotations(worldId: string, annotations: Annotations): Promise<void> {
+    await this.call("save_annotations", [worldId, JSON.stringify(annotations)]);
+  }
+
+  // ---- files: browser downloads and uploads -----------------------------------------------
+
+  /** No save dialog on the web: the export is downloaded under this name. */
+  async pickSavePath(defaultName: string): Promise<string | null> {
+    return defaultName;
+  }
+  /** Directory exports are zipped and downloaded under this name. */
+  async pickDirectory(): Promise<string | null> {
+    return "terracana-export";
+  }
+  /** Opens a file chooser; the file's text is kept in memory under the returned pseudo-path. */
+  pickOpenPath(filters: { name: string; extensions: string[] }[]): Promise<string | null> {
+    return new Promise((resolve) => {
+      const input = document.createElement("input");
+      input.type = "file";
+      input.accept = filters.flatMap((f) => f.extensions.map((x) => `.${x}`)).concat(".terracana", ".terraforge", ".json").join(",");
+      input.onchange = async () => {
+        const f = input.files?.[0];
+        if (!f) return resolve(null);
+        const key = `upload:${++this.uploadCounter}:${f.name}`;
+        this.uploads.set(key, await f.text());
+        resolve(key);
+      };
+      input.addEventListener("cancel", () => resolve(null));
+      input.click();
+    });
+  }
+
+  async export(worldId: string, req: ExportRequest, onProgress: (e: ProgressEvent) => void): Promise<ExportResult> {
+    const r = await this.call<ExportBundle>("export_world", [worldId, JSON.stringify(req)], onProgress);
+    download(r.download.name, r.download.bytes);
+    return { files: r.files.length > 1 ? [r.download.name, ...r.files] : r.files, millis: r.millis };
+  }
+
+  // ---- library: IndexedDB -----------------------------------------------------------------
+
+  async listProjects(): Promise<SavedProject[]> {
+    const all = await idb<LibraryRecord[]>("readonly", (s) => s.getAll());
+    return all.map(toSaved).sort((a, b) => b.modified.localeCompare(a.modified));
+  }
+
+  async saveProject(projectId: string): Promise<SavedProject> {
+    const file = await this.call<string>("project_file", [projectId]);
+    const meta = JSON.parse(file) as ProjectFileJson;
+    const id = this.savedAs.get(projectId) ?? `${meta.name.replace(/[^\w-]+/g, "_") || "world"}-${Date.now()}`;
+    const rec: LibraryRecord = { id, name: meta.name, modified: new Date().toISOString(), thumbnail: meta.thumbnail ?? null, file };
+    await idb("readwrite", (s) => s.put(rec));
+    this.savedAs.set(projectId, id);
+    return toSaved(rec);
+  }
+
+  async openProject(path: string): Promise<ProjectInfo> {
+    let file: string | undefined;
+    let recordId: string | null = null;
+    if (path.startsWith("upload:")) {
+      file = this.uploads.get(path);
+      this.uploads.delete(path);
+    } else {
+      recordId = path.replace(/^idb:/, "");
+      file = (await idb<LibraryRecord | undefined>("readonly", (s) => s.get(recordId!)))?.file;
+    }
+    if (!file) throw new Error(`project not found: ${path}`);
+    const info = await this.json<ProjectInfo>("load_project", [file]);
+    if (recordId) this.savedAs.set(info.id, recordId);
+    return info;
+  }
+
+  async deleteProject(path: string): Promise<void> {
+    const id = path.replace(/^idb:/, "");
+    await idb("readwrite", (s) => s.delete(id));
+    for (const [k, v] of this.savedAs) if (v === id) this.savedAs.delete(k);
+  }
+
+  recipe(projectId: string): Promise<string> {
+    return this.call("recipe", [projectId]);
+  }
+  projectFromRecipe(recipe: string): Promise<ProjectInfo> {
+    return this.json("project_from_recipe", [recipe]);
+  }
+
+  /** Stops the worker (tests). */
+  dispose(): void {
+    this.worker.terminate();
+    if (shared === this) shared = null;
+  }
+}
+
+function toSaved(r: LibraryRecord): SavedProject {
+  return { id: r.id, name: r.name, path: `idb:${r.id}`, modified: r.modified, thumbnail: r.thumbnail };
+}
+
+function download(name: string, bytes: Uint8Array): void {
+  const blob = new Blob([bytes as Uint8Array<ArrayBuffer>]);
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  a.style.display = "none";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+let dbPromise: Promise<IDBDatabase> | null = null;
+
+function openDb(): Promise<IDBDatabase> {
+  dbPromise ??= new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, 1);
+    req.onupgradeneeded = () => {
+      if (!req.result.objectStoreNames.contains(STORE)) req.result.createObjectStore(STORE, { keyPath: "id" });
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error ?? new Error("IndexedDB unavailable"));
+  });
+  return dbPromise;
+}
+
+async function idb<T>(mode: IDBTransactionMode, op: (s: IDBObjectStore) => IDBRequest): Promise<T> {
+  const db = await openDb();
+  return new Promise<T>((resolve, reject) => {
+    const tx = db.transaction(STORE, mode);
+    const req = op(tx.objectStore(STORE));
+    tx.oncomplete = () => resolve(req.result as T);
+    tx.onerror = () => reject(tx.error ?? new Error("IndexedDB error"));
+  });
+}

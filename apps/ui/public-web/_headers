@@ -1,0 +1,7 @@
+# Netlify / Cloudflare Pages: cross-origin isolation for the Terraforge web build
+# (SharedArrayBuffer-based job cancellation). See docs/WEB.md for other hosts.
+/*
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Embedder-Policy: require-corp
+/wasm/*.wasm
+  Content-Type: application/wasm

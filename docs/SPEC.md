@@ -53,10 +53,10 @@
 │      ┌───────┴─────────────────────┐                                   │
 │  NativeEngine (desktop, v1)    WasmEngine (web, later)                 │
 ├──────┼─────────────────────────────┼───────────────────────────────────┤
-│  apps/desktop (Tauri v2, Rust)  │  packages/wasm-engine (workers)      │
-│  ├─ IPC commands + Channels     │  ├─ Comlink worker pool              │
-│  ├─ `world` URI-scheme tiles    │  ├─ wasm-bindgen-rayon               │
-│  ├─ Project store (disk, mmap)  │  └─ OPFS store                       │
+│  apps/desktop (Tauri v2, Rust)  │  crates/worldwasm + WasmEngine (web) │
+│  ├─ IPC commands + Channels     │  ├─ module Web Worker, JSON RPC      │
+│  ├─ `world` URI-scheme tiles    │  ├─ `world://` via addProtocol       │
+│  ├─ Project store (disk, mmap)  │  └─ IndexedDB library                │
 │  └─ Native dialogs, updater     │                                      │
 ├─────────────────────────────────┴──────────────────────────────────────┤
 │  crates/worldcore  (pure Rust; builds native + wasm32)                 │
@@ -74,7 +74,7 @@
 |---|---|---|
 | Desktop shell | **Tauri v2, Windows x64 only in v1** | Small binaries and a native Rust backend: the core runs natively with real threads and large RAM, so there are no WASM memory limits. The webview is WebView2 (Chromium), so there is a single rendering engine to target. macOS and Linux are deferred. |
 | Simulation core | **Rust** (`worldcore`), native on desktop and `wasm32` for web later | One codebase, and the native build is roughly 1.5–3× faster than WASM. |
-| Parallelism | `rayon` with deterministic chunking | Same code path in native and `wasm-bindgen-rayon`. |
+| Parallelism | `rayon` with deterministic chunking | Order-preserving only, so results are identical with any thread count. The web build currently runs single-threaded (rayon falls back to the calling thread); a `wasm-bindgen-rayon` threaded build is optional future work. Both hosts share `crates/worldhost` (EngineAPI logic, tiles, exports, project store). |
 | Math determinism | **`libm` crate for all transcendental functions** | `std` `f64::sin` etc. call the **platform** libm, which differs between Windows, macOS and Linux. A Clippy `disallowed_methods` lint bans them in `worldcore`. |
 | GPU | WebGL2 in the webview, **for rendering only** | GPU float results vary by vendor, so authoritative simulation never runs on the GPU. |
 | Map rendering | **MapLibre GL JS v5** | Provides globe and mercator projections, raster-dem terrain and hillshade, collision-aware symbol labels, and vector overlays. |
@@ -639,7 +639,7 @@ world-builder/
 ├─ packages/
 │  ├─ schema/                 WorldConfig types, zod validation, presets
 │  ├─ engine-api/             EngineAPI interface + NativeEngine (Tauri invoke) client
-│  └─ wasm-engine/            (later) workers + Comlink
+│  └─ (engine-api/src/wasm.ts + wasm-worker.ts: WasmEngine; see docs/WEB.md)
 ├─ crates/
 │  ├─ worldcore/              deterministic simulation core (no I/O)
 │  │  └─ src/{rng,noise,mesh,tectonics,history,isostasy,terrain,solar,atmosphere,

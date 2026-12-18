@@ -1,0 +1,14 @@
+//! Host glue shared by the Terracana World Builder desktop shell (`apps/desktop/src-tauri`) and the web
+//! engine (`crates/worldwasm`): the in-memory project/world registry, `EngineAPI` DTOs and
+//! operations, GeoJSON overlays, export translation and map tiles. Pure Rust; no Tauri,
+//! browser or (outside explicit disk exports) file-system dependencies.
+
+#![deny(clippy::disallowed_methods)]
+
+pub mod api;
+pub mod export;
+pub mod stagevec;
+pub mod state;
+pub mod store;
+pub mod tiles;
+pub mod vectors;
