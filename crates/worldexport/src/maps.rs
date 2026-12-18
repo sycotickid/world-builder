@@ -1,0 +1,322 @@
+//! Derived raster maps: colour maps, normal maps, splat/mask sets and cube maps.
+
+use std::io::Write;
+
+use rayon::prelude::*;
+use worldcore::math;
+use worldcore::project::{CubeFace, Projection};
+use worldcore::render::Layer;
+use worldcore::world::World;
+
+use crate::pngio::{PngKind, png_stream};
+use crate::raster::{self, RasterSpec, row_chunks};
+use crate::{Progress, Result};
+
+/// Writes `layer` as an RGBA PNG.
+pub fn write_color_png<W: Write>(
+    world: &World,
+    layer: Layer,
+    spec: &RasterSpec,
+    out: W,
+    progress: Progress,
+) -> Result<()> {
+    png_stream(out, spec.width, spec.height, PngKind::Rgba8, |png| {
+        raster::render_spec(world, layer, spec, |y0, rows| {
+            png.write_rows(rows)?;
+            progress(f64::from(y0) / f64::from(spec.height));
+            Ok(())
+        })
+    })?;
+    progress(1.0);
+    Ok(())
+}
+
+/// Heights and surface gradients (m/m, toward image right and image down) for rows
+/// `[y0, y1)`. Gradients use central differences over true ground distances, so they are
+/// correct in any projection; non-finite neighbours give a zero gradient component.
+pub fn height_gradients(
+    world: &World,
+    spec: &RasterSpec,
+    y0: u32,
+    y1: u32,
+) -> (Vec<f32>, Vec<[f32; 2]>) {
+    let w = spec.width as usize;
+    let halo = raster::height_rows(world, spec, i64::from(y0) - 1, i64::from(y1) + 1);
+    let hmax = spec.height as i64 - 1;
+    let wraps = spec.wraps_x();
+    let rows: Vec<(Vec<f32>, Vec<[f32; 2]>)> = (y0..y1)
+        .into_par_iter()
+        .map(|py| {
+            let r = (py - y0 + 1) as usize;
+            let at = |rr: usize, x: usize| halo[rr * w + x];
+            let mut hs = Vec::with_capacity(w);
+            let mut gs = Vec::with_capacity(w);
+            for x in 0..w {
+                let h = at(r, x);
+                hs.push(h);
+                let (xl, xr) = if wraps {
+                    ((x + w - 1) % w, (x + 1) % w)
+                } else {
+                    (x.saturating_sub(1), (x + 1).min(w - 1))
+                };
+                let yu = (i64::from(py) - 1).max(0);
+                let yd = (i64::from(py) + 1).min(hmax);
+                let ground = |ax: f64, ay: f64, bx: f64, by: f64| -> f64 {
+                    match (spec.point(ax, ay), spec.point(bx, by)) {
+                        (Some(a), Some(b)) => raster::ground_m(world, a, b),
+                        _ => 0.0,
+                    }
+                };
+                let pyf = f64::from(py);
+                let gx = {
+                    let (a, b) = (at(r, xl), at(r, xr));
+                    // Across the wrapped seam the pair spacing equals any other pair in the row.
+                    let d = if wraps && (x == 0 || x + 1 == w) {
+                        ground(0.0, pyf, 2.0, pyf)
+                    } else {
+                        ground(xl as f64, pyf, xr as f64, pyf)
+                    };
+                    if a.is_finite() && b.is_finite() && d > 0.0 {
+                        (f64::from(b - a) / d) as f32
+                    } else {
+                        0.0
+                    }
+                };
+                let gy = {
+                    let (a, b) = (at(r - 1, x), at(r + 1, x));
+                    let d = ground(x as f64, yu as f64, x as f64, yd as f64);
+                    if a.is_finite() && b.is_finite() && d > 0.0 {
+                        (f64::from(b - a) / d) as f32
+                    } else {
+                        0.0
+                    }
+                };
+                gs.push([gx, gy]);
+            }
+            (hs, gs)
+        })
+        .collect();
+    let mut hs = Vec::with_capacity(w * (y1 - y0) as usize);
+    let mut gs = Vec::with_capacity(w * (y1 - y0) as usize);
+    for (h, g) in rows {
+        hs.extend(h);
+        gs.extend(g);
+    }
+    (hs, gs)
+}
+
+/// Writes a tangent-space normal map (RGB PNG, OpenGL convention: +X right, +Y up,
+/// +Z out of the surface). `strength` exaggerates relief (1 = true slope).
+pub fn write_normal_map<W: Write>(
+    world: &World,
+    spec: &RasterSpec,
+    strength: f32,
+    out: W,
+    progress: Progress,
+) -> Result<()> {
+    spec.validate()?;
+    png_stream(out, spec.width, spec.height, PngKind::Rgb8, |png| {
+        for (y0, y1) in row_chunks(spec.height) {
+            let (_, gs) = height_gradients(world, spec, y0, y1);
+            let mut buf = Vec::with_capacity(gs.len() * 3);
+            for g in gs {
+                let (nx, ny, nz) = (-f64::from(g[0] * strength), f64::from(g[1] * strength), 1.0);
+                let l = math::sqrt(nx * nx + ny * ny + nz * nz);
+                for c in [nx / l, ny / l, nz / l] {
+                    buf.push(((c * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8);
+                }
+            }
+            png.write_rows(&buf)?;
+            progress(f64::from(y0) / f64::from(spec.height));
+        }
+        Ok(())
+    })?;
+    progress(1.0);
+    Ok(())
+}
+
+/// Splat weights `[grass/forest, desert/sand, rock, snow]` summing to 1, plus water 0..1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Splat {
+    pub weights: [f32; 4],
+    pub water: f32,
+}
+
+/// Classifies a biome colour into splat weights. Neutral greys carry no information
+/// (e.g. placeholder palettes) and return `None`.
+fn biome_weights(c: [u8; 3]) -> Option<[f32; 4]> {
+    let [r, g, b] = c.map(f32::from);
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    if max - min < 12.0 {
+        // Grey: very bright = snow/ice, otherwise unknown.
+        return (min > 215.0).then_some([0.0, 0.0, 0.0, 1.0]);
+    }
+    if g >= r && g >= b {
+        return Some([1.0, 0.0, 0.0, 0.0]);
+    }
+    if r >= g && g >= b && max > 150.0 {
+        // Warm and light: sand / desert, blending toward grass when greenish.
+        let sand = ((r - b) / max).clamp(0.0, 1.0);
+        return Some([1.0 - sand, sand, 0.0, 0.0]);
+    }
+    Some([0.3, 0.0, 0.7, 0.0])
+}
+
+/// Splat classification at one pixel.
+pub fn splat_at(
+    world: &World,
+    p: math::Vec3,
+    h: f32,
+    grad: [f32; 2],
+    hint: &mut Option<u32>,
+) -> Splat {
+    let mesh = &world.mesh;
+    let (lat, _) = math::to_lat_lon(p);
+    let c = mesh.nearest(p, *hint);
+    *hint = Some(c);
+    let c = c as usize;
+    let lake = world
+        .hydro
+        .as_ref()
+        .is_some_and(|hy| hy.lake.get(c).is_some_and(|&l| l != 0));
+    let water = if h < 0.0 || lake { 1.0 } else { 0.0 };
+
+    // Snow: ice cover if simulated, else a latitude-dependent snow line.
+    let snow_rule = {
+        let t = (lat.abs() / 90.0).clamp(0.0, 1.0);
+        let line = 5200.0 - 5000.0 * t * math::sqrt(t);
+        math::smoothstep(line - 400.0, line + 400.0, f64::from(h)) as f32
+    };
+    let snow = match &world.epoch {
+        Some(ep) if ep.ice.len() == mesh.len() => {
+            let (ice, _) = mesh.sample(&ep.ice, p, Some(c as u32));
+            ice.clamp(0.0, 1.0)
+        }
+        _ => snow_rule,
+    };
+    // Rock from slope: tan 27° .. tan 45°.
+    let slope = math::sqrt(f64::from(grad[0] * grad[0] + grad[1] * grad[1]));
+    let rock = math::smoothstep(0.5, 1.0, slope) as f32;
+
+    let base = world
+        .life
+        .as_ref()
+        .filter(|l| l.biome.len() == mesh.len())
+        .and_then(|l| biome_weights(worldcore::biome::biome_color(l.biome[c])))
+        .unwrap_or([1.0, 0.0, 0.0, 0.0]);
+    let mut wts = if water > 0.0 {
+        // Lake and sea beds: sand.
+        [0.0, 1.0, 0.0, 0.0]
+    } else {
+        let s = snow.max(base[3]);
+        let r = (1.0 - s) * rock.max(base[2]);
+        let rest = (1.0 - s - r).max(0.0);
+        let bs = base[0] + base[1];
+        let (g, d) = if bs > 0.0 {
+            (rest * base[0] / bs, rest * base[1] / bs)
+        } else {
+            (rest, 0.0)
+        };
+        [g, d, r, s]
+    };
+    let sum: f32 = wts.iter().sum();
+    if sum > 0.0 {
+        wts.iter_mut().for_each(|w| *w /= sum);
+    }
+    Splat {
+        weights: wts,
+        water,
+    }
+}
+
+/// Writes the splat set: an RGBA weight map (R grass/forest, G desert/sand, B rock,
+/// A snow; channels sum to 255) and an 8-bit water mask. Pixels outside the projection
+/// are zero in both.
+pub fn write_splat<W1: Write, W2: Write>(
+    world: &World,
+    spec: &RasterSpec,
+    weights_out: W1,
+    water_out: W2,
+    progress: Progress,
+) -> Result<()> {
+    spec.validate()?;
+    png_stream(weights_out, spec.width, spec.height, PngKind::Rgba8, |wp| {
+        png_stream(water_out, spec.width, spec.height, PngKind::Gray8, |mp| {
+            let w = spec.width as usize;
+            for (y0, y1) in row_chunks(spec.height) {
+                let (hs, gs) = height_gradients(world, spec, y0, y1);
+                let rows: Vec<(Vec<u8>, Vec<u8>)> = (y0..y1)
+                    .into_par_iter()
+                    .map(|py| {
+                        let mut hint = None;
+                        let mut rgba = Vec::with_capacity(w * 4);
+                        let mut mask = Vec::with_capacity(w);
+                        for px in 0..w {
+                            let i = (py - y0) as usize * w + px;
+                            match spec.point(px as f64, f64::from(py)) {
+                                Some(p) if hs[i].is_finite() => {
+                                    let s = splat_at(world, p, hs[i], gs[i], &mut hint);
+                                    rgba.extend_from_slice(&quantize_weights(s.weights));
+                                    mask.push((s.water * 255.0).round() as u8);
+                                }
+                                _ => {
+                                    rgba.extend_from_slice(&[0, 0, 0, 0]);
+                                    mask.push(0);
+                                }
+                            }
+                        }
+                        (rgba, mask)
+                    })
+                    .collect();
+                for (rgba, mask) in rows {
+                    wp.write_rows(&rgba)?;
+                    mp.write_rows(&mask)?;
+                }
+                progress(f64::from(y0) / f64::from(spec.height));
+            }
+            Ok(())
+        })
+    })?;
+    progress(1.0);
+    Ok(())
+}
+
+/// Quantises weights to bytes that sum to exactly 255 (largest remainder).
+fn quantize_weights(w: [f32; 4]) -> [u8; 4] {
+    let scaled = w.map(|v| v.max(0.0) * 255.0);
+    let mut q = scaled.map(|v| v.floor() as u32);
+    let mut left = 255u32.saturating_sub(q.iter().sum());
+    let mut order = [0usize, 1, 2, 3];
+    order.sort_by(|&a, &b| {
+        let (ra, rb) = (scaled[a] - q[a] as f32, scaled[b] - q[b] as f32);
+        rb.total_cmp(&ra).then(a.cmp(&b))
+    });
+    for &i in order.iter().cycle() {
+        if left == 0 {
+            break;
+        }
+        q[i] += 1;
+        left -= 1;
+    }
+    q.map(|v| v.min(255) as u8)
+}
+
+/// Writes the six cube-map faces of `layer` (`size × size` RGBA PNGs) through `open`,
+/// called once per face in [`CubeFace::ALL`] order.
+pub fn write_cube_map<W: Write>(
+    world: &World,
+    layer: Layer,
+    size: u32,
+    mut open: impl FnMut(CubeFace) -> Result<W>,
+    progress: Progress,
+) -> Result<()> {
+    for (i, face) in CubeFace::ALL.iter().enumerate() {
+        let spec = RasterSpec::new(Projection::CubeFace(*face), size, size);
+        let out = open(*face)?;
+        let base = i as f64 / 6.0;
+        write_color_png(world, layer, &spec, out, &|f| progress(base + f / 6.0))?;
+    }
+    progress(1.0);
+    Ok(())
+}
