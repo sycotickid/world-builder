@@ -11,6 +11,7 @@ pub mod climate;
 pub mod config;
 pub mod epoch;
 pub mod golden;
+pub mod graph;
 pub mod hashing;
 pub mod hydro;
 pub mod math;
