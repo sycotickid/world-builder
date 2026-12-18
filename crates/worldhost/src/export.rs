@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+use worldexport::Output;
 use worldexport::features::LineStyle;
 use worldexport::heightmap::{HeightOptions, HeightScale};
 use worldexport::request::{
@@ -10,6 +11,8 @@ use worldexport::request::{
 };
 use worldexport::svg::{PosterOptions, StepMapOptions};
 use worldexport::tiles::TileOptions;
+
+use crate::state::AppState;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -229,4 +232,131 @@ pub fn translate(r: &UiExportRequest) -> Result<(ExportRequest, PathBuf), String
     };
     let (dir, name) = if dir_out { (out, None) } else { split(&out) };
     Ok((ExportRequest { name, kind }, dir))
+}
+
+/// Runs a UI export into a disk directory (desktop: `out_path` is a real path) or into
+/// memory (web: `out_path` is just a suggested file/folder name). Returns the written file
+/// names (full paths on disk, relative names in memory) and the output holding them.
+pub fn run(
+    state: &AppState,
+    world_id: &str,
+    req: &UiExportRequest,
+    memory: bool,
+    rep: &(dyn Fn(f64, Option<f64>) + Sync),
+) -> Result<(Vec<String>, Output), String> {
+    let s = |e: worldexport::Error| e.to_string();
+    if is_history_kind(&req.kind) {
+        return run_history(state, world_id, req, memory, rep);
+    }
+    let w = state.get(world_id).ok_or("unknown world")?;
+    let (er, dir) = translate(req)?;
+    let out = if memory {
+        Output::memory()
+    } else {
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        Output::disk(dir)
+    };
+    let progress = |f: f64| rep(f, None);
+    let files = worldexport::run_export_to(&w, &er, &out, &progress).map_err(s)?;
+    let names = files.iter().map(|f| display(&out, f)).collect();
+    Ok((names, out))
+}
+
+fn display(out: &Output, rel: &str) -> String {
+    match out {
+        Output::Disk(_) => out.path(rel).display().to_string(),
+        Output::Memory(_) => rel.to_string(),
+    }
+}
+
+/// Kinds that need the project (history frames, chronicle, project file).
+fn run_history(
+    state: &AppState,
+    world_id: &str,
+    req: &UiExportRequest,
+    memory: bool,
+    rep: &(dyn Fn(f64, Option<f64>) + Sync),
+) -> Result<(Vec<String>, Output), String> {
+    let meta = state.meta(world_id).ok_or("unknown world")?;
+    let out_path = PathBuf::from(&req.out_path);
+    let layer = req.layer.clone().unwrap_or_else(|| "plates".into());
+    let (wd, ht) = (req.width.clamp(64, 16_384), req.height.clamp(32, 8192));
+    // Single-file kinds write `out_path`; the animation writes frames into `out_path/`.
+    let file_name = out_path
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "export".into());
+    let out = if memory {
+        Output::memory()
+    } else if req.kind == "historyAnimation" {
+        Output::disk(out_path.clone())
+    } else {
+        Output::disk(out_path.parent().map(Path::to_path_buf).unwrap_or_default())
+    };
+    let err = |e: worldexport::Error| e.to_string();
+    let single = |bytes: &[u8]| -> Result<(Vec<String>, Output), String> {
+        out.write(&file_name, bytes).map_err(err)?;
+        Ok((vec![display(&out, &file_name)], out.clone()))
+    };
+    match req.kind.as_str() {
+        "chronicle" => {
+            let w = state.get(world_id).ok_or("unknown world")?;
+            let md =
+                crate::stagevec::chronicle(&w).ok_or("this world has no population history")?;
+            single(md.as_bytes())
+        }
+        "worldFile" => {
+            let pid = meta.project.ok_or("world has no project")?;
+            let p = state.project(&pid)?;
+            let file = crate::api::project_file(state, &p);
+            single(&serde_json::to_vec_pretty(&file).map_err(|e| e.to_string())?)
+        }
+        "historyFrame" | "historyAnimation" => {
+            let pid = meta.project.ok_or("world has no project")?;
+            let p = state.project(&pid)?;
+            let h = p.history.read().expect("lock");
+            let branch = req.branch_id.unwrap_or(meta.branch);
+            if req.kind == "historyFrame" {
+                let t = req.from_myr.unwrap_or(meta.time_myr);
+                let w = h.frame_world(branch, t).ok_or("no frame")?;
+                return single(&crate::api::render_png(&w, &layer, wd, ht)?);
+            }
+            let frames: Vec<f64> = h
+                .frames(branch)
+                .iter()
+                .map(|f| f.time_myr)
+                .filter(|&t| {
+                    t >= req.from_myr.unwrap_or(0.0) - 1e-9
+                        && t <= req.to_myr.unwrap_or(f64::MAX) + 1e-9
+                })
+                .collect();
+            let mut files = Vec::new();
+            for (i, &t) in frames.iter().enumerate() {
+                let w = h.frame_world(branch, t).ok_or("no frame")?;
+                let rel = format!("frame_{i:04}_{:05.0}myr.png", t);
+                out.write(&rel, &crate::api::render_png(&w, &layer, wd, ht)?)
+                    .map_err(err)?;
+                files.push(display(&out, &rel));
+                rep((i + 1) as f64 / frames.len().max(1) as f64, Some(t));
+            }
+            Ok((files, out))
+        }
+        other => Err(format!("unsupported export kind `{other}`")),
+    }
+}
+
+/// Packs files into a ZIP archive (stored, fixed timestamps: deterministic bytes).
+pub fn zip_files(files: &[(String, Vec<u8>)]) -> Result<Vec<u8>, String> {
+    use std::io::Write as _;
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let fo = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Stored)
+        .last_modified_time(zip::DateTime::default())
+        .unix_permissions(0o644);
+    for (name, bytes) in files {
+        zip.start_file(name.as_str(), fo)
+            .map_err(|e| e.to_string())?;
+        zip.write_all(bytes).map_err(|e| e.to_string())?;
+    }
+    Ok(zip.finish().map_err(|e| e.to_string())?.into_inner())
 }

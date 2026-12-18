@@ -1,4 +1,4 @@
-import { isNative } from "../engine";
+import { engineKind } from "../engine";
 import { cancelJob } from "../lib/jobs";
 import { useStore } from "../store";
 import { ProgressBar } from "./controls";
@@ -57,7 +57,7 @@ export function TopBar() {
           {timelineOpen ? "Hide timeline" : "Timeline"}
         </button>
         <span className="engine-info muted small" title={info ? `app ${info.appVersion}` : ""}>
-          {!isNative && <span className="badge">MOCK</span>}
+          {engineKind !== "native" && <span className="badge">{engineKind === "wasm" ? "WEB" : "MOCK"}</span>}
           {info ? `engine ${info.engineVersion} · ${info.host} · ${info.threads} threads` : "engine…"}
         </span>
       </div>

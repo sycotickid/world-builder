@@ -1,8 +1,6 @@
 //! Serializable export requests (camelCase JSON, as sent by the desktop UI) and the
 //! [`run_export`] dispatcher that writes files into an output directory.
 
-use std::fs::File;
-use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -14,6 +12,7 @@ use crate::features::{self, Label, LineStyle};
 use crate::geojson::{self, Feature};
 use crate::heightmap::{self, HeightOptions};
 use crate::maps;
+use crate::output::Output;
 use crate::raster::{RasterSpec, Registration, crop_from_bounds};
 use crate::svg::{self, PosterOptions, StepMapOptions};
 use crate::tiles::{self, TileOptions};
@@ -290,18 +289,10 @@ fn parse_layer(s: &str) -> Result<Layer> {
     Layer::parse(s).ok_or_else(|| Error::Invalid(format!("unknown layer `{s}`")))
 }
 
-fn create(path: &Path) -> Result<BufWriter<File>> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    Ok(BufWriter::with_capacity(1 << 20, File::create(path)?))
-}
-
-fn write_json(path: &Path, v: &serde_json::Value) -> Result<()> {
+fn write_json(out: &Output, rel: &str, v: &serde_json::Value) -> Result<()> {
     let mut s = serde_json::to_string_pretty(v)?;
     s.push('\n');
-    std::fs::write(path, s)?;
-    Ok(())
+    out.write(rel, s.as_bytes())
 }
 
 impl ExportKind {
@@ -330,6 +321,19 @@ pub fn run_export(
     progress: Progress,
 ) -> Result<Vec<PathBuf>> {
     std::fs::create_dir_all(out_dir)?;
+    let out = Output::disk(out_dir);
+    let files = run_export_to(world, req, &out, progress)?;
+    Ok(files.iter().map(|f| out.path(f)).collect())
+}
+
+/// Runs an export into any [`Output`] (disk or memory), returning the relative names of
+/// every file written, in order.
+pub fn run_export_to(
+    world: &World,
+    req: &ExportRequest,
+    out: &Output,
+    progress: Progress,
+) -> Result<Vec<String>> {
     let name = req
         .name
         .clone()
@@ -337,13 +341,13 @@ pub fn run_export(
     if name.is_empty() || name.contains(['/', '\\']) || name.contains("..") {
         return Err(Error::Invalid(format!("bad export name `{name}`")));
     }
-    let file = |ext: &str| out_dir.join(format!("{name}.{ext}"));
+    let file = |ext: &str| format!("{name}.{ext}");
     let mut written = Vec::new();
     match &req.kind {
         ExportKind::ColorMap { layer, raster } => {
             let (layer, spec) = (parse_layer(layer)?, raster.spec()?);
             let p = file("png");
-            maps::write_color_png(world, layer, &spec, create(&p)?, progress)?;
+            maps::write_color_png(world, layer, &spec, out.create(&p)?, progress)?;
             written.push(p);
         }
         ExportKind::Heightmap {
@@ -355,30 +359,31 @@ pub fn run_export(
             let (enc, ext) = match format {
                 HeightFormat::Png16 => {
                     let p = file("png");
-                    let e = heightmap::write_png16(world, &spec, options, create(&p)?, progress)?;
+                    let e =
+                        heightmap::write_png16(world, &spec, options, out.create(&p)?, progress)?;
                     written.push(p);
                     (Some(e), "png")
                 }
                 HeightFormat::R16 => {
                     let p = file("r16");
-                    let e = heightmap::write_r16(world, &spec, options, create(&p)?, progress)?;
+                    let e = heightmap::write_r16(world, &spec, options, out.create(&p)?, progress)?;
                     written.push(p);
                     (Some(e), "r16")
                 }
                 HeightFormat::R32 => {
                     let p = file("r32");
-                    heightmap::write_r32(world, &spec, options, create(&p)?, progress)?;
+                    heightmap::write_r32(world, &spec, options, out.create(&p)?, progress)?;
                     written.push(p);
                     (None, "r32")
                 }
                 HeightFormat::GeoTiff => {
                     let p = file("tif");
                     let geo =
-                        heightmap::write_geotiff(world, &spec, options, create(&p)?, progress)?;
+                        heightmap::write_geotiff(world, &spec, options, out.create(&p)?, progress)?;
                     written.push(p);
                     if let Some(g) = geo {
                         let p = file("tfw");
-                        std::fs::write(&p, g.world_file())?;
+                        out.write(&p, g.world_file().as_bytes())?;
                         written.push(p);
                     }
                     (None, "tif")
@@ -398,22 +403,19 @@ pub fn run_export(
                 "seed": world.config.seed,
                 "engineVersion": worldcore::ENGINE_VERSION,
             });
-            write_json(&p, &meta)?;
+            write_json(out, &p, &meta)?;
             written.push(p);
         }
         ExportKind::NormalMap { raster, strength } => {
             let spec = raster.spec()?;
             let p = file("png");
-            maps::write_normal_map(world, &spec, *strength, create(&p)?, progress)?;
+            maps::write_normal_map(world, &spec, *strength, out.create(&p)?, progress)?;
             written.push(p);
         }
         ExportKind::SplatMaps { raster } => {
             let spec = raster.spec()?;
-            let (pw, pm) = (
-                out_dir.join(format!("{name}-weights.png")),
-                out_dir.join(format!("{name}-water.png")),
-            );
-            maps::write_splat(world, &spec, create(&pw)?, create(&pm)?, progress)?;
+            let (pw, pm) = (format!("{name}-weights.png"), format!("{name}-water.png"));
+            maps::write_splat(world, &spec, out.create(&pw)?, out.create(&pm)?, progress)?;
             written.push(pw);
             written.push(pm);
         }
@@ -425,8 +427,8 @@ pub fn run_export(
                 layer,
                 *size,
                 |face| {
-                    let p = out_dir.join(format!("{name}-{}.png", face.id()));
-                    let w = create(&p)?;
+                    let p = format!("{name}-{}.png", face.id());
+                    let w = out.create(&p)?;
                     paths.push(p);
                     Ok(w)
                 },
@@ -437,22 +439,17 @@ pub fn run_export(
         ExportKind::DemTiles { options, zip } => {
             if *zip {
                 let p = file("zip");
-                tiles::write_tiles_zip(world, options, create(&p)?, progress)?;
+                tiles::write_tiles_zip(world, options, out.create(&p)?, progress)?;
                 written.push(p);
             } else {
-                written.extend(tiles::write_tiles_dir(
-                    world,
-                    options,
-                    &out_dir.join(&name),
-                    progress,
-                )?);
+                written.extend(tiles::write_tiles_to(world, options, out, &name, progress)?);
             }
         }
         ExportKind::GeoJson { layers, style } => {
             let p = file("geojson");
             let feats = vector_features(world, layers, style);
             progress(0.9);
-            geojson::write_feature_collection(create(&p)?, &feats)?;
+            geojson::write_feature_collection(out.create(&p)?, &feats)?;
             written.push(p);
             progress(1.0);
         }
@@ -464,12 +461,14 @@ pub fn run_export(
             let spec = raster.spec()?;
             let p = file("svg");
             let split = if *png { 0.5 } else { 1.0 };
-            svg::write_step_map_svg(world, &spec, options, create(&p)?, &|f| progress(f * split))?;
+            svg::write_step_map_svg(world, &spec, options, out.create(&p)?, &|f| {
+                progress(f * split)
+            })?;
             written.push(p);
             if *png {
                 let p = file("png");
                 let layer = Layer::ElevationSteps(options.step.max(10.0) as u32);
-                maps::write_color_png(world, layer, &spec, create(&p)?, &|f| {
+                maps::write_color_png(world, layer, &spec, out.create(&p)?, &|f| {
                     progress(0.5 + f * 0.5)
                 })?;
                 written.push(p);
@@ -494,7 +493,7 @@ pub fn run_export(
                 projection,
                 crop,
                 options,
-                create(&p)?,
+                out.create(&p)?,
                 progress,
             )?;
             written.push(p);
@@ -512,7 +511,7 @@ pub fn run_export(
                 .map(|(n, v)| (n.as_str(), v.as_slice()))
                 .collect();
             let p = file("csv");
-            crate::csv::write_csv(create(&p)?, &world.mesh, &refs, progress)?;
+            crate::csv::write_csv(out.create(&p)?, &world.mesh, &refs, progress)?;
             written.push(p);
         }
     }

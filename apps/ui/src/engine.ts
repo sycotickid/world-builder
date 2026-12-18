@@ -1,10 +1,33 @@
-import { type EngineAPI, MockEngine, NativeEngine } from "@terraforge/engine-api";
+import { type EngineAPI, MockEngine, NativeEngine, WasmEngine } from "@terraforge/engine-api";
 import maplibregl from "maplibre-gl";
 
-/** True inside the Tauri webview; otherwise the browser dev build runs against the mock. */
+/** True inside the Tauri webview. */
 export const isNative = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
-if (!isNative) MockEngine.registerProtocol(maplibregl.addProtocol);
+/**
+ * Mock is forced with `?mock` or `VITE_ENGINE=mock`; otherwise the browser uses the WASM engine
+ * when its bundle is deployed (`pnpm web:build` / `pnpm web:dev`), falling back to the mock.
+ */
+const forceMock = typeof location !== "undefined" && (new URLSearchParams(location.search).has("mock") || import.meta.env.VITE_ENGINE === "mock");
 
-/** The active simulation host. WasmEngine is selected here in M11. */
-export const engine: EngineAPI = isNative ? new NativeEngine() : new MockEngine();
+export type EngineKind = "native" | "wasm" | "mock";
+
+export const engineKind: EngineKind = isNative ? "native" : !forceMock && (await WasmEngine.available()) ? "wasm" : "mock";
+
+function create(): EngineAPI {
+  switch (engineKind) {
+    case "native":
+      return new NativeEngine();
+    case "wasm": {
+      const e = new WasmEngine();
+      WasmEngine.registerProtocol(maplibregl.addProtocol, e);
+      return e;
+    }
+    case "mock":
+      MockEngine.registerProtocol(maplibregl.addProtocol);
+      return new MockEngine();
+  }
+}
+
+/** The active simulation host. */
+export const engine: EngineAPI = create();

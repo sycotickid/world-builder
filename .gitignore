@@ -23,3 +23,7 @@ Thumbs.db
 
 # Agent worktrees
 .claude/worktrees/
+
+# Web build (WASM engine)
+apps/ui/.wasm-pkg/
+apps/ui/dist-web/

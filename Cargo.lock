@@ -326,6 +326,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "console_error_panic_hook"
+version = "0.1.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a06aeb73f470f66dcdbf7223caeebb85984942f22f1adb2a088cf9668146bbbc"
+dependencies = [
+ "cfg-if",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "const-oid"
 version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3159,15 +3169,13 @@ dependencies = [
 name = "terraforge-desktop"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
- "png",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
  "terraforge-worldcore",
- "terraforge-worldexport",
+ "terraforge-worldhost",
 ]
 
 [[package]]
@@ -3193,6 +3201,33 @@ dependencies = [
  "terraforge-worldcore",
  "tiff",
  "zip",
+]
+
+[[package]]
+name = "terraforge-worldhost"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "png",
+ "serde",
+ "serde_json",
+ "terraforge-worldcore",
+ "terraforge-worldexport",
+ "zip",
+]
+
+[[package]]
+name = "terraforge-worldwasm"
+version = "0.1.0"
+dependencies = [
+ "console_error_panic_hook",
+ "js-sys",
+ "serde",
+ "serde_json",
+ "terraforge-worldcore",
+ "terraforge-worldexport",
+ "terraforge-worldhost",
+ "wasm-bindgen",
 ]
 
 [[package]]

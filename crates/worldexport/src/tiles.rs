@@ -141,6 +141,26 @@ pub fn write_tiles_dir(
     Ok(paths)
 }
 
+/// Writes `{prefix}/{z}/{x}/{y}.png` into an [`Output`]. Returns the relative names.
+pub fn write_tiles_to(
+    world: &World,
+    opts: &TileOptions,
+    out: &crate::output::Output,
+    prefix: &str,
+    progress: Progress,
+) -> Result<Vec<String>> {
+    check(opts)?;
+    let list = tile_list(opts);
+    let mut names = Vec::with_capacity(list.len());
+    for (i, &(z, x, y)) in list.iter().enumerate() {
+        let rel = format!("{prefix}/{z}/{x}/{y}.png");
+        out.write(&rel, &dem_tile_png(world, opts, z, x, y)?)?;
+        names.push(rel);
+        progress((i + 1) as f64 / list.len() as f64);
+    }
+    Ok(names)
+}
+
 /// Writes the pyramid into a ZIP archive (`{z}/{x}/{y}.png`, stored, fixed timestamps).
 pub fn write_tiles_zip<W: Write + Seek>(
     world: &World,

@@ -16,6 +16,7 @@ pub mod features;
 pub mod geojson;
 pub mod heightmap;
 pub mod maps;
+pub mod output;
 pub mod pngio;
 pub mod raster;
 pub mod request;
@@ -23,8 +24,9 @@ pub mod svg;
 pub mod tiff;
 pub mod tiles;
 
+pub use output::{OutFile, Output};
 pub use raster::{RasterSpec, Registration, render_projected};
-pub use request::{ExportKind, ExportRequest, run_export};
+pub use request::{ExportKind, ExportRequest, run_export, run_export_to};
 
 use std::fmt;
 

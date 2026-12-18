@@ -39,3 +39,27 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy -p terraforge-worldcore --all-targets -- -D warnings
       - run: cargo test -p terraforge-worldcore -p terraforge-worldexport --release
+
+  # Native/WASM determinism parity (SPEC §4, M11): golden stage hashes computed by the wasm32
+  # build (Node) must equal the natively blessed hashes. Also builds the static web site.
+  wasm:
+    name: WASM parity + web build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Install wasm-bindgen-cli (version pinned by Cargo.lock)
+        run: |
+          v=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')
+          cargo install wasm-bindgen-cli --version "$v" --locked
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test:wasm-parity
+      - run: pnpm web:build
