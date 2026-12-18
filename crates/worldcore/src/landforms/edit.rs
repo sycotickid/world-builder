@@ -50,9 +50,13 @@ impl Sculpt<'_> {
                 let l = h.lake[j as usize];
                 if l != 0 && l != own {
                     let lk = &h.lakes[l as usize - 1];
-                    if lk.outlet as usize != c {
-                        f = f.max(lk.level + 0.5);
-                    }
+                    // Rims hold the water; the outlet may not cut below the lake level
+                    // (that would drain the lake through a stale flow graph).
+                    f = f.max(if lk.outlet as usize == c {
+                        lk.level
+                    } else {
+                        lk.level + 0.5
+                    });
                 }
             }
         }
@@ -272,10 +276,16 @@ pub(super) fn finalize(s: &mut Sculpt<'_>) {
         }
     }
 
-    // 1. New land: BFS from the sea through new-land cells.
-    let new_land: Vec<usize> = (0..n).filter(|&c| s.e0[c] < 0.0 && s.e[c] >= 0.0).collect();
+    // 1. New land (raised from the sea, or drowned and rebuilt): BFS from the sea.
+    let newl: Vec<bool> = (0..n)
+        .map(|c| {
+            let endo = h.lake[c] != 0 && h.lakes[h.lake[c] as usize - 1].endorheic;
+            s.e[c] >= 0.0 && (s.e0[c] < 0.0 || (h.flow_to[c] == NO_FLOW && !endo))
+        })
+        .collect();
+    let new_land: Vec<usize> = (0..n).filter(|&c| newl[c]).collect();
     if !new_land.is_empty() {
-        let is_new = |c: usize| s.e0[c] < 0.0 && s.e[c] >= 0.0;
+        let is_new = |c: usize| newl[c];
         let mut visit = Vec::new();
         let mut mark = vec![false; n];
         let mut q = VecDeque::new();
@@ -306,13 +316,29 @@ pub(super) fn finalize(s: &mut Sculpt<'_>) {
         }
         for &c in &new_land {
             if !mark[c] {
-                // Enclosed by old land: drain into the lowest neighbour.
-                let j = mesh
+                // Enclosed by old land: drain into the lowest neighbour that is not
+                // upstream of this cell.
+                let mut nb: Vec<usize> = mesh
                     .neighbors(c)
                     .iter()
                     .map(|&j| j as usize)
-                    .filter(|&j| !is_new(j))
-                    .min_by(|&a, &b| s.e[a].total_cmp(&s.e[b]).then(a.cmp(&b)));
+                    .filter(|&j| !is_new(j) || mark[j])
+                    .collect();
+                nb.sort_by(|&a, &b| s.e[a].total_cmp(&s.e[b]).then(a.cmp(&b)));
+                let downstream_of = |j: usize| {
+                    let mut cur = j as u32;
+                    for _ in 0..n {
+                        if cur == c as u32 {
+                            return false;
+                        }
+                        if cur == NO_FLOW || s.e[cur as usize] < 0.0 {
+                            return true;
+                        }
+                        cur = h.flow_to[cur as usize];
+                    }
+                    false
+                };
+                let j = nb.into_iter().find(|&j| downstream_of(j));
                 h.flow_to[c] = j.map_or(NO_FLOW, |j| j as u32);
                 visit.insert(0, c);
             }
