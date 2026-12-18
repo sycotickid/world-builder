@@ -1,5 +1,23 @@
-import { invoke } from "@tauri-apps/api/core";
-import type { EngineAPI, EngineInfo, LayerId, WorldConfig, WorldSummary } from "./index";
+import { Channel, invoke } from "@tauri-apps/api/core";
+import { open, save } from "@tauri-apps/plugin-dialog";
+import type {
+  Annotations,
+  CellInfo,
+  EngineAPI,
+  EngineInfo,
+  ExportRequest,
+  ExportResult,
+  LayerId,
+  ProgressEvent,
+  ProjectInfo,
+  SavedProject,
+  StageId,
+  SunState,
+  Timeline,
+  VectorKind,
+  WorldConfig,
+  WorldSummary,
+} from "./index";
 
 /**
  * Custom URI schemes are exposed differently per webview: WebView2 (Windows) and Android
@@ -10,17 +28,110 @@ function schemeBase(scheme: string): string {
   return windowsLike ? `http://${scheme}.localhost` : `${scheme}://localhost`;
 }
 
+function channel(onProgress: (e: ProgressEvent) => void): Channel<ProgressEvent> {
+  const ch = new Channel<ProgressEvent>();
+  ch.onmessage = onProgress;
+  return ch;
+}
+
+/** Desktop host: Tauri commands implemented in `apps/desktop/src-tauri/src/commands.rs`. */
 export class NativeEngine implements EngineAPI {
   private readonly tileBase = schemeBase("world");
 
   info(): Promise<EngineInfo> {
-    return invoke<EngineInfo>("engine_info");
+    return invoke("engine_info");
   }
-
-  createNoiseWorld(config: WorldConfig): Promise<WorldSummary> {
-    return invoke<WorldSummary>("create_noise_world", { config });
+  previewPlates(config: WorldConfig): Promise<WorldSummary> {
+    return invoke("preview_plates", { config });
   }
-
+  createProject(config: WorldConfig, name: string): Promise<ProjectInfo> {
+    return invoke("create_project", { config, name });
+  }
+  getProject(projectId: string): Promise<ProjectInfo> {
+    return invoke("get_project", { projectId });
+  }
+  runHistory(projectId: string, branchId: number, untilMyr: number, onProgress: (e: ProgressEvent) => void): Promise<void> {
+    return invoke("run_history", { projectId, branchId, untilMyr, onProgress: channel(onProgress) });
+  }
+  continueBranch(projectId: string, branchId: number, addMyr: number, onProgress: (e: ProgressEvent) => void): Promise<void> {
+    return invoke("continue_branch", { projectId, branchId, addMyr, onProgress: channel(onProgress) });
+  }
+  forkBranch(projectId: string, fromBranch: number, tMyr: number, config: WorldConfig, name: string): Promise<ProjectInfo> {
+    return invoke("fork_branch", { projectId, fromBranch, tMyr, config, name });
+  }
+  getTimeline(projectId: string, branchId: number): Promise<Timeline> {
+    return invoke("get_timeline", { projectId, branchId });
+  }
+  frameWorld(projectId: string, branchId: number, tMyr: number): Promise<WorldSummary> {
+    return invoke("frame_world", { projectId, branchId, tMyr });
+  }
+  finishWorld(
+    projectId: string,
+    branchId: number,
+    tMyr: number,
+    config: WorldConfig | null,
+    onProgress: (e: ProgressEvent) => void,
+  ): Promise<WorldSummary> {
+    return invoke("finish_world", { projectId, branchId, tMyr, config, onProgress: channel(onProgress) });
+  }
+  rerunFrom(worldId: string, stage: StageId, config: WorldConfig, onProgress: (e: ProgressEvent) => void): Promise<WorldSummary> {
+    return invoke("rerun_from", { worldId, stage, config, onProgress: channel(onProgress) });
+  }
+  cancel(jobId: string): Promise<void> {
+    return invoke("cancel_job", { jobId });
+  }
+  inspect(worldId: string, lat: number, lon: number): Promise<CellInfo> {
+    return invoke("inspect", { worldId, lat, lon });
+  }
+  async vectors(worldId: string, kind: VectorKind): Promise<GeoJSON.FeatureCollection> {
+    const json: string = await invoke("vectors", { worldId, kind });
+    return JSON.parse(json) as GeoJSON.FeatureCollection;
+  }
+  sun(worldId: string, dayOfYear: number, hourUtc: number, centerLat: number, centerLon: number): Promise<SunState> {
+    return invoke("sun", { worldId, dayOfYear, hourUtc, centerLat, centerLon });
+  }
+  chronicle(worldId: string): Promise<string> {
+    return invoke("chronicle", { worldId });
+  }
+  async getAnnotations(worldId: string): Promise<Annotations> {
+    const json: string = await invoke("get_annotations", { worldId });
+    return JSON.parse(json) as Annotations;
+  }
+  saveAnnotations(worldId: string, annotations: Annotations): Promise<void> {
+    return invoke("save_annotations", { worldId, json: JSON.stringify(annotations) });
+  }
+  async pickSavePath(defaultName: string, filters: { name: string; extensions: string[] }[]): Promise<string | null> {
+    return (await save({ defaultPath: defaultName, filters })) ?? null;
+  }
+  async pickDirectory(): Promise<string | null> {
+    const r = await open({ directory: true, multiple: false });
+    return typeof r === "string" ? r : null;
+  }
+  async pickOpenPath(filters: { name: string; extensions: string[] }[]): Promise<string | null> {
+    const r = await open({ directory: false, multiple: false, filters });
+    return typeof r === "string" ? r : null;
+  }
+  export(worldId: string, req: ExportRequest, onProgress: (e: ProgressEvent) => void): Promise<ExportResult> {
+    return invoke("export_world", { worldId, req, onProgress: channel(onProgress) });
+  }
+  listProjects(): Promise<SavedProject[]> {
+    return invoke("list_projects");
+  }
+  saveProject(projectId: string): Promise<SavedProject> {
+    return invoke("save_project", { projectId });
+  }
+  openProject(path: string): Promise<ProjectInfo> {
+    return invoke("open_project", { path });
+  }
+  deleteProject(path: string): Promise<void> {
+    return invoke("delete_project", { path });
+  }
+  recipe(projectId: string): Promise<string> {
+    return invoke("recipe", { projectId });
+  }
+  projectFromRecipe(recipe: string): Promise<ProjectInfo> {
+    return invoke("project_from_recipe", { recipe });
+  }
   tileUrl(worldId: string, layer: LayerId): string {
     return `${this.tileBase}/${worldId}/${encodeURIComponent(layer)}/{z}/{x}/{y}.png`;
   }
