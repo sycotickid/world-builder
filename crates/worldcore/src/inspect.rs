@@ -83,9 +83,18 @@ pub fn inspect(world: &World, lat: f64, lon: f64) -> CellInfo {
     let c = world.mesh.nearest(p, None) as usize;
     let (clat, clon) = math::to_lat_lon(world.mesh.points[c]);
     let g = world.geology.as_ref();
-    let cl = world.climate.as_ref().filter(|x| x.temp.len() == world.mesh.len());
-    let h = world.hydro.as_ref().filter(|x| x.discharge.len() == world.mesh.len());
-    let life = world.life.as_ref().filter(|x| x.biome.len() == world.mesh.len());
+    let cl = world
+        .climate
+        .as_ref()
+        .filter(|x| x.temp.len() == world.mesh.len());
+    let h = world
+        .hydro
+        .as_ref()
+        .filter(|x| x.discharge.len() == world.mesh.len());
+    let life = world
+        .life
+        .as_ref()
+        .filter(|x| x.biome.len() == world.mesh.len());
     let land = world.is_land(c);
     let wind_annual = cl.filter(|x| x.wind.len() == world.mesh.len()).map(|x| {
         let (mut u, mut v) = (0.0f32, 0.0f32);
@@ -95,7 +104,9 @@ pub fn inspect(world: &World, lat: f64, lon: f64) -> CellInfo {
         }
         Wind {
             speed: (u * u + v * v).sqrt(),
-            bearing_deg: (math::atan2(f64::from(u), f64::from(v)).to_degrees().rem_euclid(360.0)) as f32,
+            bearing_deg: (math::atan2(f64::from(u), f64::from(v))
+                .to_degrees()
+                .rem_euclid(360.0)) as f32,
         }
     });
     let lake = h.and_then(|h| {
@@ -126,10 +137,16 @@ pub fn inspect(world: &World, lat: f64, lon: f64) -> CellInfo {
         river_order: h.filter(|_| land).map(|h| h.order[c]),
         lake,
         biome: life.map(|l| crate::biome::biome_name(l.biome[c])),
-        koppen: life.filter(|_| land).map(|l| crate::biome::koppen_code(l.koppen[c])),
+        koppen: life
+            .filter(|_| land)
+            .map(|l| crate::biome::koppen_code(l.koppen[c])),
         npp_gc_m2: life.filter(|_| land).map(|l| l.npp[c]),
         soil: life.filter(|_| land).map(|l| l.soil[c]),
-        aridity: world.epoch.as_ref().filter(|e| e.aridity.len() == world.mesh.len()).map(|e| e.aridity[c]),
+        aridity: world
+            .epoch
+            .as_ref()
+            .filter(|e| e.aridity.len() == world.mesh.len())
+            .map(|e| e.aridity[c]),
         population_per_km2: world
             .people
             .as_ref()

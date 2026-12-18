@@ -22,6 +22,24 @@ pub fn stages(cfg: &WorldConfig) -> Vec<(&'static str, String)> {
     let mut f = Fingerprint::default();
     f.f32s(&world.elevation);
     v.push(("terrain", f.hex()));
+    let mut world = world;
+    crate::pipeline::finish(&mut world, &Ctx::silent()).expect("not cancelled");
+    let mut f = Fingerprint::default();
+    f.f32s(&world.elevation);
+    if let Some(h) = &world.hydro {
+        f.f32s(&h.discharge).bytes(&h.order);
+    }
+    v.push(("hydrology", f.hex()));
+    if let Some(e) = &world.epoch {
+        let mut f = Fingerprint::default();
+        f.f32s(&e.ice).f32s(&e.aridity);
+        v.push(("epoch", f.hex()));
+    }
+    if let Some(l) = &world.life {
+        let mut f = Fingerprint::default();
+        f.bytes(&l.biome).bytes(&l.koppen).f32s(&l.npp);
+        v.push(("biomes", f.hex()));
+    }
     v
 }
 
@@ -29,16 +47,33 @@ pub fn stages(cfg: &WorldConfig) -> Vec<(&'static str, String)> {
 pub fn bench(cfg: &WorldConfig) {
     let t = std::time::Instant::now();
     let mut h = History::new(cfg);
-    h.run(0, cfg.timeline.duration_myr, &Ctx::silent()).expect("not cancelled");
-    println!("history {} Myr: {:.2?}", cfg.timeline.duration_myr, t.elapsed());
+    h.run(0, cfg.timeline.duration_myr, &Ctx::silent())
+        .expect("not cancelled");
+    println!(
+        "history {} Myr: {:.2?}",
+        cfg.timeline.duration_myr,
+        t.elapsed()
+    );
     let t = std::time::Instant::now();
-    let _ = h.finish_terrain(0, cfg.timeline.duration_myr, cfg);
+    let mut w = h.finish_terrain(0, cfg.timeline.duration_myr, cfg);
     println!("finish terrain: {:.2?}", t.elapsed());
+    let report = |stage: &str, f: f64| {
+        if f >= 1.0 {
+            println!("  {stage} done");
+        }
+    };
+    let never = std::sync::atomic::AtomicBool::new(false);
+    let t = std::time::Instant::now();
+    crate::pipeline::finish(&mut w, &Ctx::new(&report, &never)).expect("not cancelled");
+    println!("phase F stages: {:.2?}", t.elapsed());
 }
 
 /// The most complete world the pipeline can currently build (used by the preview example).
 pub fn preview_world(cfg: &WorldConfig) -> crate::world::World {
     let mut h = History::new(cfg);
-    h.run(0, cfg.timeline.duration_myr, &Ctx::silent()).expect("not cancelled");
-    h.finish_terrain(0, cfg.timeline.duration_myr, cfg)
+    h.run(0, cfg.timeline.duration_myr, &Ctx::silent())
+        .expect("not cancelled");
+    let mut w = h.finish_terrain(0, cfg.timeline.duration_myr, cfg);
+    crate::pipeline::finish(&mut w, &Ctx::silent()).expect("not cancelled");
+    w
 }
