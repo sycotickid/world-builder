@@ -336,6 +336,7 @@ fn main() {
         eprintln!("epoch+biomes+population {:.2?}", t.elapsed());
         hypsometry("final", &world);
         profile(&world);
+        life_stats(&world);
     }
 
     // Optional regional view: PREVIEW_VIEW="lat_north,lat_south,lon_west,lon_east".
@@ -406,4 +407,58 @@ fn main() {
         enc.write_header().unwrap().write_image_data(&rgba).unwrap();
         eprintln!("wrote {}", path.display());
     }
+}
+
+/// Prints land biome / Köppen-B area shares and precipitation quantiles (QA against Earth:
+/// about a third of land arid or semi-arid, land precipitation median roughly 500-600 mm).
+fn life_stats(world: &World) {
+    use worldcore::biome::{self, id, koppen};
+    let (Some(life), Some(cl)) = (world.life.as_ref(), world.climate.as_ref()) else {
+        return;
+    };
+    let mut hist = [0f64; id::COUNT];
+    let (mut bw, mut bs, mut tot) = (0.0, 0.0, 0.0);
+    let mut p: Vec<(f32, f64)> = Vec::new();
+    for c in 0..world.mesh.len() {
+        if world.elevation[c] < 0.0 {
+            continue;
+        }
+        let a = world.mesh.area[c];
+        tot += a;
+        hist[life.biome[c] as usize] += a;
+        match life.koppen[c] {
+            koppen::BWH | koppen::BWK => bw += a,
+            koppen::BSH | koppen::BSK => bs += a,
+            _ => {}
+        }
+        p.push((cl.annual_precip(c), a));
+    }
+    p.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let q = |f: f64| {
+        let mut acc = 0.0;
+        for &(v, a) in &p {
+            acc += a;
+            if acc >= tot * f {
+                return v;
+            }
+        }
+        0.0
+    };
+    eprintln!(
+        "[life] land precip p10 {:.0} p25 {:.0} median {:.0} p75 {:.0} p90 {:.0} mm | Koppen BW {:.1}% BS {:.1}%",
+        q(0.1),
+        q(0.25),
+        q(0.5),
+        q(0.75),
+        q(0.9),
+        100.0 * bw / tot,
+        100.0 * bs / tot
+    );
+    let mut line = String::from("[life] biomes:");
+    for (b, &a) in hist.iter().enumerate() {
+        if a > 0.0 {
+            line += &format!(" {}={:.1}%", biome::biome_name(b as u8), 100.0 * a / tot);
+        }
+    }
+    eprintln!("{line}");
 }

@@ -401,6 +401,7 @@ Project
 1. **2D Budyko–Sellers EBM:** `C·∂T/∂t = Q(1 − α) − OLR + ∇·(D∇T)`.
    - Albedo responds to ice, desert, forest and ocean.
    - Heat capacity is high over ocean and low over land (continentality).
+   - The coarse EBM diffuses away the land–sea contrast below ≈ 3000 km, so the seasonal anomaly over land is amplified with distance from the sea (annual mean unchanged). The surface temperature *and* the circulation (thermal lows, ITCZ) use the amplified seasons, so summer continents pull the rain belt and monsoon inland (ITCZ to ≈ 15–20° over large tropical continents).
    - Integrate in monthly steps until the seasonal cycle converges.
 2. **Circulation.**
    - Cell count per hemisphere comes from the thermal Rossby number (rotation, radius, temperature contrast).
@@ -490,9 +491,12 @@ Each kind has a cap (typically 0–3 per world) and is recorded with a name anch
 
 ### 6.9 Biomes, Köppen, soils, NPP
 - Full **Köppen–Geiger** classification from monthly T and P.
+- The Mediterranean (dry-summer) test follows Kottek et al. (2006) in both Köppen and the biome classifier: the driest summer month must also be drier than the driest winter month, so late monsoon rains are not read as a dry summer.
+- Realism targets (Earth): about 30% of land arid or semi-arid (Köppen BW ≈ 14–19%, BS ≈ 10–14%), land-mean precipitation ≈ 700–800 mm, Mediterranean ≈ 2–3% of land.
 - About 16 **Whittaker-style biomes**, plus alpine, wetland and mangrove variants and an O₂-driven fire modifier (savanna vs. forest).
 - **Miami-model NPP.**
 - **Soil fertility** from alluvial, volcanic, loess and glacial-till sources, with leaching penalties.
+- **Satellite colours** (Blue Marble look): deserts mostly pale sand and light ochre, iron-red sand only where a red regional soil hue meets an old craton, grey gravel on cold deserts; steppe khaki to prairie olive and dry to wet savanna by NPP; tundra grey-brown polar desert to brownish-olive shrub tundra; forests dark green; bare rock and snow by relief and snow line; smooth relief shading.
 
 ### 6.10 Population (tiered)
 

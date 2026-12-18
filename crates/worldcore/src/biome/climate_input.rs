@@ -216,11 +216,12 @@ pub fn stats(t: &[f32; 12], p: &[f32; 12], lat_deg: f64, tilt_deg: f64) -> Clima
     let pet_ann: f32 = pet.iter().sum();
     let p_ann: f32 = p.iter().sum();
     let northern = lat_deg >= 0.0;
-    let (mut ps_min, mut pw_max) = (f32::INFINITY, 0f32);
+    let (mut ps_min, mut pw_min, mut pw_max) = (f32::INFINITY, f32::INFINITY, 0f32);
     for (m, &pm) in p.iter().enumerate() {
         if is_summer(m, northern) {
             ps_min = ps_min.min(pm);
         } else {
+            pw_min = pw_min.min(pm);
             pw_max = pw_max.max(pm);
         }
     }
@@ -233,7 +234,9 @@ pub fn stats(t: &[f32; 12], p: &[f32; 12], lat_deg: f64, tilt_deg: f64) -> Clima
         dry_months: p.iter().filter(|&&x| x < 60.0).count() as u8,
         pet_ann,
         ai: aridity_index(p_ann, pet_ann),
-        summer_dry: ps_min < 40.0 && pw_max > 3.0 * ps_min,
+        // Kottek et al. (2006): the summer must also be drier than the winter, so a
+        // monsoon whose rains run late into autumn is not mistaken for a dry summer.
+        summer_dry: ps_min < 40.0 && ps_min < pw_min && pw_max > 3.0 * ps_min,
     }
 }
 

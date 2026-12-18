@@ -42,7 +42,7 @@ const SAT_COLORS: [Rgb; id::COUNT] = [
     [58, 88, 42],    // temperate broadleaf
     [28, 62, 38],    // temperate rainforest
     [142, 140, 84],  // temperate grassland
-    [112, 110, 68],  // mediterranean
+    [100, 104, 62],  // mediterranean
     [178, 160, 128], // cold desert
     [168, 142, 100], // xeric shrubland
     [214, 182, 132], // hot desert
@@ -60,13 +60,24 @@ const PACK_ICE_RGB: [f32; 3] = [226.0, 233.0, 240.0];
 const FLOE_RGB: [f32; 3] = [196.0, 210.0, 224.0];
 /// Annual-mean sea-ice fraction at the consolidated pack edge.
 const ICE_EDGE: f32 = 0.45;
-const DRY_RGB: [f32; 3] = [180.0, 160.0, 118.0];
-/// Desert hues: pale sand, ochre/orange, iron red, grey hamada, dark volcanic.
-const SAND_RGB: [f32; 3] = [222.0, 196.0, 150.0];
-const OCHRE_RGB: [f32; 3] = [208.0, 152.0, 96.0];
-const RED_RGB: [f32; 3] = [176.0, 98.0, 62.0];
-const GREY_RGB: [f32; 3] = [160.0, 150.0, 134.0];
+/// Desert hues as seen from orbit: mostly pale sand and light ochre; iron-red sand (Red
+/// Centre, Namib) is a regional exception; grey hamada and gravel, dark volcanic fields.
+const SAND_RGB: [f32; 3] = [218.0, 198.0, 156.0];
+const OCHRE_RGB: [f32; 3] = [202.0, 168.0, 118.0];
+const RED_RGB: [f32; 3] = [184.0, 124.0, 84.0];
+const GREY_RGB: [f32; 3] = [158.0, 150.0, 134.0];
 const BASALT_RGB: [f32; 3] = [96.0, 88.0, 82.0];
+/// Open landscapes, dry → lush: steppe khaki to grassland olive; dry savanna olive-brown
+/// to wet savanna green; shrub canopy over bare soil.
+const STEPPE_DRY_RGB: [f32; 3] = [164.0, 152.0, 110.0];
+const STEPPE_LUSH_RGB: [f32; 3] = [98.0, 112.0, 62.0];
+const SAVANNA_DRY_RGB: [f32; 3] = [156.0, 140.0, 94.0];
+const SAVANNA_WET_RGB: [f32; 3] = [88.0, 100.0, 52.0];
+const SCRUB_RGB: [f32; 3] = [122.0, 114.0, 80.0];
+/// Tundra: grey-brown polar desert (frost-shattered ground, lichen) to brownish-olive
+/// shrub and sedge tundra.
+const POLAR_BARE_RGB: [f32; 3] = [124.0, 118.0, 104.0];
+const TUNDRA_RGB: [f32; 3] = [96.0, 94.0, 68.0];
 /// Bare rock: light limestone/granite and dark grey-brown.
 const ROCK_LIGHT_RGB: [f32; 3] = [146.0, 136.0, 122.0];
 const ROCK_DARK_RGB: [f32; 3] = [98.0, 90.0, 82.0];
@@ -130,21 +141,22 @@ struct Tone {
     fine: f32,
 }
 
-/// Desert ground colour: sand/ochre/red by soil hue, redder on old cratons, grey on
-/// young or cold ground, dark near volcanic arcs.
+/// Desert ground colour: mostly pale sand and light ochre by soil hue; iron-red sand only
+/// where the regional hue and an old craton agree; grey gravel on cold ground, dark near
+/// volcanic arcs.
 fn desert_rgb(world: &World, v: usize, cold: bool, t: &Tone) -> [f32; 3] {
-    let mut c = mix(SAND_RGB, OCHRE_RGB, sm(-0.45, 0.6, t.hue + 0.15 * t.hue2));
-    let (mut red, mut basalt) = (sm(0.1, 0.7, -t.hue + 0.1 * t.hue2), 0.0);
+    let mut c = mix(SAND_RGB, OCHRE_RGB, sm(-0.5, 0.7, t.hue + 0.15 * t.hue2));
+    let (mut red, mut basalt) = (sm(0.35, 0.85, -t.hue + 0.1 * t.hue2), 0.0);
     if let Some(g) = world.geology.as_ref().filter(|g| g.crust.len() > v) {
         match CrustType::from_u8(g.crust[v]) {
-            CrustType::Craton => red += 0.35,
+            CrustType::Craton => red += 0.2,
             CrustType::VolcanicArc => basalt = 0.55,
             CrustType::Rift => basalt = 0.3,
             CrustType::Orogen => red -= 0.15,
             _ => {}
         }
     }
-    c = mix(c, RED_RGB, if cold { 0.3 } else { 0.75 } * red);
+    c = mix(c, RED_RGB, if cold { 0.2 } else { 0.6 } * red);
     if cold {
         // Cold deserts (Gobi, Altiplano): grey-brown gravel plains.
         c = mix(c, GREY_RGB, 0.55 + 0.25 * t.hue2);
@@ -161,20 +173,40 @@ fn ground_rgb(world: &World, life: &Life, v: usize, t: &Tone) -> [f32; 3] {
         .copied()
         .unwrap_or([120, 120, 100]));
     let npp = (life.npp[v] / 2000.0).clamp(0.0, 1.0);
+    // Regional variation of open landscapes (a little drier/greener in patches).
+    let patch = 0.08 * t.hue + 0.05 * t.hue2;
     match b {
         HOT_DESERT => desert_rgb(world, v, false, t),
         COLD_DESERT => desert_rgb(world, v, true, t),
         XERIC_SHRUBLAND => {
-            // Sparse scrub over bare soil.
+            // Sparse scrub over bare soil: the soil shows through, darkened and greyed.
             let soil = desert_rgb(world, v, false, t);
-            mix(soil, [128.0, 118.0, 78.0], 0.25 + 0.6 * sm(0.05, 0.35, npp))
+            mix(soil, SCRUB_RGB, 0.3 + 0.5 * sm(0.08, 0.4, npp + patch))
         }
-        TEMPERATE_GRASSLAND | TROPICAL_SAVANNA | MEDITERRANEAN | TUNDRA | ALPINE => {
-            let dry = mix(DRY_RGB, desert_rgb(world, v, b == TUNDRA, t), 0.3);
-            let g = mix(dry, base, 0.25 + 0.75 * sm(0.1, 0.6, npp));
-            // Lush grassland greens up.
-            mix(g, [86.0, 110.0, 56.0], 0.5 * sm(0.45, 0.8, npp))
+        TEMPERATE_GRASSLAND => {
+            // Steppe khaki → prairie olive with productivity.
+            mix(STEPPE_DRY_RGB, STEPPE_LUSH_RGB, sm(0.18, 0.6, npp + patch))
         }
+        MEDITERRANEAN => mix(
+            STEPPE_DRY_RGB,
+            base,
+            0.45 + 0.55 * sm(0.25, 0.6, npp + patch),
+        ),
+        TROPICAL_SAVANNA => mix(
+            SAVANNA_DRY_RGB,
+            SAVANNA_WET_RGB,
+            sm(0.35, 0.85, npp + patch),
+        ),
+        TUNDRA => {
+            // Polar desert grey-brown → shrub/sedge tundra brownish olive.
+            let c = mix(
+                POLAR_BARE_RGB,
+                TUNDRA_RGB,
+                sm(0.02, 0.14, npp + 0.5 * patch),
+            );
+            mix(c, scale3(c, 1.1), 0.5 + 0.5 * t.hue2)
+        }
+        ALPINE => mix(base, TUNDRA_RGB, 0.6 * sm(0.05, 0.3, npp)),
         BOREAL_FOREST | TEMPERATE_CONIFER | TEMPERATE_BROADLEAF | TEMPERATE_RAINFOREST
         | TROPICAL_DRY_FOREST | TROPICAL_RAINFOREST | MANGROVE | WETLAND => {
             // Denser, more productive canopy is darker and more saturated.

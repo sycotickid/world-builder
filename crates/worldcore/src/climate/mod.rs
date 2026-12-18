@@ -82,6 +82,17 @@ const CONT_INLAND: f64 = 1.1;
 /// Seasonal range (K) at which the amplification is halved.
 const CONT_RANGE_K: f64 = 15.0;
 
+/// Amplifies one cell's seasonal anomaly by the continentality factor `g` (1 = unchanged).
+/// Saturating: weak (ocean-damped) cycles are amplified most; a cycle the EBM already
+/// resolves (large continent interiors) much less. The annual mean is unchanged.
+fn amplify_seasons(m: [f64; 12], g: f64) -> [f64; 12] {
+    let ann = m.iter().sum::<f64>() / 12.0;
+    let range =
+        m.iter().fold(f64::MIN, |a, &b| a.max(b)) - m.iter().fold(f64::MAX, |a, &b| a.min(b));
+    let g = 1.0 + (g - 1.0) * CONT_RANGE_K / (CONT_RANGE_K + range);
+    std::array::from_fn(|k| ann + (m[k] - ann) * g)
+}
+
 /// Circulation diagnosed from an EBM state on the coarse grid.
 struct Circ {
     belts: circulation::Belts,
@@ -239,6 +250,32 @@ pub fn simulate(world: &World, ctx: &Ctx) -> StageResult<Climate> {
             })
             .collect::<Vec<f64>>()
     };
+    // Sub-grid continentality: the diffusive EBM smooths land–sea contrast below its
+    // diffusion length (~3000 km), so the seasonal anomaly over land is amplified with
+    // distance from the sea. The annual mean is unchanged. The circulation (thermal lows,
+    // ITCZ) sees the same amplified seasons as the surface, so summer continents pull the
+    // rain belt and the monsoon inland as far as their heating warrants.
+    let continentality = {
+        let r_km = s.radius_m / 1000.0;
+        let max_d = 2500.0 / r_km;
+        let d = crate::graph::distance_field(
+            fine,
+            (0..nf).filter(|&c| land_f[c] < 0.5),
+            |_| true,
+            max_d,
+        );
+        (0..nf)
+            .map(|c| {
+                if land_f[c] < 0.5 {
+                    1.0
+                } else {
+                    let km = f64::from(d[c]).min(max_d) * r_km;
+                    1.0 + CONT_COAST + CONT_INLAND * smoothstep(100.0, 2000.0, km)
+                }
+            })
+            .collect::<Vec<f64>>()
+    };
+    let cont_c = grid.to_coarse(fine, &continentality);
     let zmean_c = grid.to_coarse(fine, &zpos_f);
     let table = solar::InsolationTable::new(&cfg.planet);
     let q_c: Vec<[f64; 12]> = cgeo
@@ -258,6 +295,13 @@ pub fn simulate(world: &World, ctx: &Ctx) -> StageResult<Climate> {
     ctx.report(stage, 0.05);
     ctx.check()?;
 
+    let amplified = |t: &[[f64; 12]]| -> Vec<[f64; 12]> {
+        t.iter()
+            .zip(&cont_c)
+            .map(|(&m, &g)| amplify_seasons(m, g))
+            .collect()
+    };
+
     // Pass 1: EBM → circulation → ocean → coarse moisture (for desert albedo).
     let st1 = ebm::Ebm {
         geo: cgeo,
@@ -269,7 +313,7 @@ pub fn simulate(world: &World, ctx: &Ctx) -> StageResult<Climate> {
     .run(None, 12);
     ctx.report(stage, 0.25);
     ctx.check()?;
-    let circ1 = diagnose(&s, cgeo, &st1.monthly, &land_c);
+    let circ1 = diagnose(&s, cgeo, &amplified(&st1.monthly), &land_c);
     let ann1 = annual(&st1.monthly);
     let ocean_input = |t_annual: &'_ [f64], wind: &'_ [[[f64; 2]; 12]]| -> ocean::OceanState {
         ocean::simulate(&ocean::OceanInput {
@@ -349,7 +393,7 @@ pub fn simulate(world: &World, ctx: &Ctx) -> StageResult<Climate> {
         dk: &dk,
     }
     .run(Some(&st1.end), 8);
-    let circ2 = diagnose(&s, cgeo, &st2.monthly, &land_c);
+    let circ2 = diagnose(&s, cgeo, &amplified(&st2.monthly), &land_c);
     let ann2 = annual(&st2.monthly);
     let oc2 = ocean_input(&ann2, &circ2.wind);
     let jets2 = jets::jets(
@@ -377,43 +421,13 @@ pub fn simulate(world: &World, ctx: &Ctx) -> StageResult<Climate> {
             .map(|c| std::array::from_fn(|m| cols[m][c]))
             .collect()
     };
-    // Sub-grid continentality: the diffusive EBM smooths land–sea contrast below its
-    // diffusion length (~3000 km), so the seasonal anomaly over land is amplified with
-    // distance from the sea. The annual mean is unchanged.
-    let continentality = {
-        let r_km = s.radius_m / 1000.0;
-        let max_d = 2500.0 / r_km;
-        let d = crate::graph::distance_field(
-            fine,
-            (0..nf).filter(|&c| land_f[c] < 0.5),
-            |_| true,
-            max_d,
-        );
-        (0..nf)
-            .map(|c| {
-                if land_f[c] < 0.5 {
-                    1.0
-                } else {
-                    let km = f64::from(d[c]).min(max_d) * r_km;
-                    1.0 + CONT_COAST + CONT_INLAND * smoothstep(100.0, 2000.0, km)
-                }
-            })
-            .collect::<Vec<f64>>()
-    };
     // Consumes the raw field so only one fine monthly copy is alive.
     let t_sl: Vec<[f64; 12]> = t_sl
         .into_iter()
         .zip(&continentality)
-        .map(|(m, &g)| {
-            let ann = m.iter().sum::<f64>() / 12.0;
-            // Saturating: weak (ocean-damped) cycles are amplified most; a cycle the EBM
-            // already resolves (large continent interiors) much less.
-            let range = m.iter().fold(f64::MIN, |a, &b| a.max(b))
-                - m.iter().fold(f64::MAX, |a, &b| a.min(b));
-            let g = 1.0 + (g - 1.0) * CONT_RANGE_K / (CONT_RANGE_K + range);
-            std::array::from_fn(|k| ann + (m[k] - ann) * g)
-        })
+        .map(|(m, &g)| amplify_seasons(m, g))
         .collect();
+    drop(continentality);
     let t_surf = surf_t(&t_sl, &zpos_f);
     // Only the f32 output is kept (the same rounding the output conversion applies).
     let pres_f: Vec<[f32; 12]> = {
