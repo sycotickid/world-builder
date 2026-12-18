@@ -51,6 +51,10 @@ pub struct Env {
     /// Indices of `potential_land` cells, ascending.
     pub land_cells: Vec<u32>,
     pub k0: Vec<f32>,
+    /// Alluvial lowland strength 0–1 (floodplains, deltas, big-river valley floors).
+    pub alluvial: Vec<f32>,
+    /// Transport access 0–1 (rivers by discharge, coasts, mouths, confluences, lakes).
+    pub access: Vec<f32>,
     pub mobility: Vec<f32>,
     /// Present-day landmass id (`u32::MAX` = ocean).
     pub landmass: Vec<u32>,
@@ -252,7 +256,11 @@ impl Env {
                     Some(e) if e.floodplain.len() == n => e.floodplain[c] == 1,
                     _ => water.river[c] && elev[c] < 300.0,
                 };
-                (base + if flood { 0.2 } else { 0.0 }).min(1.0)
+                let loess = match &world.epoch {
+                    Some(e) if e.loess.len() == n => 0.2 * e.loess[c].clamp(0.0, 1.0),
+                    _ => 0.0,
+                };
+                (base + loess + if flood { 0.2 } else { 0.0 }).min(1.0)
             })
             .collect();
 
@@ -260,6 +268,71 @@ impl Env {
         let o2 = atm.o2_fraction as f32;
         let pressure = atm.surface_pressure_bar as f32;
         let fire = 1.0 - 0.3 * smooth(0.28, 0.40, o2);
+
+        // Alluvial lowlands: floodplains, deltas and big-river valley floors, the cores of
+        // agrarian civilisation (Nile, Ganges, Yangtze, Mesopotamia). 0–1.
+        let big = |c: usize| {
+            if water.river[c] {
+                smooth(150.0, 15000.0, water.discharge[c])
+            } else {
+                0.0
+            }
+        };
+        let alluvial: Vec<f32> = (0..n)
+            .map(|c| {
+                if !world.is_land(c) || water.lake[c] {
+                    return 0.0;
+                }
+                let mut a = big(c);
+                for &j in mesh.neighbors(c) {
+                    let j = j as usize;
+                    if water.river[j] && elev[c] - elev[j] < 150.0 {
+                        a = a.max(0.6 * big(j));
+                    }
+                }
+                if water.mouth[c] {
+                    a = a.max(0.5 + 0.5 * big(c));
+                }
+                if let Some(e) = &world.epoch
+                    && e.floodplain.len() == n
+                    && e.floodplain[c] == 1
+                {
+                    a = a.max(0.6);
+                }
+                let low = 1.0 - smooth(150.0, 900.0, elev[c]);
+                let flat = math::exp(-f64::from(relief[c]) / 300.0) as f32;
+                a * low * flat
+            })
+            .collect();
+        // Transport access 0–1: navigable rivers, coasts, bays, mouths and confluences.
+        let access: Vec<f32> = (0..n)
+            .map(|c| {
+                if !world.is_land(c) {
+                    return 0.0;
+                }
+                let mut a: f32 = 0.08;
+                if water.river[c] {
+                    a = a.max(0.3 + 0.6 * smooth(50.0, 20000.0, water.discharge[c]));
+                    if water.river_inflows[c] >= 2 {
+                        a += 0.12;
+                    }
+                }
+                if coastal[c] {
+                    a = a.max(0.5);
+                }
+                if water.mouth[c] {
+                    a = a.max(0.7 + 0.3 * big(c));
+                }
+                if mesh
+                    .neighbors(c)
+                    .iter()
+                    .any(|&j| water.fresh_lake[j as usize])
+                {
+                    a = a.max(0.4);
+                }
+                a.min(1.0)
+            })
+            .collect();
 
         let k0: Vec<f32> = (0..n)
             .into_par_iter()
@@ -269,8 +342,8 @@ impl Env {
                 }
                 let e = elev[c].max(0.0);
                 let f_npp = (npp[c] / 1400.0).clamp(0.0, 1.0).sqrt();
-                let f_soil = 0.4 + 0.9 * soil[c];
-                let f_water = 0.3 + 0.9 * fresh[c];
+                let f_soil = (0.4 + 0.9 * soil[c]) / 1.3;
+                let f_water = (0.3 + 0.9 * fresh[c]) / 1.2;
                 let coast_access = if elev[c] < 0.0 {
                     1.0
                 } else {
@@ -295,8 +368,12 @@ impl Env {
                     _ => 1.0,
                 };
                 let f_risk = drought * flood_risk * (1.0 - 0.3 * smooth(0.8, 1.6, seasonality[c]));
+                // Agricultural suitability 0–1. The 1.5 power makes K heavier-tailed (marginal
+                // land supports few people, the best land very many) and alluvial lowlands
+                // multiply it up to 3.5×.
+                let agri = (f_npp * f_soil * f_water * f_rug * f_temp * f_risk).clamp(0.0, 1.0);
                 let mut k =
-                    K_MAX * f_npp * f_soil * f_water * f_coast * f_rug * f_temp * f_o2 * f_risk;
+                    2.75 * K_MAX * agri * agri.sqrt() * f_coast * f_o2 * (1.0 + 2.5 * alluvial[c]);
                 if let Some(ep) = &world.epoch {
                     if ep.ice.len() == n {
                         k *= (1.0 - ep.ice[c]).max(0.0).powi(2);
@@ -424,6 +501,8 @@ impl Env {
             potential_land,
             land_cells,
             k0,
+            alluvial,
+            access,
             mobility,
             landmass,
             landmass_cells,

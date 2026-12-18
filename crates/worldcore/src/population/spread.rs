@@ -8,6 +8,11 @@
 //! logistic term is integrated exactly, so century steps are stable. Over-capacity cells
 //! (climate-driven K drops) diffuse faster: migration pulses. Open sea is crossed only by
 //! probabilistic, `techMobility`-gated hops along precomputed coast-to-coast links.
+//!
+//! Once farming spreads, movement shifts from plain diffusion to capacity-seeking migration
+//! (flux follows the crowding u/K, an ideal-free distribution), and K is multiplied every
+//! century by the increasing-returns agglomeration of [`super::agglomeration`], so cores
+//! grow by positive feedback on well-connected sites instead of being smoothed away.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap};
@@ -21,6 +26,7 @@ use crate::progress::{Ctx, StageResult};
 use crate::rng::Key;
 use crate::world::World;
 
+use super::agglomeration::Agglomeration;
 use super::bands::BandSim;
 use super::capacity::Env;
 use super::coarse::Coarse;
@@ -68,6 +74,32 @@ pub fn resolve_spawns(
     let mesh = &*world.mesh;
     let mut out = Vec::new();
     if cfg.spawns.is_empty() {
+        // Spawn quality: saturating K smoothed over a few hundred km, so the first people
+        // start in a broad fertile region rather than in an enclosed alluvial hot spot.
+        let n = mesh.len();
+        let mut q: Vec<f32> = (0..n)
+            .map(|c| {
+                if world.is_land(c) {
+                    env.k0[c].min(30.0)
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        let iters = ((300.0 / env.spacing_km.max(1.0)).powi(2).ceil() as usize).clamp(2, 40);
+        for _ in 0..iters {
+            q = (0..n)
+                .into_par_iter()
+                .map(|c| {
+                    if !world.is_land(c) {
+                        return 0.0;
+                    }
+                    let nb = mesh.neighbors(c);
+                    let s: f32 = nb.iter().map(|&j| q[j as usize]).sum::<f32>() + q[c];
+                    s / (nb.len() + 1) as f32
+                })
+                .collect();
+        }
         let mut cand: Vec<u32> = env
             .land_cells
             .iter()
@@ -75,9 +107,9 @@ pub fn resolve_spawns(
             .filter(|&c| world.is_land(c as usize) && env.k0[c as usize] > 0.0)
             .collect();
         cand.sort_by(|&a, &b| {
-            env.k0[b as usize]
-                .total_cmp(&env.k0[a as usize])
-                .then(a.cmp(&b))
+            let sa = q[a as usize] * env.k0[a as usize].min(30.0);
+            let sb = q[b as usize] * env.k0[b as usize].min(30.0);
+            sb.total_cmp(&sa).then(a.cmp(&b))
         });
         let k = 3 + (key.unit(0xA11, 0, 0) * 3.0) as usize;
         let min_sep = 0.35; // radians (~2200 km on Earth)
@@ -88,7 +120,9 @@ pub fn resolve_spawns(
         for &c in &cand {
             let l = env.landmass[c as usize];
             if l != u32::MAX && env.landmass_cells[l as usize] >= 50 {
-                lm_k[l as usize].0 += f64::from(env.k0[c as usize] * env.area_km2[c as usize]);
+                // Saturating: a landmass ranks by its extent of decent land, not hot spots.
+                let k = env.k0[c as usize].min(30.0);
+                lm_k[l as usize].0 += f64::from(k * env.area_km2[c as usize]);
                 lm_k[l as usize].1 = l;
             }
         }
@@ -541,6 +575,14 @@ pub fn run(
     let mut land_now = vec![true; m];
     let mut farm = vec![0.0f32; m];
     let mut shock_mult = vec![1.0f32; m];
+    let mut agglo = Agglomeration::new(env, land, key);
+    let mut amult = vec![1.0f32; m];
+    let mut inv_k = vec![0.0f32; m];
+    let mut wplain = vec![1.0f32; cnbr.len()];
+    let mut wseek = vec![0.0f32; cnbr.len()];
+    let erow: Vec<u32> = (0..m)
+        .flat_map(|i| (coff[i]..coff[i + 1]).map(move |_| i as u32))
+        .collect();
     let mut peak = vec![0.0f32; m];
     let mut kmod_mean = 1.0f32;
     let mut sl_now = 0.0f32;
@@ -620,6 +662,32 @@ pub fn run(
                 }
             }
             let (km, sl, fm) = refresh(t, &mut keff, &mut land_now, &mut farm, &shock_mult);
+            // Increasing returns: markets concentrate people on well-connected sites. Cores
+            // change slowly, so the multipliers are refreshed every other century.
+            if (t / 100) % 2 == 0 {
+                agglo.multipliers(&u, &area, &farm, &land_now, &coff, &cnbr, &mut amult);
+            }
+            keff.par_iter_mut()
+                .zip(inv_k.par_iter_mut())
+                .zip(amult.par_iter())
+                .for_each(|((k, ik), &a)| {
+                    *k *= a;
+                    *ik = 1.0 / k.max(0.01);
+                });
+            // Migration edge weights for this century: plain diffusion share (1 − β) and
+            // capacity-seeking share β × 0.9 × harmonic-mean K (β = 0.9 × mean farming), which
+            // keeps every row within the stability bound used for `nsub`.
+            wplain
+                .par_iter_mut()
+                .zip(wseek.par_iter_mut())
+                .enumerate()
+                .for_each(|(e, (wp, ws))| {
+                    let (i, j) = (erow[e] as usize, cnbr[e] as usize);
+                    let beta = 0.45 * (farm[i] + farm[j]);
+                    let (ki, kj) = (keff[i].max(0.01), keff[j].max(0.01));
+                    *wp = 1.0 - beta;
+                    *ws = beta * 1.8 * ki * kj / (ki + kj);
+                });
             kmod_mean = km;
             sl_now = sl;
             farm_mean = fm;
@@ -728,6 +796,10 @@ pub fn run(
                 }
             })
             .collect();
+        // Movement blends plain diffusion (foragers spreading down the density gradient)
+        // with capacity-seeking migration once farming takes hold: the flux follows the
+        // crowding u/K (ideal-free distribution), so dense cores in high-K places are not
+        // smoothed away (edge weights `wplain` / `wseek`, refreshed every century).
         for _ in 0..nsub {
             next.par_iter_mut().enumerate().for_each(|(i, out)| {
                 if !land_now[i] {
@@ -735,6 +807,7 @@ pub fn run(
                     return;
                 }
                 let ui = u[i];
+                let ri = ui * inv_k[i];
                 let mut acc = 0.0f32;
                 for e in coff[i] as usize..coff[i + 1] as usize {
                     let j = cnbr[e] as usize;
@@ -746,9 +819,10 @@ pub fn run(
                         continue;
                     }
                     let mult = 1.0 + 0.8 * pressure[i].max(pressure[j]);
-                    acc += ccoef[e] * dts * mult * (uj - ui);
+                    acc +=
+                        ccoef[e] * (wplain[e] * mult * (uj - ui) + wseek[e] * (uj * inv_k[j] - ri));
                 }
-                *out = (ui + acc).max(0.0);
+                *out = (ui + acc * dts).max(0.0);
             });
             std::mem::swap(&mut u, &mut next);
         }

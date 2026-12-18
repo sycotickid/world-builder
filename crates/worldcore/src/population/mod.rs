@@ -2,11 +2,13 @@
 //! (SPEC §6.10, §6.10.1).
 //!
 //! Pipeline (`simulate`), by tier:
-//! * **Low**: carrying capacity K ([`capacity`]), spawns, anisotropic Fisher–KPP
-//!   reaction–diffusion on the mesh graph with century steps and `techMobility`-gated sea hops
-//!   ([`spread`]).
-//! * **Medium**: decadal steps, Zipf-thinned settlements at good sites ([`settlements`]),
-//!   least-cost routes and sea lanes ([`routes`]).
+//! * **Low**: carrying capacity K ([`capacity`]: heavy-tailed, with alluvial lowlands and
+//!   transport access), spawns, anisotropic Fisher–KPP reaction–diffusion on the mesh graph
+//!   with century steps and `techMobility`-gated sea hops ([`spread`]); after farming,
+//!   capacity-seeking migration and increasing-returns agglomeration ([`agglomeration`]) make
+//!   population clump into cores (river valleys, deltas, coastal plains, cities).
+//! * **Medium**: decadal steps, central-place settlements scaled to population ([`settlements`]),
+//!   two-level least-cost routes (cluster networks + trunk routes) and sea lanes ([`routes`]).
 //! * **High**: cost-distance regions/cultures ([`regions`]), Markov naming per culture
 //!   ([`names`]), density snapshots every 500 years (superset of the 1-kyr migration
 //!   snapshots), climate-driven migration pulses through [`ClimateHistory`].
@@ -19,6 +21,7 @@
 //! world, the config and the history hook (SPEC §4); randomness comes only from
 //! `Key::from_seed(seed).derive("population")`.
 
+pub mod agglomeration;
 pub mod bands;
 pub mod capacity;
 pub mod chronicle;

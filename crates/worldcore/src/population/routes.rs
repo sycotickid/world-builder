@@ -1,7 +1,9 @@
 //! Routes (SPEC §6.10 Medium+): least-cost land paths (A* on the mesh; slope, river
-//! crossings, terrain) between settlements joined by a relative-neighbourhood graph, and sea
-//! lanes between ports. Traffic follows a gravity model; heavily used links become roads and
-//! trade routes. Routes whose endpoint was abandoned are kept as abandoned routes.
+//! crossings, terrain; cheaper along river valleys, coastal plains and alluvial lowlands) in
+//! two levels: local relative-neighbourhood networks inside each settlement cluster, and
+//! trunk routes between cluster hubs; plus sea lanes between port hubs and port towns.
+//! Traffic follows a gravity model; heavily used links become roads and trade routes. Routes
+//! whose endpoint was abandoned are kept as abandoned routes.
 
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
@@ -59,7 +61,17 @@ fn land_cost(world: &World, env: &Env, a: usize, b: usize, e: usize) -> f32 {
     } else {
         0.0
     };
-    d * f + crossing
+    // Valley floors and coastal plains are the natural corridors.
+    let corridor = if w.river[a] && w.river[b] && along {
+        0.6
+    } else if env.coastal[a] && env.coastal[b] {
+        0.75
+    } else if env.alluvial[b] > 0.3 {
+        0.85
+    } else {
+        1.0
+    };
+    d * f * corridor + crossing
 }
 
 fn astar(world: &World, env: &Env, from: usize, to: usize, sea: bool) -> Option<(Vec<u32>, f32)> {
@@ -200,10 +212,41 @@ pub fn build(
         let (fb, eb) = interval(&settlements[b]);
         fa.min(fb) > ea.max(eb)
     };
+    // Two levels: local networks inside each settlement cluster (relative-neighbourhood
+    // graph of its members), and trunk routes between cluster hubs (the largest place of
+    // each cluster). Clusters are linked to each other, not every village to every village,
+    // so the network follows the settled cores and the valleys and coasts between them.
+    let cluster = super::settlements::clusters(world, env, settlements);
+    let peak_size = |s: &Settlement| s.size_history.iter().copied().fold(s.population, f32::max);
+    let nclus = cluster.iter().map(|&c| c as usize + 1).max().unwrap_or(0);
+    let mut hub: Vec<Option<usize>> = vec![None; nclus];
+    for i in 0..ns {
+        let k = cluster[i] as usize;
+        let better = hub[k].is_none_or(|h| {
+            let (si, sh) = (&settlements[i], &settlements[h]);
+            (!si.ruin, peak_size(si)) > (!sh.ruin, peak_size(sh))
+        });
+        if better {
+            hub[k] = Some(i);
+        }
+    }
+    let is_hub: Vec<bool> = (0..ns)
+        .map(|i| hub[cluster[i] as usize] == Some(i))
+        .collect();
     let all: Vec<usize> = (0..ns).collect();
-    let land_pairs = rng_edges(world, env, &cells, &all, 900.0 * scale, |a, b| {
-        lm(a) == lm(b) && overlap(a, b)
+    let link = super::settlements::cluster_link_km(env);
+    let mut land_pairs = rng_edges(world, env, &cells, &all, link * 1.6, |a, b| {
+        cluster[a] == cluster[b] && overlap(a, b)
     });
+    let hubs: Vec<usize> = (0..ns).filter(|&i| is_hub[i]).collect();
+    land_pairs.extend(rng_edges(
+        world,
+        env,
+        &cells,
+        &hubs,
+        1500.0 * scale,
+        |a, b| lm(a) == lm(b) && overlap(a, b),
+    ));
     let land_paths: Vec<Option<(Vec<u32>, f32)>> = land_pairs
         .par_iter()
         .map(|&(a, b)| astar(world, env, cells[a] as usize, cells[b] as usize, false))
@@ -221,7 +264,12 @@ pub fn build(
     // Sea lanes between ports on different landmasses (or unlinked ports).
     let cap = sea_cap_km(world.config.population.tech_mobility) * 1.5;
     if cap > 0.0 {
-        let ports: Vec<usize> = (0..ns).filter(|&i| settlements[i].port).collect();
+        let ports: Vec<usize> = (0..ns)
+            .filter(|&i| {
+                let s = &settlements[i];
+                s.port && (is_hub[i] || s.tier != SettlementTier::Village)
+            })
+            .collect();
         let sea_pairs = rng_edges(
             world,
             env,
@@ -243,7 +291,6 @@ pub fn build(
 
     let mesh = &*world.mesh;
     let r = env.radius_km as f32;
-    let peak_size = |s: &Settlement| s.size_history.iter().copied().fold(s.population, f32::max);
     let mut out: Vec<Route> = routes
         .into_iter()
         .enumerate()
