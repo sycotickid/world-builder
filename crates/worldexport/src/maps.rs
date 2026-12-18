@@ -31,6 +31,46 @@ pub fn write_color_png<W: Write>(
     Ok(())
 }
 
+/// Like [`write_color_png`], with land multiplied by a hillshade (light from the NW at 45°,
+/// vertical `exaggeration`). Gradients come from [`height_gradients`], so the shading is
+/// correct in any projection.
+pub fn write_shaded_color_png<W: Write>(
+    world: &World,
+    layer: Layer,
+    spec: &RasterSpec,
+    exaggeration: f64,
+    out: W,
+    progress: Progress,
+) -> Result<()> {
+    let w = spec.width as usize;
+    let l = [-0.5f64, 0.5, worldcore::math::sqrt(0.5)];
+    png_stream(out, spec.width, spec.height, PngKind::Rgba8, |png| {
+        raster::render_spec(world, layer, spec, |y0, rows| {
+            let n = (rows.len() / (w * 4)) as u32;
+            let (h, grad) = height_gradients(world, spec, y0, y0 + n);
+            let mut shaded = rows.to_vec();
+            for (i, px) in shaded.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                if h[i].is_nan() || h[i] <= 0.0 || px[3] == 0 {
+                    continue;
+                }
+                // Image-down gradient is the negative of the northward one.
+                let dx = f64::from(grad[i][0]) * exaggeration;
+                let dn = -f64::from(grad[i][1]) * exaggeration;
+                let nl = worldcore::math::sqrt(dx * dx + dn * dn + 1.0);
+                let s = ((-dx * l[0] - dn * l[1] + l[2]) / nl / l[2]).clamp(0.45, 1.25);
+                for ch in px.iter_mut().take(3) {
+                    *ch = (f64::from(*ch) * s).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+            png.write_rows(&shaded)?;
+            progress(f64::from(y0) / f64::from(spec.height));
+            Ok(())
+        })
+    })?;
+    progress(1.0);
+    Ok(())
+}
+
 /// Heights and surface gradients (m/m, toward image right and image down) for rows
 /// `[y0, y1)`. Gradients use central differences over true ground distances, so they are
 /// correct in any projection; non-finite neighbours give a zero gradient component.

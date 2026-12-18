@@ -188,7 +188,13 @@ impl Default for VectorLayers {
 pub enum ExportKind {
     /// RGBA PNG of any layer id (`elevation`, `satellite`, `biome`, `steps:500`, …).
     #[serde(rename_all = "camelCase")]
-    ColorMap { layer: String, raster: RasterDef },
+    ColorMap {
+        layer: String,
+        raster: RasterDef,
+        /// Multiply land colours by a NW-lit hillshade.
+        #[serde(default)]
+        hillshade: bool,
+    },
     #[serde(rename_all = "camelCase")]
     Heightmap {
         raster: RasterDef,
@@ -344,10 +350,22 @@ pub fn run_export_to(
     let file = |ext: &str| format!("{name}.{ext}");
     let mut written = Vec::new();
     match &req.kind {
-        ExportKind::ColorMap { layer, raster } => {
+        ExportKind::ColorMap {
+            layer,
+            raster,
+            hillshade,
+        } => {
             let (layer, spec) = (parse_layer(layer)?, raster.spec()?);
             let p = file("png");
-            maps::write_color_png(world, layer, &spec, out.create(&p)?, progress)?;
+            if *hillshade {
+                // Coarse pixels flatten slopes: scale the z-factor with ground size per pixel.
+                let px_km =
+                    2.0 * worldcore::math::PI * world.radius_km() / f64::from(spec.width.max(1));
+                let z = (3.0 * worldcore::math::sqrt(px_km.max(1.0))).clamp(3.0, 30.0);
+                maps::write_shaded_color_png(world, layer, &spec, z, out.create(&p)?, progress)?;
+            } else {
+                maps::write_color_png(world, layer, &spec, out.create(&p)?, progress)?;
+            }
             written.push(p);
         }
         ExportKind::Heightmap {

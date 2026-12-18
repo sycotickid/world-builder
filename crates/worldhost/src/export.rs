@@ -31,6 +31,7 @@ pub struct UiExportRequest {
     pub step_m: Option<f32>,
     pub vectors: Option<Vec<String>>,
     pub title: Option<String>,
+    pub hillshade: Option<bool>,
     pub branch_id: Option<u32>,
     pub from_myr: Option<f64>,
     pub to_myr: Option<f64>,
@@ -156,6 +157,7 @@ pub fn translate(r: &UiExportRequest) -> Result<(ExportRequest, PathBuf), String
             ExportKind::ColorMap {
                 layer,
                 raster: raster(r),
+                hillshade: r.hillshade.unwrap_or(false),
             },
             false,
         ),

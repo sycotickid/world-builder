@@ -41,6 +41,7 @@ fn main() {
             kind: ExportKind::ColorMap {
                 layer: "elevation".into(),
                 raster: robinson,
+                hillshade: false,
             },
         },
         ExportRequest {
@@ -118,6 +119,7 @@ fn main() {
             ExportKind::ColorMap {
                 layer: "elevation".into(),
                 raster: big,
+                hillshade: false,
             },
             ExportKind::Heightmap {
                 raster: big,
