@@ -23,12 +23,14 @@ pub mod palette;
 pub mod pipeline;
 pub mod population;
 pub mod progress;
+pub mod project;
 pub mod render;
 pub mod rng;
 pub mod sealevel;
 pub mod tectonics;
 pub mod terrain;
 pub mod tile;
+pub mod vector;
 pub mod world;
 
 /// Bumped whenever an algorithm change alters generated output (SPEC §4.5).

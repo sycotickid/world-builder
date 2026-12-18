@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/worldcore", "apps/desktop/src-tauri"]
+members = ["crates/worldcore", "crates/worldexport", "apps/desktop/src-tauri"]
 
 [workspace.package]
 version = "0.1.0"
@@ -12,6 +12,9 @@ publish = false
 
 # Simulation code is unusably slow unoptimized; keep it fast even in dev builds.
 [profile.dev.package.terraforge-worldcore]
+opt-level = 3
+
+[profile.dev.package.terraforge-worldexport]
 opt-level = 3
 
 [profile.release]
