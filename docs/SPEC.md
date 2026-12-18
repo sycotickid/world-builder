@@ -432,6 +432,8 @@ Output: `tempMonthly`, `precipMonthly`, `windMonthly`, jets, currents.
 5. **Rivers.** Cells above the discharge threshold, with Strahler order and width ∝ `Q^0.5`.
 6. **Coupling.** One climate re-pass on the eroded terrain, then a final hydrology pass.
 
+**Outlet breaching.** Open lakes deeper than their equilibrium depth have their outlet channel incised (least-cost breaching, after Lindsay). Deep lakes keep their depth only where structure protects them: glacial scour on former ice-sheet beds, rift grabens and subsiding basins. Unprotected humid basins keep only a shallow floor lake, and pits smaller than 4 cells drain completely. Endorheic lakes are sized by the evaporation balance. The rule depends only on the lake bed, so a repeated hydro pass does not cut further. Target: open and salt lakes together cover about 1–3% of land.
+
 ### 6.8 Recent epoch: weather and events
 - **Ice ages:** Milankovitch-style cycles change ice sheets and sea level (about −120 m), which opens land bridges. They also leave moraines, glacial lakes and loess.
 - **ENSO-like variability** gives drought and flood frequencies.
