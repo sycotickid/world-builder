@@ -20,7 +20,7 @@ export function TopBar() {
   return (
     <header className="topbar">
       <div className="brand">
-        <strong>Terraforge</strong>
+        <strong>Terracana</strong> <span className="brand-sub">World Builder</span>
         <span className="project-name">{project?.name ?? projectName}</span>
         {world && (
           <span className="chip">

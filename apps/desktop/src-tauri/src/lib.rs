@@ -1,4 +1,4 @@
-//! Terraforge desktop host: wires `worldcore` to the webview via IPC commands and the
+//! Terracana World Builder desktop host: wires `worldcore` to the webview via IPC commands and the
 //! `world` URI scheme (map tiles).
 
 mod commands;
@@ -54,5 +54,5 @@ pub fn run() {
             commands::project_from_recipe,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running Terraforge");
+        .expect("error while running Terracana World Builder");
 }

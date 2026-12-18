@@ -8,7 +8,15 @@ use worldcore::config::WorldConfig;
 use worldcore::history::History;
 use worldcore::progress::{Ctx, StageResult};
 
-pub const EXTENSION: &str = "terraforge";
+pub const EXTENSION: &str = "terracana";
+/// Earlier builds saved `.terraforge` files; still listed and opened.
+pub const LEGACY_EXTENSIONS: [&str; 1] = ["terraforge"];
+
+pub fn is_project_file(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|x| x.to_str())
+        .is_some_and(|x| x == EXTENSION || LEGACY_EXTENSIONS.contains(&x))
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -1,9 +1,10 @@
-# Terraforge: Technical Specification
+# Terracana World Builder: Technical Specification
 
-**Status:** Draft v0.3, 2026-12-17 (private project)
-**Scope:** Terraforge is a procedural planet generator, delivered **first as a Windows desktop app (Tauri v2)** and later as a browser build from the same codebase. It simulates tectonics, climate, hydrology, erosion and population spread, keeps a replayable plate history, and lets the user explore, label and export the result.
+**Status:** Draft v0.4, 2026-12-18 (private project)
+**Scope:** Terracana World Builder is a procedural planet generator, delivered **first as a Windows desktop app (Tauri v2)** and later as a browser build from the same codebase. It simulates tectonics, climate, hydrology, erosion and population spread, keeps a replayable plate history, and lets the user explore, label and export the result.
 
 ### Changelog
+- **v0.4:** renamed **Terracana World Builder** (matches the Terracana brand icon). Updater publishes through GitHub Releases; Windows code signing is wired but disabled until a certificate is supplied. Realism pass from user review: irregular force-driven plate motion, compact continents with wide ocean basins, inland relief, clumped population, and a sparse niche-landforms stage (§6.8a).
 - **v0.3:** named Terraforge (private). Windows-only for v1, web later. Historical eras added as an optional population feature that scales with the detail tier (§6.10.1).
 - **v0.2**
   - Desktop-first (Tauri).
@@ -438,6 +439,17 @@ Output: `tempMonthly`, `precipMonthly`, `windMonthly`, jets, currents.
 - **Desertification and greening:** the aridity index `P/PET` evolves with a vegetation–albedo feedback. Paleo overlays mark former lakes and paleo-rivers.
 - **Permafrost, sea ice and glaciers** are derived from monthly T.
 
+### 6.8a Niche landforms (sparse)
+
+Runs after the recent epoch and before biomes. It scores suitability for distinctive, rare features and sculpts the few best sites into the elevation. Hydrology stays valid: carving follows existing flow paths, and new lakes are registered.
+
+- **Glacial:** terminal and recessional moraines with outwash plains at the LGM ice margin. Where the margin meets a shallow shelf, these become moraine islands and forelands (Long Island, Cape Cod). Also overdeepened finger lakes, extended fjords, megaflood scablands from drained proglacial lakes, and subtle drumlin and esker fields.
+- **Fluvial:** canyons where large rivers cross uplifted dry plateaus (Grand Canyon), with side canyons; antecedent gorges; meander belts and oxbow lakes; distributary deltas; braided outwash rivers.
+- **Coastal:** barrier islands and lagoons, tombolos, rias, sea cliffs.
+- **Optional:** calderas and crater lakes at hotspots and arcs; mesas and buttes; karst.
+
+Each kind has a cap (typically 0–3 per world) and is recorded with a name anchor, so labels and the inspector can reference it.
+
 ### 6.9 Biomes, Köppen, soils, NPP
 - Full **Köppen–Geiger** classification from monthly T and P.
 - About 16 **Whittaker-style biomes**, plus alpine, wetland and mangrove variants and an O₂-driven fire modifier (savanna vs. forest).
@@ -638,7 +650,7 @@ world-builder/
 └─ docs/SPEC.md
 ```
 
-Tooling: pnpm workspaces, Cargo workspace, Tauri CLI v2, Biome, Vitest, Playwright, and GitHub Actions (a `windows-latest` app build, plus a Linux runner for core-only determinism tests). The product name is **Terraforge**, the bundle identifier `dev.terraforge.app`, and the crate and package prefix `terraforge-`. The repository directory keeps its current name.
+Tooling: pnpm workspaces, Cargo workspace, Tauri CLI v2, Biome, Vitest, Playwright, and GitHub Actions (a `windows-latest` app build, plus a Linux runner for core-only determinism tests). The product name is **Terracana World Builder**, the bundle identifier `dev.terracana.worldbuilder`, and the crate and package prefix stays `terraforge-` (internal ids). The repository directory keeps its current name.
 
 ---
 
@@ -687,9 +699,12 @@ Tooling: pnpm workspaces, Cargo workspace, Tauri CLI v2, Biome, Vitest, Playwrig
 | 4 | Desktop | **Tauri v2 desktop first.** The web build follows in M11 on the same core and UI. |
 | 5 | Output ownership | **Generated worlds and all exports belong to the user.** No third-party data is used; everything is procedural. Dependencies are permissively licensed: Tauri (MIT/Apache-2.0), MapLibre GL JS (BSD-3-Clause), Rust crates (MIT/Apache). The label font is bundled under the SIL OFL (e.g. Noto Sans), with MapLibre glyph PBFs generated at build time. Name-generator corpora are original. Exported images carry no attribution requirement. |
 | 6 | End-state targets | **Goal steering is dropped.** It is replaced by history replay: scrub, auto markers, finish world at any time, continue, fork (§6.3). |
-| 7 | Name and license | **Terraforge.** Private for now: no license file, `"private": true` in package manifests, `publish = false` in crates. |
+| 7 | Name and license | **Terracana World Builder** (originally "Terraforge"; internal crate/package ids keep the `terraforge` prefix). Private for now: no license file, `"private": true` in package manifests, `publish = false` in crates. Project files use the `.terracana` extension (`.terraforge` still opens). |
 | 8 | Platforms | **Windows x64 only for v1.** Web build in M11. macOS and Linux later. |
 | 9 | Historical eras | A separate option (`population.eras`) whose depth scales with the population tier (§6.10.1) |
+| 10 | Updates | Tauri updater reading `latest.json` from **GitHub Releases**; CI builds and uploads signed update bundles on version tags. |
+| 11 | Code signing | Signing hooks in the Windows build/CI driven by env vars (certificate thumbprint or Azure Trusted Signing). **Unsigned** until a certificate is provided. |
+| 12 | Niche landforms | After the core pipeline: a sparse landforms stage (moraine islands à la Long Island, canyons à la Grand Canyon, glacial/fluvial/coastal features) between epoch and biomes. Each kind appears only where conditions justify it. |
 
 ### Remaining open questions
 None blocking. Revisit during M10: how eras are presented (a chronicle view vs. a timeline-only view).

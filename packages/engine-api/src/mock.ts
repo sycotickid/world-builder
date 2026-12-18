@@ -1269,11 +1269,11 @@ export class MockEngine implements EngineAPI {
   }
 
   async pickSavePath(defaultName: string): Promise<string | null> {
-    return `C:/Users/mock/Documents/Terraforge/${defaultName}`;
+    return `C:/Users/mock/Documents/Terracana/${defaultName}`;
   }
 
   async pickDirectory(): Promise<string | null> {
-    return "C:/Users/mock/Documents/Terraforge/export";
+    return "C:/Users/mock/Documents/Terracana/export";
   }
 
   async pickOpenPath(): Promise<string | null> {
@@ -1309,7 +1309,7 @@ export class MockEngine implements EngineAPI {
 
   async saveProject(projectId: string): Promise<SavedProject> {
     const p = this.project(projectId);
-    const path = p.savedPath ?? `C:/Users/mock/Documents/Terraforge/${p.info.name.replace(/[^\w-]+/g, "_")}.tfproj`;
+    const path = p.savedPath ?? `C:/Users/mock/Documents/Terracana/${p.info.name.replace(/[^\w-]+/g, "_")}.terracana`;
     p.savedPath = path;
     const entry: SavedProject = { id: p.info.id, name: p.info.name, path, modified: new Date().toISOString(), thumbnail: thumbnail(hashString(p.info.config.seed)) };
     this.saved = [entry, ...this.saved.filter((s) => s.path !== path)];

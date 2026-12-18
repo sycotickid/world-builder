@@ -74,7 +74,7 @@ export function LibraryPanel() {
   };
 
   const openFile = async () => {
-    const path = await attempt("Open dialog", () => engine.pickOpenPath([{ name: "Terraforge project", extensions: ["tfproj", "world"] }]));
+    const path = await attempt("Open dialog", () => engine.pickOpenPath([{ name: "Terracana project", extensions: ["terracana", "terraforge"] }]));
     if (path) await open(path);
   };
 

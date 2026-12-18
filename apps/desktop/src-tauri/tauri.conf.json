@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Terraforge",
+  "productName": "Terracana World Builder",
   "version": "0.1.0",
-  "identifier": "dev.terraforge.app",
+  "identifier": "dev.terracana.worldbuilder",
   "build": {
     "beforeDevCommand": "pnpm --filter @terraforge/ui dev",
     "devUrl": "http://localhost:5173",
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Terraforge",
+        "title": "Terracana World Builder",
         "width": 1440,
         "height": 900,
         "minWidth": 960,

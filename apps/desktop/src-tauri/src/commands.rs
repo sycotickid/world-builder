@@ -858,7 +858,7 @@ pub async fn list_projects(app: AppHandle) -> R<Vec<SavedProject>> {
             .flatten()
         {
             let path = e.path();
-            if path.extension().and_then(|x| x.to_str()) != Some(store::EXTENSION) {
+            if !store::is_project_file(&path) {
                 continue;
             }
             if let Ok(bytes) = std::fs::read(&path)
@@ -920,7 +920,7 @@ pub async fn open_project(app: AppHandle, path: String) -> R<ProjectInfo> {
     blocking(move || {
         let bytes = std::fs::read(&path).map_err(|e| format!("{path}: {e}"))?;
         let file: ProjectFile =
-            serde_json::from_slice(&bytes).map_err(|e| format!("not a Terraforge project: {e}"))?;
+            serde_json::from_slice(&bytes).map_err(|e| format!("not a Terracana project: {e}"))?;
         load(&app, file, Some(PathBuf::from(path)))
     })
     .await
@@ -936,9 +936,7 @@ pub async fn delete_project(app: AppHandle, path: String) -> R<()> {
             .canonicalize()
             .map_err(|e| e.to_string())?;
         // Only ever delete project files inside the library folder.
-        if p.parent() != Some(dir.as_path())
-            || p.extension().and_then(|x| x.to_str()) != Some(store::EXTENSION)
-        {
+        if p.parent() != Some(dir.as_path()) || !store::is_project_file(&p) {
             return Err("refusing to delete a file outside the project library".into());
         }
         std::fs::remove_file(p).map_err(|e| e.to_string())
