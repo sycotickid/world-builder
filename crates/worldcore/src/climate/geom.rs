@@ -34,98 +34,134 @@ pub struct Geo<'m> {
     pub kw_sum: Vec<f64>,
 }
 
-struct CellGeo {
-    kw: Vec<f64>,
-    edge: Vec<f64>,
-    dir: Vec<Vec3>,
-    gc: Vec<[f64; 2]>,
-}
-
 impl<'m> Geo<'m> {
     pub fn new(mesh: &'m SphereMesh) -> Self {
         let n = mesh.len();
-        let cells: Vec<CellGeo> = (0..n)
+        let ns = mesh.nbr.len();
+        let mut kw = vec![0.0; ns];
+        let mut edge = vec![0.0; ns];
+        let mut dir = vec![[0.0; 3]; ns];
+        let mut gc = vec![[0.0; 2]; ns];
+        // Blocks of cells own contiguous CSR slot ranges, so they fill the per-slot arrays
+        // in parallel without per-cell allocations.
+        const BLOCK: usize = 2048;
+        type Part<'a> = (
+            usize,
+            usize,
+            &'a mut [f64],
+            &'a mut [f64],
+            &'a mut [Vec3],
+            &'a mut [[f64; 2]],
+        );
+        let mut parts: Vec<Part> = Vec::with_capacity(n.div_ceil(BLOCK));
+        {
+            let (mut kw_r, mut edge_r, mut dir_r, mut gc_r) =
+                (&mut kw[..], &mut edge[..], &mut dir[..], &mut gc[..]);
+            for c0 in (0..n).step_by(BLOCK) {
+                let c1 = (c0 + BLOCK).min(n);
+                let len = (mesh.off[c1] - mesh.off[c0]) as usize;
+                let (a, r) = std::mem::take(&mut kw_r).split_at_mut(len);
+                kw_r = r;
+                let (b, r) = std::mem::take(&mut edge_r).split_at_mut(len);
+                edge_r = r;
+                let (d, r) = std::mem::take(&mut dir_r).split_at_mut(len);
+                dir_r = r;
+                let (g, r) = std::mem::take(&mut gc_r).split_at_mut(len);
+                gc_r = r;
+                parts.push((c0, c1, a, b, d, g));
+            }
+        }
+        parts
             .into_par_iter()
-            .map(|c| {
-                let p = mesh.points[c];
+            .for_each(|(c0, c1, kw, edge, dir, gc)| {
+                let base = mesh.off[c0] as usize;
+                let mut disp = Vec::new();
+                for c in c0..c1 {
+                    let p = mesh.points[c];
+                    let (e, no) = math::tangent_basis(p);
+                    let nb = mesh.neighbors(c);
+                    let ts = mesh.cell_tris(c);
+                    let deg = nb.len();
+                    let s0 = mesh.off[c] as usize - base;
+                    disp.clear();
+                    let (mut sxx, mut sxy, mut syy) = (0.0, 0.0, 0.0);
+                    for k in 0..deg {
+                        let j = nb[k] as usize;
+                        // Triangle k is (c, nb[k], nb[k+1]); k−1 is (c, nb[k−1], nb[k]).
+                        let a = mesh.circumcenters[ts[(k + deg - 1) % deg] as usize];
+                        let b = mesh.circumcenters[ts[k] as usize];
+                        let l = math::angle(a, b);
+                        let d = mesh.dist(c, j).max(1e-9);
+                        let q = mesh.points[j];
+                        let t = math::sub(q, math::scale(p, math::dot(q, p)));
+                        let t = math::normalize(t);
+                        kw[s0 + k] = l / d;
+                        edge[s0 + k] = l;
+                        dir[s0 + k] = t;
+                        let dx = [d * math::dot(t, e), d * math::dot(t, no)];
+                        let w = 1.0 / (d * d);
+                        sxx += w * dx[0] * dx[0];
+                        sxy += w * dx[0] * dx[1];
+                        syy += w * dx[1] * dx[1];
+                        disp.push((dx, w));
+                    }
+                    let det = sxx * syy - sxy * sxy;
+                    let inv = if det.abs() > 1e-30 {
+                        [syy / det, -sxy / det, sxx / det]
+                    } else {
+                        [0.0; 3]
+                    };
+                    for (k, &(dx, w)) in disp.iter().enumerate() {
+                        gc[s0 + k] = [
+                            w * (inv[0] * dx[0] + inv[1] * dx[1]),
+                            w * (inv[1] * dx[0] + inv[2] * dx[1]),
+                        ];
+                    }
+                }
+            });
+        let basis: Vec<(f64, f64, Vec3, Vec3)> = mesh
+            .points
+            .par_iter()
+            .map(|&p| {
+                let (la, lo) = math::to_lat_lon(p);
                 let (e, no) = math::tangent_basis(p);
-                let nb = mesh.neighbors(c);
-                let ts = mesh.cell_tris(c);
-                let deg = nb.len();
-                let mut cg = CellGeo {
-                    kw: Vec::with_capacity(deg),
-                    edge: Vec::with_capacity(deg),
-                    dir: Vec::with_capacity(deg),
-                    gc: Vec::with_capacity(deg),
-                };
-                let mut disp = Vec::with_capacity(deg);
-                let (mut sxx, mut sxy, mut syy) = (0.0, 0.0, 0.0);
-                for k in 0..deg {
-                    let j = nb[k] as usize;
-                    // Triangle k is (c, nb[k], nb[k+1]); k−1 is (c, nb[k−1], nb[k]).
-                    let a = mesh.circumcenters[ts[(k + deg - 1) % deg] as usize];
-                    let b = mesh.circumcenters[ts[k] as usize];
-                    let l = math::angle(a, b);
-                    let d = mesh.dist(c, j).max(1e-9);
-                    let q = mesh.points[j];
-                    let t = math::sub(q, math::scale(p, math::dot(q, p)));
-                    let t = math::normalize(t);
-                    cg.kw.push(l / d);
-                    cg.edge.push(l);
-                    cg.dir.push(t);
-                    let dx = [d * math::dot(t, e), d * math::dot(t, no)];
-                    let w = 1.0 / (d * d);
-                    sxx += w * dx[0] * dx[0];
-                    sxy += w * dx[0] * dx[1];
-                    syy += w * dx[1] * dx[1];
-                    disp.push((dx, w));
-                }
-                let det = sxx * syy - sxy * sxy;
-                let inv = if det.abs() > 1e-30 {
-                    [syy / det, -sxy / det, sxx / det]
-                } else {
-                    [0.0; 3]
-                };
-                for (dx, w) in disp {
-                    cg.gc.push([
-                        w * (inv[0] * dx[0] + inv[1] * dx[1]),
-                        w * (inv[1] * dx[0] + inv[2] * dx[1]),
-                    ]);
-                }
-                cg
+                (la.to_radians(), lo, e, no)
             })
             .collect();
-        let mut g = Geo {
+        let kw_sum = (0..n)
+            .into_par_iter()
+            .map(|c| {
+                kw[mesh.off[c] as usize..mesh.off[c + 1] as usize]
+                    .iter()
+                    .sum()
+            })
+            .collect();
+        Geo {
             mesh,
-            lat: Vec::with_capacity(n),
-            lon_deg: Vec::with_capacity(n),
-            east: Vec::with_capacity(n),
-            north: Vec::with_capacity(n),
-            kw: Vec::with_capacity(mesh.nbr.len()),
-            edge: Vec::with_capacity(mesh.nbr.len()),
-            dir: Vec::with_capacity(mesh.nbr.len()),
-            gc: Vec::with_capacity(mesh.nbr.len()),
-            kw_sum: Vec::with_capacity(n),
-        };
-        for (c, cg) in cells.into_iter().enumerate() {
-            let p = mesh.points[c];
-            let (la, lo) = math::to_lat_lon(p);
-            let (e, no) = math::tangent_basis(p);
-            g.lat.push(la.to_radians());
-            g.lon_deg.push(lo);
-            g.east.push(e);
-            g.north.push(no);
-            g.kw_sum.push(cg.kw.iter().sum());
-            g.kw.extend(cg.kw);
-            g.edge.extend(cg.edge);
-            g.dir.extend(cg.dir);
-            g.gc.extend(cg.gc);
+            lat: basis.iter().map(|b| b.0).collect(),
+            lon_deg: basis.iter().map(|b| b.1).collect(),
+            east: basis.iter().map(|b| b.2).collect(),
+            north: basis.iter().map(|b| b.3).collect(),
+            kw_sum,
+            kw,
+            edge,
+            dir,
+            gc,
         }
-        g
     }
 
     pub fn is_empty(&self) -> bool {
         self.lat.is_empty()
+    }
+
+    /// Frees the diffusion/divergence stencils (`kw`, `kw_sum`, `edge`, `dir`) once only
+    /// gradients and tangent bases are still needed; `smooth`, `div` and `curl` panic
+    /// afterwards. Saves ~240 B per cell on fine meshes.
+    pub fn release_stencils(&mut self) {
+        self.kw = Vec::new();
+        self.kw_sum = Vec::new();
+        self.edge = Vec::new();
+        self.dir = Vec::new();
     }
 
     pub fn len(&self) -> usize {

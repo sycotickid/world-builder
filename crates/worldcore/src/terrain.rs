@@ -100,60 +100,88 @@ fn fields(mesh: &SphereMesh, g: &crate::tectonics::Geology, r: f64) -> Fields {
     let conv = Boundary::Convergent as u8;
     let sub = Boundary::Subduction as u8;
 
-    let ocean = to_km(distance_field(
-        mesh,
-        (0..n).filter(|&c| !cont(c)),
-        cont,
-        2500.0 / r,
-    ));
-    let cont_d = to_km(distance_field(
-        mesh,
-        (0..n).filter(|&c| cont(c)),
-        |c| !cont(c),
-        500.0 / r,
-    ));
-    let trench = to_km(distance_field(
-        mesh,
-        (0..n).filter(|&c| g.boundary[c] == sub),
-        |c| !cont(c),
-        250.0 / r,
-    ));
-    let active = to_km(distance_field(
-        mesh,
-        (0..n).filter(|&c| g.boundary[c] == sub || (g.boundary[c] == conv && !cont(c))),
-        |_| true,
-        900.0 / r,
-    ));
-    let collision = to_km(distance_field(
-        mesh,
-        (0..n).filter(|&c| {
-            cont(c)
-                && (g.crust[c] == CrustType::Orogen as u8
-                    || (g.boundary[c] == conv && f64::from(ocean[c]) > 120.0))
-        }),
-        cont,
-        1500.0 / r,
-    ));
-    let suture_src: Vec<usize> = (0..n)
-        .filter(|&c| {
-            cont(c)
-                && is_cont(g.crust[c])
-                && ocean[c] > 150.0
-                && mesh.neighbors(c).iter().any(|&j| {
-                    let j = j as usize;
-                    is_cont(g.crust[j])
-                        && f64::from((g.crust_age[j] - g.crust_age[c]).abs())
-                            > SUTURE_AGE_JUMP * mesh.dist(c, j) * r / 100.0
-                })
-        })
-        .collect();
-    let suture = to_km(distance_field(mesh, suture_src, cont, 500.0 / r));
-    let rift = to_km(distance_field(
-        mesh,
-        (0..n).filter(|&c| g.crust[c] == CrustType::Rift as u8),
-        |_| true,
-        400.0 / r,
-    ));
+    // Independent Dijkstra fields run concurrently (each is serial and deterministic).
+    let ((ocean, cont_d), (trench, active)) = rayon::join(
+        || {
+            rayon::join(
+                || {
+                    to_km(distance_field(
+                        mesh,
+                        (0..n).filter(|&c| !cont(c)),
+                        cont,
+                        2500.0 / r,
+                    ))
+                },
+                || {
+                    to_km(distance_field(
+                        mesh,
+                        (0..n).filter(|&c| cont(c)),
+                        |c| !cont(c),
+                        500.0 / r,
+                    ))
+                },
+            )
+        },
+        || {
+            rayon::join(
+                || {
+                    to_km(distance_field(
+                        mesh,
+                        (0..n).filter(|&c| g.boundary[c] == sub),
+                        |c| !cont(c),
+                        250.0 / r,
+                    ))
+                },
+                || {
+                    to_km(distance_field(
+                        mesh,
+                        (0..n).filter(|&c| {
+                            g.boundary[c] == sub || (g.boundary[c] == conv && !cont(c))
+                        }),
+                        |_| true,
+                        900.0 / r,
+                    ))
+                },
+            )
+        },
+    );
+    let collision_f = || {
+        to_km(distance_field(
+            mesh,
+            (0..n).filter(|&c| {
+                cont(c)
+                    && (g.crust[c] == CrustType::Orogen as u8
+                        || (g.boundary[c] == conv && f64::from(ocean[c]) > 120.0))
+            }),
+            cont,
+            1500.0 / r,
+        ))
+    };
+    let suture_f = || {
+        let suture_src: Vec<usize> = (0..n)
+            .filter(|&c| {
+                cont(c)
+                    && is_cont(g.crust[c])
+                    && ocean[c] > 150.0
+                    && mesh.neighbors(c).iter().any(|&j| {
+                        let j = j as usize;
+                        is_cont(g.crust[j])
+                            && f64::from((g.crust_age[j] - g.crust_age[c]).abs())
+                                > SUTURE_AGE_JUMP * mesh.dist(c, j) * r / 100.0
+                    })
+            })
+            .collect();
+        to_km(distance_field(mesh, suture_src, cont, 500.0 / r))
+    };
+    let rift_f = || {
+        to_km(distance_field(
+            mesh,
+            (0..n).filter(|&c| g.crust[c] == CrustType::Rift as u8),
+            |_| true,
+            400.0 / r,
+        ))
+    };
+    let (collision, (suture, rift)) = rayon::join(collision_f, || rayon::join(suture_f, rift_f));
     Fields {
         land_like,
         ocean,
@@ -317,7 +345,7 @@ pub fn synthesize(
 
     // Shoreline offset: bisect so the broad form's sea level sits at the coastal datum.
     let broad_sl = |shore: f64| {
-        let b: Vec<f32> = terms.iter().map(|t| t.compose(shore).broad).collect();
+        let b: Vec<f32> = terms.par_iter().map(|t| t.compose(shore).broad).collect();
         sealevel::solve(&b, &mesh.area, of)
     };
     let mut shore = 0.0;
@@ -333,7 +361,7 @@ pub fn synthesize(
         }
         shore = hi;
     }
-    let parts: Vec<Parts> = terms.iter().map(|t| t.compose(shore)).collect();
+    let parts: Vec<Parts> = terms.par_iter().map(|t| t.compose(shore)).collect();
 
     // Provisional sea level on the broad form decides where fine relief must stay gentle.
     let broad: Vec<f32> = parts.iter().map(|p| p.broad).collect();

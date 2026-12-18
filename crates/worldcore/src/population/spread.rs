@@ -449,6 +449,9 @@ fn shock_cells(world: &World, env: &Env, s: &Shock) -> Vec<(u32, f32)> {
         .collect()
 }
 
+/// Cells per block for skipping empty regions in the diffusion step.
+const DIFF_BLOCK: usize = 512;
+
 #[allow(clippy::too_many_arguments)]
 pub fn run(
     world: &World,
@@ -578,11 +581,33 @@ pub fn run(
     let mut agglo = Agglomeration::new(env, land, key);
     let mut amult = vec![1.0f32; m];
     let mut inv_k = vec![0.0f32; m];
-    let mut wplain = vec![1.0f32; cnbr.len()];
-    let mut wseek = vec![0.0f32; cnbr.len()];
-    let erow: Vec<u32> = (0..m)
-        .flat_map(|i| (coff[i]..coff[i + 1]).map(move |_| i as u32))
+    // Edge stream for the diffusion kernel: (neighbour, Laplacian coefficient).
+    let edges: Vec<(u32, f32)> = cnbr.iter().copied().zip(ccoef.iter().copied()).collect();
+    // Per-cell terms gathered by the kernel, rebuilt every step: pressure, farming share,
+    // clamped capacity and 1/K.
+    let mut cell_terms: Vec<[f32; 4]> = Vec::with_capacity(m);
+    // Other blocks of `DIFF_BLOCK` cells that each block exchanges people with (CSR).
+    let blocks: Vec<Vec<u32>> = (0..m.div_ceil(DIFF_BLOCK))
+        .into_par_iter()
+        .map(|b| {
+            let rows = b * DIFF_BLOCK..((b + 1) * DIFF_BLOCK).min(m);
+            let mut v: Vec<u32> = cnbr[coff[rows.start] as usize..coff[rows.end] as usize]
+                .iter()
+                .map(|&j| j / DIFF_BLOCK as u32)
+                .filter(|&o| o as usize != b)
+                .collect();
+            v.sort_unstable();
+            v.dedup();
+            v
+        })
         .collect();
+    let mut block_off = Vec::with_capacity(blocks.len() + 1);
+    block_off.push(0u32);
+    for v in &blocks {
+        block_off.push(block_off.last().copied().unwrap_or(0) + v.len() as u32);
+    }
+    let block_nbr: Vec<u32> = blocks.concat();
+    let mut block_nz: Vec<bool> = Vec::with_capacity(blocks.len());
     let mut peak = vec![0.0f32; m];
     let mut kmod_mean = 1.0f32;
     let mut sl_now = 0.0f32;
@@ -673,20 +698,6 @@ pub fn run(
                 .for_each(|((k, ik), &a)| {
                     *k *= a;
                     *ik = 1.0 / k.max(0.01);
-                });
-            // Migration edge weights for this century: plain diffusion share (1 − β) and
-            // capacity-seeking share β × 0.9 × harmonic-mean K (β = 0.9 × mean farming), which
-            // keeps every row within the stability bound used for `nsub`.
-            wplain
-                .par_iter_mut()
-                .zip(wseek.par_iter_mut())
-                .enumerate()
-                .for_each(|(e, (wp, ws))| {
-                    let (i, j) = (erow[e] as usize, cnbr[e] as usize);
-                    let beta = 0.45 * (farm[i] + farm[j]);
-                    let (ki, kj) = (keff[i].max(0.01), keff[j].max(0.01));
-                    *wp = 1.0 - beta;
-                    *ws = beta * 1.8 * ki * kj / (ki + kj);
                 });
             kmod_mean = km;
             sl_now = sl;
@@ -785,45 +796,75 @@ pub fn run(
         }
 
         // Pressure (u/K − 1) speeds up diffusion out of degraded cells.
-        let pressure: Vec<f32> = (0..m)
+        (0..m)
+            .into_par_iter()
+            .with_min_len(DIFF_BLOCK)
             .map(|i| {
-                if u[i] <= 0.0 {
+                let p = if u[i] <= 0.0 {
                     0.0
                 } else if keff[i] <= 1e-6 {
                     1.0
                 } else {
                     (u[i] / keff[i] - 1.0).clamp(0.0, 1.0)
-                }
+                };
+                [p, farm[i], keff[i].max(0.01), inv_k[i]]
             })
-            .collect();
+            .collect_into_vec(&mut cell_terms);
         // Movement blends plain diffusion (foragers spreading down the density gradient)
         // with capacity-seeking migration once farming takes hold: the flux follows the
         // crowding u/K (ideal-free distribution), so dense cores in high-K places are not
-        // smoothed away (edge weights `wplain` / `wseek`, refreshed every century).
+        // smoothed away. Edge weights: plain diffusion share (1 − β) and capacity-seeking
+        // share β × 0.9 × harmonic-mean K (β = 0.9 × mean farming), which keeps every row
+        // within the stability bound used for `nsub`. They are evaluated per edge from the
+        // gathered cell terms rather than streamed from per-edge arrays (memory-bound).
+        //
+        // Blocks where the density and every neighbour's density are zero stay exactly
+        // +0.0 (all edges are skipped as `uj == ui`), so they are filled without reading
+        // their edges: before people arrive most of the land is such empty blocks.
         for _ in 0..nsub {
-            next.par_iter_mut().enumerate().for_each(|(i, out)| {
-                if !land_now[i] {
-                    *out = 0.0;
-                    return;
-                }
-                let ui = u[i];
-                let ri = ui * inv_k[i];
-                let mut acc = 0.0f32;
-                for e in coff[i] as usize..coff[i + 1] as usize {
-                    let j = cnbr[e] as usize;
-                    if !land_now[j] {
-                        continue;
+            u.par_chunks(DIFF_BLOCK)
+                .map(|c| c.iter().any(|&x| x != 0.0))
+                .collect_into_vec(&mut block_nz);
+            next.par_chunks_mut(DIFF_BLOCK)
+                .enumerate()
+                .for_each(|(b, out)| {
+                    let live = block_nz[b]
+                        || block_nbr[block_off[b] as usize..block_off[b + 1] as usize]
+                            .iter()
+                            .any(|&o| block_nz[o as usize]);
+                    if !live {
+                        out.fill(0.0);
+                        return;
                     }
-                    let uj = u[j];
-                    if uj == ui {
-                        continue;
+                    for (k, out) in out.iter_mut().enumerate() {
+                        let i = b * DIFF_BLOCK + k;
+                        if !land_now[i] {
+                            *out = 0.0;
+                            continue;
+                        }
+                        let ui = u[i];
+                        let [pi, fi, ki, ik_i] = cell_terms[i];
+                        let ri = ui * ik_i;
+                        let mut acc = 0.0f32;
+                        for &(j, cc) in &edges[coff[i] as usize..coff[i + 1] as usize] {
+                            let j = j as usize;
+                            if !land_now[j] {
+                                continue;
+                            }
+                            let uj = u[j];
+                            if uj == ui {
+                                continue;
+                            }
+                            let [pj, fj, kj, ik_j] = cell_terms[j];
+                            let mult = 1.0 + 0.8 * pi.max(pj);
+                            let beta = 0.45 * (fi + fj);
+                            let wplain = 1.0 - beta;
+                            let wseek = beta * 1.8 * ki * kj / (ki + kj);
+                            acc += cc * (wplain * mult * (uj - ui) + wseek * (uj * ik_j - ri));
+                        }
+                        *out = (ui + acc * dts).max(0.0);
                     }
-                    let mult = 1.0 + 0.8 * pressure[i].max(pressure[j]);
-                    acc +=
-                        ccoef[e] * (wplain[e] * mult * (uj - ui) + wseek[e] * (uj * inv_k[j] - ri));
-                }
-                *out = (ui + acc * dts).max(0.0);
-            });
+                });
             std::mem::swap(&mut u, &mut next);
         }
         // Exact logistic reaction.

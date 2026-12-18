@@ -204,7 +204,7 @@ pub fn simulate(world: &World, ctx: &Ctx) -> StageResult<Climate> {
     };
     let fine = &world.mesh;
     let nf = fine.len();
-    let fgeo = Geo::new(fine);
+    let mut fgeo = Geo::new(fine);
     let grid = Grid::new(fine, key.derive("grid"));
     let cgeo_own;
     let cgeo: &Geo = if grid.is_identity() {
@@ -400,8 +400,9 @@ pub fn simulate(world: &World, ctx: &Ctx) -> StageResult<Climate> {
             })
             .collect::<Vec<f64>>()
     };
+    // Consumes the raw field so only one fine monthly copy is alive.
     let t_sl: Vec<[f64; 12]> = t_sl
-        .iter()
+        .into_iter()
         .zip(&continentality)
         .map(|(m, &g)| {
             let ann = m.iter().sum::<f64>() / 12.0;
@@ -414,7 +415,8 @@ pub fn simulate(world: &World, ctx: &Ctx) -> StageResult<Climate> {
         })
         .collect();
     let t_surf = surf_t(&t_sl, &zpos_f);
-    let pres_f: Vec<[f64; 12]> = {
+    // Only the f32 output is kept (the same rounding the output conversion applies).
+    let pres_f: Vec<[f32; 12]> = {
         let cols: Vec<Vec<f64>> = (0..12)
             .map(|m| {
                 let col: Vec<f64> = circ2.pressure.iter().map(|v| v[m]).collect();
@@ -422,7 +424,7 @@ pub fn simulate(world: &World, ctx: &Ctx) -> StageResult<Climate> {
             })
             .collect();
         (0..nf)
-            .map(|c| std::array::from_fn(|m| cols[m][c]))
+            .map(|c| std::array::from_fn(|m| cols[m][c] as f32))
             .collect()
     };
     let gz_f: Vec<[f64; 2]> = (0..nf)
@@ -469,6 +471,8 @@ pub fn simulate(world: &World, ctx: &Ctx) -> StageResult<Climate> {
             })
         })
         .collect();
+    drop(pg_cols);
+    drop(gz_f);
     let storm_f = storm_field(&fgeo, &jets2);
     // Large-scale convergence from the coarse wind (smooth), and smoothed relief for lift.
     let div_f: Vec<[f64; 12]> = {
@@ -485,6 +489,8 @@ pub fn simulate(world: &World, ctx: &Ctx) -> StageResult<Climate> {
     };
     let mut zsmooth = zpos_f.clone();
     fgeo.smooth(&mut zsmooth, 3, None);
+    // The fine moisture model takes `div_f`, so it needs no diffusion stencils.
+    fgeo.release_stencils();
     ctx.report(stage, 0.7);
     ctx.check()?;
     let mo = moisture::simulate(&moisture::MoistureInput {
@@ -501,6 +507,7 @@ pub fn simulate(world: &World, ctx: &Ctx) -> StageResult<Climate> {
         steps: 36,
         div: Some(&div_f),
     });
+    drop((t_sl, twind_f, storm_f, div_f, zsmooth));
     ctx.report(stage, 0.95);
     ctx.check()?;
 
@@ -548,7 +555,7 @@ pub fn simulate(world: &World, ctx: &Ctx) -> StageResult<Climate> {
             .map(|js| js.iter().map(|j| j.polyline()).collect())
             .collect(),
         global_mean_c: global_mean as f32,
-        pressure: to32(&pres_f),
+        pressure: pres_f,
         sst_anomaly: (0..nf)
             .map(|c| {
                 if land_f[c] > 0.5 {
