@@ -1,13 +1,13 @@
-//! Volcanic, arid and karst landforms: calderas with crater lakes, mesas and buttes on
-//! dry eroded plateaus, and tower karst in the wet tropics.
+//! Rule-based landforms that still lack a cheap process model: calderas with crater
+//! lakes at hotspots and arcs, mesas and buttes on dry stripped plateaus (seeded next to
+//! simulated canyon incision), and tower karst in the wet tropics.
 
-use super::{LandformKind as K, Sculpt, sort_desc};
+use super::{LandformKind as K, Sculpt, Trace, sort_desc};
 use crate::math;
 use crate::tectonics::CrustType;
 
-pub(super) fn run(s: &mut Sculpt<'_>) {
-    calderas(s);
-    mesas(s);
+pub(super) fn mesas_and_karst(s: &mut Sculpt<'_>, t: &Trace) {
+    mesas(s, t);
     karst(s);
 }
 
@@ -21,7 +21,7 @@ fn ice(s: &Sculpt<'_>, c: usize) -> bool {
 }
 
 /// Calderas at hotspots and volcanic arcs: a collapsed summit holding a crater lake.
-fn calderas(s: &mut Sculpt<'_>) {
+pub(super) fn calderas(s: &mut Sculpt<'_>) {
     let Some(g) = s.w.geology.as_ref() else {
         return;
     };
@@ -97,7 +97,7 @@ fn calderas(s: &mut Sculpt<'_>) {
 }
 
 /// Mesas and buttes: flat-topped remnants on dry, stripped sedimentary plateaus.
-fn mesas(s: &mut Sculpt<'_>) {
+fn mesas(s: &mut Sculpt<'_>, t: &Trace) {
     let n = s.n();
     let ok = |s: &Sculpt<'_>, c: usize| {
         s.e0[c] > 500.0
@@ -106,6 +106,7 @@ fn mesas(s: &mut Sculpt<'_>) {
             && s.relief0[c] < 700.0
             && s.lake(c) == 0
             && s.free(c)
+            && t.incision[c] < 50.0
             && s.aridity(c).is_some_and(|a| a < 0.3)
             && s.t_ann(c) > 5.0
             && !matches!(
@@ -118,11 +119,10 @@ fn mesas(s: &mut Sculpt<'_>) {
         .map(|c| {
             let k = s.rings(&[c], 2, |j| ok(s, j)).len();
             // Prefer plateaus next to a canyon.
-            let canyon = s.rings(&[c], 3, |_| true).iter().any(|&(j, _)| {
-                s.features
-                    .get((s.claim[j] as usize).wrapping_sub(1))
-                    .is_some_and(|f| f.kind == K::Canyon)
-            });
+            let canyon = s
+                .rings(&[c], 3, |_| true)
+                .iter()
+                .any(|&(j, _)| t.incision[j] > 300.0);
             (k as f32 * if canyon { 2.0 } else { 1.0 }, c)
         })
         .collect();
@@ -131,7 +131,7 @@ fn mesas(s: &mut Sculpt<'_>) {
         if s.at_cap(K::Mesa) || score < 10.0 {
             break;
         }
-        if !s.free(seed) || s.near_claimed(seed, 2) {
+        if !s.free(seed) || s.near_claimed(seed, 2) || !apart(s, K::Mesa, seed) {
             continue;
         }
         let region: Vec<usize> = s
@@ -188,7 +188,7 @@ fn karst(s: &mut Sculpt<'_>) {
         if s.at_cap(K::Karst) || score < 12.0 {
             break;
         }
-        if !s.free(seed) || s.near_claimed(seed, 3) {
+        if !s.free(seed) || s.near_claimed(seed, 3) || !apart(s, K::Karst, seed) {
             continue;
         }
         let region: Vec<usize> = s
@@ -215,4 +215,12 @@ fn karst(s: &mut Sculpt<'_>) {
             s.record(K::Karst, cells, seed, score);
         }
     }
+}
+
+/// Rule-placed kinds name separate provinces: no two within 2000 km of each other.
+fn apart(s: &Sculpt<'_>, kind: K, c: usize) -> bool {
+    s.features
+        .iter()
+        .filter(|f| f.kind == kind)
+        .all(|f| s.dist_km(c, f.name_hint_cell as usize) > 2000.0)
 }

@@ -72,14 +72,14 @@ fn hydro_stays_valid() {
 }
 
 #[test]
-fn sparse_and_capped() {
+fn capped_and_local() {
     let (w, lf) = applied();
     for k in LandformKind::ALL {
         assert!(lf.count(k) <= k.cap(), "{} over cap", k.label());
     }
     let n = w.mesh.len();
     let claimed = lf.cell_feature.iter().filter(|&&f| f != 0).count();
-    assert!(claimed * 20 < n, "landforms cover {claimed} of {n} cells");
+    assert!(claimed * 10 < n, "landforms cover {claimed} of {n} cells");
     // Every feature's cells are recorded and `at` resolves to a feature that owns them.
     for f in &lf.features {
         assert!(!f.cells.is_empty());
@@ -87,42 +87,83 @@ fn sparse_and_capped() {
         let anchor = lf.at(f.name_hint_cell as usize).expect("anchor resolves");
         assert!(anchor.cells.contains(&f.name_hint_cell) || anchor.kind != f.kind);
     }
-    // Elevation changes are local to the features.
+    // Elevation changes stay inside the process domains: former ice beds, river
+    // corridors and lakes, coasts, and the features themselves, plus two cells of
+    // spill-over (fans, fills behind new dams, valley walls).
     let base = base();
-    // Breach repairs cut rivers down through new ridges and may cascade downstream:
-    // cells on a feature's downstream flow path may only be lowered.
-    let h = w.hydro.as_ref().expect("hydro");
-    let mut downstream = vec![false; n];
-    for c in (0..n).filter(|&c| lf.cell_feature[c] != 0) {
-        let mut x = c;
-        for _ in 0..256 {
-            let r = h.flow_to[x];
-            if r == crate::hydro::NO_FLOW || downstream[r as usize] {
-                break;
-            }
-            x = r as usize;
-            downstream[x] = true;
-        }
+    let ep = base.epoch.as_ref().unwrap();
+    let h0 = base.hydro.as_ref().unwrap();
+    let coast = |c: usize| {
+        w.mesh
+            .neighbors(c)
+            .iter()
+            .any(|&j| base.is_land(j as usize) != base.is_land(c))
+    };
+    let mut dom: Vec<bool> = (0..n)
+        .map(|c| {
+            lf.cell_feature[c] != 0
+                || ep.ice_lgm[c] >= 0.5
+                || h0.order[c] > 0
+                || h0.lake[c] != 0
+                || coast(c)
+        })
+        .collect();
+    for _ in 0..2 {
+        dom = (0..n)
+            .map(|c| dom[c] || w.mesh.neighbors(c).iter().any(|&j| dom[j as usize]))
+            .collect();
     }
+    let changed = (0..n)
+        .filter(|&c| (w.elevation[c] - base.elevation[c]).abs() > 1.0)
+        .count();
+    assert!(changed > 0, "nothing sculpted");
     for c in 0..n {
-        if downstream[c] && w.elevation[c] <= base.elevation[c] {
+        if (w.elevation[c] - base.elevation[c]).abs() <= 1.0 {
             continue;
         }
-        if (w.elevation[c] - base.elevation[c]).abs() > 1.0 && lf.cell_feature[c] == 0 {
-            // Allowed only for dam / repair cells next to a feature.
-            assert!(
-                w.mesh
-                    .neighbors(c)
-                    .iter()
-                    .any(|&j| lf.cell_feature[j as usize] != 0)
-                    || (w.elevation[c] - base.elevation[c]).abs() < 60.0,
-                "cell {c} changed far from any feature: {} -> {} (lat {:.1})",
-                base.elevation[c],
-                w.elevation[c],
-                crate::math::to_lat_lon(w.mesh.points[c]).0
-            );
+        assert!(
+            dom[c],
+            "cell {c} changed outside any process domain: {} -> {} (lat {:.1})",
+            base.elevation[c],
+            w.elevation[c],
+            crate::math::to_lat_lon(w.mesh.points[c]).0
+        );
+    }
+}
+
+#[test]
+fn glacial_features_lie_on_former_ice() {
+    let (w, lf) = applied();
+    let ep = base().epoch.as_ref().unwrap();
+    let iced_near = |c: usize| {
+        ep.ice_lgm[c] >= 0.5
+            || w.mesh
+                .neighbors(c)
+                .iter()
+                .any(|&j| ep.ice_lgm[j as usize] >= 0.5)
+    };
+    use LandformKind as K;
+    for f in &lf.features {
+        if matches!(
+            f.kind,
+            K::Fjord | K::FingerLake | K::TerminalMoraine | K::DrumlinField | K::Esker
+        ) {
+            let on = f.cells.iter().filter(|&&c| iced_near(c as usize)).count();
+            assert!(on > 0, "{} off the former ice", f.kind.label());
         }
     }
+}
+
+#[test]
+fn depression_pass_is_identity_without_edits() {
+    let w = base();
+    let mut s = Sculpt::new(w, w.elevation.clone(), w.hydro.clone());
+    let lakes = basins::resolve(&mut s, |_, _, _| true);
+    assert!(lakes.is_empty());
+    assert_eq!(s.e, w.elevation);
+    let (h0, h1) = (w.hydro.as_ref().unwrap(), s.hy.as_ref().unwrap());
+    assert_eq!(h0.flow_to, h1.flow_to);
+    assert_eq!(h0.discharge, h1.discharge);
 }
 
 #[test]
@@ -150,19 +191,35 @@ fn canyon_on_dry_plateau() {
 
 #[test]
 fn missing_stages_are_skipped() {
-    // Terrain only: nothing that needs rivers, ice or climate.
+    // Terrain only: every process needs rivers, ice or climate.
     let mut w = crate::terrain::noise_world(&cfg("bare", Quality::Draft));
+    let e0 = w.elevation.clone();
     let lf = apply(&mut w, &Ctx::silent()).unwrap();
+    assert!(lf.features.is_empty(), "features without their inputs");
+    assert_eq!(w.elevation, e0);
+    // Hydrology only: no glacial or coastal (wind-driven) features.
+    let mut w = crate::terrain::noise_world(&cfg("bare", Quality::Draft));
+    crate::hydro::simulate(&mut w, &Ctx::silent()).unwrap();
+    let lf = apply(&mut w, &Ctx::silent()).unwrap();
+    validate_hydro(&w).unwrap();
+    use LandformKind as K;
     for f in &lf.features {
         assert!(
-            matches!(f.kind, LandformKind::Tombolo | LandformKind::BarrierIsland),
+            !matches!(
+                f.kind,
+                K::Fjord
+                    | K::FingerLake
+                    | K::TerminalMoraine
+                    | K::MoraineIsland
+                    | K::MoraineForeland
+                    | K::OutwashPlain
+                    | K::Spit
+                    | K::BarrierIsland
+                    | K::Tombolo
+                    | K::SeaCliff
+            ),
             "{} without its inputs",
             f.kind.label()
         );
     }
-    // Hydrology only.
-    let mut w = crate::terrain::noise_world(&cfg("bare", Quality::Draft));
-    crate::hydro::simulate(&mut w, &Ctx::silent()).unwrap();
-    apply(&mut w, &Ctx::silent()).unwrap();
-    validate_hydro(&w).unwrap();
 }

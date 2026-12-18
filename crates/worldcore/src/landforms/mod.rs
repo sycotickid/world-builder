@@ -1,36 +1,49 @@
-//! Landforms: sparse, distinctive geological features sculpted into the finished terrain
-//! (runs after the recent epoch, before biomes).
+//! Landforms: distinctive geological features that emerge from surface-process
+//! simulations of the finished terrain (runs after the recent epoch, before biomes;
+//! SPEC §6.8b).
 //!
-//! Each feature kind has a strict suitability test built from the upstream stages and a
-//! per-world cap, so a world typically gets zero to three of each kind, only where the
-//! conditions justify them:
+//! The stage runs process models at full mesh resolution, in the order they acted:
 //!
-//! * **Glacial** (`glacial`): terminal/recessional moraines with outwash plains at the
-//!   last-glacial-maximum ice margin; moraine islands and forelands where that margin
-//!   crosses a shallow shelf (Long Island, Cape Cod); fjords; finger lakes in overdeepened
-//!   troughs; megaflood scablands below glacial lakes; drumlin fields and eskers.
-//! * **Fluvial** (`fluvial`): canyons where a large river crosses a dry uplifted plateau
-//!   (Grand Canyon, with side canyons); gorges where an antecedent river cuts a range;
-//!   meander belts and oxbow lakes; deltas; braided outwash rivers.
-//! * **Coastal** (`coastal`): barrier islands with lagoons, tombolos, rias, sea cliffs.
-//! * **Volcanic / karst / arid** (`volcanic`): calderas and crater lakes, mesas and buttes,
-//!   tower karst.
+//! 1. **Fluvial incision** (`rivers::incise`): knickpoints from recent uplift travel
+//!    upstream at stream-power celerity through layered rock: canyons and gorges.
+//! 2. **Glaciation** (`ice`): a plastic / balance-flux reconstruction of the LGM ice
+//!    sheets, sliding-law erosion that overdeepens troughs (fjords, finger lakes), debris
+//!    carried to the margin through the epoch's ice-extent history (terminal and
+//!    recessional moraines, outwash, moraine islands on the drowned shelf), ice-dammed
+//!    lakes whose failure carves scablands, eskers and drumlins.
+//! 3. **Lowstand incision** (`rivers::lowstand`): rivers cut towards the −120 m shoreline;
+//!    the transgression drowns the valleys (rias).
+//! 4. **Sediment budget** (`rivers::sediment`): supply vs transport capacity builds fans,
+//!    floodplains and deltas (against wave reworking).
+//! 5. **Coast** (`coast`): fetch-limited waves and CERC longshore drift build spits,
+//!    barriers and tombolos; strong waves on high coasts cut cliffs.
 //!
-//! Sculpting edits `world.elevation` with smooth falloffs and keeps `world.hydro`
-//! consistent (`edit`): carving follows existing flow paths monotonically, new lakes are
-//! registered with levels and outlets, new land is routed to the sea, and any receiver
-//! that ends up higher than its donor is re-routed (or the donor filled), with discharge,
-//! Strahler order and basins updated. Everything is a pure function of the world and the
-//! seed (`Key::derive("landforms")`).
+//! A detection pass (`detect`) then classifies the simulated changes (incision depth,
+//! overdeepenings, deposits, new land) into `Landform` records: candidates of notable
+//! physical size, ranked by significance; when a world yields more than a map can name
+//! (about 30), the largest of each kind are named first. Calderas are still placed by
+//! rule; mesas and karst stay rule-based too (`volcanic`).
+//!
+//! Hydrology stays consistent (`edit`, `basins`): incision lowers cells along the flow
+//! graph monotonically, closed basins left by the processes become registered lakes or
+//! are filled, cells whose receiver no longer runs downhill are re-routed along the
+//! filled surface, new land is routed to the sea, and discharge, Strahler order and
+//! basins are updated. Everything is a pure function of the world and the seed
+//! (`Key::derive("landforms")`).
 
-mod coastal;
+mod basins;
+mod coast;
+mod detect;
 mod edit;
-mod fluvial;
-mod glacial;
+mod geo;
+mod ice;
+mod rivers;
 mod volcanic;
 
 #[cfg(test)]
 mod tests;
+
+use rayon::prelude::*;
 
 use crate::math;
 use crate::mesh::SphereMesh;
@@ -57,8 +70,10 @@ pub enum LandformKind {
     MeanderBelt,
     OxbowLake,
     Delta,
+    AlluvialFan,
     BraidedRiver,
     BarrierIsland,
+    Spit,
     Tombolo,
     Ria,
     SeaCliff,
@@ -68,7 +83,7 @@ pub enum LandformKind {
 }
 
 impl LandformKind {
-    pub const ALL: [LandformKind; 22] = [
+    pub const ALL: [LandformKind; 24] = [
         Self::TerminalMoraine,
         Self::MoraineIsland,
         Self::MoraineForeland,
@@ -83,8 +98,10 @@ impl LandformKind {
         Self::MeanderBelt,
         Self::OxbowLake,
         Self::Delta,
+        Self::AlluvialFan,
         Self::BraidedRiver,
         Self::BarrierIsland,
+        Self::Spit,
         Self::Tombolo,
         Self::Ria,
         Self::SeaCliff,
@@ -110,8 +127,10 @@ impl LandformKind {
             Self::MeanderBelt => "meander belt",
             Self::OxbowLake => "oxbow lake",
             Self::Delta => "delta",
+            Self::AlluvialFan => "alluvial fan",
             Self::BraidedRiver => "braided river",
             Self::BarrierIsland => "barrier island",
+            Self::Spit => "spit",
             Self::Tombolo => "tombolo",
             Self::Ria => "ria",
             Self::SeaCliff => "sea cliffs",
@@ -138,8 +157,10 @@ impl LandformKind {
             Self::MeanderBelt => "meander_belt",
             Self::OxbowLake => "oxbow_lake",
             Self::Delta => "delta",
+            Self::AlluvialFan => "alluvial_fan",
             Self::BraidedRiver => "braided_river",
             Self::BarrierIsland => "barrier_island",
+            Self::Spit => "spit",
             Self::Tombolo => "tombolo",
             Self::Ria => "ria",
             Self::SeaCliff => "sea_cliff",
@@ -149,19 +170,13 @@ impl LandformKind {
         }
     }
 
-    /// Maximum number of features of this kind per world.
+    /// Safety limit on features of this kind per world. Counts come from the detection
+    /// thresholds; the cap only guards against a runaway kind.
     pub fn cap(self) -> usize {
         match self {
-            // ~20–30 features per world: rare, but present (user feedback).
-            Self::FingerLake => 4,
-            Self::TerminalMoraine
-            | Self::OutwashPlain
-            | Self::MoraineIsland
-            | Self::Fjord
-            | Self::Canyon
-            | Self::Delta => 3,
-            Self::Tombolo | Self::Karst | Self::DrumlinField | Self::Esker => 1,
-            _ => 2,
+            Self::Caldera | Self::Mesa | Self::Karst => 2,
+            Self::DrumlinField | Self::Esker | Self::Scabland => 3,
+            _ => 4,
         }
     }
 }
@@ -222,9 +237,9 @@ impl Landforms {
     }
 }
 
-/// Runs the landforms stage: detects suitable sites, sculpts `world.elevation`, keeps
-/// `world.hydro` valid and returns the feature list. Kinds whose inputs are missing
-/// (no epoch → no glacial features, no hydrology → no river features, …) are skipped.
+/// Runs the landforms stage: simulates the surface processes, sculpting `world.elevation`
+/// while keeping `world.hydro` valid, and returns the detected features. Processes whose
+/// inputs are missing (no epoch → no ice, no hydrology → no rivers, …) are skipped.
 pub fn apply(world: &mut World, ctx: &Ctx) -> StageResult<Landforms> {
     // `Instant` panics on wasm32-unknown-unknown; timing is native-only diagnostics.
     #[cfg(not(target_arch = "wasm32"))]
@@ -233,19 +248,32 @@ pub fn apply(world: &mut World, ctx: &Ctx) -> StageResult<Landforms> {
     let hydro = world.hydro.take();
     let elevation = world.elevation.clone();
     let mut s = Sculpt::new(world, elevation, hydro);
-    glacial::run(&mut s);
+    let mut t = Trace::new(s.n());
+    rivers::incise(&mut s, &mut t);
     ctx.check()?;
-    ctx.report("landforms", 0.3);
-    fluvial::run(&mut s);
+    ctx.report("landforms", 0.15);
+    ice::run(&mut s, &mut t);
+    ctx.check()?;
+    ctx.report("landforms", 0.4);
+    rivers::lowstand(&mut s, &mut t);
+    coast::waves(&s, &mut t);
+    rivers::sediment(&mut s, &mut t);
     ctx.check()?;
     ctx.report("landforms", 0.55);
-    coastal::run(&mut s);
+    coast::drift(&mut s, &mut t);
     ctx.check()?;
-    ctx.report("landforms", 0.7);
-    volcanic::run(&mut s);
+    ctx.report("landforms", 0.65);
+    volcanic::calderas(&mut s);
+    volcanic::mesas_and_karst(&mut s, &t);
+    let lakes = basins::resolve(&mut s, |_, cells, depth| {
+        // Closed basins become lakes on former ice-sheet beds (overdeepenings, moraine
+        // dams); elsewhere small process pits are filled, as hydrology breaches them.
+        depth >= 15.0 && cells.iter().any(|&c| t.lgm_ice[c as usize])
+    });
     ctx.check()?;
-    ctx.report("landforms", 0.85);
+    ctx.report("landforms", 0.8);
     s.finish();
+    detect::run(&mut s, &t, &lakes);
     let Sculpt {
         e, hy, features, ..
     } = s;
@@ -271,6 +299,69 @@ pub fn apply(world: &mut World, ctx: &Ctx) -> StageResult<Landforms> {
     })
 }
 
+/// Per-cell record of what each surface process did (input to detection).
+pub(crate) struct Trace {
+    /// Glaciated at the last glacial maximum; reconstructed ice thickness (m).
+    pub lgm_ice: Vec<bool>,
+    pub ice_h: Vec<f32>,
+    pub u_b: Vec<f32>,
+    /// Glacial erosion applied (m); moraine and outwash deposits (m).
+    pub glacial_ero: Vec<f32>,
+    pub moraine: Vec<f32>,
+    pub outwash: Vec<f32>,
+    /// Megaflood erosion (m) and flood paths.
+    pub flood: Vec<f32>,
+    pub flood_paths: Vec<Vec<u32>>,
+    pub esker: Vec<bool>,
+    pub drumlin: Vec<bool>,
+    /// Knickpoint incision (m) and lowstand incision (m).
+    pub incision: Vec<f32>,
+    pub lowstand: Vec<f32>,
+    /// Fluvial deposits on land (m) and delta deposits in the sea (m).
+    pub fluvial_dep: Vec<f32>,
+    pub delta_dep: Vec<f32>,
+    /// River load handed to the littoral drift at a coastal sea cell (m³/yr).
+    pub river_to_coast: Vec<f32>,
+    /// Coastal sea cells: significant wave height (m), direction (unit), onshore power.
+    pub wave: Vec<f32>,
+    pub wave_dir: Vec<[f32; 3]>,
+    pub wave_power: Vec<f32>,
+    /// Cliff retreat index on coastal land cells.
+    pub cliff: Vec<f32>,
+    /// Littoral deposits (m), breaker-zone barrier sites and spit tips.
+    pub coast_dep: Vec<f32>,
+    pub barrier_site: Vec<bool>,
+    pub spit_tip: Vec<bool>,
+}
+
+impl Trace {
+    fn new(n: usize) -> Self {
+        Self {
+            lgm_ice: vec![false; n],
+            ice_h: vec![0.0; n],
+            u_b: vec![0.0; n],
+            glacial_ero: vec![0.0; n],
+            moraine: vec![0.0; n],
+            outwash: vec![0.0; n],
+            flood: vec![0.0; n],
+            flood_paths: Vec::new(),
+            esker: vec![false; n],
+            drumlin: vec![false; n],
+            incision: vec![0.0; n],
+            lowstand: vec![0.0; n],
+            fluvial_dep: vec![0.0; n],
+            delta_dep: vec![0.0; n],
+            river_to_coast: vec![0.0; n],
+            wave: vec![0.0; n],
+            wave_dir: vec![[0.0; 3]; n],
+            wave_power: vec![0.0; n],
+            cliff: vec![0.0; n],
+            coast_dep: vec![0.0; n],
+            barrier_site: vec![false; n],
+            spit_tip: vec![false; n],
+        }
+    }
+}
 // ---------------------------------------------------------------------------------------
 // Shared sculpting state.
 
@@ -292,6 +383,10 @@ pub(crate) struct Sculpt<'w> {
     pub don_off: Vec<u32>,
     pub don: Vec<u32>,
     pub relief0: Vec<f32>,
+    /// Mean land elevation over two neighbour rings (m), and roughness 0–1 (mean ring
+    /// neighbour gradient over 15 m/km, so it does not depend on the mesh spacing).
+    pub e_smooth: Vec<f32>,
+    pub rough: Vec<f32>,
 }
 
 impl<'w> Sculpt<'w> {
@@ -302,14 +397,36 @@ impl<'w> Sculpt<'w> {
             Some(h) => edit::donors(&h.flow_to),
             None => (vec![0; n + 1], Vec::new()),
         };
-        let relief0 = (0..n)
+        let relief0: Vec<f32> = (0..n)
             .map(|c| {
                 mesh.neighbors(c)
                     .iter()
                     .map(|&j| (e[j as usize] - e[c]).abs())
                     .fold(0.0, f32::max)
             })
-            .collect();
+            .collect::<Vec<f32>>();
+        let ring2 = |c: usize| {
+            let mut v = vec![c];
+            for &j in mesh.neighbors(c) {
+                v.push(j as usize);
+                v.extend(mesh.neighbors(j as usize).iter().map(|&x| x as usize));
+            }
+            v.sort_unstable();
+            v.dedup();
+            v
+        };
+        let spacing_km = (mesh.spacing * w.radius_km()) as f32;
+        let (e_smooth, rough): (Vec<f32>, Vec<f32>) = (0..n)
+            .into_par_iter()
+            .map(|c| {
+                let r = ring2(c);
+                let land: Vec<usize> = r.iter().copied().filter(|&j| e[j] >= 0.0).collect();
+                let k = land.len().max(1) as f32;
+                let es = land.iter().map(|&j| e[j]).sum::<f32>() / k;
+                let rr = land.iter().map(|&j| relief0[j]).sum::<f32>() / k;
+                (es, (rr / spacing_km / 15.0).clamp(0.0, 1.0))
+            })
+            .unzip();
         Self {
             w,
             mesh,
@@ -323,7 +440,18 @@ impl<'w> Sculpt<'w> {
             don_off,
             don,
             relief0,
+            e_smooth,
+            rough,
         }
+    }
+
+    /// Whether a sea cell may be built up into land: it must keep a sea neighbour, so new
+    /// land never seals an enclosed pool it could not drain out of.
+    pub fn may_emerge(&self, c: usize) -> bool {
+        self.mesh
+            .neighbors(c)
+            .iter()
+            .any(|&j| self.e[j as usize] < 0.0)
     }
 
     pub fn n(&self) -> usize {
@@ -546,29 +674,6 @@ impl<'w> Sculpt<'w> {
             prev = self.e[c];
             cur = self.rcv(c);
         }
-    }
-
-    /// Mainstem upstream of `c`: repeatedly the donor with the largest discharge.
-    pub fn path_up(&self, c: usize, max: usize, keep: impl Fn(usize) -> bool) -> Vec<usize> {
-        let mut p = vec![c];
-        let mut cur = c;
-        while p.len() < max {
-            let best = self
-                .donors_of(cur)
-                .iter()
-                .map(|&d| d as usize)
-                .filter(|&d| self.e0[d] >= 0.0 && self.lake(d) == 0)
-                .max_by(|&a, &b| self.q(a).total_cmp(&self.q(b)).then(b.cmp(&a)));
-            match best {
-                Some(d) if keep(d) && !p.contains(&d) => {
-                    p.push(d);
-                    cur = d;
-                }
-                _ => break,
-            }
-        }
-        p.reverse();
-        p
     }
 
     pub fn at_cap(&self, kind: LandformKind) -> bool {

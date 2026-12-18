@@ -57,6 +57,9 @@ fn main() {
             landforms::uphill_count(&before),
             landforms::uphill_count(&after)
         );
+        // Warm the lazy relief caches outside the parallel renderers: initialising a
+        // `OnceLock` from inside a rayon job whose init is itself parallel can deadlock.
+        let _ = (before.relief(), after.relief());
         let dir = out.join(seed);
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
