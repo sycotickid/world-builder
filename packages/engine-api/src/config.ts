@@ -64,6 +64,16 @@ export interface HydrologyConfig {
   lakeEvaporationFactor: number;
 }
 
+export interface LandformsConfig {
+  /** Most landforms labelled on the map (10–150; the engine clamps). All notable features are still recorded. */
+  maxLabelled: number;
+  /** Optional per-kind limit on detected features; null = unlimited (default). 4 = classic caps. */
+  perKindCap: number | null;
+}
+
+/** Allowed range of `LandformsConfig.maxLabelled`. */
+export const LANDFORMS_MAX_LABELLED_RANGE = { min: 10, max: 150, default: 30 } as const;
+
 export interface Spawn {
   lat: number;
   lon: number;
@@ -89,12 +99,13 @@ export interface WorldConfig {
   timeline: TimelineConfig;
   climate: ClimateConfig;
   hydrology: HydrologyConfig;
+  landforms: LandformsConfig;
   population: PopulationConfig;
 }
 
 export function defaultConfig(): WorldConfig {
   return {
-    engineVersion: "0.7.1",
+    engineVersion: "0.8.1",
     seed: "terraforge",
     quality: "standard",
     planet: {
@@ -127,6 +138,7 @@ export function defaultConfig(): WorldConfig {
     timeline: { durationMyr: 400, stepMyr: 2, frameIntervalMyr: 5, checkpointIntervalMyr: 25 },
     climate: { iceAgeCycles: true, variability: 0.5 },
     hydrology: { erosionStrength: 1, riverThresholdM3s: 50, lakeEvaporationFactor: 1 },
+    landforms: { maxLabelled: 30, perKindCap: null },
     population: { detail: "medium", eras: true, spawns: [], simYears: 20000, techMobility: 0.5 },
   };
 }

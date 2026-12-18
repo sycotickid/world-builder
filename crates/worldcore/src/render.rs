@@ -113,6 +113,19 @@ impl<'w> Sampler<'w> {
         base + self.world.detail_at(p, c as usize, base)
     }
 
+    /// Elevation for colouring: where the detailed surface is sea, the smooth sea-floor
+    /// depth of [`World::sea_depth`] (curved shelf contours instead of triangle edges);
+    /// land is [`Sampler::elevation`]. Coastlines match `elevation` exactly.
+    pub fn color_elevation(&mut self, p: Vec3) -> f32 {
+        let e = self.elevation(p);
+        if e >= 0.0 {
+            return e;
+        }
+        let (d, c) = self.world.sea_depth(p, self.hint);
+        self.hint = Some(c);
+        d
+    }
+
     /// Lambertian hillshade factor at `p` (1 = flat ground; light from the north-west at
     /// 45°), from the detailed surface sampled `step` radians apart. Land only; sea is 1.
     /// `exaggeration` scales slopes (≈ 10–30 suits planet-scale views).
@@ -150,7 +163,7 @@ impl<'w> Sampler<'w> {
                 rgb(palette::SEQUENTIAL
                     .at((((lon + 180.0) / 360.0 + (lat + 90.0) / 180.0) * 0.5) as f32))
             }
-            Layer::Elevation => rgb(palette::elevation(self.elevation(p))),
+            Layer::Elevation => rgb(palette::elevation(self.color_elevation(p))),
             Layer::ElevationSteps(step) => {
                 let e = self.elevation(p);
                 let s = step as f32;
@@ -218,7 +231,7 @@ impl<'w> Sampler<'w> {
                     }
                     Layer::Soil => rgb(palette::SEQUENTIAL.at(self.interp(t, w, |i| life.soil[i]))),
                     _ => {
-                        let e = self.elevation(p);
+                        let e = self.color_elevation(p);
                         // Sub-cell relief shading: one more sample towards the light, in
                         // rugged terrain only (a fixed step keeps tiles zoom-consistent).
                         let along = if e >= 0.0 && crate::biome::wants_detail_shading(world, c) {

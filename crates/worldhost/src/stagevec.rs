@@ -157,7 +157,7 @@ pub fn vectors(world: &World, name: &str, arg: Option<&str>) -> Result<Option<St
                 point(
                     l.lat,
                     l.lon,
-                    json!({"text": l.text, "name": l.text, "kind": l.kind, "rank": l.rank}),
+                    json!({"text": l.text, "name": l.text, "kind": l.kind, "rank": l.rank, "tier": l.tier}),
                 )
             })
             .collect(),

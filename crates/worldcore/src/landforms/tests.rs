@@ -71,11 +71,71 @@ fn hydro_stays_valid() {
     }
 }
 
+fn with(f: impl Fn(&mut crate::config::LandformsConfig)) -> Landforms {
+    let mut w = base().clone();
+    f(&mut w.config.landforms);
+    apply(&mut w, &Ctx::silent()).unwrap()
+}
+
+#[test]
+fn all_recorded_labels_limited() {
+    let (_, lf) = applied();
+    let labelled = lf.labelled();
+    assert!(labelled.len() <= 30, "default labels {}", labelled.len());
+    assert_eq!(
+        labelled.len(),
+        lf.features.len().min(30),
+        "labels fill the budget"
+    );
+    // Label ranks are 0..n without gaps.
+    for (i, f) in labelled.iter().enumerate() {
+        assert_eq!(f.label_rank, Some(i as u32));
+    }
+    // A wider label budget labels more but records the same features.
+    let l150 = with(|c| c.max_labelled = 150);
+    assert_eq!(l150.features.len(), lf.features.len());
+    assert_eq!(l150.cell_feature, lf.cell_feature);
+    assert!(l150.labelled().len() >= labelled.len());
+    assert_eq!(l150.labelled().len(), lf.features.len().min(150));
+    let l10 = with(|c| c.max_labelled = 10);
+    assert!(l10.labelled().len() <= 10);
+    // Out-of-range settings clamp; still deterministic.
+    assert_eq!(with(|c| c.max_labelled = 1000).features, l150.features);
+}
+
+#[test]
+fn optional_per_kind_cap() {
+    let (_, lf) = applied();
+    let capped = with(|c| c.per_kind_cap = Some(4));
+    assert!(capped.features.len() <= lf.features.len());
+    for k in LandformKind::ALL {
+        assert!(capped.count(k) <= k.cap(), "{} over cap", k.label());
+    }
+    let tight = with(|c| c.per_kind_cap = Some(1));
+    for k in LandformKind::ALL {
+        assert!(
+            tight.count(k) <= k.cap_for(Some(1)),
+            "{} over cap",
+            k.label()
+        );
+    }
+}
+
+#[test]
+fn cap_scaling() {
+    assert_eq!(LandformKind::AlluvialFan.cap_for(None), usize::MAX);
+    assert_eq!(LandformKind::AlluvialFan.cap_for(Some(4)), 4);
+    assert_eq!(LandformKind::Esker.cap_for(Some(4)), 3);
+    assert_eq!(LandformKind::AlluvialFan.cap_for(Some(8)), 8);
+    assert_eq!(LandformKind::Esker.cap_for(Some(1)), 1);
+    assert_eq!(LandformKind::Caldera.cap_for(None), 2);
+}
+
 #[test]
 fn capped_and_local() {
     let (w, lf) = applied();
     for k in LandformKind::ALL {
-        assert!(lf.count(k) <= k.cap(), "{} over cap", k.label());
+        assert!(lf.count(k) <= k.cap_for(None), "{} over cap", k.label());
     }
     let n = w.mesh.len();
     let claimed = lf.cell_feature.iter().filter(|&&f| f != 0).count();

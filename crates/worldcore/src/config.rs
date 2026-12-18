@@ -25,6 +25,7 @@ pub struct WorldConfig {
     pub timeline: TimelineConfig,
     pub climate: ClimateConfig,
     pub hydrology: HydrologyConfig,
+    pub landforms: LandformsConfig,
     pub population: PopulationConfig,
 }
 
@@ -40,6 +41,7 @@ impl Default for WorldConfig {
             timeline: TimelineConfig::default(),
             climate: ClimateConfig::default(),
             hydrology: HydrologyConfig::default(),
+            landforms: LandformsConfig::default(),
             population: PopulationConfig::default(),
         }
     }
@@ -241,6 +243,41 @@ impl Default for HydrologyConfig {
             erosion_strength: 1.0,
             river_threshold_m3s: 50.0,
             lake_evaporation_factor: 1.0,
+        }
+    }
+}
+
+/// Landform detection and labelling (SPEC §6.8b).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LandformsConfig {
+    /// Most landforms labelled on the map (allowed 10–150, clamped). Every notable
+    /// feature is still generated and recorded (inspector, exports); this only limits the
+    /// map labels. Standard worlds usually yield ~70–175 notable features.
+    pub max_labelled: u32,
+    /// Optional limit on detected features per kind (off by default). `Some(n)` scales
+    /// the built-in per-kind safety caps (4; 3 for drumlins, eskers and scablands) by
+    /// `n / 4`, so `Some(4)` reproduces the classic caps.
+    pub per_kind_cap: Option<u32>,
+}
+
+impl LandformsConfig {
+    pub const DEFAULT_MAX_LABELLED: u32 = 30;
+    pub const MIN_LABELLED: u32 = 10;
+    pub const MAX_LABELLED: u32 = 150;
+
+    /// `max_labelled` clamped to the allowed range.
+    pub fn max_labelled(&self) -> usize {
+        self.max_labelled
+            .clamp(Self::MIN_LABELLED, Self::MAX_LABELLED) as usize
+    }
+}
+
+impl Default for LandformsConfig {
+    fn default() -> Self {
+        Self {
+            max_labelled: Self::DEFAULT_MAX_LABELLED,
+            per_kind_cap: None,
         }
     }
 }
