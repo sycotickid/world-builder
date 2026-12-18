@@ -1,12 +1,195 @@
-//! Visual QA for the climate stage: renders equirectangular PNGs of annual temperature and
-//! precipitation (plus January/July temperature) for a noise world and prints timings.
-//! `cargo run -p terraforge-worldcore --release --example climate_preview -- <out_dir> [seed] [quality]`
+//! Visual and numeric QA for the climate, biome and satellite stages on a full pipeline world.
+//! Prints climate timing, zonal-mean precipitation over land and ocean separately,
+//! precipitation against distance from the coast, biome area shares, and renders layers.
+//! `cargo run -p terraforge-worldcore --release --example climate_preview -- <out_dir> [seed] [quality] [layers,...]`
+//! `PREVIEW_WIDTH` (default 1024) and `PREVIEW_VIEW="latN,latS,lonW,lonE"` as in `preview`.
 
 use std::time::Instant;
 
+use rayon::prelude::*;
+
+use worldcore::biome::{self, id};
 use worldcore::config::{Quality, WorldConfig};
+use worldcore::history::History;
 use worldcore::progress::Ctx;
 use worldcore::render::{self, Layer};
+use worldcore::world::World;
+
+fn stats(world: &World) {
+    let cl = world.climate.as_ref().unwrap();
+    let mesh = &world.mesh;
+    let n = mesh.len();
+    let r_km = world.radius_km();
+    // Zonal means, 10° bands: land and ocean separately.
+    let mut s = [[0.0f64; 8]; 18];
+    let (mut gp, mut ga) = (0.0, 0.0);
+    for c in 0..n {
+        let (lat, _) = worldcore::math::to_lat_lon(mesh.points[c]);
+        let b = (((lat + 90.0) / 10.0) as usize).min(17);
+        let a = mesh.area[c];
+        let p = f64::from(cl.annual_precip(c));
+        gp += a * p;
+        ga += a;
+        let k = if world.is_land(c) { 0 } else { 3 };
+        s[b][k] += a;
+        s[b][k + 1] += a * p;
+        s[b][k + 2] += a * f64::from(cl.annual_temp(c));
+        if k == 0 {
+            s[b][6] += a * f64::from(world.elevation[c]);
+            let t = &cl.temp[c];
+            let mx = t.iter().copied().fold(f32::MIN, f32::max);
+            let mn = t.iter().copied().fold(f32::MAX, f32::min);
+            s[b][7] += a * f64::from(mx - mn);
+        }
+    }
+    let tot = |k: usize| {
+        let (a, p): (f64, f64) = s
+            .iter()
+            .fold((0.0, 0.0), |acc, v| (acc.0 + v[k], acc.1 + v[k + 1]));
+        p / a
+    };
+    eprintln!(
+        "global mean P {:.0} mm/yr (land {:.0}, ocean {:.0}), T {:.2} C",
+        gp / ga,
+        tot(0),
+        tot(3),
+        cl.global_mean_c
+    );
+    eprintln!("band        landfrac  P_land  T_land   P_ocean T_ocean  z_land  Trange_land");
+    for (b, v) in s.iter().enumerate().rev() {
+        let d = |x: f64, w: f64| if w > 0.0 { x / w } else { f64::NAN };
+        eprintln!(
+            "{:4}..{:4}   {:5.2}   {:6.0}  {:6.1}   {:6.0}  {:6.1}  {:5.0}  {:5.1}",
+            b as i32 * 10 - 90,
+            b as i32 * 10 - 80,
+            v[0] / (v[0] + v[3]),
+            d(v[1], v[0]),
+            d(v[2], v[0]),
+            d(v[4], v[3]),
+            d(v[5], v[3]),
+            d(v[6], v[0]),
+            d(v[7], v[0]),
+        );
+    }
+    // Land precipitation by distance from the coast, per climate zone.
+    let d = worldcore::graph::distance_field(
+        mesh,
+        (0..n).filter(|&c| !world.is_land(c)),
+        |_| true,
+        4000.0 / r_km,
+    );
+    const DB: [f64; 6] = [150.0, 400.0, 800.0, 1500.0, 2500.0, f64::INFINITY];
+    let zones: [(&str, f64, f64); 4] = [
+        ("tropics <15", 0.0, 15.0),
+        ("subtrop 15-35", 15.0, 35.0),
+        ("midlat 35-60", 35.0, 60.0),
+        ("polar >60", 60.0, 90.0),
+    ];
+    eprintln!("land P by coast distance (km): <150 <400 <800 <1500 <2500 >2500");
+    for (name, lo, hi) in zones {
+        let mut acc = [[0.0f64; 2]; 6];
+        for c in 0..n {
+            if !world.is_land(c) {
+                continue;
+            }
+            let (lat, _) = worldcore::math::to_lat_lon(mesh.points[c]);
+            if lat.abs() < lo || lat.abs() >= hi {
+                continue;
+            }
+            let km = f64::from(d[c]) * r_km;
+            let k = DB.iter().position(|&x| km < x).unwrap();
+            acc[k][0] += mesh.area[c];
+            acc[k][1] += mesh.area[c] * f64::from(cl.annual_precip(c));
+        }
+        let mut line = format!("  {name:<14}");
+        for a in acc {
+            if a[0] > 0.0 {
+                line += &format!(" {:5.0}", a[1] / a[0]);
+            } else {
+                line += "     -";
+            }
+        }
+        eprintln!("{line}");
+    }
+    // Seasonal range over land (warmest − coldest month), area weighted.
+    let (mut sr, mut sa) = (0.0, 0.0);
+    for c in 0..n {
+        if world.is_land(c) {
+            let t = &cl.temp[c];
+            let mx = t.iter().copied().fold(f32::MIN, f32::max);
+            let mn = t.iter().copied().fold(f32::MAX, f32::min);
+            sr += mesh.area[c] * f64::from(mx - mn);
+            sa += mesh.area[c];
+        }
+    }
+    eprintln!("mean land seasonal range {:.1} K", sr / sa);
+    // Biome shares of land area.
+    if let Some(life) = &world.life {
+        let mut a = [0.0f64; id::COUNT];
+        let mut land = 0.0;
+        for c in 0..n {
+            let b = life.biome[c];
+            if b != id::OCEAN {
+                a[b as usize] += mesh.area[c];
+                land += mesh.area[c];
+            }
+        }
+        let g = |ids: &[u8]| ids.iter().map(|&b| a[b as usize]).sum::<f64>() / land * 100.0;
+        eprintln!(
+            "biome shares: desert {:.1}%  xeric {:.1}%  forest {:.1}%  grass/savanna {:.1}%  tundra/ice {:.1}%  other {:.1}%",
+            g(&[id::HOT_DESERT, id::COLD_DESERT]),
+            g(&[id::XERIC_SHRUBLAND]),
+            g(&[
+                id::BOREAL_FOREST,
+                id::TEMPERATE_CONIFER,
+                id::TEMPERATE_BROADLEAF,
+                id::TEMPERATE_RAINFOREST,
+                id::TROPICAL_DRY_FOREST,
+                id::TROPICAL_RAINFOREST,
+                id::MANGROVE
+            ]),
+            g(&[
+                id::TEMPERATE_GRASSLAND,
+                id::TROPICAL_SAVANNA,
+                id::MEDITERRANEAN
+            ]),
+            g(&[id::TUNDRA, id::ICE, id::ALPINE]),
+            g(&[id::LAKE, id::WETLAND]),
+        );
+        let mut line = String::from(" ");
+        for (b, &v) in a.iter().enumerate() {
+            if v > 0.0 && b != 0 {
+                line += &format!(" {}:{:.1}", biome::biome_name(b as u8), v / land * 100.0);
+            }
+        }
+        eprintln!("{line}");
+    }
+    if let Some(h) = &world.hydro {
+        let lakes = h.lake.iter().filter(|&&l| l != 0).count();
+        let mut hist = [[0usize; 3]; 5];
+        for l in &h.lakes {
+            let cells = h.lake.iter().filter(|&&x| x == l.id).count();
+            let b = match cells {
+                1 => 0,
+                2..=3 => 1,
+                4..=9 => 2,
+                10..=40 => 3,
+                _ => 4,
+            };
+            let k = if l.salt {
+                2
+            } else if l.endorheic {
+                1
+            } else {
+                0
+            };
+            hist[b][k] += 1;
+        }
+        eprintln!(
+            "lake cells {lakes}; lakes by cells [1,2-3,4-9,10-40,>40] x [open,endorheic,salt]: {hist:?}"
+        );
+    }
+}
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -17,84 +200,87 @@ fn main() {
         Some("high") => Quality::High,
         _ => Quality::Standard,
     };
+    let layers = args
+        .next()
+        .unwrap_or_else(|| "satellite,precipitation,biome".into());
     std::fs::create_dir_all(&out).unwrap();
     let cfg = WorldConfig {
         seed,
         quality,
         ..Default::default()
     };
+    let ctx = Ctx::silent();
+    let mut h = History::new(&cfg);
+    h.run(0, cfg.timeline.duration_myr, &ctx).unwrap();
+    let mut world = h.finish_terrain(0, cfg.timeline.duration_myr, &cfg);
     let t = Instant::now();
-    let mut world = worldcore::terrain::noise_world(&cfg);
-    eprintln!("world: {} cells in {:.2?}", world.mesh.len(), t.elapsed());
+    world.climate = Some(worldcore::climate::simulate(&world, &ctx).unwrap());
+    eprintln!("climate #1 {:.2?}", t.elapsed());
+    worldcore::hydro::simulate(&mut world, &ctx).unwrap();
     let t = Instant::now();
-    let climate = worldcore::climate::simulate(&world, &Ctx::silent()).unwrap();
-    eprintln!(
-        "climate in {:.2?}: global mean {:.2} °C, {} cells/hemisphere, Hadley edge {:.1}°",
-        t.elapsed(),
-        climate.global_mean_c,
-        climate.hadley_cells,
-        climate.hadley_edge_deg
-    );
-    // Zonal-mean summary (10° bands, both hemispheres).
-    {
-        let cl = &climate;
-        let mut s = [[0.0f64; 4]; 18];
-        for c in 0..world.mesh.len() {
-            let (lat, _) = worldcore::math::to_lat_lon(world.mesh.points[c]);
-            let b = (((lat + 90.0) / 10.0) as usize).min(17);
-            let a = world.mesh.area[c];
-            s[b][0] += a;
-            s[b][1] += a * f64::from(cl.annual_temp(c));
-            s[b][2] += a * f64::from(cl.annual_precip(c));
-            s[b][3] += a * f64::from(cl.wind[c].iter().map(|u| u[0]).sum::<f32>() / 12.0);
+    world.climate = Some(worldcore::climate::simulate(&world, &ctx).unwrap());
+    eprintln!("climate #2 {:.2?}", t.elapsed());
+    worldcore::hydro::simulate(&mut world, &ctx).unwrap();
+    world.epoch = Some(worldcore::epoch::simulate(&world, &ctx).unwrap());
+    let t = Instant::now();
+    world.life = Some(biome::classify(&world, &ctx).unwrap());
+    eprintln!("biomes {:.2?}", t.elapsed());
+    stats(&world);
+
+    let view: [f64; 4] = std::env::var("PREVIEW_VIEW")
+        .ok()
+        .map(|v| {
+            let x: Vec<f64> = v.split(',').map(|s| s.trim().parse().unwrap()).collect();
+            [x[0], x[1], x[2], x[3]]
+        })
+        .unwrap_or([90.0, -90.0, -180.0, 180.0]);
+    let w: u32 = std::env::var("PREVIEW_WIDTH")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1024);
+    let h = ((f64::from(w) * (view[0] - view[1]) / (view[3] - view[2])).round() as u32).max(1);
+    // PREVIEW_BENCH=1: time all 64 zoom-3 tiles (256 px) per layer, best of 3.
+    if std::env::var("PREVIEW_BENCH").is_ok() {
+        for name in layers.split(',') {
+            let layer = Layer::parse(name).unwrap();
+            let mut best = f64::INFINITY;
+            for _ in 0..3 {
+                let t = Instant::now();
+                for y in 0..8 {
+                    for x in 0..8 {
+                        std::hint::black_box(render::render_tile(&world, layer, 3, x, y, 256));
+                    }
+                }
+                best = best.min(t.elapsed().as_secs_f64());
+            }
+            eprintln!("bench {name}: 64 tiles in {:.1} ms", best * 1000.0);
         }
-        for (b, v) in s.iter().enumerate().rev() {
-            eprintln!(
-                "lat {:4}..{:4}: T {:6.1} °C  P {:6.0} mm/yr  u {:5.1} m/s",
-                b as i32 * 10 - 90,
-                b as i32 * 10 - 80,
-                v[1] / v[0],
-                v[2] / v[0],
-                v[3] / v[0]
-            );
-        }
+        return;
     }
-    let t = Instant::now();
-    let q = worldcore::climate::quick_annual(&cfg, &world.mesh, &world.elevation, 280.0);
-    eprintln!(
-        "quick_annual in {:.2?}: global mean {:.2} °C",
-        t.elapsed(),
-        q.global_mean_c
-    );
-    for m in [0usize, 6] {
-        for j in &climate.jets[m] {
-            let n = j.len() as f32;
-            eprintln!(
-                "month {m}: jet mean lat {:6.1}, mean speed {:5.1} m/s",
-                j.iter().map(|p| p[0]).sum::<f32>() / n,
-                j.iter().map(|p| p[2]).sum::<f32>() / n
-            );
-        }
-    }
-    world.climate = Some(climate);
-    let (w, h) = (1024u32, 512u32);
-    for name in [
-        "temperature:annual",
-        "temperature:0",
-        "temperature:6",
-        "precipitation:annual",
-        "precipitation:0",
-        "precipitation:6",
-        "elevation",
-    ] {
-        let layer = Layer::parse(name).unwrap();
-        let rgba = render::render_equirect_rows(&world, layer, w, h, 0, h);
+    for name in layers.split(',') {
+        let layer = Layer::parse(name).unwrap_or_else(|| panic!("bad layer {name}"));
+        let t = Instant::now();
+        let rows: Vec<Vec<u8>> = (0..h)
+            .into_par_iter()
+            .map(|py| {
+                let mut s = render::Sampler::new(&world);
+                let lat = view[0] - (f64::from(py) + 0.5) * (view[0] - view[1]) / f64::from(h);
+                let mut row = Vec::with_capacity(w as usize * 4);
+                for px in 0..w {
+                    let lon = view[2] + (f64::from(px) + 0.5) * (view[3] - view[2]) / f64::from(w);
+                    row.extend_from_slice(&s.pixel(layer, worldcore::math::from_lat_lon(lat, lon)));
+                }
+                row
+            })
+            .collect();
+        let el = t.elapsed();
+        let rgba = rows.concat();
         let path = out.join(format!("{}.png", name.replace(':', "_")));
         let file = std::fs::File::create(&path).unwrap();
         let mut enc = png::Encoder::new(std::io::BufWriter::new(file), w, h);
         enc.set_color(png::ColorType::Rgba);
         enc.set_depth(png::BitDepth::Eight);
         enc.write_header().unwrap().write_image_data(&rgba).unwrap();
-        eprintln!("wrote {}", path.display());
+        eprintln!("wrote {} ({el:.2?})", path.display());
     }
 }

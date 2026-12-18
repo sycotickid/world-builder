@@ -88,7 +88,25 @@ fn sparse_and_capped() {
     }
     // Elevation changes are local to the features.
     let base = base();
+    // Breach repairs cut rivers down through new ridges and may cascade downstream:
+    // cells on a feature's downstream flow path may only be lowered.
+    let h = w.hydro.as_ref().expect("hydro");
+    let mut downstream = vec![false; n];
+    for c in (0..n).filter(|&c| lf.cell_feature[c] != 0) {
+        let mut x = c;
+        for _ in 0..256 {
+            let r = h.flow_to[x];
+            if r == crate::hydro::NO_FLOW || downstream[r as usize] {
+                break;
+            }
+            x = r as usize;
+            downstream[x] = true;
+        }
+    }
     for c in 0..n {
+        if downstream[c] && w.elevation[c] <= base.elevation[c] {
+            continue;
+        }
         if (w.elevation[c] - base.elevation[c]).abs() > 1.0 && lf.cell_feature[c] == 0 {
             // Allowed only for dam / repair cells next to a feature.
             assert!(

@@ -219,7 +219,19 @@ impl<'w> Sampler<'w> {
                     Layer::Soil => rgb(palette::SEQUENTIAL.at(self.interp(t, w, |i| life.soil[i]))),
                     _ => {
                         let e = self.elevation(p);
-                        rgb(crate::biome::satellite_color(world, p, c, e))
+                        // Sub-cell relief shading: one more sample towards the light, in
+                        // rugged terrain only (a fixed step keeps tiles zoom-consistent).
+                        let along = if e >= 0.0 && crate::biome::wants_detail_shading(world, c) {
+                            let step = crate::biome::DETAIL_SHADE_STEP * world.mesh.spacing;
+                            let d = crate::biome::light_dir(p);
+                            let q = math::normalize(math::add(p, math::scale(d, step)));
+                            let e2 = self.elevation(q).max(0.0);
+                            let run = step * world.radius_km() * 1000.0;
+                            Some(((f64::from(e2) - f64::from(e)) / run) as f32)
+                        } else {
+                            None
+                        };
+                        rgb(crate::biome::satellite_color_with(world, p, c, e, along))
                     }
                 }
             }
