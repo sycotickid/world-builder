@@ -13,6 +13,7 @@ pub mod epoch;
 pub mod golden;
 pub mod graph;
 pub mod hashing;
+pub mod history;
 pub mod hydro;
 pub mod math;
 pub mod mesh;

@@ -1,6 +1,20 @@
-//! Plate tectonics (SPEC §6.2). Implemented in M2/M3.
+//! Plate tectonics (SPEC §6.2).
+//!
+//! * [`init`]: plates and continents from user seeds (or procedurally).
+//! * [`sim`]: time-stepped semi-Lagrangian plate motion with subduction, collision orogeny,
+//!   ridges, rifting, suturing, hotspots and a simple carbon cycle.
+//! * [`upsample`]: maps a coarse history state onto a finer Phase F mesh.
 
-use crate::math::Vec3;
+pub mod init;
+pub mod sim;
+pub mod upsample;
+
+use crate::math::{self, Vec3};
+
+/// Reference continental crust thickness (km).
+pub const CONT_THICKNESS: f32 = 35.0;
+/// Fresh oceanic crust thickness (km).
+pub const OCEAN_THICKNESS: f32 = 7.0;
 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,6 +43,11 @@ impl CrustType {
     }
 }
 
+#[inline]
+pub fn is_cont(c: u8) -> bool {
+    c != CrustType::Oceanic as u8
+}
+
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Boundary {
@@ -36,6 +55,8 @@ pub enum Boundary {
     Convergent = 1,
     Divergent = 2,
     Transform = 3,
+    /// Convergent, and this cell is on the subducting (down-going) side: trench.
+    Subduction = 4,
 }
 
 #[derive(Clone, Debug)]
@@ -48,6 +69,27 @@ pub struct Plate {
     pub continental: bool,
 }
 
+/// Plate kinematics as a rotation vector `w = pole · ω` (rad/Myr). Surface velocity at
+/// unit position `p` is `w × p` (unit-sphere units per Myr).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlateState {
+    pub w: Vec3,
+    pub alive: bool,
+    pub born_myr: f64,
+}
+
+impl PlateState {
+    #[inline]
+    pub fn velocity(&self, p: Vec3) -> Vec3 {
+        math::cross(self.w, p)
+    }
+    #[inline]
+    pub fn omega(&self) -> f64 {
+        math::len(self.w)
+    }
+}
+
+/// Geology of a world snapshot at Phase F resolution.
 #[derive(Clone, Debug, Default)]
 pub struct Geology {
     pub plate: Vec<u16>,
@@ -56,12 +98,24 @@ pub struct Geology {
     pub crust_age: Vec<f32>,
     /// km.
     pub thickness: Vec<f32>,
-    /// Boundary type at the cell (`Boundary as u8`).
+    /// `Boundary as u8`.
     pub boundary: Vec<u8>,
-    /// Recent tectonic uplift rate, m/Myr (feeds erosion and terrain detail).
+    /// Recent tectonic uplift rate, m/Myr.
     pub uplift: Vec<f32>,
-    /// Orogeny direction hint: unit tangent of convergence at the cell (zero if none).
+    /// Unit tangent of convergence near orogens (zero elsewhere).
     pub stress_dir: Vec<[f32; 3]>,
     pub plates: Vec<Plate>,
     pub hotspots: Vec<Vec3>,
+}
+
+/// Converts cm/yr at the surface to angular rad/Myr for a planet radius in km.
+#[inline]
+pub fn cm_per_yr_to_rad_per_myr(cm: f64, radius_km: f64) -> f64 {
+    cm * 10.0 / radius_km
+}
+
+/// Inverse of [`cm_per_yr_to_rad_per_myr`].
+#[inline]
+pub fn rad_per_myr_to_cm_per_yr(r: f64, radius_km: f64) -> f64 {
+    r * radius_km / 10.0
 }
