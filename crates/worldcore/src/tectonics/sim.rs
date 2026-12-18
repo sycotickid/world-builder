@@ -84,6 +84,20 @@ pub struct SimState {
     pub target_plates: u32,
     /// Continental crust area fraction the coastline regulariser maintains.
     pub cont_target: f64,
+    /// Surface elevation (m, isostasy datum) after erosion and deposition (SPEC §6.8b).
+    pub surf: Vec<f32>,
+    /// Sediment / strata cover thickness (m).
+    pub sed: Vec<f32>,
+    /// Cumulative rock removed by erosion (m).
+    pub exhum: Vec<f32>,
+    /// Exponentially weighted surface uplift over the last ≈ 20 Myr (m).
+    pub upl: Vec<f32>,
+    /// Sea level on the isostasy datum (m), from the conserved ocean water volume.
+    pub sea_level: f32,
+    /// Ocean water volume (m·sr) that eustatic sea level conserves.
+    pub water_volume: f64,
+    /// Seed of the drifting mantle swells (dynamic topography); fixed for the timeline.
+    pub dyn_seed: u64,
 }
 
 /// Per-plate area totals (steradians) and area-weighted centroid sums.
@@ -100,6 +114,11 @@ pub const IDENTITY: Mat3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 /// Resample the reference crust every this many steps (and after plate events).
 const RESAMPLE_EVERY: u32 = 5;
 
+/// Relaxation time (Myr) of thickened crust by lower-crustal flow and gravitational
+/// spreading. Most thinning of ranges comes from erosion (`surface`); this was 85 Myr when
+/// it stood in for erosion too.
+const LOWER_CRUST_FLOW_MYR: f64 = 250.0;
+
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct CrustRef {
     pub plate: Vec<u16>,
@@ -107,6 +126,10 @@ pub struct CrustRef {
     pub age: Vec<f32>,
     pub thick: Vec<f32>,
     pub uplift: Vec<f32>,
+    pub surf: Vec<f32>,
+    pub sed: Vec<f32>,
+    pub exhum: Vec<f32>,
+    pub upl: Vec<f32>,
 }
 
 /// Rotation matrix about unit `axis` by `ang` radians.
@@ -149,6 +172,7 @@ pub struct SimParams {
     pub mantle_heat: f64,
     pub co2_tectonic: bool,
     pub co2_base: f64,
+    pub ocean_fraction: f64,
 }
 
 impl SimParams {
@@ -160,6 +184,7 @@ impl SimParams {
             mantle_heat: cfg.tectonics.mantle_heat.clamp(0.1, 4.0),
             co2_tectonic: cfg.atmosphere.co2_evolution == crate::config::Co2Evolution::Tectonic,
             co2_base: cfg.atmosphere.co2_ppm,
+            ocean_fraction: cfg.planet.ocean_fraction,
         }
     }
 }
@@ -250,6 +275,10 @@ struct Cell {
     age: f32,
     thick: f32,
     uplift: f32,
+    surf: f32,
+    sed: f32,
+    exhum: f32,
+    upl: f32,
     /// Collision between (winner, loser) plates, if any.
     collision: Option<(u16, u16)>,
     src: u32,
@@ -276,6 +305,7 @@ impl SimState {
         }
         self.interact(mesh, params, k);
         self.regularize(mesh, params, k);
+        super::surface::step(self, mesh, params);
         self.write_back();
         self.update_kinematics(mesh, params, k);
         let changed = self.plate_events(mesh, params, k);
@@ -340,6 +370,10 @@ impl SimState {
             age: self.age.clone(),
             thick: self.thick.clone(),
             uplift: self.uplift.clone(),
+            surf: self.surf.clone(),
+            sed: self.sed.clone(),
+            exhum: self.exhum.clone(),
+            upl: self.upl.clone(),
         };
         self.rot = vec![IDENTITY; self.plates.len()];
         self.src = (0..self.plate.len() as u32).collect();
@@ -361,6 +395,10 @@ impl SimState {
             self.reference.age[s] = self.age[c];
             self.reference.thick[s] = self.thick[c];
             self.reference.uplift[s] = self.uplift[c];
+            self.reference.surf[s] = self.surf[c];
+            self.reference.sed[s] = self.sed[c];
+            self.reference.exhum[s] = self.exhum[c];
+            self.reference.upl[s] = self.upl[c];
         }
     }
 
@@ -378,6 +416,8 @@ impl SimState {
                 );
             }
         }
+        // Fresh ridge crust (depth is independent of gravity at the reference thickness).
+        let ridge_surf = isostasy(CrustType::Oceanic as u8, OCEAN_THICKNESS, 0.0, 1.0);
         let st = &*self;
         let rf = &self.reference;
         let cells: Vec<Cell> = (0..n)
@@ -418,6 +458,10 @@ impl SimState {
                     age: rf.age[s],
                     thick: rf.thick[s],
                     uplift: rf.uplift[s],
+                    surf: rf.surf[s],
+                    sed: rf.sed[s],
+                    exhum: rf.exhum[s],
+                    upl: rf.upl[s],
                     collision: None,
                     src: s as u32,
                 };
@@ -442,6 +486,10 @@ impl SimState {
                                 age: st.age[c],
                                 thick: (st.thick[c] - 1.5 * h as f32).max(15.0),
                                 uplift: 0.0,
+                                surf: st.surf[c],
+                                sed: st.sed[c],
+                                exhum: st.exhum[c],
+                                upl: st.upl[c],
                                 collision: None,
                                 src: u32::MAX,
                             }
@@ -452,6 +500,10 @@ impl SimState {
                                 age: 0.0,
                                 thick: OCEAN_THICKNESS,
                                 uplift: 0.0,
+                                surf: ridge_surf,
+                                sed: 0.0,
+                                exhum: 0.0,
+                                upl: 0.0,
                                 collision: None,
                                 src: u32::MAX,
                             }
@@ -497,6 +549,10 @@ impl SimState {
             self.age[c] = cell.age;
             self.thick[c] = cell.thick;
             self.uplift[c] = cell.uplift;
+            self.surf[c] = cell.surf;
+            self.sed[c] = cell.sed;
+            self.exhum[c] = cell.exhum;
+            self.upl[c] = cell.upl;
             self.src[c] = cell.src;
             if let Some((a, b)) = cell.collision {
                 *self.contact.entry((a.min(b), a.max(b))).or_insert(0.0) += mesh.area[c];
@@ -583,7 +639,7 @@ impl SimState {
         // Continental crust relaxes toward a passive-margin profile (thinned, stretched
         // margins → shelves; thick, stable interiors), orogens erode, oceanic crust subsides.
         let hops = coast_hops(mesh, &self.crust);
-        let ek = (1.0 - math::exp(-dt / 85.0)) as f32;
+        let ek = (1.0 - math::exp(-dt / LOWER_CRUST_FLOW_MYR)) as f32;
         let ef = (1.0 - math::exp(-dt / 18.0)) as f32;
         let esl = (1.0 - math::exp(-dt / 250.0)) as f32;
         let es = (1.0 - math::exp(-dt / 60.0)) as f32;
@@ -592,6 +648,9 @@ impl SimState {
             if ct.is_continental() {
                 let tgt = margin_target(hops[c], ct == CrustType::Craton);
                 let th = self.thick[c];
+                // Thickened crust is not relaxed here: surface processes erode it
+                // (`surface::step`), so ranges wear down at rates set by relief, rock and
+                // climate. Only a gentle lower-crustal flow remains for very thick crust.
                 self.thick[c] = match ct {
                     CrustType::Rift => th,
                     CrustType::Orogen | CrustType::VolcanicArc => {
@@ -602,7 +661,7 @@ impl SimState {
                         }
                     }
                     _ => {
-                        if hops[c] <= 5 || th < tgt - 2.0 {
+                        if th < tgt - 2.0 || (hops[c] <= 5 && th < tgt + 1.5) {
                             th + (tgt - th) * ef
                         } else if th > tgt {
                             th - (th - tgt) * ek
@@ -1436,6 +1495,9 @@ impl SimState {
 
     /// Fast isostatic elevation (m, relative to mantle reference) — before sea-level solve.
     pub fn raw_elevation(&self, g_rel: f64) -> Vec<f32> {
+        if self.surf.len() == self.plate.len() {
+            return self.surf.clone();
+        }
         (0..self.plate.len())
             .map(|c| isostasy(self.crust[c], self.thick[c], self.age[c], g_rel as f32))
             .collect()
@@ -1513,10 +1575,10 @@ pub fn margin_target(hops: u8, craton: bool) -> f32 {
         2 => 32.2,
         3 => 33.4,
         4 => 34.4,
-        5 => 35.2,
-        6 => 35.8,
-        7 => 36.2,
-        _ => 36.5,
+        5 => 35.6,
+        6 => 36.4,
+        7 => 36.9,
+        _ => 37.3,
     };
     if craton && hops >= 6 { t - 0.3 } else { t }
 }

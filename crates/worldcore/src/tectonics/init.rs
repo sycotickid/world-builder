@@ -434,7 +434,20 @@ pub fn initial_state(config: &WorldConfig, mesh: &SphereMesh, key: Key) -> SimSt
         since_resample: 0,
         target_plates: n_plates as u32,
         cont_target: cont_area / total_area,
+        surf: Vec::new(),
+        sed: Vec::new(),
+        exhum: Vec::new(),
+        upl: Vec::new(),
+        sea_level: 0.0,
+        water_volume: 0.0,
+        dyn_seed: key.derive("mantle-swells").0,
     };
+    super::surface::init(
+        &mut st,
+        mesh,
+        config.planet.g_rel(),
+        config.planet.ocean_fraction,
+    );
     st.resample();
     st
 }
