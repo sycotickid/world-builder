@@ -53,19 +53,25 @@ impl World {
 
     /// Local relief per cell: max elevation difference to any neighbour (m).
     pub fn relief(&self) -> &[f32] {
-        self.relief.get_or_init(|| {
-            (0..self.mesh.len())
-                .into_par_iter()
-                .map(|c| {
-                    let e = self.elevation[c];
-                    self.mesh
-                        .neighbors(c)
-                        .iter()
-                        .map(|&n| (self.elevation[n as usize] - e).abs())
-                        .fold(0.0, f32::max)
-                })
-                .collect()
-        })
+        if let Some(r) = self.relief.get() {
+            return r;
+        }
+        // Computed OUTSIDE `get_or_init`: a rayon job blocking on a OnceLock whose
+        // initialiser is itself a parallel job (possibly on the same worker's stack, via
+        // work stealing) deadlocks the pool. Racing threads compute identical values.
+        let r: Vec<f32> = (0..self.mesh.len())
+            .into_par_iter()
+            .map(|c| {
+                let e = self.elevation[c];
+                self.mesh
+                    .neighbors(c)
+                    .iter()
+                    .map(|&n| (self.elevation[n as usize] - e).abs())
+                    .fold(0.0, f32::max)
+            })
+            .collect();
+        let _ = self.relief.set(r);
+        self.relief.get().expect("just set")
     }
 
     /// Invalidates derived caches after `elevation` changes.
