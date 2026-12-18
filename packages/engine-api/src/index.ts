@@ -5,6 +5,10 @@
  * interface arrives with the web build (M11). The interface grows milestone by milestone.
  */
 
+import type { WorldConfig } from "./config";
+
+export * from "./config";
+
 export interface EngineInfo {
   engineVersion: string;
   appVersion: string;
@@ -12,13 +16,28 @@ export interface EngineInfo {
   threads: number;
 }
 
-/** Raster layers served by the tile protocol. */
-export type LayerId = "test";
+export interface WorldSummary {
+  id: string;
+  cells: number;
+  radiusKm: number;
+  oceanFraction: number;
+  minElevation: number;
+  maxElevation: number;
+  millis: number;
+}
+
+/**
+ * Raster layer ids understood by the tile renderer, e.g. `elevation`, `steps:500`,
+ * `temperature:annual`, `precipitation:6`, `dem`, `dem-bathy`, `plates`, `biome`.
+ */
+export type LayerId = string;
 
 export interface EngineAPI {
   info(): Promise<EngineInfo>;
-  /** XYZ tile URL template (`{z}/{x}/{y}`) suitable for a MapLibre raster source. */
-  tileUrl(layer: LayerId): string;
+  /** M1: noise-only preview planet. */
+  createNoiseWorld(config: WorldConfig): Promise<WorldSummary>;
+  /** XYZ tile URL template (`{z}/{x}/{y}`) for a MapLibre source. `worldId = "none"` = test pattern. */
+  tileUrl(worldId: string, layer: LayerId): string;
 }
 
 export { NativeEngine } from "./native";

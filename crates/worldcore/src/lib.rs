@@ -6,8 +6,26 @@
 
 #![deny(clippy::disallowed_methods)]
 
+pub mod biome;
+pub mod climate;
+pub mod config;
+pub mod epoch;
+pub mod golden;
+pub mod hashing;
+pub mod hydro;
 pub mod math;
+pub mod mesh;
+pub mod noise;
+pub mod palette;
+pub mod population;
+pub mod progress;
+pub mod render;
+pub mod rng;
+pub mod sealevel;
+pub mod tectonics;
+pub mod terrain;
 pub mod tile;
+pub mod world;
 
 /// Bumped whenever an algorithm change alters generated output (SPEC §4.5).
 pub const ENGINE_VERSION: &str = "0.1.0";

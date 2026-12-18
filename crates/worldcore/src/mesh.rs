@@ -1,0 +1,402 @@
+//! Tier A simulation mesh (SPEC §3.2): a spherical Delaunay triangulation of a jittered
+//! Fibonacci lattice, and its Voronoi dual (one simulation cell per point).
+//!
+//! Construction: stereographic projection from one point, planar Delaunay (delaunator,
+//! robust predicates, no transcendentals), then the convex-hull ring is closed with fan
+//! triangles to the projection pole. All triangles are oriented counter-clockwise when
+//! seen from outside the sphere.
+
+use crate::math::{self, Vec3};
+use crate::rng::Key;
+
+#[derive(Clone, Debug)]
+pub struct SphereMesh {
+    /// Cell sites on the unit sphere.
+    pub points: Vec<Vec3>,
+    /// Delaunay triangles, CCW from outside.
+    pub triangles: Vec<[u32; 3]>,
+    /// Spherical circumcenters (= Voronoi vertices), one per triangle.
+    pub circumcenters: Vec<Vec3>,
+    /// CSR offsets shared by `nbr` and `tris` (a closed mesh has degree == incident triangles).
+    pub off: Vec<u32>,
+    /// Neighbours of each cell in CCW order. `nbr[k]` is the edge shared by `tris[k-1]` and `tris[k]`.
+    pub nbr: Vec<u32>,
+    /// Incident triangles of each cell in CCW order.
+    pub tris: Vec<u32>,
+    /// Voronoi cell areas in steradians (sum ≈ 4π).
+    pub area: Vec<f64>,
+    /// Mean angular spacing between sites (radians).
+    pub spacing: f64,
+    lookup: Vec<u32>,
+}
+
+const LOOKUP_W: usize = 512;
+const LOOKUP_H: usize = 256;
+
+/// Cell counts for the quality presets (SPEC §3.2).
+pub fn cells_for_quality(q: crate::config::Quality) -> usize {
+    use crate::config::Quality::*;
+    match q {
+        Draft => 40_962,
+        Standard => 163_842,
+        High => 655_362,
+        Ultra => 2_621_442,
+    }
+}
+
+impl SphereMesh {
+    /// Builds a mesh with `n` cells. `jitter` ∈ [0, 1] perturbs the lattice; `relax` Lloyd passes.
+    pub fn build(n: usize, key: Key, jitter: f64, relax: u32) -> Self {
+        assert!(n >= 12, "mesh needs at least 12 points");
+        let mut points = fibonacci(n, key, jitter);
+        let mut mesh = Self::from_points(points.clone());
+        for _ in 0..relax {
+            for (c, p) in points.iter_mut().enumerate() {
+                let mut acc = [0.0; 3];
+                for &t in mesh.cell_tris(c) {
+                    acc = math::add(acc, mesh.circumcenters[t as usize]);
+                }
+                *p = math::normalize(acc);
+            }
+            // Keep the projection pole stable so the triangulation stays well-conditioned.
+            mesh = Self::from_points(points.clone());
+        }
+        mesh
+    }
+
+    pub fn len(&self) -> usize {
+        self.points.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.points.is_empty()
+    }
+
+    #[inline]
+    pub fn neighbors(&self, c: usize) -> &[u32] {
+        &self.nbr[self.off[c] as usize..self.off[c + 1] as usize]
+    }
+
+    #[inline]
+    pub fn cell_tris(&self, c: usize) -> &[u32] {
+        &self.tris[self.off[c] as usize..self.off[c + 1] as usize]
+    }
+
+    /// Builds the triangulation and adjacency for given unit-sphere sites.
+    pub fn from_points(points: Vec<Vec3>) -> Self {
+        let n = points.len();
+        let triangles = triangulate(&points);
+        let circumcenters: Vec<Vec3> = triangles
+            .iter()
+            .map(|t| {
+                let (a, b, c) = (
+                    points[t[0] as usize],
+                    points[t[1] as usize],
+                    points[t[2] as usize],
+                );
+                math::normalize(math::cross(math::sub(b, a), math::sub(c, a)))
+            })
+            .collect();
+
+        // CSR of incident triangles.
+        let mut deg = vec![0u32; n];
+        for t in &triangles {
+            for &v in t {
+                deg[v as usize] += 1;
+            }
+        }
+        let mut off = vec![0u32; n + 1];
+        for i in 0..n {
+            off[i + 1] = off[i] + deg[i];
+        }
+        let mut fill = off.clone();
+        let mut raw_tris = vec![0u32; off[n] as usize];
+        for (ti, t) in triangles.iter().enumerate() {
+            for &v in t {
+                raw_tris[fill[v as usize] as usize] = ti as u32;
+                fill[v as usize] += 1;
+            }
+        }
+
+        // Order incident triangles CCW around each vertex by chaining shared edges:
+        // for vertex a, tri (a, nx, pv) is followed by the tri whose `nx` equals this `pv`.
+        let mut tris = vec![0u32; raw_tris.len()];
+        let mut nbr = vec![0u32; raw_tris.len()];
+        let rot = |t: &[u32; 3], a: u32| -> (u32, u32) {
+            if t[0] == a {
+                (t[1], t[2])
+            } else if t[1] == a {
+                (t[2], t[0])
+            } else {
+                (t[0], t[1])
+            }
+        };
+        for a in 0..n {
+            let (s, e) = (off[a] as usize, off[a + 1] as usize);
+            let local = &raw_tris[s..e];
+            // Deterministic start: the incident triangle with the smallest index.
+            let mut cur = *local.iter().min().expect("vertex without triangles");
+            for k in 0..(e - s) {
+                let (nx, pv) = rot(&triangles[cur as usize], a as u32);
+                tris[s + k] = cur;
+                nbr[s + k] = nx;
+                if k + 1 < e - s {
+                    cur = *local
+                        .iter()
+                        .find(|&&t| rot(&triangles[t as usize], a as u32).0 == pv)
+                        .expect("non-manifold triangulation");
+                }
+            }
+        }
+
+        // Voronoi cell areas: fan of spherical triangles (site, cc_k, cc_k+1).
+        let mut area = vec![0.0; n];
+        for (c, ar) in area.iter_mut().enumerate() {
+            let p = points[c];
+            let ts = &tris[off[c] as usize..off[c + 1] as usize];
+            for k in 0..ts.len() {
+                let a = circumcenters[ts[k] as usize];
+                let b = circumcenters[ts[(k + 1) % ts.len()] as usize];
+                *ar += spherical_triangle_area(p, a, b);
+            }
+        }
+
+        let spacing = math::sqrt(4.0 * math::PI / n as f64);
+        let mut mesh = SphereMesh {
+            points,
+            triangles,
+            circumcenters,
+            off,
+            nbr,
+            tris,
+            area,
+            spacing,
+            lookup: Vec::new(),
+        };
+        mesh.build_lookup();
+        mesh
+    }
+
+    fn build_lookup(&mut self) {
+        let mut lookup = vec![0u32; LOOKUP_W * LOOKUP_H];
+        let mut hint = 0u32;
+        for y in 0..LOOKUP_H {
+            let lat = 90.0 - (y as f64 + 0.5) * 180.0 / LOOKUP_H as f64;
+            for x in 0..LOOKUP_W {
+                let lon = (x as f64 + 0.5) * 360.0 / LOOKUP_W as f64 - 180.0;
+                hint = self.walk(math::from_lat_lon(lat, lon), hint);
+                lookup[y * LOOKUP_W + x] = hint;
+            }
+            hint = lookup[y * LOOKUP_W];
+        }
+        self.lookup = lookup;
+    }
+
+    /// Greedy walk on the Delaunay graph; converges to the nearest site.
+    pub fn walk(&self, p: Vec3, start: u32) -> u32 {
+        let mut cur = start as usize;
+        let mut best = math::dot(self.points[cur], p);
+        loop {
+            let mut next = cur;
+            for &nb in self.neighbors(cur) {
+                let d = math::dot(self.points[nb as usize], p);
+                if d > best {
+                    best = d;
+                    next = nb as usize;
+                }
+            }
+            if next == cur {
+                return cur as u32;
+            }
+            cur = next;
+        }
+    }
+
+    /// Coarse starting cell for a position (lat/lon grid lookup).
+    pub fn lookup_hint(&self, p: Vec3) -> u32 {
+        let (lat, lon) = math::to_lat_lon(p);
+        let y = (((90.0 - lat) / 180.0 * LOOKUP_H as f64) as usize).min(LOOKUP_H - 1);
+        let x = (((lon + 180.0) / 360.0 * LOOKUP_W as f64) as usize).min(LOOKUP_W - 1);
+        self.lookup[y * LOOKUP_W + x]
+    }
+
+    /// Nearest cell to `p`. Pass the previous result as `hint` for coherent queries, or `None`.
+    pub fn nearest(&self, p: Vec3, hint: Option<u32>) -> u32 {
+        self.walk(p, hint.unwrap_or_else(|| self.lookup_hint(p)))
+    }
+
+    /// Delaunay triangle containing `p` and barycentric weights for its vertices.
+    /// Returns `(vertices, weights, nearest_cell)`.
+    pub fn locate(&self, p: Vec3, hint: Option<u32>) -> ([u32; 3], [f64; 3], u32) {
+        let c = self.nearest(p, hint);
+        let check = |cell: u32| -> Option<([u32; 3], [f64; 3])> {
+            for &t in self.cell_tris(cell as usize) {
+                let tri = self.triangles[t as usize];
+                let (a, b, cc) = (
+                    self.points[tri[0] as usize],
+                    self.points[tri[1] as usize],
+                    self.points[tri[2] as usize],
+                );
+                let wa = math::dot(math::cross(b, cc), p);
+                let wb = math::dot(math::cross(cc, a), p);
+                let wc = math::dot(math::cross(a, b), p);
+                if wa >= -1e-15 && wb >= -1e-15 && wc >= -1e-15 {
+                    let s = wa + wb + wc;
+                    if s > 0.0 {
+                        return Some((tri, [wa / s, wb / s, wc / s]));
+                    }
+                }
+            }
+            None
+        };
+        if let Some((t, w)) = check(c) {
+            return (t, w, c);
+        }
+        for &nb in self.neighbors(c as usize) {
+            if let Some((t, w)) = check(nb) {
+                return (t, w, c);
+            }
+        }
+        ([c, c, c], [1.0, 0.0, 0.0], c)
+    }
+
+    /// Barycentric interpolation of a per-cell field at `p`.
+    pub fn sample(&self, field: &[f32], p: Vec3, hint: Option<u32>) -> (f32, u32) {
+        let (t, w, c) = self.locate(p, hint);
+        let v = f64::from(field[t[0] as usize]) * w[0]
+            + f64::from(field[t[1] as usize]) * w[1]
+            + f64::from(field[t[2] as usize]) * w[2];
+        (v as f32, c)
+    }
+
+    /// Great-circle distance between two cells in radians.
+    #[inline]
+    pub fn dist(&self, a: usize, b: usize) -> f64 {
+        math::angle(self.points[a], self.points[b])
+    }
+}
+
+/// Jittered Fibonacci lattice with `n` points.
+pub fn fibonacci(n: usize, key: Key, jitter: f64) -> Vec<Vec3> {
+    let golden = math::PI * (3.0 - math::sqrt(5.0));
+    let spacing = math::sqrt(4.0 * math::PI / n as f64);
+    (0..n)
+        .map(|i| {
+            let z = 1.0 - 2.0 * (i as f64 + 0.5) / n as f64;
+            let r = math::sqrt(1.0 - z * z);
+            let th = golden * i as f64;
+            let p = [r * math::cos(th), r * math::sin(th), z];
+            if jitter <= 0.0 {
+                return p;
+            }
+            let (e, nn) = math::tangent_basis(p);
+            let a = key.signed(i as u64, 0, 0) * 0.5 * jitter * spacing;
+            let b = key.signed(i as u64, 1, 0) * 0.5 * jitter * spacing;
+            math::normalize(math::add(
+                p,
+                math::add(math::scale(e, a), math::scale(nn, b)),
+            ))
+        })
+        .collect()
+}
+
+fn triangulate(points: &[Vec3]) -> Vec<[u32; 3]> {
+    let n = points.len();
+    let pole = points[n - 1];
+    let (u, v) = math::tangent_basis(pole);
+    let proj: Vec<delaunator::Point> = points[..n - 1]
+        .iter()
+        .map(|&q| {
+            let d = 1.0 - math::dot(q, pole);
+            delaunator::Point {
+                x: math::dot(q, u) / d,
+                y: math::dot(q, v) / d,
+            }
+        })
+        .collect();
+    let t = delaunator::triangulate(&proj);
+    let mut tris: Vec<[u32; 3]> = t
+        .triangles
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|c| [c[0] as u32, c[1] as u32, c[2] as u32])
+        .collect();
+    let h = t.hull.len();
+    for i in 0..h {
+        tris.push([t.hull[i] as u32, t.hull[(i + 1) % h] as u32, (n - 1) as u32]);
+    }
+    for tri in &mut tris {
+        let (a, b, c) = (
+            points[tri[0] as usize],
+            points[tri[1] as usize],
+            points[tri[2] as usize],
+        );
+        let nrm = math::cross(math::sub(b, a), math::sub(c, a));
+        if math::dot(nrm, math::add(math::add(a, b), c)) < 0.0 {
+            tri.swap(1, 2);
+        }
+    }
+    tris
+}
+
+/// Area of the spherical triangle (a, b, c) on the unit sphere (Van Oosterom–Strackee).
+pub fn spherical_triangle_area(a: Vec3, b: Vec3, c: Vec3) -> f64 {
+    let num = math::dot(a, math::cross(b, c)).abs();
+    let den = 1.0 + math::dot(a, b) + math::dot(b, c) + math::dot(c, a);
+    2.0 * math::atan2(num, den)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mesh(n: usize) -> SphereMesh {
+        SphereMesh::build(n, Key::from_seed("mesh-test"), 0.4, 1)
+    }
+
+    #[test]
+    fn topology_is_closed_sphere() {
+        let m = mesh(2562);
+        assert_eq!(m.triangles.len(), 2 * m.len() - 4, "Euler characteristic");
+        let total: f64 = m.area.iter().sum();
+        assert!((total - 4.0 * math::PI).abs() < 1e-6, "area {total}");
+        for c in 0..m.len() {
+            assert!(m.neighbors(c).len() >= 3);
+            for &nb in m.neighbors(c) {
+                assert!(
+                    m.neighbors(nb as usize).contains(&(c as u32)),
+                    "adjacency symmetric"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn locate_finds_containing_triangle() {
+        let m = mesh(2562);
+        let k = Key::from_seed("probe");
+        let mut rng = k.rng();
+        for _ in 0..2000 {
+            let p = rng.unit_vector();
+            let (_, w, c) = m.locate(p, None);
+            assert!(w.iter().all(|&x| x >= -1e-9), "weights {w:?}");
+            // nearest must be a true nearest neighbour
+            let brute = (0..m.len())
+                .max_by(|&a, &b| math::dot(m.points[a], p).total_cmp(&math::dot(m.points[b], p)))
+                .unwrap();
+            assert_eq!(
+                math::dot(m.points[c as usize], p),
+                math::dot(m.points[brute], p)
+            );
+        }
+    }
+
+    #[test]
+    fn deterministic() {
+        let a = mesh(1000);
+        let b = mesh(1000);
+        assert_eq!(a.points, b.points);
+        assert_eq!(a.triangles, b.triangles);
+    }
+}

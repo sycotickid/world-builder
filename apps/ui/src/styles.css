@@ -1,8 +1,14 @@
 :root {
   color-scheme: dark;
   font-family: system-ui, "Segoe UI", sans-serif;
+  font-size: 13px;
   background: #05060a;
   color: #e6e8ee;
+  --panel: #0d1018;
+  --panel-2: #151a26;
+  --line: #232a3a;
+  --accent: #e2553f;
+  --muted: #8c94a8;
 }
 
 html,
@@ -13,13 +19,109 @@ body,
 }
 
 .app {
-  position: relative;
+  display: grid;
+  grid-template-columns: 300px 1fr;
   height: 100%;
 }
 
-.globe {
-  position: absolute;
-  inset: 0;
+.stage {
+  position: relative;
+  display: grid;
+  grid-template-rows: 1fr auto;
+  min-width: 0;
+}
+
+.map {
+  position: relative;
+  min-height: 0;
+}
+
+.sidebar {
+  background: var(--panel);
+  border-right: 1px solid var(--line);
+  overflow-y: auto;
+}
+
+.sidebar section {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.sidebar h2 {
+  margin: 0 0 8px;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+
+.sidebar h3 {
+  margin: 10px 0 4px;
+  font-size: 12px;
+}
+
+label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-bottom: 8px;
+}
+
+label.row {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+input,
+select,
+button {
+  font: inherit;
+  color: inherit;
+}
+
+input:not([type]),
+input[type="text"],
+input[type="number"],
+select {
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 4px 6px;
+}
+
+button {
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 5px 10px;
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+  border-color: #3a4560;
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: white;
+  font-weight: 600;
+  width: 100%;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.small {
+  font-size: 11px;
 }
 
 .hud {
@@ -32,13 +134,16 @@ body,
   padding: 8px 12px;
   border-radius: 8px;
   background: rgb(10 12 20 / 0.75);
-  font-size: 13px;
   pointer-events: none;
 }
 
 .hud strong {
   font-size: 15px;
   letter-spacing: 0.02em;
+}
+
+.busy {
+  color: #ffd27a;
 }
 
 .hud-error {

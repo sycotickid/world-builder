@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { EngineAPI, EngineInfo, LayerId } from "./index";
+import type { EngineAPI, EngineInfo, LayerId, WorldConfig, WorldSummary } from "./index";
 
 /**
  * Custom URI schemes are exposed differently per webview: WebView2 (Windows) and Android
@@ -17,7 +17,11 @@ export class NativeEngine implements EngineAPI {
     return invoke<EngineInfo>("engine_info");
   }
 
-  tileUrl(layer: LayerId): string {
-    return `${this.tileBase}/${layer}/{z}/{x}/{y}.png`;
+  createNoiseWorld(config: WorldConfig): Promise<WorldSummary> {
+    return invoke<WorldSummary>("create_noise_world", { config });
+  }
+
+  tileUrl(worldId: string, layer: LayerId): string {
+    return `${this.tileBase}/${worldId}/${encodeURIComponent(layer)}/{z}/{x}/{y}.png`;
   }
 }
