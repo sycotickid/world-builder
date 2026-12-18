@@ -1,14 +1,18 @@
 //! Rock and uplift properties the surface processes read from `Geology`.
 //!
-//! Deep-time surface evolution (plate history) will expose per-cell rock erodibility,
-//! sediment cover, recent uplift, eroded relief and exhumation on `Geology`. Until those
-//! fields are merged, each accessor derives a fallback from crust type, crust age, the
-//! present uplift rate and the terrain. Every accessor is marked `CONTRACT`: switching
-//! to the real field is a one-line change per accessor.
+//! Deep-time surface evolution (plate history) exposes per-cell rock erodibility,
+//! sediment cover and recent uplift on `Geology`. Each accessor reads that field when it
+//! covers the mesh and otherwise falls back to an estimate from crust type, crust age,
+//! the present uplift rate and the terrain.
 
 use crate::tectonics::{CrustType, Geology};
 
 use super::Sculpt;
+
+/// The deep-time field `v` when it covers this mesh.
+fn field(v: &[f32], n: usize) -> Option<&[f32]> {
+    (v.len() == n).then_some(v)
+}
 
 /// Rock types the fallbacks distinguish.
 fn crust(g: &Geology, c: usize) -> CrustType {
@@ -21,11 +25,14 @@ fn ok(g: &Geology, n: usize) -> bool {
 
 /// Rock erodibility in [0.2, 1]: 0.2 hard basement … 0.6 volcanic … 1 soft sediment.
 ///
-/// CONTRACT: switch to `g.erodibility[c]` once merged.
+/// From the deep-time `Geology::erodibility` field; derived from crust type when absent.
 pub fn erodibility(s: &Sculpt<'_>, c: usize) -> f32 {
     let Some(g) = s.w.geology.as_ref().filter(|g| ok(g, s.n())) else {
         return soft_cover_proxy(s, c);
     };
+    if let Some(v) = field(&g.erodibility, s.n()) {
+        return v[c].clamp(0.2, 1.0);
+    }
     match crust(g, c) {
         CrustType::Craton => 0.25,
         CrustType::Orogen => 0.35,
@@ -41,8 +48,9 @@ pub fn erodibility(s: &Sculpt<'_>, c: usize) -> f32 {
 
 /// Erodibility of the rock below the sediment cover (basement).
 ///
-/// CONTRACT: derive from `g.erodibility` and `g.sediment_m` once merged (the basement is
-/// the rock exposed once incision exceeds the cover).
+/// The rock exposed once incision cuts through the cover: hard crystalline basement,
+/// except volcanic arcs. (Deep-time erodibility blends the cover in; the basement is the
+/// crust-type value underneath.)
 pub fn basement_erodibility(s: &Sculpt<'_>, c: usize) -> f32 {
     match s.w.geology.as_ref().filter(|g| ok(g, s.n())) {
         Some(g) if crust(g, c) == CrustType::VolcanicArc => 0.6,
@@ -52,11 +60,14 @@ pub fn basement_erodibility(s: &Sculpt<'_>, c: usize) -> f32 {
 
 /// Sediment / soft-strata thickness over basement (m).
 ///
-/// CONTRACT: switch to `g.sediment_m[c]` once merged.
+/// From the deep-time `Geology::sediment_m` field; estimated when absent.
 pub fn sediment_m(s: &Sculpt<'_>, c: usize) -> f32 {
     let Some(g) = s.w.geology.as_ref().filter(|g| ok(g, s.n())) else {
         return 600.0 + 900.0 * soft_cover_proxy(s, c);
     };
+    if let Some(v) = field(&g.sediment_m, s.n()) {
+        return v[c].max(0.0);
+    }
     match crust(g, c) {
         CrustType::Craton => 150.0,
         CrustType::Orogen => 50.0,
@@ -68,8 +79,15 @@ pub fn sediment_m(s: &Sculpt<'_>, c: usize) -> f32 {
 
 /// Cumulative surface uplift over roughly the last 20 Myr (m).
 ///
-/// CONTRACT: switch to `g.uplift_recent_m[c]` once merged.
+/// From the deep-time `Geology::uplift_recent_m` field; estimated when absent.
 pub fn uplift_recent_m(s: &Sculpt<'_>, c: usize) -> f32 {
+    if let Some(v) =
+        s.w.geology
+            .as_ref()
+            .and_then(|g| field(&g.uplift_recent_m, s.n()))
+    {
+        return v[c].clamp(0.0, 6000.0);
+    }
     // Present rate (m/Myr) sustained over the window, plus the height of elevated
     // low-relief plateaus (they were raised as a block; rivers on them are not yet graded
     // to it).
@@ -84,7 +102,9 @@ pub fn uplift_recent_m(s: &Sculpt<'_>, c: usize) -> f32 {
 
 /// Present uplift rate (m/Myr) for graded-slope estimates.
 ///
-/// CONTRACT: `g.uplift_recent_m[c] / 20.0` (its ~20 Myr window) once merged.
+/// Present tectonic uplift rate (m/Myr) for graded-slope estimates. Deliberately not the
+/// 20 Myr mean of `uplift_recent_m`: a block raised in one pulse is not rising now, and
+/// treating it as steadily rising would make its rivers look already graded.
 pub fn uplift_rate(s: &Sculpt<'_>, c: usize) -> f32 {
     s.w.geology
         .as_ref()

@@ -64,7 +64,26 @@ pub fn upsample(coarse: &SphereMesh, st: &SimState, fine: &SphereMesh, radius_km
         boundary: u8,
         uplift: f32,
         stress: [f32; 3],
+        relief: f32,
+        sed: f32,
+        erod: f32,
+        upl: f32,
+        exhum: f32,
     }
+    // Surface-evolution fields (absent on states that predate them).
+    let has_surface = st.surf.len() == coarse.len();
+    let relief: Vec<f32> = if has_surface {
+        st.surf.iter().map(|&h| h - st.sea_level).collect()
+    } else {
+        Vec::new()
+    };
+    let erod: Vec<f32> = if has_surface {
+        (0..coarse.len())
+            .map(|c| super::surface::erodibility(st.crust[c], st.age[c], st.sed[c], st.exhum[c]))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let out: Vec<Out> = fine
         .points
         .par_iter()
@@ -102,6 +121,23 @@ pub fn upsample(coarse: &SphereMesh, st: &SimState, fine: &SphereMesh, radius_km
                 boundary: info.kind[near],
                 uplift: lerp(&st.uplift),
                 stress: [s[0] as f32, s[1] as f32, s[2] as f32],
+                relief: if has_surface { lerp(&relief) } else { 0.0 },
+                sed: if has_surface {
+                    class_lerp(&st.sed)
+                } else {
+                    0.0
+                },
+                erod: if has_surface { class_lerp(&erod) } else { 0.0 },
+                upl: if has_surface {
+                    class_lerp(&st.upl)
+                } else {
+                    0.0
+                },
+                exhum: if has_surface {
+                    class_lerp(&st.exhum)
+                } else {
+                    0.0
+                },
             }
         })
         .collect();
@@ -132,6 +168,13 @@ pub fn upsample(coarse: &SphereMesh, st: &SimState, fine: &SphereMesh, radius_km
         g.boundary.push(o.boundary);
         g.uplift.push(o.uplift);
         g.stress_dir.push(o.stress);
+        if has_surface {
+            g.relief_m.push(o.relief);
+            g.sediment_m.push(o.sed);
+            g.erodibility.push(o.erod);
+            g.uplift_recent_m.push(o.upl);
+            g.exhumation_m.push(o.exhum);
+        }
     }
     // Mark continental plates.
     let mut cont_cells = vec![0usize; st.plates.len()];

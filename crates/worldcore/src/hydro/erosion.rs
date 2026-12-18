@@ -16,7 +16,7 @@ const DT_MYR: f64 = 0.1;
 const BASE_MYR: f64 = 2.0;
 const MAX_MYR: f64 = 6.0;
 /// Stream-power erodibility K (yr⁻¹, area in m², m = 0.5, n = 1).
-const K_F: f64 = 2.5e-7;
+const K_F: f64 = 4.0e-8;
 /// Glaciated cells erode this much faster.
 const GLACIAL_MULT: f64 = 3.0;
 /// Annual mean temperature below which a cell is glaciated (°C).
@@ -24,7 +24,7 @@ const GLACIAL_T: f64 = -2.0;
 /// Maximum fjord depth below sea level (m).
 const FJORD_DEPTH: f64 = 300.0;
 /// Hillslope diffusion, dimensionless per neighbour per Myr.
-const KD_PER_MYR: f64 = 0.02;
+const KD_PER_MYR: f64 = 0.01;
 /// Talus transfer fraction per step and critical slope (tan) at mesh scale.
 const KT: f64 = 0.1;
 const TALUS: f64 = 0.08;
@@ -33,7 +33,7 @@ const KCAP: f64 = 3.0e4;
 /// Maximum deposition thickness per cell and step (m).
 const MAX_DEP: f64 = 30.0;
 /// Glacial valley widening rate per step.
-const WG: f64 = 0.03;
+const WG: f64 = 0.008;
 /// Shelf depth: marine deposition happens on shelves shallower than this.
 const SHELF: f64 = 300.0;
 /// River mouths shallower than this build subaerial deltas up to `DELTA_TOP`; deeper

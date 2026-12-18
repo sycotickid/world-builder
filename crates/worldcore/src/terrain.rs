@@ -52,32 +52,69 @@ pub fn noise_elevation(config: &WorldConfig, mesh: &SphereMesh) -> Vec<f32> {
 pub fn noise_world(config: &WorldConfig) -> World {
     let mesh = Arc::new(build_mesh(config));
     let elev = noise_elevation(config, &mesh);
-    World::new(config.clone(), mesh, elev)
+    let geology = noise_geology(&elev);
+    let mut w = World::new(config.clone(), mesh, elev);
+    w.geology = Some(geology);
+    w
 }
 
-/// Distance fields (km, `INFINITY` where unreached) that place tectonic landforms.
+/// Default geology for a noise-only world (no plate history): one plate, land on
+/// continental crust and sea on oceanic crust, no boundaries or uplift. Surface fields
+/// (SPEC §6.8b) get plausible defaults: the noise surface as relief, sediment cover on
+/// lowlands and continental shelves, erodibility from that cover.
+pub fn noise_geology(elev: &[f32]) -> crate::tectonics::Geology {
+    use crate::math::smoothstep;
+    use crate::tectonics::{CONT_THICKNESS, CrustType, OCEAN_THICKNESS};
+    let n = elev.len();
+    let mut g = crate::tectonics::Geology {
+        plate: vec![0; n],
+        boundary: vec![0; n],
+        uplift: vec![0.0; n],
+        stress_dir: vec![[0.0; 3]; n],
+        uplift_recent_m: vec![0.0; n],
+        exhumation_m: vec![0.0; n],
+        ..Default::default()
+    };
+    for &e in elev {
+        let land = e >= -150.0;
+        let crust = if land {
+            CrustType::Continental
+        } else {
+            CrustType::Oceanic
+        } as u8;
+        let age = if land { 800.0 } else { 80.0 };
+        let sed = if land {
+            1200.0 * (1.0 - smoothstep(0.0, 900.0, f64::from(e))) as f32
+        } else {
+            300.0
+        };
+        g.crust.push(crust);
+        g.crust_age.push(age);
+        g.thickness.push(if land {
+            CONT_THICKNESS
+        } else {
+            OCEAN_THICKNESS
+        });
+        g.relief_m.push(e);
+        g.sediment_m.push(sed);
+        g.erodibility
+            .push(crate::tectonics::surface::erodibility(crust, age, sed, 0.0));
+    }
+    g
+}
+
+/// Distance fields (km, `INFINITY` where unreached) that place fine tectonic detail.
 struct Fields {
     /// Continental crust, plus small oceanic inclusions inside continents.
     land_like: Vec<bool>,
-    /// From oceanic crust, through continental crust: coastal plains vs interiors.
-    ocean: Vec<f32>,
-    /// From continental crust, through oceanic crust: shelves and continental rise.
-    cont: Vec<f32>,
     /// From subducting-plate cells through oceanic crust: trenches.
     trench: Vec<f32>,
-    /// From ocean–continent subduction, through anything: Andean ranges and back-arcs.
+    /// From ocean–continent subduction, through anything: active arcs.
     active: Vec<f32>,
-    /// From continent–continent convergence and orogen crust: Himalayan ranges, plateaus.
-    collision: Vec<f32>,
-    /// From old sutures (crust-age jumps inside continents): eroded Appalachian belts.
-    suture: Vec<f32>,
-    /// From rift crust: grabens and uplifted shoulders.
+    /// From rift crust: fault blocks.
     rift: Vec<f32>,
 }
 
-/// Crust formation-age jump between neighbouring continental cells (Myr per 100 km) that
-/// marks an old terrane boundary.
-const SUTURE_AGE_JUMP: f64 = 400.0;
 /// Oceanic regions smaller than this (cells) inside continents are treated as continental.
 const MIN_OCEAN_CELLS: usize = 150;
 
@@ -86,7 +123,7 @@ fn fields(mesh: &SphereMesh, g: &crate::tectonics::Geology, r: f64) -> Fields {
     use crate::tectonics::{Boundary, CrustType, is_cont};
     let n = mesh.len();
     // Small oceanic inclusions inside continents (relic basins, upsampling specks) count as
-    // continental, so they neither fake an interior coastline nor punch abyssal holes.
+    // continental, so they get continental detail rather than abyssal hills.
     let mut land_like: Vec<bool> = (0..n).map(|c| is_cont(g.crust[c])).collect();
     let (_, oceans) = crate::graph::components(mesh, |c| !land_like[c]);
     for cells in oceans.iter().filter(|cs| cs.len() < MIN_OCEAN_CELLS) {
@@ -99,97 +136,28 @@ fn fields(mesh: &SphereMesh, g: &crate::tectonics::Geology, r: f64) -> Fields {
         |v: Vec<f32>| -> Vec<f32> { v.into_iter().map(|d| (f64::from(d) * r) as f32).collect() };
     let conv = Boundary::Convergent as u8;
     let sub = Boundary::Subduction as u8;
-
-    // Independent Dijkstra fields run concurrently (each is serial and deterministic).
-    let ((ocean, cont_d), (trench, active)) = rayon::join(
-        || {
-            rayon::join(
-                || {
-                    to_km(distance_field(
-                        mesh,
-                        (0..n).filter(|&c| !cont(c)),
-                        cont,
-                        2500.0 / r,
-                    ))
-                },
-                || {
-                    to_km(distance_field(
-                        mesh,
-                        (0..n).filter(|&c| cont(c)),
-                        |c| !cont(c),
-                        500.0 / r,
-                    ))
-                },
-            )
-        },
-        || {
-            rayon::join(
-                || {
-                    to_km(distance_field(
-                        mesh,
-                        (0..n).filter(|&c| g.boundary[c] == sub),
-                        |c| !cont(c),
-                        250.0 / r,
-                    ))
-                },
-                || {
-                    to_km(distance_field(
-                        mesh,
-                        (0..n).filter(|&c| {
-                            g.boundary[c] == sub || (g.boundary[c] == conv && !cont(c))
-                        }),
-                        |_| true,
-                        900.0 / r,
-                    ))
-                },
-            )
-        },
-    );
-    let collision_f = || {
-        to_km(distance_field(
-            mesh,
-            (0..n).filter(|&c| {
-                cont(c)
-                    && (g.crust[c] == CrustType::Orogen as u8
-                        || (g.boundary[c] == conv && f64::from(ocean[c]) > 120.0))
-            }),
-            cont,
-            1500.0 / r,
-        ))
-    };
-    let suture_f = || {
-        let suture_src: Vec<usize> = (0..n)
-            .filter(|&c| {
-                cont(c)
-                    && is_cont(g.crust[c])
-                    && ocean[c] > 150.0
-                    && mesh.neighbors(c).iter().any(|&j| {
-                        let j = j as usize;
-                        is_cont(g.crust[j])
-                            && f64::from((g.crust_age[j] - g.crust_age[c]).abs())
-                                > SUTURE_AGE_JUMP * mesh.dist(c, j) * r / 100.0
-                    })
-            })
-            .collect();
-        to_km(distance_field(mesh, suture_src, cont, 500.0 / r))
-    };
-    let rift_f = || {
-        to_km(distance_field(
-            mesh,
-            (0..n).filter(|&c| g.crust[c] == CrustType::Rift as u8),
-            |_| true,
-            400.0 / r,
-        ))
-    };
-    let (collision, (suture, rift)) = rayon::join(collision_f, || rayon::join(suture_f, rift_f));
+    let trench = to_km(distance_field(
+        mesh,
+        (0..n).filter(|&c| g.boundary[c] == sub),
+        |c| !cont(c),
+        250.0 / r,
+    ));
+    let active = to_km(distance_field(
+        mesh,
+        (0..n).filter(|&c| g.boundary[c] == sub || (g.boundary[c] == conv && !cont(c))),
+        |_| true,
+        900.0 / r,
+    ));
+    let rift = to_km(distance_field(
+        mesh,
+        (0..n).filter(|&c| g.crust[c] == CrustType::Rift as u8),
+        |_| true,
+        250.0 / r,
+    ));
     Fields {
         land_like,
-        ocean,
-        cont: cont_d,
         trench,
         active,
-        collision,
-        suture,
         rift,
     }
 }
@@ -198,11 +166,9 @@ fn fields(mesh: &SphereMesh, g: &crate::tectonics::Geology, r: f64) -> Fields {
 struct Seeds {
     region: u64,
     region_warp: u64,
-    province: u64,
     rugged: u64,
     hills: u64,
     coast: u64,
-    segment: u64,
     plateau: u64,
     mountains: u64,
     volcanic: u64,
@@ -216,11 +182,9 @@ impl Seeds {
         Self {
             region: s("region"),
             region_warp: s("region-warp"),
-            province: s("province"),
             rugged: s("rugged"),
             hills: s("hills"),
             coast: s("coast"),
-            segment: s("segment"),
             plateau: s("plateau"),
             mountains: s("mountains"),
             volcanic: s("volcanic"),
@@ -232,99 +196,78 @@ impl Seeds {
 
 /// One cell's elevation split into the large-scale form (`broad`, which decides where
 /// coasts fall) and fine relief (`detail`, damped near sea level so coasts stay coherent).
-#[derive(Clone, Copy)]
+/// Raw metres, already gravity-scaled.
+#[derive(Clone, Copy, Default)]
 struct Parts {
     broad: f32,
     detail: f32,
+    /// Share of the near-sea-level detail kept (small on flat ground, so wide coastal
+    /// flats and shelves do not break into speckled islets and ponds).
+    shore_detail: f32,
 }
 
-/// Everything about a cell that does not depend on where the shoreline sits (all noise
-/// evaluations), so the shoreline can be solved for cheaply. Heights in raw metres,
-/// already gravity-scaled.
-#[derive(Clone, Copy, Default)]
-struct CellTerms {
-    land_like: bool,
-    /// Distance inland from oceanic crust (km).
-    dk: f64,
-    /// Share of the shoreline offset applied here: active margins keep their coasts at
-    /// the crust edge (narrow shelves); passive margins take the wide flooded shelves.
-    shelf_share: f64,
-    /// Airy isostasy of thickened crust and the sag of thinned crust.
-    excess_iso: f64,
-    deficit_iso: f64,
-    /// Coastal shaping noise (bays and peninsulas).
-    coast: f64,
-    /// Interior province level, escarpment-bounded plateau lift, sedimentary basin depth.
-    regional: f64,
-    plateau: f64,
-    basin: f64,
-    /// Hill relief at full interior ruggedness.
-    hills: f64,
-    /// Mountain belts, arcs, rifts and hotspot swells (added after the lowland floor).
-    relief: f64,
-    /// Shore-independent detail (ridges, cones, fault blocks, abyssal hills).
-    detail: f64,
-    /// Ocean cells: final broad form.
-    ocean_broad: f64,
-    cap: f64,
-}
-
-impl CellTerms {
-    /// Composes the cell's form for a shoreline `shore` km inland of the crust edge.
-    fn compose(&self, shore: f64) -> Parts {
-        use crate::math::smoothstep;
-        if !self.land_like {
-            return Parts {
-                broad: self.ocean_broad as f32,
-                detail: self.detail as f32,
-            };
-        }
-        // Signed distance from the nominal shoreline (negative: continental shelf).
-        let off = shore * self.shelf_share;
-        let x = self.dk - off;
-        let interior = smoothstep(0.0, 450.0, x);
-        let coastal = smoothstep(0.0, 300.0, x);
-        // Shelf deepening toward the crust edge; coastal plain rising inland.
-        let mut b = if x < 0.0 {
-            -40.0 - 200.0 * smoothstep(0.0, off.max(1.0), -x)
-        } else {
-            40.0 + 260.0 * coastal
-        };
-        // Thinned crust floods near margins but only sags gently inland (sediment-filled).
-        b += self.excess_iso - self.deficit_iso * (0.6 - 0.45 * interior);
-        b += self.coast * (1.0 - smoothstep(60.0, 320.0, x.abs()));
-        b += self.regional * interior + self.plateau * smoothstep(60.0, 260.0, x)
-            - self.basin * interior;
-        // Inland, the surface stays above the coastal-plain profile: interior basins are
-        // lowlands, not drowned seas.
-        if x > 0.0 {
-            b = b.max(30.0 + 160.0 * coastal + 40.0 * interior);
-        }
-        b += self.relief;
-        // Soft ceiling: the gravity-scaled relief limit.
-        if b > self.cap {
-            b = self.cap + (b - self.cap) * 0.3;
-        }
-        Parts {
-            broad: b as f32,
-            detail: (self.detail + self.hills * (0.35 + 0.65 * interior)) as f32,
-        }
+/// The simulated surface on the fine mesh (m relative to sea level). Falls back to the
+/// isostasy of the crust when the geology carries no surface evolution.
+fn simulated_relief(
+    config: &WorldConfig,
+    mesh: &SphereMesh,
+    g: &crate::tectonics::Geology,
+) -> Vec<f32> {
+    if g.relief_m.len() == mesh.len() {
+        return g.relief_m.clone();
     }
+    let g_rel = config.planet.g_rel() as f32;
+    let raw: Vec<f32> = (0..mesh.len())
+        .map(|c| crate::tectonics::sim::isostasy(g.crust[c], g.thickness[c], g.crust_age[c], g_rel))
+        .collect();
+    let sl = sealevel::solve(&raw, &mesh.area, config.planet.ocean_fraction);
+    raw.into_iter().map(|e| e - sl).collect()
 }
 
-/// Phase F terrain synthesis from upsampled geology (SPEC §6.4).
+/// Smooths the simulated surface where it is low and flat near sea level, so shorelines
+/// across wide coastal flats and shelves follow smooth curves instead of the history
+/// mesh's cell-scale ripples. Steep or high ground keeps its form.
+fn smooth_flats(mesh: &SphereMesh, relief: Vec<f32>, r: f64) -> Vec<f32> {
+    use crate::math::smoothstep;
+    let n = mesh.len();
+    // Passes scale with resolution: about 150 km of smoothing at any quality.
+    let passes = ((150.0 / (mesh.spacing * r)).round() as usize).clamp(1, 12);
+    let mut s = relief.clone();
+    for _ in 0..passes {
+        s = (0..n)
+            .into_par_iter()
+            .map(|c| {
+                let nb = mesh.neighbors(c);
+                let m: f32 = nb.iter().map(|&j| s[j as usize]).sum::<f32>() / nb.len() as f32;
+                0.5 * (s[c] + m)
+            })
+            .collect();
+    }
+    (0..n)
+        .into_par_iter()
+        .map(|c| {
+            let near = 1.0 - smoothstep(150.0, 600.0, f64::from(relief[c].abs()));
+            let flat = 1.0 - smoothstep(150.0, 500.0, f64::from((relief[c] - s[c]).abs()));
+            let w = (near * flat) as f32;
+            relief[c] + (s[c] - relief[c]) * w
+        })
+        .collect()
+}
+
+/// Phase F terrain synthesis from upsampled geology (SPEC §6.4, §6.8b).
 ///
-/// Builds the large-scale form first (Airy isostasy, passive-margin coastal plains and
-/// shelves, interior provinces with basins, shields and escarpment-bounded plateaus,
-/// Andean ranges behind trenches, Himalayan ranges with plateaus at collisions, eroded
-/// belts along old sutures, rift grabens with raised shoulders, volcanic arcs and hotspot
-/// swells). The shoreline is placed a solved distance inland of the continental-crust edge
-/// so that, when there is more continental crust than land, the outer band floods as
-/// shelf instead of the sea drowning interior basins. Fine relief (anisotropic ridged
-/// mountains perpendicular to convergence, hills, cones, fault blocks, abyssal hills)
-/// fades near sea level, so coastlines keep their shape without speckled islets and
-/// ponds. A last pass drowns stray non-volcanic islets and fills tiny enclosed seas.
-/// Returns metres relative to sea level.
+/// The broad form is the simulated surface of the plate history (`Geology::relief_m`):
+/// ranges, plateaus, foreland and intracratonic basins, shelves and rises all come from
+/// isostasy, flexure, mantle swells, erosion and sediment routing during the history,
+/// not from placement rules. A gentle low-frequency coast noise bends shorelines into
+/// bays and headlands. Rule-based relief is kept only as sub-cell texture, scaled by the
+/// simulated surface: anisotropic ridged crests across the convergence direction where
+/// the surface is high and steep, hills whose ruggedness follows local slope and rock
+/// erodibility, terraced mesas on uplifted sediment-covered plateaus, volcanic cones,
+/// rift fault blocks, trenches and abyssal hills. Detail fades near sea level, so
+/// coastlines keep their shape without speckled islets and ponds; a last pass drowns
+/// stray non-volcanic islets and fills tiny enclosed seas. Returns metres relative to
+/// sea level.
 pub fn synthesize(
     config: &WorldConfig,
     mesh: &SphereMesh,
@@ -337,31 +280,24 @@ pub fn synthesize(
     let seeds = Seeds::new(key);
     let f = fields(mesh, g, r);
     let of = config.planet.ocean_fraction;
-
-    let terms: Vec<CellTerms> = (0..n)
+    let relief = smooth_flats(mesh, simulated_relief(config, mesh, g), r);
+    // Broad slope of the simulated surface (m per km), at the history mesh's scale.
+    let slope: Vec<f32> = (0..n)
         .into_par_iter()
-        .map(|c| cell_terms(c, mesh, g, &f, &seeds, r, g_rel))
-        .collect();
-
-    // Shoreline offset: bisect so the broad form's sea level sits at the coastal datum.
-    let broad_sl = |shore: f64| {
-        let b: Vec<f32> = terms.par_iter().map(|t| t.compose(shore).broad).collect();
-        sealevel::solve(&b, &mesh.area, of)
-    };
-    let mut shore = 0.0;
-    if broad_sl(0.0) > 0.0 {
-        let (mut lo, mut hi) = (0.0f64, 2500.0f64);
-        for _ in 0..12 {
-            let mid = 0.5 * (lo + hi);
-            if broad_sl(mid) > 0.0 {
-                lo = mid
-            } else {
-                hi = mid
+        .map(|c| {
+            let mut s = 0.0f64;
+            for &j in mesh.neighbors(c) {
+                let j = j as usize;
+                let d = mesh.dist(c, j) * r;
+                s = s.max(f64::from((relief[j] - relief[c]).abs()) / d.max(1.0));
             }
-        }
-        shore = hi;
-    }
-    let parts: Vec<Parts> = terms.par_iter().map(|t| t.compose(shore)).collect();
+            s as f32
+        })
+        .collect();
+    let parts: Vec<Parts> = (0..n)
+        .into_par_iter()
+        .map(|c| cell_terms(c, mesh, g, &f, &seeds, &relief, &slope, r, g_rel))
+        .collect();
 
     // Provisional sea level on the broad form decides where fine relief must stay gentle.
     let broad: Vec<f32> = parts.iter().map(|p| p.broad).collect();
@@ -370,7 +306,7 @@ pub fn synthesize(
         .iter()
         .map(|p| {
             let h = f64::from((p.broad - sl0).abs());
-            let k = 0.18 + 0.82 * crate::math::smoothstep(0.0, 450.0, h);
+            let k = f64::from(p.shore_detail) + 0.82 * crate::math::smoothstep(0.0, 450.0, h);
             p.broad + p.detail * k as f32
         })
         .collect();
@@ -380,198 +316,141 @@ pub fn synthesize(
     elev
 }
 
-/// Shore-independent terms of cell `c`.
+/// Broad form and texture of cell `c`.
+#[allow(clippy::too_many_arguments)]
 fn cell_terms(
     c: usize,
     mesh: &SphereMesh,
     g: &crate::tectonics::Geology,
     f: &Fields,
     s: &Seeds,
+    relief: &[f32],
+    slope: &[f32],
     r: f64,
     g_rel: f32,
-) -> CellTerms {
+) -> Parts {
     use crate::math::{self, smoothstep};
-    use crate::tectonics::{CrustType, is_cont, sim::isostasy};
+    use crate::tectonics::CrustType;
 
     let p = mesh.points[c];
     let crust = g.crust[c];
     let gk = 1.0 / f64::from(g_rel);
     let d = |v: &[f32]| f64::from(v[c]);
-    let mut t = CellTerms {
-        land_like: f.land_like[c],
-        cap: 5000.0 * gk,
-        ..Default::default()
-    };
-    // Along-strike segmentation of belts (wavelength ≈ 1500 km): 0.3 … 1.2.
-    let segment = (0.75 + 0.9 * noise::fbm(s.segment, math::scale(p, r / 1500.0), 3, 2.0, 0.5))
-        .clamp(0.3, 1.2);
+    let b0 = f64::from(relief[c]);
+    let sl = f64::from(slope[c]);
+    let mut detail = 0.0f64;
 
-    // Hotspot swells and shields.
+    // Hotspot volcanoes (the swell itself is part of the simulated surface).
     for &h in &g.hotspots {
         let dh = math::angle(p, h) * r;
-        if dh < 900.0 {
-            let x = dh / 380.0;
-            t.relief += math::exp(-x * x) * 900.0 * gk;
+        if dh < 300.0 {
             let y = dh / 90.0;
-            t.detail += math::exp(-y * y) * 2200.0 * gk;
+            detail += math::exp(-y * y) * 2200.0 * gk;
         }
     }
 
-    if !t.land_like {
-        let thick = g.thickness[c];
-        let mut b = f64::from(isostasy(crust, thick, g.crust_age[c], g_rel));
-        // Continental rise and slope off the shelf edge.
-        let dc = d(&f.cont);
-        if dc.is_finite() {
-            b = b.max(-250.0 - 3000.0 * smoothstep(0.0, 170.0, dc));
-        }
+    if !f.land_like[c] {
+        let mut b = b0;
         let dt = d(&f.trench);
         if dt.is_finite() {
-            b -= 3000.0 * math::exp(-(dt / 110.0) * (dt / 110.0));
+            b -= 2600.0 * math::exp(-(dt / 110.0) * (dt / 110.0));
         }
-        t.ocean_broad = b + t.relief;
-        t.detail += noise::fbm(s.abyss, math::scale(p, r / 150.0), 4, 2.0, 0.5) * 260.0;
+        detail += noise::fbm(s.abyss, math::scale(p, r / 150.0), 4, 2.0, 0.5) * 260.0;
+        let thick = g.thickness[c];
         if thick > 12.0 {
             // Hotspot / island-arc volcanoes on oceanic crust.
             let w = noise::worley3(s.volcanic, math::scale(p, r / 120.0), 0.9);
-            t.detail += (1.0 - w.f1 * 2.0).max(0.0) * f64::from(thick - 12.0) * 140.0;
+            detail += (1.0 - w.f1 * 2.0).max(0.0) * f64::from(thick - 12.0) * 140.0;
         }
-        return t;
+        return Parts {
+            broad: b as f32,
+            detail: detail as f32,
+            shore_detail: 0.18,
+        };
     }
 
-    // Oceanic inclusions behave as thinned continental crust.
-    let thick = if is_cont(crust) {
-        g.thickness[c]
-    } else {
-        g.thickness[c].max(30.0)
-    };
-    // Inland crust sits ~1–2 km above the reference thickness without being orogenic;
-    // only clearly thickened crust lifts as mountains.
-    let excess = f64::from((thick - crate::tectonics::CONT_THICKNESS - 2.5).max(0.0));
-    let deficit = f64::from((crate::tectonics::CONT_THICKNESS - thick).max(0.0));
-    let dk = d(&f.ocean);
-    t.dk = if dk.is_finite() { dk } else { 2500.0 };
-    let da = d(&f.active);
-    t.shelf_share = if da.is_finite() {
-        smoothstep(350.0, 900.0, da)
-    } else {
-        1.0
-    };
-    t.excess_iso = excess * 150.0 * gk;
-    t.deficit_iso = deficit * 150.0 * gk;
-    t.coast = noise::fbm(s.coast, math::scale(p, r / 700.0), 3, 2.1, 0.5) * 650.0;
+    let erod = g.erodibility.get(c).map_or(0.4, |&e| f64::from(e));
+    let sed = g.sediment_m.get(c).map_or(0.0, |&e| f64::from(e));
+    let upl = g.uplift_recent_m.get(c).map_or(0.0, |&e| f64::from(e));
 
-    // Interior provinces: broad basins, shield uplands and swells (0–1200 m).
-    let craton = crust == CrustType::Craton as u8;
-    let q = noise::warp(s.region_warp, math::scale(p, r / 3000.0), 0.6, 3);
-    let level = noise::fbm(s.region, q, 4, 2.0, 0.5);
-    t.regional = (160.0 + 700.0 * level).max(30.0) * if craton { 0.8 } else { 1.0 } * gk;
+    // Broad form: the simulated surface, with coast-bending noise near sea level and a
+    // faint regional undulation that hides the history mesh's facets on flat ground.
+    let mut b = b0;
+    // Coast noise shifts the shoreline sideways by up to ≈ 70 km: its height scales with the
+    // broad slope, so flat coastal plains and shelves are not broken into islets.
+    let near_sea = 1.0 - smoothstep(120.0, 700.0, b0.abs());
+    let coast_amp = (sl * 70.0).clamp(15.0, 380.0);
+    b += noise::fbm(s.coast, math::scale(p, r / 650.0), 3, 2.1, 0.5) * coast_amp * near_sea;
+    let q = noise::warp(s.region_warp, math::scale(p, r / 900.0), 0.5, 2);
+    let flat = 1.0 - smoothstep(1.5, 6.0, sl);
+    b += noise::fbm(s.region, q, 3, 2.0, 0.5) * 90.0 * gk * flat * (1.0 - near_sea);
 
-    // Escarpment-bounded plateaus and sedimentary basins: Worley provinces (≈ 1200 km).
-    let wq = noise::warp(s.region_warp ^ 0x77, math::scale(p, r / 1200.0), 0.35, 2);
-    let wv = noise::worley3(s.province, wq, 0.9);
-    let pick = crate::rng::to_unit(crate::rng::mix64(wv.id ^ s.province));
-    if pick > 0.80 {
-        let lift = 400.0 + 1200.0 * (pick - 0.80) / 0.20;
-        t.plateau = lift * smoothstep(0.04, 0.16, wv.f2 - wv.f1) * gk;
-    } else if pick < 0.22 {
-        t.basin = 220.0 * smoothstep(0.0, 0.25, wv.f2 - wv.f1) * gk;
-    }
-
-    // Hills: regional ruggedness from flat plains to hill country.
-    let rug = 60.0
-        + 650.0
-            * smoothstep(
-                -0.15,
-                0.35,
-                noise::fbm(s.rugged, math::scale(p, r / 1800.0), 3, 2.0, 0.5),
-            );
-    let rug = rug * if craton { 0.55 } else { 1.0 };
+    // Hills: regional ruggedness, rougher on steep ground and hard rock, smoother on
+    // soft sediment plains.
+    let rug_n = smoothstep(
+        -0.15,
+        0.35,
+        noise::fbm(s.rugged, math::scale(p, r / 1800.0), 3, 2.0, 0.5),
+    );
+    let steep = smoothstep(0.5, 8.0, sl);
+    let rock = 1.15 - 0.6 * smoothstep(0.45, 0.95, erod);
+    let rug = (50.0 + 380.0 * rug_n + 520.0 * steep) * rock;
     let hq = noise::warp(s.hills ^ 0x3, math::scale(p, r / 380.0), 0.4, 2);
-    t.hills = noise::fbm(s.hills, hq, 5, 2.1, 0.5) * 2.0 * rug * gk;
+    detail += noise::fbm(s.hills, hq, 5, 2.1, 0.5) * 2.0 * rug * gk;
 
-    // Mountain belts: height of the range and weight of ridged detail.
-    let mut range = 0.0f64;
-    let mut ridge_w = 0.0f64;
-
-    // Andean ranges ≈ 150–350 km behind the trench, with back-arc plateaus in places.
-    // Only some margins carry great ranges; the rest have modest coastal mountains.
-    if da.is_finite() {
-        let mn = noise::fbm(s.segment ^ 0x33, math::scale(p, r / 2500.0), 3, 2.0, 0.5);
-        let seg_a = (0.12 + 0.95 * smoothstep(0.0, 0.45, mn)) * segment;
-        let x = (da - 220.0) / 105.0;
-        let core = math::exp(-x * x) * 3600.0 * seg_a;
-        let sel = noise::fbm(s.plateau, math::scale(p, r / 1800.0), 3, 2.0, 0.5);
-        let back = smoothstep(0.32, 0.55, sel)
-            * 2800.0
-            * seg_a.min(1.0)
-            * smoothstep(150.0, 260.0, da)
-            * (1.0 - smoothstep(400.0, 580.0, da));
-        range = range.max(core.max(back));
-        ridge_w = ridge_w.max(math::exp(-x * x) * seg_a.min(1.0));
-    }
-
-    // Collision orogens: a high core range and, on some segments, a broad plateau.
-    let dc = d(&f.collision);
-    if dc.is_finite() {
-        let wn = noise::fbm(s.segment ^ 0x9, math::scale(p, r / 1200.0), 2, 2.0, 0.5);
-        let k = 1.0 - smoothstep(0.0, 210.0 + 120.0 * wn, dc);
-        let core = k * k * 5200.0 * segment;
-        let sel = noise::fbm(s.plateau ^ 0x5, math::scale(p, r / 2200.0), 3, 2.0, 0.5);
-        let psel = smoothstep(0.2, 0.45, sel);
-        let pw = 300.0 + 450.0 * psel;
-        let pk = psel * (1.0 - smoothstep(pw * 0.65, pw, dc));
-        range = range.max(core.max(pk * 4000.0 * segment.min(1.0)));
-        ridge_w = ridge_w.max(k.max(0.35 * pk));
-    }
-
-    // Old belts along some sutures: low, worn-down parallel ridges (Appalachians, Urals).
-    let ds = d(&f.suture);
-    if ds.is_finite() {
-        let gate = noise::fbm(s.segment ^ 0x21, math::scale(p, r / 2000.0), 3, 2.0, 0.5);
-        let k = (1.0 - smoothstep(0.0, 220.0, ds)) * smoothstep(-0.05, 0.25, gate);
-        range = range.max(k * 1300.0 * segment);
-        ridge_w = ridge_w.max(k * 0.6);
-    }
-
-    // Thickened crust lifts isostatically; its relief is ridged.
-    ridge_w = ridge_w.max((excess / 10.0).min(1.0));
-
-    t.relief += range * gk;
+    // Mountain texture: ridged crests across the convergence vector, where the simulated
+    // surface is high and steep.
+    let high = smoothstep(700.0 * gk, 3200.0 * gk, b0);
+    let ridge_w = (0.75 * smoothstep(3.0, 14.0, sl)).max(high * (0.45 + 0.55 * steep));
     if ridge_w > 0.01 {
-        // Anisotropic ridged multifractal: crests run across the convergence vector.
         let sd = g.stress_dir[c];
         let sd = [f64::from(sd[0]), f64::from(sd[1]), f64::from(sd[2])];
         let q = math::scale(p, r / 240.0);
         let q = math::add(q, math::scale(sd, math::dot(q, sd) * 1.8));
         let wq = noise::warp(s.mountains ^ 0x51, q, 0.35, 2);
         let ridge = noise::ridged(s.mountains, wq, 6, 2.05, 0.5);
-        let amp = (0.45 * range + 900.0 * ridge_w) * ridge_w;
-        t.detail += amp * (ridge * 2.0 - 0.8) * gk;
+        let amp = (0.45 * (b0 - 400.0 * gk).max(0.0) + 1100.0 * gk * ridge_w) * ridge_w;
+        detail += amp * (ridge * 2.0 - 0.8) * (0.8 + 0.4 * (1.0 - erod));
     }
 
-    // Volcanic arcs: only where subduction is still active (relict arc crust on passive
-    // margins is ordinary continental crust by now).
-    if crust == CrustType::VolcanicArc as u8 && t.shelf_share < 1.0 {
-        let active = 1.0 - t.shelf_share;
+    // Layered plateaus: uplifted, sediment-covered, gently sloping ground weathers into
+    // stepped mesas and escarpments (hard caprock over soft strata).
+    let plateau = smoothstep(300.0, 1500.0, sed)
+        * smoothstep(500.0 * gk, 1300.0 * gk, b0)
+        * (1.0 - smoothstep(3.0, 8.0, sl))
+        * (0.6 + 0.4 * smoothstep(0.0, 400.0, upl));
+    if plateau > 0.02 {
+        let wq = noise::warp(s.plateau, math::scale(p, r / 260.0), 0.45, 2);
+        let v = noise::fbm(s.plateau ^ 0x1, wq, 3, 2.0, 0.5) * 3.0;
+        let stepped = (v.floor() + smoothstep(0.75, 1.0, v - v.floor())) / 3.0;
+        detail += plateau * 420.0 * gk * stepped;
+    }
+
+    // Volcanic arcs: only where subduction is still active.
+    let da = d(&f.active);
+    if crust == CrustType::VolcanicArc as u8 && da.is_finite() {
+        let active = 1.0 - smoothstep(350.0, 900.0, da);
         let w = noise::worley3(s.volcanic, math::scale(p, r / 120.0), 0.9);
         let cone = (1.0 - w.f1 * 2.2).max(0.0);
-        t.relief += 300.0 * gk * active;
-        t.detail += cone * cone * 1800.0 * gk * active;
+        detail += cone * cone * 1800.0 * gk * active;
     }
 
-    // Rifts: graben floors with fault blocks, uplifted shoulders alongside.
-    let dr = d(&f.rift);
-    if dr.is_finite() {
-        let x = (dr - 110.0) / 70.0;
-        t.relief += math::exp(-x * x) * 900.0 * segment * gk;
-        if crust == CrustType::Rift as u8 {
-            let blocks = noise::worley3(s.rift, math::scale(p, r / 120.0), 1.0);
-            t.relief -= 700.0 * gk;
-            t.detail += (blocks.f2 - blocks.f1) * 500.0 * gk;
-        }
+    // Rift floors: tilted fault blocks (the graben itself is in the simulated surface).
+    if d(&f.rift).is_finite() && crust == CrustType::Rift as u8 {
+        let blocks = noise::worley3(s.rift, math::scale(p, r / 120.0), 1.0);
+        detail += (blocks.f2 - blocks.f1) * 500.0 * gk;
     }
-    t
+
+    // Soft ceiling: the gravity-scaled relief limit.
+    let cap = 6000.0 * gk;
+    if b > cap {
+        b = cap + (b - cap) * 0.3;
+    }
+    Parts {
+        broad: b as f32,
+        detail: detail as f32,
+        shore_detail: (0.03 + 0.15 * smoothstep(0.8, 5.0, sl)) as f32,
+    }
 }
 
 /// Largest stray islet (cells) drowned unless volcanic, and largest enclosed sea filled.

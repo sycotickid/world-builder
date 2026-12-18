@@ -727,8 +727,24 @@ pub fn plateau_test_world(config: &crate::config::WorldConfig) -> World {
         let top = 1.0 - math::smoothstep(0.6 * r, r, dc);
         let tilt = math::dot(math::sub(w.mesh.points[c], pc), east) / r;
         let flat = 0.35 * f64::from(w.elevation[c]);
+        let old = w.elevation[c];
         w.elevation[c] = (flat + top * (1900.0 + 350.0 * tilt)) as f32
             + 0.65 * w.elevation[c] * (1.0 - top as f32);
+        // Record the block uplift (and its layered cover) in the deep-time fields, as the
+        // plate history would for a recently raised sedimentary plateau.
+        if let Some(g) = w.geology.as_mut() {
+            let raised = (w.elevation[c] - old).max(0.0);
+            if g.uplift_recent_m.len() == n {
+                g.uplift_recent_m[c] = g.uplift_recent_m[c].max(raised);
+            }
+            // Thick, soft layered strata over the whole raised block.
+            if g.sediment_m.len() == n {
+                g.sediment_m[c] = g.sediment_m[c].max(2000.0);
+            }
+            if g.erodibility.len() == n {
+                g.erodibility[c] = g.erodibility[c].max(0.95);
+            }
+        }
     }
     w.elevation_changed();
     crate::hydro::simulate(&mut w, &Ctx::silent()).expect("not cancelled");

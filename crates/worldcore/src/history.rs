@@ -325,6 +325,7 @@ impl History {
             stress_dir: vec![[0.0; 3]; f.plate.len()],
             plates: Vec::new(),
             hotspots: Vec::new(),
+            ..Default::default()
         });
         Some(w)
     }

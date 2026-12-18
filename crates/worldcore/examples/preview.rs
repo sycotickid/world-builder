@@ -55,6 +55,229 @@ fn hypsometry(label: &str, world: &World) {
     eprintln!("{line}");
 }
 
+/// Elevation against distance from the coast on the current surface: mean land elevation
+/// per distance bin, the share of deep interior (> 500 km) standing ≥ 1500 m, and the
+/// number of distinct interior highlands (connected ≥ 1500 m regions > 500 km inland,
+/// over 20 cells).
+fn profile(world: &World) {
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+    let mesh = &world.mesh;
+    let n = mesh.len();
+    let r = world.radius_km();
+    let land = |c: usize| world.elevation[c] >= 0.0;
+    // Multi-source Dijkstra from every sea cell (distances in metres as integers).
+    let mut dist = vec![u64::MAX; n];
+    let mut heap = BinaryHeap::new();
+    for (c, d) in dist.iter_mut().enumerate() {
+        if !land(c) {
+            *d = 0;
+            heap.push(Reverse((0u64, c)));
+        }
+    }
+    while let Some(Reverse((d, c))) = heap.pop() {
+        if d > dist[c] {
+            continue;
+        }
+        let p = mesh.points[c];
+        for &nb in mesh.neighbors(c) {
+            let nb = nb as usize;
+            let q = mesh.points[nb];
+            let dot = (p[0] * q[0] + p[1] * q[1] + p[2] * q[2]).clamp(-1.0, 1.0);
+            let nd = d + (worldcore::math::acos(dot) * r * 1000.0) as u64;
+            if nd < dist[nb] {
+                dist[nb] = nd;
+                heap.push(Reverse((nd, nb)));
+            }
+        }
+    }
+    let km = |c: usize| dist[c] as f64 / 1000.0;
+    const BINS: [(f64, f64); 5] = [
+        (0.0, 100.0),
+        (100.0, 300.0),
+        (300.0, 700.0),
+        (700.0, 1500.0),
+        (1500.0, f64::INFINITY),
+    ];
+    let all: f64 = (0..n).filter(|&c| land(c)).map(|c| mesh.area[c]).sum();
+    let mut line = String::from("[profile] mean elev by coast distance:");
+    for (lo, hi) in BINS {
+        let (mut s, mut a) = (0.0, 0.0);
+        for c in (0..n).filter(|&c| land(c) && km(c) >= lo && km(c) < hi) {
+            s += f64::from(world.elevation[c]) * mesh.area[c];
+            a += mesh.area[c];
+        }
+        let mean = if a > 0.0 { s / a } else { 0.0 };
+        if hi.is_finite() {
+            line += &format!(" {lo:.0}-{hi:.0}km {mean:.0} m ({:.0}%)", 100.0 * a / all);
+        } else {
+            line += &format!(" >{lo:.0}km {mean:.0} m ({:.0}%)", 100.0 * a / all);
+        }
+    }
+    let deep = |c: usize| land(c) && km(c) > 500.0;
+    let high = |c: usize| deep(c) && world.elevation[c] >= 1500.0;
+    let deep_a: f64 = (0..n).filter(|&c| deep(c)).map(|c| mesh.area[c]).sum();
+    let high_a: f64 = (0..n).filter(|&c| high(c)).map(|c| mesh.area[c]).sum();
+    // Distinct interior highlands, and the large landmasses that have a deep interior.
+    let mut seen = vec![false; n];
+    let mut ranges = Vec::new();
+    for s in 0..n {
+        if seen[s] || !high(s) {
+            continue;
+        }
+        let mut stack = vec![s];
+        seen[s] = true;
+        let mut size = 0usize;
+        while let Some(c) = stack.pop() {
+            size += 1;
+            for &nb in mesh.neighbors(c) {
+                let nb = nb as usize;
+                if !seen[nb] && high(nb) {
+                    seen[nb] = true;
+                    stack.push(nb);
+                }
+            }
+        }
+        if size > 20 {
+            ranges.push(size);
+        }
+    }
+    let mut seen = vec![false; n];
+    let mut big = 0;
+    for s in 0..n {
+        if seen[s] || !deep(s) {
+            continue;
+        }
+        let mut stack = vec![s];
+        seen[s] = true;
+        let mut size = 0usize;
+        while let Some(c) = stack.pop() {
+            size += 1;
+            for &nb in mesh.neighbors(c) {
+                let nb = nb as usize;
+                if !seen[nb] && deep(nb) {
+                    seen[nb] = true;
+                    stack.push(nb);
+                }
+            }
+        }
+        if size > 200 {
+            big += 1;
+        }
+    }
+    ranges.sort_unstable_by(|a, b| b.cmp(a));
+    line += &format!(
+        " | interior >500km: {:.0}% of land, {:.1}% >=1500 m | interior ranges {} (cells {:?}) over {} deep interiors",
+        100.0 * deep_a / all,
+        100.0 * high_a / deep_a.max(1e-12),
+        ranges.len(),
+        &ranges[..ranges.len().min(8)],
+        big
+    );
+    eprintln!("{line}");
+}
+
+/// Prints what the deep-time surface model produced: young vs old orogens, sediment in
+/// basins and on margins, and uplifted sediment-covered plateaus.
+fn surface_stats(world: &World, g: &worldcore::tectonics::Geology) {
+    use worldcore::tectonics::CrustType;
+    let n = world.mesh.len();
+    let a = &world.mesh.area;
+    let mean = |pred: &dyn Fn(usize) -> bool, f: &dyn Fn(usize) -> f32| {
+        let (mut s, mut w) = (0.0, 0.0);
+        for c in (0..n).filter(|&c| pred(c)) {
+            s += f64::from(f(c)) * a[c];
+            w += a[c];
+        }
+        (s / w.max(1e-12), w / a.iter().sum::<f64>())
+    };
+    let oro = |c: usize| {
+        g.crust[c] == CrustType::Orogen as u8 || g.crust[c] == CrustType::VolcanicArc as u8
+    };
+    let rel = |c: usize| g.relief_m[c];
+    let (young, yf) = mean(&|c| oro(c) && g.uplift_recent_m[c] > 300.0, &rel);
+    let (old, of) = mean(&|c| oro(c) && g.uplift_recent_m[c].abs() < 50.0, &rel);
+    let sed = |c: usize| g.sediment_m[c];
+    let (land_sed, _) = mean(&|c| g.relief_m[c] >= 0.0, &sed);
+    let (shelf_sed, shf) = mean(&|c| g.relief_m[c] < 0.0 && g.relief_m[c] > -200.0, &sed);
+    let (basin, bf) = mean(&|c| g.relief_m[c] >= 0.0 && g.sediment_m[c] > 2000.0, &rel);
+    let plateau = mean(
+        &|c| g.relief_m[c] > 1000.0 && g.sediment_m[c] > 500.0 && g.uplift_recent_m[c] > 100.0,
+        &rel,
+    );
+    let (thick, _) = mean(&|c| g.relief_m[c] >= 0.0, &|c| g.thickness[c]);
+    let (low_t, lowf) = mean(&|c| g.relief_m[c] >= 0.0 && g.relief_m[c] < 200.0, &|c| {
+        g.thickness[c]
+    });
+    let (low_s, _) = mean(&|c| g.relief_m[c] >= 0.0 && g.relief_m[c] < 200.0, &sed);
+    let (low_x, _) = mean(&|c| g.relief_m[c] >= 0.0 && g.relief_m[c] < 200.0, &|c| {
+        g.exhumation_m[c]
+    });
+    eprintln!(
+        "[crust] land thickness {thick:.1} km | lowlands <200 m: {:.1}% of sphere, {low_t:.1} km crust, {low_s:.0} m sediment, {low_x:.0} m exhumed",
+        100.0 * lowf
+    );
+    eprintln!(
+        "[surface] young orogens {:.0} m ({:.2}% of sphere) | old orogens {:.0} m ({:.2}%) | \
+         sediment: land {:.0} m, shelf {:.0} m ({:.1}% shelf) | basins >2 km fill {:.0} m \
+         ({:.2}%) | uplifted strata plateaus {:.0} m ({:.2}%)",
+        young,
+        100.0 * yf,
+        old,
+        100.0 * of,
+        land_sed,
+        shelf_sed,
+        100.0 * shf,
+        basin,
+        100.0 * bf,
+        plateau.0,
+        100.0 * plateau.1
+    );
+}
+
+type GeoRamp = fn(f32, f32) -> [u8; 3];
+
+/// A `Geology` surface-evolution field and its colour ramp (value, final elevation → RGB).
+/// Ocean pixels are dimmed so coastlines stay readable.
+fn geo_field(world: &World, name: &str) -> (Vec<f32>, GeoRamp) {
+    use worldcore::palette::{self, SEQUENTIAL};
+    let g = world
+        .geology
+        .as_ref()
+        .expect("geo layers need a history world");
+    fn dim(c: [u8; 3], e: f32) -> [u8; 3] {
+        if e < 0.0 {
+            c.map(|v| (f32::from(v) * 0.55) as u8)
+        } else {
+            c
+        }
+    }
+    let (f, ramp): (&Vec<f32>, GeoRamp) = match name {
+        "relief" => (&g.relief_m, |v, _| palette::elevation(v)),
+        "sediment" => (&g.sediment_m, |v, e| {
+            dim(SEQUENTIAL.at((v.max(0.0) / 6000.0).sqrt()), e)
+        }),
+        "erodibility" => (&g.erodibility, |v, e| {
+            dim(SEQUENTIAL.at((v - 0.2) / 0.8), e)
+        }),
+        "exhumation" => (&g.exhumation_m, |v, e| {
+            dim(SEQUENTIAL.at((v.max(0.0) / 25000.0).sqrt()), e)
+        }),
+        "uplift" => (&g.uplift_recent_m, |v, e| {
+            let t = (v / 1500.0).clamp(-1.0, 1.0);
+            let c = if t >= 0.0 {
+                [255, (255.0 * (1.0 - t)) as u8, (255.0 * (1.0 - t)) as u8]
+            } else {
+                [(255.0 * (1.0 + t)) as u8, (255.0 * (1.0 + t)) as u8, 255]
+            };
+            dim(c, e)
+        }),
+        _ => panic!("unknown geo field {name}"),
+    };
+    assert_eq!(f.len(), world.mesh.len(), "geo field {name} unavailable");
+    (f.clone(), ramp)
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let out = std::path::PathBuf::from(args.next().expect("out dir"));
@@ -85,23 +308,35 @@ fn main() {
         world.mesh.len()
     );
     hypsometry("synth", &world);
+    profile(&world);
+    if let Some(g) = world.geology.as_ref().filter(|g| !g.relief_m.is_empty()) {
+        let mut rw = world.clone();
+        rw.elevation = g.relief_m.clone();
+        hypsometry("relief_m", &rw);
+        surface_stats(&world, g);
+    }
+    // `PREVIEW_TERRAIN_ONLY=1` stops after terrain synthesis (fast QA of the broad form).
+    let terrain_only = std::env::var_os("PREVIEW_TERRAIN_ONLY").is_some();
     // Same sequence as `pipeline::finish`, timed per stage.
-    let t = Instant::now();
-    world.climate = Some(worldcore::climate::simulate(&world, &ctx).expect("not cancelled"));
-    eprintln!("climate {:.2?}", t.elapsed());
-    let t = Instant::now();
-    worldcore::hydro::simulate(&mut world, &ctx).expect("not cancelled");
-    eprintln!("hydro #1 {:.2?}", t.elapsed());
-    hypsometry("hydro1", &world);
-    world.climate = Some(worldcore::climate::simulate(&world, &ctx).expect("not cancelled"));
-    let t = Instant::now();
-    worldcore::hydro::simulate(&mut world, &ctx).expect("not cancelled");
-    eprintln!("hydro #2 {:.2?}", t.elapsed());
-    let t = Instant::now();
-    worldcore::pipeline::run_from(&mut world, worldcore::pipeline::Stage::Epoch, &ctx)
-        .expect("not cancelled");
-    eprintln!("epoch+biomes+population {:.2?}", t.elapsed());
-    hypsometry("final", &world);
+    if !terrain_only {
+        let t = Instant::now();
+        world.climate = Some(worldcore::climate::simulate(&world, &ctx).expect("not cancelled"));
+        eprintln!("climate {:.2?}", t.elapsed());
+        let t = Instant::now();
+        worldcore::hydro::simulate(&mut world, &ctx).expect("not cancelled");
+        eprintln!("hydro #1 {:.2?}", t.elapsed());
+        hypsometry("hydro1", &world);
+        world.climate = Some(worldcore::climate::simulate(&world, &ctx).expect("not cancelled"));
+        let t = Instant::now();
+        worldcore::hydro::simulate(&mut world, &ctx).expect("not cancelled");
+        eprintln!("hydro #2 {:.2?}", t.elapsed());
+        let t = Instant::now();
+        worldcore::pipeline::run_from(&mut world, worldcore::pipeline::Stage::Epoch, &ctx)
+            .expect("not cancelled");
+        eprintln!("epoch+biomes+population {:.2?}", t.elapsed());
+        hypsometry("final", &world);
+        profile(&world);
+    }
 
     // Optional regional view: PREVIEW_VIEW="lat_north,lat_south,lon_west,lon_east".
     let view: [f64; 4] = std::env::var("PREVIEW_VIEW")
@@ -125,17 +360,32 @@ fn main() {
             Some(l) => (l, true),
             None => (name, false),
         };
-        let layer = Layer::parse(lname).unwrap_or_else(|| panic!("bad layer {lname}"));
+        // `geo:<field>` renders a deep-time surface field of `Geology` (QA only).
+        let geo = lname.strip_prefix("geo:").map(|f| geo_field(&world, f));
+        let layer = if geo.is_some() {
+            Layer::Elevation
+        } else {
+            Layer::parse(lname).unwrap_or_else(|| panic!("bad layer {lname}"))
+        };
         let rows: Vec<Vec<u8>> = (0..h)
             .into_par_iter()
             .map(|py| {
                 let mut s = render::Sampler::new(&world);
+                let mut hint = None;
                 let lat = view[0] - (f64::from(py) + 0.5) * (view[0] - view[1]) / f64::from(h);
                 let mut row = Vec::with_capacity(w as usize * 4);
                 for px in 0..w {
                     let lon = view[2] + (f64::from(px) + 0.5) * (view[3] - view[2]) / f64::from(w);
                     let p = worldcore::math::from_lat_lon(lat, lon);
-                    let mut c = s.pixel(layer, p);
+                    let mut c = match &geo {
+                        Some((field, ramp)) => {
+                            let (v, c) = world.mesh.sample(field, p, hint);
+                            hint = Some(c);
+                            let rgb = ramp(v, world.elevation[c as usize]);
+                            [rgb[0], rgb[1], rgb[2], 255]
+                        }
+                        None => s.pixel(layer, p),
+                    };
                     if shade {
                         let k = s.hillshade(p, step, 12.0);
                         for v in &mut c[..3] {

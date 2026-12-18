@@ -1,0 +1,705 @@
+//! Deep-time surface evolution (SPEC §6.8b), run every history step on the Draft mesh.
+//!
+//! The surface of each crust parcel is its isostatic equilibrium (Airy isostasy of crust
+//! thickness plus a lighter sediment layer), depressed regionally beside thick loads
+//! (flexural foreland basins), and lifted or lowered by slowly drifting mantle swells and
+//! hotspot plumes (dynamic topography). Erosion and deposition move mass between parcels:
+//! * **Fluvial erosion:** stream-power law `E = K·A^m·S` (`m = 0.5`, `n = 1`), solved
+//!   implicitly along a priority-flood drainage stack (Braun & Willett 2013), with `K` set by
+//!   rock erodibility and a latitude/continentality precipitation proxy.
+//! * **Hillslope diffusion** between land parcels.
+//! * **Sediment routing:** eroded volume travels down the drainage network, filling closed
+//!   depressions (intracratonic and foreland basins), dropping on low-gradient plains, and
+//!   building shelves and continental rises where rivers reach the sea.
+//!
+//! Eroded rock thins the crust (so the surface rebounds isostatically and old ranges wear
+//! down slowly); deposits thicken a sediment layer that is advected with the parcel.
+//! Sea level conserves ocean water volume (eustasy), within bounds around the configured
+//! ocean fraction, so sediment and young ridges flood continental interiors at times.
+
+use std::collections::BinaryHeap;
+
+use rayon::prelude::*;
+
+use crate::math::{self, Vec3};
+use crate::mesh::SphereMesh;
+use crate::rng::Key;
+
+use super::sim::{SimParams, SimState, coast_hops, isostasy};
+use super::{CrustType, OCEAN_THICKNESS, is_cont};
+
+/// Surface lift per metre of sediment at Earth gravity (light sediment over mantle).
+pub const SED_LIFT: f32 = 0.30;
+/// Surface lift per metre of crustal rock at Earth gravity (matches `isostasy`).
+pub const ROCK_LIFT: f32 = 0.15;
+/// Depth of wave base: rivers fill the shelf up to this depth below sea level (m).
+const SHELF_DEPTH: f32 = 80.0;
+/// E-folding time of the recent-uplift memory (Myr).
+const RECENT_MYR: f64 = 20.0;
+/// Fluvial erodibility (per Myr per √(cell-equivalent discharge)) at erodibility 1, for a
+/// drop of `DROP_REF` to the receiver.
+const K_FLUVIAL: f64 = 0.05;
+/// Slope exponent n = 2: erosion per unit drop grows with the drop (≈ slope at the
+/// history mesh's spacing), so steep ranges wear fast while plains and old, worn-down
+/// belts linger.
+const DROP_REF: f64 = 1000.0;
+/// Hillslope diffusion (fraction of neighbour differences per Myr).
+const KAPPA: f32 = 0.006;
+/// Share of a regional load deficit expressed as flexural depression.
+const FLEX: f32 = 0.25;
+/// Largest eustatic sea-level anomaly from basin-volume changes (m).
+const EUSTASY_M: f32 = 80.0;
+/// Swell over fully blanketed mantle (m at Earth gravity): the African superswell.
+const BLANKET_M: f64 = 800.0;
+/// Time for the mantle under a stationary continent to warm (or cool once it leaves).
+const BLANKET_MYR: f64 = 70.0;
+
+/// Insulation target per cell: grows with depth into a continent, saturating ≈ 1600 km
+/// from the sea, so only large continents (supercontinents) blanket the mantle fully.
+fn blanket_target(st: &SimState, hops: &[u8], c: usize) -> f32 {
+    if is_cont(st.crust[c]) {
+        math::smoothstep(4.0, 15.0, f64::from(hops[c])) as f32
+    } else {
+        0.0
+    }
+}
+
+/// Advances thermal blanketing by `dt`: relaxes toward the insulation target, then
+/// spreads laterally (the warm mantle domes broadly, ≈ 1000 km).
+fn update_blanket(st: &mut SimState, mesh: &SphereMesh, dt: f64) {
+    let n = mesh.len();
+    let hops = coast_hops(mesh, &st.crust);
+    if st.blanket.len() != n {
+        st.blanket = (0..n).map(|c| blanket_target(st, &hops, c)).collect();
+    }
+    let e = (1.0 - math::exp(-dt / BLANKET_MYR)) as f32;
+    for c in 0..n {
+        let t = blanket_target(st, &hops, c);
+        st.blanket[c] += (t - st.blanket[c]) * e;
+    }
+    for _ in 0..3 {
+        let b = &st.blanket;
+        let next: Vec<f32> = (0..n)
+            .into_par_iter()
+            .map(|c| {
+                let nb = mesh.neighbors(c);
+                let m: f32 = nb.iter().map(|&j| b[j as usize]).sum::<f32>() / nb.len() as f32;
+                0.5 * b[c] + 0.5 * m
+            })
+            .collect();
+        st.blanket = next;
+    }
+}
+
+/// Rock erodibility: 0.2 (old hard basement) … 0.6 (volcanic) … 1 (soft sediment cover).
+pub fn erodibility(crust: u8, age: f32, sed: f32, exhum: f32) -> f32 {
+    let base = match CrustType::from_u8(crust) {
+        CrustType::Craton => 0.2,
+        CrustType::Continental => {
+            0.28 + 0.14 * (1.0 - math::smoothstep(300.0, 1500.0, f64::from(age)) as f32)
+        }
+        CrustType::Orogen => 0.38,
+        CrustType::Rift => 0.45,
+        CrustType::VolcanicArc | CrustType::Oceanic => 0.6,
+    };
+    // Deeply exhumed crystalline cores are harder than the cover they shed.
+    let base = if is_cont(crust) && crust != CrustType::VolcanicArc as u8 {
+        base - 0.08 * math::smoothstep(3000.0, 15000.0, f64::from(exhum)) as f32
+    } else {
+        base
+    };
+    let cover = math::smoothstep(0.0, 1500.0, f64::from(sed)) as f32;
+    base + (1.0 - base) * cover
+}
+
+/// `max(0, 1 − x²)²`: a cheap compact bell for blob-shaped fields (`x2` = x²).
+#[inline]
+fn bell(x2: f64) -> f64 {
+    let t = (1.0 - x2).max(0.0);
+    t * t
+}
+
+/// A mantle upwelling (+) or downwelling (−) under the moving plates.
+struct Blob {
+    center: Vec3,
+    /// Angular radius, squared (chord² ≈ angle² for small angles).
+    r2: f64,
+    amp: f64,
+}
+
+/// Dynamic-topography sources at time `t`: twenty broad mantle swells (up to ≈ 1.6 km,
+/// plume heads and superswells) and sags (to ≈ −0.8 km, over sinking slabs) that drift
+/// slowly in the mantle frame and wax and wane over 150–400 Myr.
+fn blobs(seed: u64, t: f64) -> Vec<Blob> {
+    let k = Key(seed);
+    (0..20u64)
+        .map(|i| {
+            let p0 = math::normalize([k.signed(i, 1, 0), k.signed(i, 1, 1), k.signed(i, 1, 2)]);
+            let axis = math::normalize([k.signed(i, 2, 0), k.signed(i, 2, 1), k.signed(i, 2, 2)]);
+            let omega = (0.0015 + 0.0035 * k.unit(i, 3, 0)) * k.signed(i, 3, 1).signum();
+            let r = 0.12 + 0.16 * k.unit(i, 4, 0);
+            let period = 150.0 + 250.0 * k.unit(i, 5, 0);
+            let phase = k.unit(i, 6, 0) * math::TAU;
+            let u = k.unit(i, 7, 0);
+            let cycle = 0.5 + 0.5 * math::sin(math::TAU * t / period + phase);
+            let amp = if i % 5 < 4 {
+                (900.0 + 1200.0 * u) * (0.4 + 0.6 * cycle)
+            } else {
+                -(300.0 + 500.0 * u) * cycle
+            };
+            Blob {
+                center: math::rotate(p0, axis, omega * t),
+                r2: r * r,
+                amp,
+            }
+        })
+        .collect()
+}
+
+/// Dynamic topography plus hotspot swells (m at Earth gravity) at `p`.
+fn mantle_topo(blobs: &[Blob], hotspots: &[Vec3], p: Vec3) -> f64 {
+    let mut v = 0.0;
+    for b in blobs {
+        // chord² = 2(1 − cos θ) ≈ θ².
+        let d2 = 2.0 * (1.0 - math::dot(p, b.center));
+        if d2 < b.r2 {
+            v += b.amp * bell(d2 / b.r2);
+        }
+    }
+    for &h in hotspots {
+        let d2 = 2.0 * (1.0 - math::dot(p, h));
+        const R2: f64 = 0.075 * 0.075;
+        if d2 < R2 {
+            v += 900.0 * bell(d2 / R2);
+        }
+    }
+    v
+}
+
+/// Per-parcel local equilibrium surface (raw datum, m): crust and sediment isostasy.
+#[inline]
+fn local_eq(st: &SimState, c: usize, g: f32) -> f32 {
+    isostasy(st.crust[c], st.thick[c], st.age[c], g) + SED_LIFT / g * st.sed[c]
+}
+
+/// Equilibrium surface of the current crust (raw datum, m): local isostasy, flexural
+/// depression beside thick loads, and mantle-driven topography at time `t`.
+pub fn equilibrium(st: &SimState, mesh: &SphereMesh, g: f32, t: f64) -> Vec<f32> {
+    let n = mesh.len();
+    let local: Vec<f32> = (0..n).into_par_iter().map(|c| local_eq(st, c, g)).collect();
+    // Load: continental topography standing well above the lowland level.
+    let load: Vec<f32> = (0..n)
+        .into_par_iter()
+        .map(|c| {
+            if is_cont(st.crust[c]) {
+                (local[c] - 1100.0).max(0.0)
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    let mut s = load.clone();
+    for _ in 0..4 {
+        s = (0..n)
+            .into_par_iter()
+            .map(|c| {
+                let nb = mesh.neighbors(c);
+                let m: f32 = nb.iter().map(|&j| s[j as usize]).sum::<f32>() / nb.len() as f32;
+                0.4 * s[c] + 0.6 * m
+            })
+            .collect();
+    }
+    let bl = blobs(st.dyn_seed, t);
+    let gk = 1.0 / f64::from(g);
+    (0..n)
+        .into_par_iter()
+        .map(|c| {
+            let flex = if is_cont(st.crust[c]) {
+                -FLEX * (s[c] - load[c]).max(0.0)
+            } else {
+                0.0
+            };
+            // Convex in the insulation: the swell is a broad dome peaking over the
+            // deepest interior rather than a uniform lift.
+            let blanket = st
+                .blanket
+                .get(c)
+                .map_or(0.0, |&b| BLANKET_M * f64::from(b) * f64::from(b));
+            local[c]
+                + flex
+                + ((mantle_topo(&bl, &st.hotspots, mesh.points[c]) + blanket) * gk) as f32
+        })
+        .collect()
+}
+
+/// Sets up the surface of a fresh state and the ocean water volume it conserves.
+pub fn init(st: &mut SimState, mesh: &SphereMesh, g_rel: f64, ocean_fraction: f64) {
+    let n = mesh.len();
+    st.sed = vec![0.0; n];
+    st.exhum = vec![0.0; n];
+    st.upl = vec![0.0; n];
+    st.blanket = Vec::new();
+    update_blanket(st, mesh, 0.0);
+    // Old continental interiors start with a thin veneer of platform strata.
+    for c in 0..n {
+        if is_cont(st.crust[c]) && st.crust[c] != CrustType::VolcanicArc as u8 {
+            st.sed[c] = 150.0;
+        }
+    }
+    st.surf = equilibrium(st, mesh, g_rel as f32, st.time_myr);
+    let sl = crate::sealevel::solve(&st.surf, &mesh.area, ocean_fraction);
+    st.sea_level = sl;
+    st.water_volume = water_volume(&st.surf, &mesh.area, sl);
+}
+
+fn water_volume(h: &[f32], area: &[f64], sl: f32) -> f64 {
+    h.iter()
+        .zip(area)
+        .map(|(&e, &a)| f64::from((sl - e).max(0.0)) * a)
+        .sum()
+}
+
+/// Hypsometry of the cells within a window of levels: sorted heights with cumulative
+/// area and area·height (including everything below the window), so ocean area and
+/// water volume at any level in the window are exact and cheap.
+struct Hyps {
+    lo: f32,
+    hi: f32,
+    h: Vec<f32>,
+    /// `a[k]`, `ha[k]`: totals over cells below the window plus window cells `0..k`.
+    a: Vec<f64>,
+    ha: Vec<f64>,
+}
+
+impl Hyps {
+    fn new(h: &[f32], area: &[f64], lo: f32, hi: f32) -> Self {
+        let (mut a0, mut ha0) = (0.0, 0.0);
+        let mut win: Vec<(f32, u32)> = Vec::new();
+        for (c, (&e, &ar)) in h.iter().zip(area).enumerate() {
+            if e < lo {
+                a0 += ar;
+                ha0 += f64::from(e) * ar;
+            } else if e < hi {
+                win.push((e, c as u32));
+            }
+        }
+        win.sort_unstable_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+        let mut s = Self {
+            lo,
+            hi,
+            h: Vec::with_capacity(win.len()),
+            a: vec![a0],
+            ha: vec![ha0],
+        };
+        for (e, c) in win {
+            let ar = area[c as usize];
+            s.h.push(e);
+            s.a.push(s.a[s.a.len() - 1] + ar);
+            s.ha.push(s.ha[s.ha.len() - 1] + f64::from(e) * ar);
+        }
+        s
+    }
+
+    /// Level whose submerged area first reaches `target` (as `sealevel::solve`).
+    fn level_for_area(&self, target: f64) -> Option<f32> {
+        if self.a[0] >= target {
+            return None;
+        }
+        let k = self.a.partition_point(|&x| x < target);
+        if k == 0 || k > self.h.len() {
+            return None;
+        }
+        let next = self.h.get(k).copied().unwrap_or(self.hi);
+        Some(0.5 * (self.h[k - 1] + next))
+    }
+
+    /// Water volume below `sl` (must lie in the window).
+    fn volume(&self, sl: f32) -> f64 {
+        let k = self.h.partition_point(|&x| x < sl);
+        f64::from(sl) * self.a[k] - self.ha[k]
+    }
+
+    /// Level holding water volume `v`.
+    fn level_for_volume(&self, v: f64) -> Option<f32> {
+        if self.volume(self.lo) > v || self.volume(self.hi) < v {
+            return None;
+        }
+        // Segment k: exactly k window cells lie below levels in [h[k-1], h[k]].
+        let k = self.h.partition_point(|&x| self.volume(x) < v);
+        let sl = ((v + self.ha[k]) / self.a[k]) as f32;
+        Some(sl.clamp(self.lo, self.hi))
+    }
+}
+
+/// Eustatic sea level (SPEC §6.8b): the level for the configured ocean area plus an
+/// anomaly from conserving ocean water volume while basins change shape (young ridges
+/// and sediment raise it, ageing ocean floor lowers it). The anomaly is bounded and
+/// relaxes over ≈ 60 Myr. Returns (sea level, water volume to conserve next step).
+fn solve_sea_level(
+    h: &[f32],
+    area: &[f64],
+    volume: f64,
+    of: f64,
+    prev: f32,
+    dt: f64,
+) -> (f32, f64) {
+    let total: f64 = area.iter().sum();
+    let hy = Hyps::new(h, area, prev - 1200.0, prev + 1200.0);
+    let sl_area = hy
+        .level_for_area(of * total)
+        .unwrap_or_else(|| crate::sealevel::solve(h, area, of));
+    let in_win = |x: f32| x > hy.lo && x < hy.hi;
+    let sl_vol = hy.level_for_volume(volume).unwrap_or(sl_area);
+    let anomaly = (sl_vol - sl_area).clamp(-EUSTASY_M, EUSTASY_M);
+    let sl = sl_area + anomaly;
+    let keep = sl_area + anomaly * math::exp(-dt / 60.0) as f32;
+    let v = if in_win(keep) {
+        hy.volume(keep)
+    } else {
+        water_volume(h, area, keep)
+    };
+    (sl, v)
+}
+
+/// Priority-flood key: order-preserving bits of the level, then the cell id (so ties
+/// break by id), complemented for a min-heap.
+#[inline]
+fn heap_key(level: f32, cell: u32) -> u64 {
+    let b = level.to_bits();
+    let ord = if b >> 31 == 1 { !b } else { b | 0x8000_0000 };
+    !((u64::from(ord) << 32) | u64::from(cell))
+}
+
+/// Drainage from the sea inward: receivers, the land stack (receivers first) and the
+/// depression-filled surface.
+fn route(mesh: &SphereMesh, h: &[f32], sl: f32) -> (Vec<u32>, Vec<u32>, Vec<f32>) {
+    let n = mesh.len();
+    let mut rcv: Vec<u32> = (0..n as u32).collect();
+    let mut fill = h.to_vec();
+    let mut seen: Vec<bool> = h.iter().map(|&e| e < sl).collect();
+    let mut heap = BinaryHeap::new();
+    for (c, &wet) in seen.iter().enumerate() {
+        if wet && mesh.neighbors(c).iter().any(|&j| h[j as usize] >= sl) {
+            heap.push(heap_key(sl, c as u32));
+        }
+    }
+    let mut stack = Vec::with_capacity(n);
+    while let Some(k) = heap.pop() {
+        let c = (!k & 0xFFFF_FFFF) as usize;
+        let level = if h[c] < sl { sl } else { fill[c] };
+        if h[c] >= sl {
+            stack.push(c as u32);
+        }
+        for &j in mesh.neighbors(c) {
+            let j = j as usize;
+            if seen[j] {
+                continue;
+            }
+            seen[j] = true;
+            fill[j] = h[j].max(level);
+            rcv[j] = c as u32;
+            heap.push(heap_key(fill[j], j as u32));
+        }
+    }
+    (rcv, stack, fill)
+}
+
+/// Precipitation proxy (≈ 0.2 … 1.8): wet tropics and storm tracks, dry subtropics,
+/// cold poles, drier continental interiors, wetter high ground.
+fn wetness(p: Vec3, hops: u8, height: f32) -> f64 {
+    // Bands in z = sin(latitude): ITCZ within ≈ 16°, storm tracks ≈ 35–65°, polar cold.
+    let z = p[2].abs();
+    let itcz = bell((z / 0.28) * (z / 0.28));
+    let storm = bell(((z - 0.77) / 0.24) * ((z - 0.77) / 0.24));
+    let cold = 1.0 - 0.6 * math::smoothstep(0.82, 0.996, z);
+    // Moisture rains out inland: deep interiors are dry and erode slowly.
+    let inland = 1.0 - 0.65 * math::smoothstep(2.0, 10.0, f64::from(hops));
+    let oro = 1.0 + 0.4 * math::smoothstep(300.0, 2500.0, f64::from(height));
+    (0.28 + 1.1 * itcz + 0.65 * storm) * cold * inland * oro
+}
+
+/// One step of surface processes after the tectonic update of `st` (which has already
+/// changed crust thickness, type and position).
+pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
+    let n = mesh.len();
+    let dt = p.dt;
+    let g = p.g_rel as f32;
+    let t = st.time_myr + dt;
+    update_blanket(st, mesh, dt);
+    let mut h = equilibrium(st, mesh, g, t);
+
+    // Tectonic and mantle-driven surface uplift since the last step (exponentially
+    // weighted). Jumps from crust-type changes (accretion, drowning) are not uplift.
+    let decay = math::exp(-dt / RECENT_MYR) as f32;
+    let jump = 300.0 * dt as f32;
+    for c in 0..n {
+        let u = h[c] - st.surf[c];
+        let u = if u.abs() > jump { 0.0 } else { u };
+        st.upl[c] = st.upl[c] * decay + u;
+    }
+
+    let (sl, volume) = solve_sea_level(
+        &h,
+        &mesh.area,
+        st.water_volume,
+        p.ocean_fraction,
+        st.sea_level,
+        dt,
+    );
+    st.water_volume = volume;
+    let (rcv, stack, fill) = route(mesh, &h, sl);
+    let hops = coast_hops(mesh, &st.crust);
+    let mean_area = 4.0 * math::PI / n as f64;
+
+    // Discharge (cell-area equivalents) accumulated downstream.
+    let wet: Vec<f64> = (0..n)
+        .into_par_iter()
+        .map(|c| {
+            if h[c] < sl {
+                0.0
+            } else {
+                mesh.area[c] / mean_area * wetness(mesh.points[c], hops[c], h[c] - sl)
+            }
+        })
+        .collect();
+    let mut q = wet;
+    for &c in stack.iter().rev() {
+        let c = c as usize;
+        let r = rcv[c] as usize;
+        if r != c {
+            q[r] += q[c];
+        }
+    }
+
+    // Implicit stream power, receivers first.
+    let in_dep = |c: usize| fill[c] > h[c] + 0.5;
+    let mut hn = h.clone();
+    let mut erosion = vec![0.0f32; n];
+    for &c in &stack {
+        let c = c as usize;
+        let r = rcv[c] as usize;
+        let base = if h[r] < sl {
+            sl
+        } else if in_dep(r) {
+            fill[r]
+        } else {
+            hn[r]
+        };
+        if in_dep(c) || h[c] <= base {
+            continue;
+        }
+        // n = 2: E = F·d²/D₀ for the drop d to the receiver. Implicit in the new drop d′:
+        // d′ + (F/D₀)·d′² = d  ⇒  d′ = (√(1 + 4Gd) − 1) / 2G.
+        let k = f64::from(erodibility(st.crust[c], st.age[c], st.sed[c], st.exhum[c]));
+        let gq = K_FLUVIAL * k * math::sqrt(q[c]) * dt / DROP_REF;
+        let d = f64::from(h[c] - base);
+        let dn = (math::sqrt(1.0 + 4.0 * gq * d) - 1.0) / (2.0 * gq);
+        hn[c] = base + dn as f32;
+        erosion[c] = h[c] - hn[c];
+    }
+
+    // Hillslope diffusion between land parcels (symmetric, mass-conserving).
+    let kd = KAPPA * dt as f32;
+    let diff: Vec<f32> = (0..n)
+        .into_par_iter()
+        .map(|c| {
+            if h[c] < sl {
+                return 0.0;
+            }
+            let mut d = 0.0;
+            for &j in mesh.neighbors(c) {
+                let j = j as usize;
+                if h[j] >= sl {
+                    d += h[j] - h[c];
+                }
+            }
+            kd * d
+        })
+        .collect();
+
+    // Material removed (m of column) and deposited (m of sediment) per parcel.
+    let mut removed = vec![0.0f32; n];
+    let mut dep = vec![0.0f32; n];
+    for c in 0..n {
+        removed[c] = erosion[c] + (-diff[c]).max(0.0);
+        dep[c] = diff[c].max(0.0);
+    }
+
+    // Sediment routing, upstream first.
+    let sed_lift = SED_LIFT / g;
+    let spacing_m = mesh.spacing * p.radius_km * 1000.0;
+    let mut qs = vec![0.0f64; n];
+    let mut sea_in = vec![0.0f64; n];
+    for &c in stack.iter().rev() {
+        let c = c as usize;
+        let a = mesh.area[c];
+        let mut vol = qs[c] + f64::from(erosion[c]) * a;
+        if vol > 0.0 {
+            let r = rcv[c] as usize;
+            let take = if in_dep(c) {
+                // Closed basin: fill toward the spill level.
+                let cap = f64::from((fill[c] - h[c]) / sed_lift) * a;
+                vol.min(cap)
+            } else {
+                // Low-gradient plains keep part of the load (alluvial and foreland fill).
+                let s = f64::from(h[c] - h[r].max(sl)) / spacing_m;
+                vol * 0.2 * (1.0 - math::smoothstep(0.0003, 0.003, s))
+            };
+            dep[c] += (take / a) as f32;
+            vol -= take;
+            if h[r] < sl {
+                sea_in[r] += vol;
+            } else if r != c {
+                qs[r] += vol;
+            }
+        }
+    }
+
+    // Marine deposition: fill the shelf to wave base, spreading along it, then build the
+    // slope and rise beyond the shelf edge.
+    let mut hm = h.clone();
+    for (o, &inflow) in sea_in.iter().enumerate() {
+        let mut vol = inflow;
+        if vol <= 0.0 {
+            continue;
+        }
+        let mut c = o;
+        let mut visited = [u32::MAX; 16];
+        for hop in 0..16 {
+            visited[hop] = c as u32;
+            let a = mesh.area[c];
+            let room = (sl - SHELF_DEPTH - hm[c]).max(0.0);
+            let cap = f64::from(room / sed_lift) * a;
+            let take = vol.min(cap);
+            let d = (take / a) as f32;
+            dep[c] += d;
+            hm[c] += d * sed_lift;
+            vol -= take;
+            if vol <= 1e-12 {
+                break;
+            }
+            // Next: the shallowest neighbouring sea cell still below wave base, else the
+            // deepest neighbour (over the shelf edge).
+            let mut best_shelf: Option<(f32, usize)> = None;
+            let mut best_deep: Option<(f32, usize)> = None;
+            for &j in mesh.neighbors(c) {
+                let j = j as usize;
+                if hm[j] >= sl || visited.contains(&(j as u32)) {
+                    continue;
+                }
+                let room = sl - SHELF_DEPTH - hm[j];
+                if room > 1.0 {
+                    if best_shelf.is_none_or(|b| room < b.0) {
+                        best_shelf = Some((room, j));
+                    }
+                } else if best_deep.is_none_or(|b| hm[j] < b.0) {
+                    best_deep = Some((hm[j], j));
+                }
+            }
+            match best_shelf.or(best_deep) {
+                Some((_, j)) => c = j,
+                None => break,
+            }
+        }
+        // Whatever is left settles as a thin apron where the path ended.
+        if vol > 0.0 {
+            let d = (vol / mesh.area[c]) as f32;
+            dep[c] += d;
+            hm[c] += d * sed_lift;
+        }
+    }
+
+    // Apply: erosion strips sediment first, then rock (thinning the crust); deposits add
+    // to the sediment layer. The surface follows isostatically.
+    let rock_lift = ROCK_LIFT / g;
+    for c in 0..n {
+        let mut dz = 0.0f32;
+        let r = removed[c];
+        if r > 0.0 {
+            let from_sed = r.min(st.sed[c]);
+            st.sed[c] -= from_sed;
+            let from_rock = r - from_sed;
+            st.thick[c] = (st.thick[c] - from_rock / 1000.0).max(OCEAN_THICKNESS);
+            st.exhum[c] += from_rock;
+            dz -= from_sed * sed_lift + from_rock * rock_lift;
+        }
+        if dep[c] > 0.0 {
+            st.sed[c] += dep[c];
+            dz += dep[c] * sed_lift;
+        }
+        h[c] += dz;
+    }
+    st.surf = h;
+    st.sea_level = sl;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{Quality, WorldConfig};
+    use crate::history::History;
+    use crate::progress::Ctx;
+
+    fn cfg() -> WorldConfig {
+        WorldConfig {
+            seed: "surface-test".into(),
+            quality: Quality::Draft,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn erodibility_spans_basement_to_sediment() {
+        let craton = erodibility(CrustType::Craton as u8, 2500.0, 0.0, 0.0);
+        let volcanic = erodibility(CrustType::VolcanicArc as u8, 10.0, 0.0, 0.0);
+        let basin = erodibility(CrustType::Continental as u8, 800.0, 4000.0, 0.0);
+        assert!((craton - 0.2).abs() < 1e-6);
+        assert!((volcanic - 0.6).abs() < 1e-6);
+        assert!((basin - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn surface_processes_move_mass() {
+        let c = cfg();
+        let mut h = History::new(&c);
+        h.run(0, 80.0, &Ctx::silent()).unwrap();
+        let st = &h.branches[0].head;
+        assert!(st.surf.iter().all(|v| v.is_finite()));
+        assert!(st.sed.iter().all(|&v| v.is_finite() && v >= 0.0));
+        assert!(st.exhum.iter().all(|&v| v.is_finite() && v >= 0.0));
+        let land = |i: usize| st.surf[i] >= st.sea_level;
+        let n = st.surf.len();
+        // Ranges are being eroded and basins / margins receive the sediment.
+        assert!((0..n).any(|i| land(i) && st.exhum[i] > 1500.0));
+        assert!((0..n).any(|i| land(i) && st.sed[i] > 1500.0));
+        assert!((0..n).any(|i| !land(i) && st.sed[i] > 1500.0));
+        // Recent uplift is concentrated where crust is thickening.
+        assert!((0..n).any(|i| st.upl[i] > 200.0));
+    }
+
+    #[test]
+    fn finished_geology_carries_surface_fields() {
+        let c = cfg();
+        let mut h = History::new(&c);
+        h.run(0, 30.0, &Ctx::silent()).unwrap();
+        let w = h.finish_terrain(0, 30.0, &c);
+        let g = w.geology.as_ref().unwrap();
+        let n = w.mesh.len();
+        for f in [
+            &g.relief_m,
+            &g.sediment_m,
+            &g.erodibility,
+            &g.uplift_recent_m,
+            &g.exhumation_m,
+        ] {
+            assert_eq!(f.len(), n);
+            assert!(f.iter().all(|v| v.is_finite()));
+        }
+        assert!(g.erodibility.iter().all(|&e| (0.1..=1.0).contains(&e)));
+        // Noise-only worlds get defaults for the same fields.
+        let nw = crate::terrain::noise_world(&c);
+        let ng = nw.geology.as_ref().unwrap();
+        assert_eq!(ng.erodibility.len(), nw.mesh.len());
+        assert_eq!(ng.relief_m.len(), nw.mesh.len());
+    }
+}

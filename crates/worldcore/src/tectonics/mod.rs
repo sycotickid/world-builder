@@ -7,6 +7,7 @@
 
 pub mod init;
 pub mod sim;
+pub mod surface;
 pub mod upsample;
 
 use crate::math::{self, Vec3};
@@ -112,6 +113,20 @@ pub struct Geology {
     pub stress_dir: Vec<[f32; 3]>,
     pub plates: Vec<Plate>,
     pub hotspots: Vec<Vec3>,
+    // Deep-time surface evolution (SPEC §6.8b), at history end. Empty when unavailable
+    // (e.g. history frames); consumers must check lengths and fall back.
+    /// Eroded tectonic surface elevation relative to sea level (m): the broad form at
+    /// the history mesh's scale (ranges, plateaus, basins, shelves).
+    pub relief_m: Vec<f32>,
+    /// Sediment / strata cover thickness (m): basin fill, margin wedges, platform cover.
+    pub sediment_m: Vec<f32>,
+    /// Rock erodibility, dimensionless: 0.2 hard basement … 0.6 volcanic … 1 soft sediment.
+    pub erodibility: Vec<f32>,
+    /// Cumulative surface uplift over the last ≈ 20 Myr (m; exponentially weighted,
+    /// negative for subsidence).
+    pub uplift_recent_m: Vec<f32>,
+    /// Cumulative rock removed by erosion over the parcel's history (m).
+    pub exhumation_m: Vec<f32>,
 }
 
 /// Converts cm/yr at the surface to angular rad/Myr for a planet radius in km.
