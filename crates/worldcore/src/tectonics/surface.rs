@@ -14,6 +14,12 @@
 //!   rivers reach the sea.
 //! * **Wave planation:** the sea bevels coastal land toward sea level (fast on soft
 //!   cover, slow on basement), so coasts retreat into low coastal plains.
+//! * **Stratigraphy** (`strata`): each deposit is recorded by its environment (shale,
+//!   dry-climate sand that cements into sandstone under burial, evaporite in dry closed
+//!   basins); carbonate grows on warm shallow continental seas; flood basalt erupts over
+//!   plumes under continents; exposed carbonate dissolves with rain and warmth (removed in
+//!   solution). The top units set the cover's erodibility, so resistant caps over weak
+//!   strata erode differentially.
 //!
 //! Eroded rock thins the crust (so the surface rebounds isostatically and old ranges wear
 //! down slowly); deposits thicken a sediment layer that is advected with the parcel.
@@ -29,6 +35,7 @@ use crate::mesh::SphereMesh;
 use crate::rng::Key;
 
 use super::sim::{SimParams, SimState, coast_hops, isostasy};
+use super::strata::{Column, Lith};
 use super::{CrustType, OCEAN_THICKNESS, is_cont};
 
 /// Surface lift per metre of sediment at Earth gravity (light sediment over mantle).
@@ -99,8 +106,15 @@ fn update_blanket(st: &mut SimState, mesh: &SphereMesh, dt: f64) {
     }
 }
 
-/// Rock erodibility: 0.2 (old hard basement) … 0.6 (volcanic) … 1 (soft sediment cover).
+/// Rock erodibility: 0.2 (old hard basement) … 0.6 (volcanic) … 1 (soft sediment cover),
+/// for an all-shale cover (no stratigraphy).
 pub fn erodibility(crust: u8, age: f32, sed: f32, exhum: f32) -> f32 {
+    erodibility_layered(crust, age, sed, exhum, 1.0)
+}
+
+/// Rock erodibility with a layered cover whose own erodibility is `cover_k`
+/// (`strata::Column::cover_k`: 1 for shale, ≈ 0.35–0.45 under a resistant cap).
+pub fn erodibility_layered(crust: u8, age: f32, sed: f32, exhum: f32, cover_k: f32) -> f32 {
     let base = match CrustType::from_u8(crust) {
         CrustType::Craton => 0.2,
         CrustType::Continental => {
@@ -117,7 +131,7 @@ pub fn erodibility(crust: u8, age: f32, sed: f32, exhum: f32) -> f32 {
         base
     };
     let cover = math::smoothstep(0.0, 1500.0, f64::from(sed)) as f32;
-    base + (1.0 - base) * cover
+    base + (cover_k - base) * cover
 }
 
 /// `max(0, 1 − x²)²`: a cheap compact bell for blob-shaped fields (`x2` = x²).
@@ -249,9 +263,11 @@ pub fn init(st: &mut SimState, mesh: &SphereMesh, g_rel: f64, ocean_fraction: f6
     st.blanket = Vec::new();
     update_blanket(st, mesh, 0.0);
     // Old continental interiors start with a thin veneer of platform strata.
+    st.strata = vec![Column::default(); n];
     for c in 0..n {
         if is_cont(st.crust[c]) && st.crust[c] != CrustType::VolcanicArc as u8 {
             st.sed[c] = 150.0;
+            st.strata[c] = Column::of(Lith::Shale, 150.0);
         }
     }
     st.surf = equilibrium(st, mesh, g_rel as f32, st.time_myr);
@@ -459,6 +475,32 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
     let hops = coast_hops(mesh, &st.crust);
     let mean_area = 4.0 * math::PI / n as f64;
 
+    // Precipitation proxy per land cell (also sets deposition environments and karst
+    // dissolution) and the erodibility of each parcel's layered cover.
+    let wx: Vec<f64> = (0..n)
+        .into_par_iter()
+        .map(|c| {
+            if h[c] < sl {
+                0.0
+            } else {
+                wetness(mesh.points[c], hops[c], h[c] - sl)
+            }
+        })
+        .collect();
+    // States from before stratigraphy was tracked: an all-shale cover.
+    if st.strata.len() != n {
+        st.strata = st.sed.iter().map(|&s| Column::of(Lith::Shale, s)).collect();
+    }
+    let erod = |st: &SimState, c: usize| {
+        f64::from(erodibility_layered(
+            st.crust[c],
+            st.age[c],
+            st.sed[c],
+            st.exhum[c],
+            st.strata[c].cover_k(),
+        ))
+    };
+
     // Discharge (cell-area equivalents) accumulated downstream.
     let wet: Vec<f64> = (0..n)
         .into_par_iter()
@@ -466,7 +508,7 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
             if h[c] < sl {
                 0.0
             } else {
-                mesh.area[c] / mean_area * wetness(mesh.points[c], hops[c], h[c] - sl)
+                mesh.area[c] / mean_area * wx[c]
             }
         })
         .collect();
@@ -498,7 +540,7 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
         }
         // n = 2: E = F·d²/D₀ for the drop d to the receiver. Implicit in the new drop d′:
         // d′ + (F/D₀)·d′² = d  ⇒  d′ = (√(1 + 4Gd) − 1) / 2G.
-        let k = f64::from(erodibility(st.crust[c], st.age[c], st.sed[c], st.exhum[c]));
+        let k = erod(st, c);
         let gq = K_FLUVIAL * k * math::sqrt(q[c]) * dt / DROP_REF;
         let d = f64::from(h[c] - base);
         let dn = (math::sqrt(1.0 + 4.0 * gq * d) - 1.0) / (2.0 * gq);
@@ -553,7 +595,7 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
             }
         }
         let Some(s) = sink else { continue };
-        let k = f64::from(erodibility(st.crust[c], st.age[c], st.sed[c], st.exhum[c]));
+        let k = erod(st, c);
         // Surface lowering this step, then the column that must go to achieve it
         // (sediment first, then rock; each rebounds isostatically).
         let lower = ((WAVE * k * dt).min(0.5) * f64::from(h[c] - sl)) as f32;
@@ -568,6 +610,7 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
     }
 
     // Sediment routing, upstream first.
+    let mut dep_basin = vec![0.0f32; n];
     for &c in stack.iter().rev() {
         let c = c as usize;
         let a = mesh.area[c];
@@ -589,6 +632,9 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
                 (vol * 0.2 * (1.0 - math::smoothstep(0.0003, 0.003, s))).min(cap)
             };
             dep[c] += (take / a) as f32;
+            if in_dep(c) {
+                dep_basin[c] += (take / a) as f32;
+            }
             vol -= take;
             if h[r] < sl {
                 sea_in[r] += vol;
@@ -652,28 +698,148 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
         }
     }
 
-    // Apply: erosion strips sediment first, then rock (thinning the crust); deposits add
-    // to the sediment layer. The surface follows isostatically.
+    // Apply, per parcel: erosion strips sediment first, then rock (thinning the crust);
+    // deposits add to the sediment layer; the surface follows isostatically. The
+    // stratigraphy records each deposit by environment, grows carbonate on warm shallow
+    // seas, erupts flood basalt over plumes and dissolves exposed carbonate (removed in
+    // solution, not routed as sediment).
     let rock_lift = ROCK_LIFT / g;
-    for c in 0..n {
-        let mut dz = 0.0f32;
-        let r = removed[c];
-        if r > 0.0 {
-            let from_sed = r.min(st.sed[c]);
-            st.sed[c] -= from_sed;
-            let from_rock = r - from_sed;
-            st.thick[c] = (st.thick[c] - from_rock / 1000.0).max(OCEAN_THICKNESS);
-            st.exhum[c] += from_rock;
-            dz -= from_sed * sed_lift + from_rock * rock_lift;
-        }
-        if dep[c] > 0.0 {
-            st.sed[c] += dep[c];
-            dz += dep[c] * sed_lift;
-        }
-        h[c] += dz;
-    }
+    let (crust, hotspots) = (&st.crust, &st.hotspots);
+    st.sed
+        .par_iter_mut()
+        .zip(st.thick.par_iter_mut())
+        .zip(st.exhum.par_iter_mut())
+        .zip(h.par_iter_mut())
+        .zip(st.strata.par_iter_mut())
+        .enumerate()
+        .for_each(|(c, ((((sed, thick), exhum), hc), col))| {
+            let land = *hc >= sl;
+            let (carb, basalt, diss) = if is_cont(crust[c]) {
+                strata_sources(
+                    col,
+                    mesh.points[c],
+                    hotspots,
+                    land,
+                    sl - hm[c],
+                    dep[c],
+                    wx[c],
+                    sed_lift,
+                    dt,
+                )
+            } else {
+                (0.0, 0.0, 0.0)
+            };
+            let r = removed[c] + diss;
+            let d = dep[c] + carb + basalt;
+            let sed0 = *sed;
+            let mut dz = 0.0f32;
+            if r > 0.0 {
+                let from_sed = r.min(*sed);
+                *sed -= from_sed;
+                let from_rock = r - from_sed;
+                *thick = (*thick - from_rock / 1000.0).max(OCEAN_THICKNESS);
+                *exhum += from_rock;
+                dz -= from_sed * sed_lift + from_rock * rock_lift;
+            }
+            if d > 0.0 {
+                *sed += d;
+                dz += d * sed_lift;
+            }
+            *hc += dz;
+            if col.n == 0 && d <= 0.0 {
+                col.exposed_myr = 0.0;
+                return;
+            }
+            if r > 0.0 || d > 0.0 {
+                col.erode(r.min(sed0));
+                // Clastics by environment: warm dry closed basins → evaporite, other warm dry
+                // land → loose sand (sandstone once buried); humid or cold land and the sea →
+                // shale (mud, till).
+                let clastic = dep[c];
+                if land && wx[c] < ARID && mesh.points[c][2].abs() < 0.8 {
+                    let ev = dep_basin[c].min(clastic);
+                    col.deposit(Lith::Evaporite, ev);
+                    col.deposit(Lith::Sand, clastic - ev);
+                } else {
+                    col.deposit(Lith::Shale, clastic);
+                }
+                col.deposit(Lith::Carbonate, carb);
+                col.deposit(Lith::Basalt, basalt);
+                col.fit(*sed);
+                if d > 0.0 {
+                    col.lithify();
+                }
+            }
+            // Karst age: how long the top carbonate has been exposed to rain.
+            if *hc >= sl && col.top() == Lith::Carbonate {
+                col.exposed_myr += dt as f32;
+            } else {
+                col.exposed_myr = 0.0;
+            }
+        });
     st.surf = h;
     st.sea_level = sl;
+}
+
+/// Precipitation proxy below which land deposits are dry-climate facies.
+const ARID: f64 = 0.45;
+/// Carbonate production on warm shallow continental seas (m of rock per Myr), up to
+/// this depth below sea level (m), on seas no deeper than `CARB_DEEP` (m).
+const CARB_RATE: f64 = 30.0;
+const CARB_TOP: f32 = 15.0;
+const CARB_DEEP: f32 = 250.0;
+/// Flood basalt over a plume under continental crust (m per Myr at the plume centre),
+/// within this angular radius, up to this pile thickness (m).
+const BASALT_RATE: f64 = 40.0;
+const BASALT_R: f64 = 0.06;
+const BASALT_MAX: f32 = 1500.0;
+/// Chemical denudation of exposed carbonate (m per Myr per unit of the precipitation
+/// proxy, ≈ 60–80 m/Myr in the wet tropics, ≈ 10 m/Myr in dry interiors).
+const DISSOLVE: f64 = 45.0;
+
+/// Carbonate production, flood basalt and carbonate dissolution (m) this step on a
+/// continental parcel at `p` (`depth` below sea level after this step's marine
+/// deposition; `mud` = clastic deposit this step).
+#[allow(clippy::too_many_arguments)]
+fn strata_sources(
+    col: &Column,
+    p: Vec3,
+    hotspots: &[Vec3],
+    land: bool,
+    depth: f32,
+    mud: f32,
+    wet: f64,
+    sed_lift: f32,
+    dt: f64,
+) -> (f32, f32, f32) {
+    let z = p[2].abs();
+    // Carbonate factories: tropical and subtropical shallow seas (≲ 30° latitude),
+    // smothered where rivers bring mud.
+    let mut carb = 0.0;
+    if !land && depth > CARB_TOP && depth < CARB_DEEP {
+        let warm = 1.0 - math::smoothstep(0.4, 0.6, z);
+        let smother = math::smoothstep(0.0, 10.0, f64::from(mud));
+        let room = f64::from((depth - CARB_TOP) / sed_lift);
+        carb = (CARB_RATE * warm * (1.0 - smother) * dt).min(room).max(0.0) as f32;
+    }
+    // Continental flood basalts above mantle plumes.
+    let mut basalt = 0.0;
+    if !(col.top() == Lith::Basalt && col.top_m() >= BASALT_MAX) {
+        for &hs in hotspots {
+            let d2 = 2.0 * (1.0 - math::dot(p, hs));
+            const R2: f64 = BASALT_R * BASALT_R;
+            if d2 < R2 {
+                basalt += (BASALT_RATE * bell(d2 / R2) * dt) as f32;
+            }
+        }
+    }
+    // Exposed carbonate dissolves with rain and warmth (soil CO₂).
+    let mut diss = 0.0;
+    if land && col.top() == Lith::Carbonate {
+        let warm = 1.3 - 0.8 * math::smoothstep(0.3, 0.9, z);
+        diss = ((DISSOLVE * wet * warm * dt) as f32).min(col.top_m());
+    }
+    (carb, basalt, diss)
 }
 
 #[cfg(test)]
@@ -718,6 +884,20 @@ mod tests {
         assert!((0..n).any(|i| !land(i) && st.sed[i] > 1500.0));
         // Recent uplift is concentrated where crust is thickening.
         assert!((0..n).any(|i| st.upl[i] > 200.0));
+        // The stratigraphy tracks the cover and records several environments.
+        assert_eq!(st.strata.len(), n);
+        for i in 0..n {
+            assert!(
+                (st.strata[i].total() - st.sed[i]).abs() < 0.5,
+                "column {i} off cover"
+            );
+        }
+        let has = |k: Lith| {
+            (0..n).any(|i| st.strata[i].kind[..st.strata[i].n as usize].contains(&(k as u8)))
+        };
+        assert!(has(Lith::Shale) && has(Lith::Carbonate) && has(Lith::Sand));
+        // Carbonate grows on warm shallow continental seas, not on land.
+        assert!((0..n).any(|i| !land(i) && st.strata[i].top() == Lith::Carbonate));
     }
 
     #[test]
@@ -734,6 +914,9 @@ mod tests {
             &g.erodibility,
             &g.uplift_recent_m,
             &g.exhumation_m,
+            &g.lith_top_m,
+            &g.weak_below_m,
+            &g.karst_myr,
         ] {
             assert_eq!(f.len(), n);
             assert!(f.iter().all(|v| v.is_finite()));

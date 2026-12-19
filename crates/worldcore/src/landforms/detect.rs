@@ -125,6 +125,9 @@ fn min_extent_km(kind: K) -> f32 {
         K::FingerLake | K::Delta | K::SeaCliff => 200.0,
         K::MoraineIsland | K::MoraineForeland => 150.0,
         K::Spit => 120.0,
+        K::Mesa => 100.0,
+        K::Karst => 150.0,
+        K::SinkholePlain => 250.0,
         _ => 0.0,
     }
 }
@@ -135,6 +138,7 @@ pub(super) fn run(s: &mut Sculpt<'_>, t: &Trace, lakes: &[NewLake]) {
     glacial(s, t, lakes, &mut cands);
     fluvial(s, t, &mut cands);
     coastal(s, t, &mut cands);
+    layered(s, t, &mut cands);
     // Most significant first within each kind; kinds in `ALL` order so that composite
     // features (moraine islands) claim their cells before the generic ones.
     cands.sort_by(|a, b| {
@@ -616,3 +620,72 @@ fn coastal(s: &Sculpt<'_>, t: &Trace, out: &mut Vec<Cand>) {
 
 /// Cliff retreat index above which a coast reads as sea cliffs.
 const CLIFF_MIN: f32 = 20.0;
+
+/// Mesas and buttes, tower karst and sinkhole plains from the layered-cover processes.
+fn layered(s: &Sculpt<'_>, t: &Trace, out: &mut Vec<Cand>) {
+    // Cliff height (m) of a surviving cap above the stripped ground next to it.
+    let scarp = |c: usize| -> f32 {
+        if !t.caprock[c] {
+            return 0.0;
+        }
+        s.mesh
+            .neighbors(c)
+            .iter()
+            .map(|&j| j as usize)
+            .filter(|&j| t.stripped[j] >= MESA_STRIP)
+            .map(|j| s.e[c] - s.e[j])
+            .fold(0.0, f32::max)
+    };
+    // Mesa and butte country: remnant caps standing in the stripped ground around them.
+    let part = |c: usize| s.e[c] >= 0.0 && (t.stripped[c] >= MESA_STRIP || scarp(c) >= MESA_CLIFF);
+    for comp in comps(s, part) {
+        for ch in chunks(s, &comp, scarp, 400.0, 2) {
+            let remnants: Vec<usize> = ch
+                .iter()
+                .copied()
+                .filter(|&c| scarp(c) >= MESA_CLIFF)
+                .collect();
+            if remnants.is_empty() || maxf(&ch, scarp) < 1.5 * MESA_CLIFF {
+                continue;
+            }
+            out.push(Cand {
+                kind: K::Mesa,
+                anchor: argmax(&remnants, scarp),
+                score: remnants.iter().map(|&c| scarp(c)).sum::<f32>() / 100.0
+                    + km3(s, &ch, |c| t.stripped[c]) / 1000.0,
+                cells: ch,
+            });
+        }
+    }
+    // Karst: limestone dissolved deeply enough to rule the drainage.
+    let karst = |c: usize| t.karst[c] >= super::layered::KARST_MIN && s.e[c] >= 0.0;
+    for comp in comps(s, karst) {
+        for ch in chunks(s, &comp, |c| t.karst[c], 600.0, 3) {
+            let towers = ch.iter().filter(|&&c| t.tower[c]).count();
+            let mean = ch.iter().map(|&c| t.karst[c]).sum::<f32>() / ch.len() as f32;
+            if mean < 1.5 * super::layered::KARST_MIN {
+                continue;
+            }
+            let kind = if towers * 5 >= ch.len() {
+                K::Karst
+            } else {
+                K::SinkholePlain
+            };
+            let anchor = if towers > 0 {
+                argmax(&ch, |c| if t.tower[c] { t.karst[c] } else { 0.0 })
+            } else {
+                argmax(&ch, |c| t.karst[c])
+            };
+            out.push(Cand {
+                kind,
+                anchor,
+                score: km3(s, &ch, |c| t.karst[c]) / 1000.0,
+                cells: ch,
+            });
+        }
+    }
+}
+
+/// Stripped depth (m) around a mesa and the least cliff (m) that makes one.
+const MESA_STRIP: f32 = 80.0;
+const MESA_CLIFF: f32 = 120.0;

@@ -414,8 +414,24 @@ fn cell_terms(
     }
 
     // Layered plateaus: uplifted, sediment-covered, gently sloping ground weathers into
-    // stepped mesas and escarpments (hard caprock over soft strata).
-    let plateau = smoothstep(300.0, 1500.0, sed)
+    // stepped mesas and escarpments, where the history left hard caprock over soft strata
+    // (`Geology::lith_top`; everywhere on thick cover when stratigraphy is unknown).
+    let layered = match (
+        g.lith_top.get(c),
+        g.lith_top_m.get(c),
+        g.weak_below_m.get(c),
+    ) {
+        (Some(&k), Some(&m), Some(&w)) => {
+            if crate::tectonics::strata::Lith::from_u8(k).resistant() {
+                smoothstep(10.0, 80.0, f64::from(m)) * smoothstep(30.0, 200.0, f64::from(w))
+            } else {
+                0.0
+            }
+        }
+        _ => 1.0,
+    };
+    let plateau = layered
+        * smoothstep(300.0, 1500.0, sed)
         * smoothstep(500.0 * gk, 1300.0 * gk, b0)
         * (1.0 - smoothstep(3.0, 8.0, sl))
         * (0.6 + 0.4 * smoothstep(0.0, 400.0, upl));

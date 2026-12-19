@@ -69,6 +69,7 @@ pub fn upsample(coarse: &SphereMesh, st: &SimState, fine: &SphereMesh, radius_km
         erod: f32,
         upl: f32,
         exhum: f32,
+        strata: super::strata::Column,
     }
     // Surface-evolution fields (absent on states that predate them).
     let has_surface = st.surf.len() == coarse.len();
@@ -79,11 +80,23 @@ pub fn upsample(coarse: &SphereMesh, st: &SimState, fine: &SphereMesh, radius_km
     };
     let erod: Vec<f32> = if has_surface {
         (0..coarse.len())
-            .map(|c| super::surface::erodibility(st.crust[c], st.age[c], st.sed[c], st.exhum[c]))
+            .map(|c| {
+                let k = st.strata.get(c).map_or(1.0, |s| s.cover_k());
+                super::surface::erodibility_layered(
+                    st.crust[c],
+                    st.age[c],
+                    st.sed[c],
+                    st.exhum[c],
+                    k,
+                )
+            })
             .collect()
     } else {
         Vec::new()
     };
+    // Stratigraphy: the top unit and what lies beneath it come from the nearest parcel
+    // (categorical, like crust type).
+    let has_strata = st.strata.len() == coarse.len();
     let out: Vec<Out> = fine
         .points
         .par_iter()
@@ -138,6 +151,11 @@ pub fn upsample(coarse: &SphereMesh, st: &SimState, fine: &SphereMesh, radius_km
                 } else {
                     0.0
                 },
+                strata: if has_strata {
+                    st.strata[near]
+                } else {
+                    Default::default()
+                },
             }
         })
         .collect();
@@ -174,6 +192,13 @@ pub fn upsample(coarse: &SphereMesh, st: &SimState, fine: &SphereMesh, radius_km
             g.erodibility.push(o.erod);
             g.uplift_recent_m.push(o.upl);
             g.exhumation_m.push(o.exhum);
+        }
+        if has_strata {
+            let s = &o.strata;
+            g.lith_top.push(s.top() as u8);
+            g.lith_top_m.push(s.top_m());
+            g.weak_below_m.push(s.weak_below());
+            g.karst_myr.push(s.exposed_myr);
         }
     }
     // Mark continental plates.

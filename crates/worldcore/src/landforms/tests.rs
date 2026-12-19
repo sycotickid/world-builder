@@ -159,9 +159,20 @@ fn capped_and_local() {
             .iter()
             .any(|&j| base.is_land(j as usize) != base.is_land(c))
     };
+    // Layered cover: caprock over weak strata (scarp retreat) and exposed limestone (karst).
+    let layered = |c: usize| {
+        base.geology.as_ref().is_some_and(|g| {
+            use crate::tectonics::strata::Lith;
+            g.lith_top.len() == n && {
+                let k = Lith::from_u8(g.lith_top[c]);
+                (k.resistant() && g.weak_below_m[c] > 0.0) || k == Lith::Carbonate
+            }
+        })
+    };
     let mut dom: Vec<bool> = (0..n)
         .map(|c| {
             lf.cell_feature[c] != 0
+                || layered(c)
                 || ep.ice_lgm[c] >= 0.5
                 || h0.order[c] > 0
                 || h0.lake[c] != 0
@@ -281,5 +292,37 @@ fn missing_stages_are_skipped() {
             "{} without its inputs",
             f.kind.label()
         );
+    }
+}
+
+#[test]
+fn mesas_and_karst_emerge_from_the_layered_cover() {
+    use crate::tectonics::strata::Lith;
+    for k in [
+        LandformKind::Mesa,
+        LandformKind::Karst,
+        LandformKind::SinkholePlain,
+    ] {
+        assert!(!k.placed(), "{} must be detected, not placed", k.label());
+    }
+    let (_, lf) = applied();
+    let g = base().geology.as_ref().unwrap();
+    for f in &lf.features {
+        let c = f.name_hint_cell as usize;
+        let lith = Lith::from_u8(g.lith_top[c]);
+        match f.kind {
+            // Anchored on a surviving cap of resistant rock over weak strata.
+            LandformKind::Mesa => {
+                assert!(
+                    lith.resistant() && g.weak_below_m[c] > 0.0,
+                    "mesa on {lith:?}"
+                )
+            }
+            // Anchored on exposed limestone.
+            LandformKind::Karst | LandformKind::SinkholePlain => {
+                assert_eq!(lith, Lith::Carbonate, "karst on {lith:?}")
+            }
+            _ => {}
+        }
     }
 }

@@ -500,7 +500,7 @@ export function ClimateSection({ cfg, edit }: SectionProps) {
           step={1}
           value={lf.perKindCap}
           onChange={(v) => edit((c) => void (c.landforms = { ...lf, ...c.landforms, perKindCap: Math.round(v) }))}
-          tip="Most features per common kind (rarer kinds such as eskers and drumlins scale down; calderas, mesas and karst stay at 2)."
+          tip="Most features per common kind (rarer kinds such as eskers and drumlins scale down; calderas stay at 2)."
         />
       )}
     </>

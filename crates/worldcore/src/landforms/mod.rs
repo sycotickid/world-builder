@@ -6,17 +6,24 @@
 //!
 //! 1. **Fluvial incision** (`rivers::incise`): knickpoints from recent uplift travel
 //!    upstream at stream-power celerity through layered rock: canyons and gorges.
-//! 2. **Glaciation** (`ice`): a plastic / balance-flux reconstruction of the LGM ice
+//! 2. **Scarp retreat** (`layered::scarps`): where the history left a resistant cap
+//!    (sandstone, limestone, basalt) over weak strata on dry ground, cliffs retreat from
+//!    every river cut through the cap; ground the fronts did not reach stays capped:
+//!    mesas and buttes.
+//! 3. **Glaciation** (`ice`): a plastic / balance-flux reconstruction of the LGM ice
 //!    sheets, sliding-law erosion that overdeepens troughs (fjords, finger lakes), debris
 //!    carried to the margin through the epoch's ice-extent history (terminal and
 //!    recessional moraines, outwash, moraine islands on the drowned shelf), ice-dammed
 //!    lakes whose failure carves scablands, eskers and drumlins.
-//! 3. **Lowstand incision** (`rivers::lowstand`): rivers cut towards the −120 m shoreline;
+//! 4. **Lowstand incision** (`rivers::lowstand`): rivers cut towards the −120 m shoreline;
 //!    the transgression drowns the valleys (rias).
-//! 4. **Sediment budget** (`rivers::sediment`): supply vs transport capacity builds fans,
+//! 5. **Sediment budget** (`rivers::sediment`): supply vs transport capacity builds fans,
 //!    floodplains and deltas (against wave reworking).
-//! 5. **Coast** (`coast`): fetch-limited waves and CERC longshore drift build spits,
+//! 6. **Coast** (`coast`): fetch-limited waves and CERC longshore drift build spits,
 //!    barriers and tombolos; strong waves on high coasts cut cliffs.
+//! 7. **Karst** (`layered::karst`): exposed limestone dissolves with runoff, warmth and
+//!    CO₂ over its exposure time: tower karst in the wet tropics, sinkhole plains
+//!    elsewhere; small streams on karst sink underground (losing streams).
 //!
 //! A detection pass (`detect`) then classifies the simulated changes (incision depth,
 //! overdeepenings, deposits, new land) into `Landform` records: candidates of notable
@@ -24,7 +31,7 @@
 //! recorded (no per-kind limit unless `landforms.perKindCap` is set); the map labels only
 //! the `landforms.maxLabelled` most notable (default 30, range 10–150): the largest of
 //! each kind first, then the second largest, and so on (`Landform::label_rank`).
-//! Calderas are still placed by rule; mesas and karst stay rule-based too (`volcanic`).
+//! Calderas are still placed by rule (`volcanic`).
 //!
 //! Hydrology stays consistent (`edit`, `basins`): incision lowers cells along the flow
 //! graph monotonically, closed basins left by the processes become registered lakes or
@@ -39,6 +46,7 @@ mod detect;
 mod edit;
 mod geo;
 mod ice;
+mod layered;
 mod rivers;
 mod volcanic;
 
@@ -82,10 +90,11 @@ pub enum LandformKind {
     Caldera,
     Mesa,
     Karst,
+    SinkholePlain,
 }
 
 impl LandformKind {
-    pub const ALL: [LandformKind; 24] = [
+    pub const ALL: [LandformKind; 25] = [
         Self::TerminalMoraine,
         Self::MoraineIsland,
         Self::MoraineForeland,
@@ -110,6 +119,7 @@ impl LandformKind {
         Self::Caldera,
         Self::Mesa,
         Self::Karst,
+        Self::SinkholePlain,
     ];
 
     /// Human-readable name for labels and the inspector.
@@ -139,6 +149,7 @@ impl LandformKind {
             Self::Caldera => "caldera",
             Self::Mesa => "mesas and buttes",
             Self::Karst => "tower karst",
+            Self::SinkholePlain => "sinkhole plain",
         }
     }
 
@@ -169,12 +180,13 @@ impl LandformKind {
             Self::Caldera => "caldera",
             Self::Mesa => "mesa",
             Self::Karst => "karst",
+            Self::SinkholePlain => "sinkhole_plain",
         }
     }
 
     /// Rule-placed kinds (not detected from the process simulation).
     pub fn placed(self) -> bool {
-        matches!(self, Self::Caldera | Self::Mesa | Self::Karst)
+        matches!(self, Self::Caldera)
     }
 
     /// Limit on features of this kind per world for the optional `per_kind_cap` setting:
@@ -195,7 +207,8 @@ impl LandformKind {
     /// Classic per-kind cap (`per_kind_cap = Some(4)`).
     pub fn cap(self) -> usize {
         match self {
-            Self::Caldera | Self::Mesa | Self::Karst => 2,
+            Self::Caldera => 2,
+            Self::Mesa | Self::Karst | Self::SinkholePlain => 3,
             Self::DrumlinField | Self::Esker | Self::Scabland => 3,
             _ => 4,
         }
@@ -285,6 +298,7 @@ pub fn apply(world: &mut World, ctx: &Ctx) -> StageResult<Landforms> {
     let mut s = Sculpt::new(world, elevation, hydro);
     let mut t = Trace::new(s.n());
     rivers::incise(&mut s, &mut t);
+    layered::scarps(&mut s, &mut t);
     ctx.check()?;
     ctx.report("landforms", 0.15);
     ice::run(&mut s, &mut t);
@@ -299,7 +313,7 @@ pub fn apply(world: &mut World, ctx: &Ctx) -> StageResult<Landforms> {
     ctx.check()?;
     ctx.report("landforms", 0.65);
     volcanic::calderas(&mut s);
-    volcanic::mesas_and_karst(&mut s, &t);
+    layered::karst(&mut s, &mut t);
     let lakes = basins::resolve(&mut s, |_, cells, depth| {
         // Closed basins become lakes on former ice-sheet beds (overdeepenings, moraine
         // dams); elsewhere small process pits are filled, as hydrology breaches them.
@@ -308,6 +322,7 @@ pub fn apply(world: &mut World, ctx: &Ctx) -> StageResult<Landforms> {
     ctx.check()?;
     ctx.report("landforms", 0.8);
     s.finish();
+    layered::sink_streams(&mut s, &mut t);
     detect::run(&mut s, &t, &lakes);
     let Sculpt {
         e, hy, features, ..
@@ -367,6 +382,13 @@ pub(crate) struct Trace {
     pub coast_dep: Vec<f32>,
     pub barrier_site: Vec<bool>,
     pub spit_tip: Vec<bool>,
+    /// Scarp retreat: cover stripped (m) and caprock surviving on top (mesas, buttes).
+    pub stripped: Vec<f32>,
+    pub caprock: Vec<bool>,
+    /// Karst: limestone dissolution depth (m), residual towers, sunk streams.
+    pub karst: Vec<f32>,
+    pub tower: Vec<bool>,
+    pub sunk: Vec<bool>,
 }
 
 impl Trace {
@@ -394,6 +416,11 @@ impl Trace {
             coast_dep: vec![0.0; n],
             barrier_site: vec![false; n],
             spit_tip: vec![false; n],
+            stripped: vec![0.0; n],
+            caprock: vec![false; n],
+            karst: vec![0.0; n],
+            tower: vec![false; n],
+            sunk: vec![false; n],
         }
     }
 }
