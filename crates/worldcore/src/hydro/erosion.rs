@@ -11,9 +11,12 @@ use crate::world::World;
 
 /// Time step (Myr).
 const DT_MYR: f64 = 0.1;
-/// Simulated time at `erosion_strength = 1` (Myr).
-const BASE_MYR: f64 = 2.0;
-const MAX_MYR: f64 = 6.0;
+/// Simulated time at `erosion_strength = 1` (Myr). Landscape evolution runs once per
+/// generation (the final hydrology pass only routes, SPEC §6.7.6), so this is the whole
+/// Phase F erosion time: 4 Myr, what two 2 Myr passes used to give (relief targets: coast
+/// 0–100 km mean 250–350 m, ≥ 2000 m ≤ 15 %, peaks 6–9 km).
+const BASE_MYR: f64 = 4.0;
+const MAX_MYR: f64 = 12.0;
 /// Stream-power erodibility K (yr⁻¹, area in m², m = 0.5, n = 1).
 const K_F: f64 = 4.0e-8;
 /// Glaciated cells erode this much faster.
