@@ -65,6 +65,10 @@ literature values (below).
 | | W₁ distance, ocean depth CDF (`w1_ocean_m`) | 0 | ≤ 250 m | ≥ 1000 m | |
 | | Shelf share of surface, 0 to −200 m (`shelf_pct`) | 4.31 % | ×/÷ 1.6 | ×/÷ 4 | |
 | | Mean shelf width = shelf area / coastline (`shelf_width_km`) | 58 km (on mesh) | ×/÷ 1.6 | ×/÷ 4 | |
+| Ocean (R8, R16) | Ocean on continental crust, share of ocean (`ocean_on_cont_pct`, weight ½) | 17 % (Cogley 1984: 41 % crust − 29 % land) | 12–22 % | 4 / 35 % | |
+| | Mean shelf width, passive margins (`shelf_width_passive_km`, weight ½) | 88 km (Harris et al. 2014) | ×/÷ 1.8 | ×/÷ 4 | |
+| | Mean shelf width, active margins: coastline ≤ 300 km × r/R⊕ from a convergent or subduction boundary (`shelf_width_active_km`, weight ½) | 31 km (Harris et al. 2014) | ×/÷ 2.5 | ×/÷ 6 | |
+| | Diagnostics, weight 0: mean ocean depth over oceanic / continental crust (`ocean_depth_oceanic_m`, `ocean_depth_cont_m`), seafloor age mean / median / 99th pct (`seafloor_age_*_myr`), mean sediment on oceanic crust (`ocean_sed_mean_m`) | – | any | – | |
 | Continents | Largest landmass share (`largest_share`) | 0.54 | 0.30–0.80 | 0.12 / 1.01 | ✓ |
 | | Top-3 share (`top3_share`) | 0.90 | ≥ 0.70 | ≤ 0.45 | |
 | | Landmasses ≥ 10⁴ km² (`n_landmasses`) | 43 on mesh (43 on grid) | ÷3 … ×2 | ÷9 … ×5 | |
@@ -98,6 +102,7 @@ literature values (below).
 | | Crust median distance to oceanic crust, end (`crust_median_km`) | R1 gate | ≥ 300 km | ≤ 180 km | ✓ |
 | | Crust 90th pct distance, end (`crust_p90_km`) | R1 gate | ≥ 800 km | ≤ 450 km | |
 | | Crust median distance, minimum over frames ≥ 100 Myr (`crust_min_median_km`) | R1 gate | ≥ 300 km | ≤ 150 km | |
+| | Diagnostics, weight 0: history sea level minus the configured-fraction level over checkpoints ≥ 100 Myr, range and largest magnitude (`sea_level_range_m`, `sea_level_max_abs_m`; the eustasy bound is 300 m) | – | any | – | |
 
 ### Method notes
 
