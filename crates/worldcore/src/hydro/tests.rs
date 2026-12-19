@@ -218,7 +218,9 @@ fn uplift_and_strong_erosion_stay_sane() {
         quality: Quality::Draft,
         seed: "uplift".into(),
         hydrology: crate::config::HydrologyConfig {
-            erosion_strength: 2.5,
+            // 5 Myr of erosion and uplift (BASE_MYR 4 × 1.25), as before the single-pass
+            // recalibration.
+            erosion_strength: 1.25,
             ..Default::default()
         },
         ..Default::default()

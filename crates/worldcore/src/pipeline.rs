@@ -1,6 +1,8 @@
 //! Phase F orchestration (SPEC §6.1, §9): runs the post-history stages on a finished
 //! terrain world in dependency order, and supports re-running from any stage.
 
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 
 use crate::progress::{Ctx, StageResult};
@@ -90,24 +92,73 @@ pub fn clear_from(world: &mut World, from: Stage) {
 
 /// Runs every stage from `from` (inclusive) to the end. `Terrain` is produced by
 /// `History::finish_terrain` and is treated as already done.
+///
+/// Re-running on a finished world gives the same result as a fresh generation with the
+/// same config: hydrology and landforms rewrite `world.elevation` (and landforms
+/// `world.hydro`) in place, so the stage-input snapshot matching `from` is restored first.
+/// The first climate pass is an input of the first hydrology pass, so a rerun from
+/// Hydrology starts at Climate (climate never reads hydrology settings).
 pub fn run_from(world: &mut World, from: Stage, ctx: &Ctx) -> StageResult<()> {
+    let from = if from == Stage::Hydrology {
+        Stage::Climate
+    } else {
+        from
+    };
     clear_from(world, from);
     if from <= Stage::Climate {
+        match &world.inputs.terrain {
+            Some(t) => {
+                if world.elevation != **t {
+                    world.elevation = (**t).clone();
+                    world.elevation_changed();
+                }
+            }
+            None => world.inputs.terrain = Some(Arc::new(world.elevation.clone())),
+        }
+        world.inputs.pre_landforms = None;
         run_climate(world, ctx)?;
-    }
-    if from <= Stage::Hydrology {
         crate::hydro::simulate(world, ctx)?;
-        // SPEC §6.7.6: one climate re-pass on the eroded terrain, then final routing.
-        if world.climate.is_some() {
-            run_climate(world, ctx)?;
-            crate::hydro::simulate(world, ctx)?;
+        // SPEC §6.7.6: one climate re-pass on the eroded terrain, then final routing
+        // (water balance, lakes, breaching, flow; no second erosion run).
+        run_climate(world, ctx)?;
+        crate::hydro::route(world, ctx)?;
+        // Fill the relief cache once here rather than racing in every rayon worker that
+        // first asks for it (audit L13).
+        world.warm_caches();
+    }
+    if from <= Stage::Landforms {
+        match &world.inputs.pre_landforms {
+            Some(s) => {
+                world.elevation = s.0.clone();
+                world.hydro = s.1.clone();
+                world.elevation_changed();
+            }
+            None => {
+                world.inputs.pre_landforms =
+                    Some(Arc::new((world.elevation.clone(), world.hydro.clone())))
+            }
         }
     }
     if from <= Stage::Epoch {
         world.epoch = Some(crate::epoch::simulate(world, ctx)?);
     }
     if from <= Stage::Landforms {
-        world.landforms = Some(crate::landforms::apply(world, ctx)?);
+        match crate::landforms::apply(world, ctx) {
+            Ok(lf) => {
+                world.landforms = Some(lf);
+                world.warm_caches();
+            }
+            Err(e) => {
+                // Landforms takes and edits `world.hydro` while it runs: on cancel, put
+                // the stage input back so the world stays consistent (audit M11).
+                if let Some(s) = &world.inputs.pre_landforms {
+                    world.elevation = s.0.clone();
+                    world.hydro = s.1.clone();
+                    world.elevation_changed();
+                }
+                return Err(e);
+            }
+        }
     }
     if from <= Stage::Biomes {
         world.life = Some(crate::biome::classify(world, ctx)?);

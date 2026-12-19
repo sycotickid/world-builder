@@ -53,7 +53,7 @@ impl Orbit {
     pub fn new(cfg: &PlanetConfig) -> Self {
         let ecc = cfg.orbital_eccentricity.clamp(0.0, 0.9);
         let peri = cfg.perihelion_longitude_deg.to_radians();
-        let tilt = cfg.axial_tilt_deg.clamp(0.0, 180.0).to_radians();
+        let tilt = cfg.tilt_deg().to_radians();
         // True anomaly at the equinox is ν = λ − ϖ = −ϖ.
         let nu = -peri;
         let e_anom = 2.0

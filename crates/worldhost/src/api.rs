@@ -208,7 +208,18 @@ fn cancelled<E: std::fmt::Display>(e: E) -> String {
 
 /// Lazily replays a reopened project's branch before it is read (SPEC §6.3).
 pub fn ensure_branch(p: &Project, branch: u32) -> R<()> {
-    p.ensure(branch, &Ctx::silent()).map_err(cancelled)
+    p.ensure(branch, &Ctx::silent()).map_err(cancelled)?;
+    known_branch(p, branch)
+}
+
+/// Errors for a branch id the history does not have (a stale id from the UI or a project
+/// file): the core's branch accessors panic on unknown ids (audit L7).
+fn known_branch(p: &Project, branch: u32) -> R<()> {
+    if p.history.rd().branch(branch).is_some() {
+        Ok(())
+    } else {
+        Err("unknown branch".into())
+    }
 }
 
 /// Like [`ensure_branch`], inside a job: reports a `replay` stage (fraction of the saved
@@ -232,6 +243,7 @@ pub fn ensure_branch_job(p: &Project, branch: u32, rep: Report, flag: &AtomicBoo
 /// Instant Draft plate preview (no project). `millis` is left at 0 for the host to fill.
 pub fn preview_plates(state: &AppState, config: &WorldConfig) -> R<WorldSummary> {
     crate::validate::config(config)?;
+    let config = &config.sanitized();
     let h = History::new(config);
     let w = h.frame_world(0, 0.0).ok_or("no frame")?;
     let meta = WorldMeta {
@@ -247,6 +259,7 @@ pub fn preview_plates(state: &AppState, config: &WorldConfig) -> R<WorldSummary>
 }
 
 pub fn create_project(state: &AppState, config: WorldConfig, name: String) -> ProjectInfo {
+    let config = config.sanitized();
     let h = History::new(&config);
     let p = state.add_project(name, config, h);
     project_info(state, &p)
@@ -287,6 +300,7 @@ pub fn run_branch(
     between_chunks: &dyn Fn(),
 ) -> R<()> {
     ensure_branch_job(p, branch, rep, flag)?;
+    known_branch(p, branch)?;
     let until = until.min(crate::validate::MAX_END_MYR);
     let start = p
         .history
@@ -345,6 +359,7 @@ pub fn fork_branch(
     config: WorldConfig,
     name: String,
 ) -> R<ProjectInfo> {
+    let config = config.sanitized();
     let p = state.project(project_id)?;
     // New branch ids follow the saved ones, and the fork needs the parent's state.
     p.ensure_created(&Ctx::silent()).map_err(cancelled)?;
@@ -412,6 +427,8 @@ pub fn finish(
 ) -> R<World> {
     crate::validate::config(config)?;
     ensure_branch_job(p, branch, rep, flag)?;
+    known_branch(p, branch)?;
+    let config = &config.sanitized();
     rep("terrain", 0.0, Some(t));
     let mut w = p.history.rd().finish_terrain(branch, t, config);
     rep("terrain", 1.0, Some(t));
@@ -491,6 +508,7 @@ pub fn rerun_from(
     flag: &AtomicBool,
 ) -> R<WorldSummary> {
     crate::validate::config(&config)?;
+    let config = config.sanitized();
     let meta = state.meta(world_id).ok_or("unknown world")?;
     let old = state.get(world_id).ok_or("unknown world")?;
     let w = if stage == Stage::Terrain {
@@ -706,6 +724,8 @@ fn world_seq(id: &str) -> u64 {
 /// re-finished on first open (`finish_world`) under the id reserved here (SPEC §6.3).
 pub fn load(state: &AppState, file: ProjectFile) -> R<Arc<Project>> {
     crate::validate::project_file(&file)?;
+    let mut file = file;
+    file.config = file.config.sanitized();
     let h = History::new(&file.config);
     let replay = crate::state::Replay::new(file.branches, file.thumbnail);
     let p = state.add_project_with(file.name, file.config, h, replay);
@@ -720,7 +740,7 @@ pub fn load(state: &AppState, file: ProjectFile) -> R<Arc<Project>> {
             world_id: state.reserve_world_id(),
             branch: f.branch,
             time_myr: f.time_myr,
-            config: f.config,
+            config: f.config.map(|c| c.sanitized()),
         })
         .collect();
     *p.stored_finished.lck() = stored;

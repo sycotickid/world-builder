@@ -11,9 +11,12 @@ use crate::world::World;
 
 /// Time step (Myr).
 const DT_MYR: f64 = 0.1;
-/// Simulated time at `erosion_strength = 1` (Myr).
-const BASE_MYR: f64 = 2.0;
-const MAX_MYR: f64 = 6.0;
+/// Simulated time at `erosion_strength = 1` (Myr). Landscape evolution runs once per
+/// generation (the final hydrology pass only routes, SPEC §6.7.6), so this is the whole
+/// Phase F erosion time: 4 Myr, what two 2 Myr passes used to give (relief targets: coast
+/// 0–100 km mean 250–350 m, ≥ 2000 m ≤ 15 %, peaks 6–9 km).
+const BASE_MYR: f64 = 4.0;
+const MAX_MYR: f64 = 12.0;
 /// Stream-power erodibility K (yr⁻¹, area in m², m = 0.5, n = 1).
 const K_F: f64 = 4.0e-8;
 /// Glaciated cells erode this much faster.
@@ -37,11 +40,11 @@ const MAX_DEP: f64 = 30.0;
 /// Glacial valley widening rate per step.
 const WG: f64 = 0.008;
 /// Shelf depth: marine deposition happens on shelves shallower than this.
-const SHELF: f64 = 300.0;
+const SHELF: f64 = crate::consts::SHELF_BREAK_M;
 /// River mouths shallower than this build subaerial deltas up to `DELTA_TOP`; deeper
 /// shelf mouths only shoal (to half their depth), so wide shelves do not silt up into
 /// new coastal land everywhere.
-const DELTA_DEPTH: f64 = 80.0;
+const DELTA_DEPTH: f64 = crate::consts::WAVE_BASE_M;
 const DELTA_TOP: f64 = 2.0;
 /// Epsilon for Priority-Flood filling (m).
 const EPS: f64 = 1e-4;

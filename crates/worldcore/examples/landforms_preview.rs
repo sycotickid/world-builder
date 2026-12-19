@@ -138,7 +138,7 @@ fn build(cfg: &WorldConfig) -> World {
     w.climate = Some(worldcore::climate::simulate(&w, &ctx).unwrap());
     hydro::simulate(&mut w, &ctx).unwrap();
     w.climate = Some(worldcore::climate::simulate(&w, &ctx).unwrap());
-    hydro::simulate(&mut w, &ctx).unwrap();
+    hydro::route(&mut w, &ctx).unwrap();
     w.epoch = Some(worldcore::epoch::simulate(&w, &ctx).unwrap());
     w
 }

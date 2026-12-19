@@ -145,7 +145,7 @@ fn main() {
         w.climate = Some(worldcore::climate::simulate(&w, &ctx).unwrap());
     });
     time("hydro #2", &mut || {
-        worldcore::hydro::simulate(&mut w, &ctx).unwrap();
+        worldcore::hydro::route(&mut w, &ctx).unwrap();
     });
     time("epoch", &mut || {
         w.epoch = Some(worldcore::epoch::simulate(&w, &ctx).unwrap());

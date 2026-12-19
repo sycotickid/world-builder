@@ -10,16 +10,25 @@ pub fn solve(raw: &[f32], area: &[f64], ocean_fraction: f64) -> f32 {
     idx.par_sort_unstable_by(|&a, &b| raw[a as usize].total_cmp(&raw[b as usize]).then(a.cmp(&b)));
     let total: f64 = area.iter().sum();
     let target = ocean_fraction.clamp(0.0, 1.0) * total;
+    let lowest = raw[*idx.first().expect("non-empty") as usize];
+    let highest = raw[*idx.last().expect("non-empty") as usize];
+    // No ocean: everything stays above the level (the lowest cell is land, not at 0).
+    if target <= 0.0 {
+        return lowest - 1.0;
+    }
     let mut acc = 0.0;
     for (k, &i) in idx.iter().enumerate() {
         acc += area[i as usize];
         if acc >= target {
-            // Midway to the next value so the boundary cell lands just below sea level.
-            let next = idx.get(k + 1).map_or(raw[i as usize], |&j| raw[j as usize]);
-            return 0.5 * (raw[i as usize] + next);
+            match idx.get(k + 1) {
+                // Midway to the next value so the boundary cell lands just below sea level.
+                Some(&j) => return 0.5 * (raw[i as usize] + raw[j as usize]),
+                None => break,
+            }
         }
     }
-    raw[*idx.last().expect("non-empty") as usize]
+    // All ocean (or a summation shortfall at the top): even the highest cell is under water.
+    highest + 1.0
 }
 
 /// Area-weighted fraction of cells with elevation below zero.

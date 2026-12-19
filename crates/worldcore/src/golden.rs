@@ -69,7 +69,9 @@ pub fn stages(cfg: &WorldConfig) -> Vec<(&'static str, String)> {
     v
 }
 
-/// Hook for the bench example to time later pipeline stages.
+/// Hook for the bench example to time later pipeline stages. Native only: `Instant` panics
+/// on wasm32-unknown-unknown (audit L14).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn bench(cfg: &WorldConfig) {
     let t = std::time::Instant::now();
     let mut h = History::new(cfg);

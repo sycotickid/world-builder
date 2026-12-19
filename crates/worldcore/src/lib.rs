@@ -9,6 +9,7 @@
 pub mod biome;
 pub mod climate;
 pub mod config;
+pub mod consts;
 pub mod detail;
 pub mod detail_rivers;
 pub mod detail_view;
@@ -41,4 +42,4 @@ pub mod vector;
 pub mod world;
 
 /// Bumped whenever an algorithm change alters generated output (SPEC §4.5).
-pub const ENGINE_VERSION: &str = "0.14.0";
+pub const ENGINE_VERSION: &str = "0.14.1";

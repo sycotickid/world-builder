@@ -533,7 +533,7 @@ fn main() {
         hypsometry("hydro1", &world);
         world.climate = Some(worldcore::climate::simulate(&world, &ctx).expect("not cancelled"));
         let t = Instant::now();
-        worldcore::hydro::simulate(&mut world, &ctx).expect("not cancelled");
+        worldcore::hydro::route(&mut world, &ctx).expect("not cancelled");
         eprintln!("hydro #2 {:.2?}", t.elapsed());
         let t = Instant::now();
         worldcore::pipeline::run_from(&mut world, worldcore::pipeline::Stage::Epoch, &ctx)

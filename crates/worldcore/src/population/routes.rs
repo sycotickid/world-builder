@@ -305,12 +305,12 @@ pub fn build(
             let from = fa.min(fb);
             let to = ea.max(eb);
             let abandoned = to > 0.0;
-            let traffic = peak_size(sa) * peak_size(sb) / length_km.max(50.0).powi(2);
+            let traffic = peak_size(sa) * peak_size(sb) / crate::math::sq(length_km.max(50.0));
             let traffic_history = if tier == PopulationDetail::Extreme {
                 sa.size_history
                     .iter()
                     .zip(&sb.size_history)
-                    .map(|(x, y)| x * y / length_km.max(50.0).powi(2))
+                    .map(|(x, y)| x * y / crate::math::sq(length_km.max(50.0)))
                     .collect()
             } else {
                 Vec::new()

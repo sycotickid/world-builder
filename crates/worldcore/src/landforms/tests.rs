@@ -21,7 +21,7 @@ fn to_epoch(cfg: &WorldConfig) -> World {
     w.climate = Some(crate::climate::simulate(&w, &ctx).unwrap());
     crate::hydro::simulate(&mut w, &ctx).unwrap();
     w.climate = Some(crate::climate::simulate(&w, &ctx).unwrap());
-    crate::hydro::simulate(&mut w, &ctx).unwrap();
+    crate::hydro::route(&mut w, &ctx).unwrap();
     w.epoch = Some(crate::epoch::simulate(&w, &ctx).unwrap());
     w
 }
