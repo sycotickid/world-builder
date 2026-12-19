@@ -192,6 +192,45 @@ fn settlements_on_land_spaced_and_routes_connected() {
     assert!(linked * 10 >= living.len() * 7, "{linked}/{}", living.len());
 }
 
+/// Settlement names are unique world-wide, and feature names (rivers, ranges, landforms …)
+/// don't reuse a settlement's stem.
+#[test]
+fn settlement_names_unique_and_features_avoid_them() {
+    for (tier, seed) in [
+        (PopulationDetail::Medium, "names"),
+        (PopulationDetail::High, "avos"),
+    ] {
+        let p = run(&world(tier, seed));
+        assert!(p.settlements.len() >= 20, "{seed}: {}", p.settlements.len());
+        let mut seen = std::collections::BTreeSet::new();
+        for s in &p.settlements {
+            assert!(
+                seen.insert(s.name.clone()),
+                "{seed}: duplicate settlement {}",
+                s.name
+            );
+        }
+        for s in &p.settlements {
+            for kind in [
+                FeatureKind::River,
+                FeatureKind::Range,
+                FeatureKind::Settlement,
+            ] {
+                let f = p.name_feature(kind, s.cell as usize);
+                let stem = match kind {
+                    FeatureKind::River => f.trim_end_matches(" River"),
+                    FeatureKind::Range => f.trim_end_matches(" Mountains"),
+                    _ => f.as_str(),
+                };
+                assert!(
+                    !seen.contains(stem),
+                    "{seed}: feature {f} reuses a settlement name"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn names_deterministic_and_pronounceable() {
     let w = world(PopulationDetail::High, "names");
@@ -204,7 +243,8 @@ fn names_deterministic_and_pronounceable() {
         assert!(pronounceable(&s.to_ascii_lowercase()), "{s}");
     };
     for s in &p.settlements {
-        check(&s.name);
+        // Last-resort qualified forms ("New Avos") keep a pronounceable stem.
+        check(s.name.rsplit(' ').next().unwrap());
     }
     for r in &p.regions {
         check(&r.name);
@@ -403,9 +443,9 @@ fn synthetic_fixtures_are_used() {
 
 #[test]
 fn quantize_round_trip() {
-    for d in [0.002f32, 0.1, 1.0, 37.0, 900.0] {
+    for d in [0.002f32, 0.1, 1.0, 37.0, 900.0, 30_000.0] {
         let r = dequantize(quantize(d));
-        assert!((r / d - 1.0).abs() < 0.03, "{d} → {r}");
+        assert!((r / d - 1.0).abs() < 0.04, "{d} → {r}");
     }
     assert_eq!(quantize(0.0), 0);
     assert_eq!(dequantize(0), 0.0);

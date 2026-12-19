@@ -371,6 +371,10 @@ Project
       └─ FinishedWorld @ t=320 Myr
 ```
 
+**Saving and reopening.** A `.terracana` file stores the recipe only: base config, branch operations (`id, name, parent, forkMyr, config, endMyr`), finished-world references (`branch, timeMyr`, plus `config` when it differs from the branch's, e.g. after a re-run with a patched config), annotations and a thumbnail. Everything else is reproducible from `(engineVersion, config, seed, branch, time)`, so reopening is lazy:
+- **Lazy replay.** Opening registers the project without simulating. The main branch replays during the open (the UI shows it first); every other branch replays on first access (timeline, frame, finish, continue, fork, export). Replaying branch *k* creates the saved forks in id order up to *k* (so fork keys and ids match the original), runs each parent only up to the fork time, then runs *k* to its saved end in 25 Myr chunks (other branches stay readable meanwhile). The project info lists every saved branch with its saved end before it is replayed, and saving an untouched reopened project writes back the same branch operations and thumbnail.
+- **Finished worlds** reappear in the timeline and library as *pending* (`BranchInfo.worlds[].pending`, hollow pins) under ids reserved on open. Opening one re-finishes it (`finishWorld(project, branch, timeMyr, null)`, with the stored config) under that same id; the result is bit-identical to the saved world (`worldhost::api` test `reopen_restores_finished_worlds`). Pending worlds are kept when the project is saved again.
+
 ### 6.4 Isostasy, sea level, terrain synthesis
 - **Airy isostasy:** continental elevation comes from crust thickness and densities, scaled by g.
 - **Ocean depth:** Parsons & Sclater, `d(t) ≈ 2600 + 345·√t` m for young crust, flattening after.
@@ -538,6 +542,14 @@ Each kind has a cap (typically 0–3 per world) and is recorded with a name anch
 
 **Carrying capacity K** = f(NPP, soil, freshwater, coast, ruggedness, temperature comfort, O₂ habitability, flood and drought risk). The recent-epoch climate events move K over time.
 
+**Technology-dependent capacity.** K above is the present-day capacity K₀; the population only reaches it at the present. At time t, K = climate × K_tech, with K_tech = min(0.006 K₀, 0.5/km²) + 0.994 K₀ × farming × (0.025 + 0.975 × e^(−t / 0.8 kyr)) (`spread::tech_capacity`):
+- **Foragers** (before farming): 0.6 % of K₀, i.e. ≈ 0.01–0.1 people/km², capped at 0.5 on the richest coasts and floodplains. That stays below the settlement threshold (1 person/km²), so no settlement is founded before farming.
+- **Neolithic transition**: regional onsets scatter around 9 kyr BP (≈ 12.5–4 kyr BP; earlier on rich land with high NPP and more domesticates; runs shorter than 15 kyr farm in their second half), each spreading over ≈ ±1.3 kyr. Farming never recedes and advances only where the climate is near present (K modifier ≥ 0.93), so glacial and cold-snap climates stall it. Early farmers reach 2.5 % of K₀ (≈ 1–3 people/km² on good land).
+- **Intensification** toward K₀ over the last few kyr (≈ 10 % at 2 kyr BP, 30 % at 1 kyr BP). Present-day clumping (agglomeration, §6.10 Low) is unchanged.
+- Settlement sizes through time (`size_history`) scale with the square of their catchment's population relative to today (superlinear urban scaling), so early farming towns hold hundreds to thousands, and cities of millions appear only in the last 1–2 kyr.
+
+**Names.** Settlement names are unique world-wide: living settlements keep their drawn names largest first, then ruins; a taken name is redrawn from the same culture's language (as a last resort qualified: "New …", "Upper …"). Feature names (rivers, ranges, landforms, seas …) redraw stems that a settlement already uses.
+
 | Tier | Model | Outputs | Budget (Standard) |
 |---|---|---|---|
 | **Low** | Anisotropic **Fisher–KPP** reaction–diffusion, century steps. Diffusion is high along rivers and coasts and low across mountains and deserts. Sea crossings are gated by `techMobility`. | Density field | ~1 s |
@@ -619,6 +631,7 @@ Eras are a **post-processing layer over the population run**. They are derived f
 - z ≤ the baked level: resample from Tier B.
 - z > the baked level: the deterministic amplification kernel adds drainage-aligned ridged noise, river meanders and coastline detail.
 - An in-memory LRU cache with a disk spill in the project cache directory.
+- **Pole caps.** Web Mercator tiles end at ±85.05°; MapLibre's globe closes the caps by stretching the last tile row to the pole, which would fan every pixel column out radially. Tile rows poleward of 80.5° therefore blend (smoothstep, fully by 84.5°) into one per-pole pixel: the mean of the layer over the cap beyond 85.05° (RGBA mean; for DEM layers the mean elevation, re-encoded), a pure function of (world, layer, pole) (`render::pole_pixel`). The caps render as a clean disc of the polar mean colour at every zoom, and tiles below 80.5° are unchanged.
 - **Detail erosion (deep zoom).** With `?detail=1` on the tile URL (the map's "Detailed mountains (erosion)" setting; default on for desktop, and on the web when the browser reports ≥ 4 GB), elevation-based layers (`elevation`, `steps`, `dem`, `dem-bathy`, `satellite`) at tile pixels ≤ ~2.6 km use the detail-erosion cascade (`worldcore::detail`, `docs/design/detail-erosion.md`): ridges, side spurs and dendritic valleys from a steady-state stream-power solve.
   - Level by zoom (equatorial pixel size, zoom only, so neighbouring tiles agree): z6–7 → 4 km, z8 → 1 km, z ≥ 9 → 250 m (the web stops at 1 km).
   - Applied on land where interpolated coarse relief exceeds ~350 m, fully above ~650 m (`render::DETAIL_RELIEF_M`); flat land, the sea and coastlines are exactly the plain sampler's.
@@ -640,11 +653,11 @@ Exports run natively and stream to disk via a native save dialog. They are tiled
 | **Color map** | PNG / WebP | Biome, satellite, hypsometric, Köppen or political; hillshade blend |
 | **Elevation step map** | PNG + SVG | Bands or breaks, palette, contours |
 | **Normal map** | PNG | Strength |
-| **Splat/mask maps** | RGBA PNG sets | Biome weights, water, snow, rock |
+| **Splat/mask maps** | RGBA PNG sets, written into a folder (`world.png` → `world/world-weights.png`, `world/world-water.png`) | Biome weights, water, snow, rock |
 | **Vector** | GeoJSON, SVG | Coastlines, rivers, lakes, contours, plates, settlements, routes, regions, labels |
 | **Cube map** | 6 PNG faces | |
 | **Data fields** | CSV, raw arrays + JSON manifest | Any field |
-| **Poster** | PNG / SVG / PDF | Projection, title, legend, labels, graticule, scale |
+| **Poster** | PNG / SVG / PDF | Projection, title, legend, labels, graticule, scale; overlays from the vector list (coastlines, rivers, lakes, contours, `labels`: continents, oceans and seas plus the 8 highest-ranked auto labels of each other kind, `settlements`: the 25 largest cities and towns, `graticule`); hillshade blend on the embedded raster |
 | **History frame** | PNG (plates, crust age, coarse elevation), GeoJSON boundaries | Any frame, no finishing required |
 | **History animation** | PNG sequence / WebM | Frame range, layer, projection |
 | **World / project** | `.world` (ZIP) | Finished World only, or the whole project with branches |

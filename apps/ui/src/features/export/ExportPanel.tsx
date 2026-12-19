@@ -4,11 +4,12 @@ import { engineKind } from "../../engine";
 import { getMap, viewBounds } from "../../map/instance";
 import { useStore } from "../../store";
 import { chooseOutput, runExport } from "./actions";
-import { canCrop, detailEstimate, EXPORT_VECTORS, isCentered, KIND_GROUPS, KINDS, PROJECTIONS, RESOLUTIONS } from "./kinds";
+import { canCrop, detailEstimate, EXPORT_VECTORS, isCentered, KIND_GROUPS, KINDS, kindDefaults, PROJECTIONS, RESOLUTIONS } from "./kinds";
 
 export function ExportPanel() {
   const d = useStore((s) => s.exportDraft);
   const set = useStore((s) => s.setExport);
+  const setResult = useStore((s) => s.setExportResult);
   const result = useStore((s) => s.exportResult);
   const job = useStore((s) => s.job);
   const world = useStore((s) => s.world);
@@ -30,8 +31,10 @@ export function ExportPanel() {
             value={d.kind}
             onChange={(e) => {
               const kind = e.target.value as ExportKind;
-              const layers = KINDS[kind].layers;
-              set({ kind, outPath: "", layer: layers && d.layer && !layers.includes(d.layer) ? layers[0] : d.layer });
+              // Each kind starts from its own defaults; the previous kind's result is cleared.
+              const defaults = kindDefaults(kind);
+              set({ kind, outPath: "", ...(defaults.layer ? { layer: defaults.layer } : {}) });
+              setResult(null);
             }}
           >
             {KIND_GROUPS.map((g) => (

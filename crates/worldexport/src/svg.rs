@@ -273,6 +273,13 @@ pub struct PosterOptions {
     pub lakes: bool,
     pub contour_step: Option<f32>,
     pub labels: Vec<Label>,
+    /// Add the world's automatic map labels (continents, oceans, ranges, rivers …; the most
+    /// prominent tiers only) to `labels`.
+    pub auto_labels: bool,
+    /// Add the largest living settlements (cities and towns) as labelled dots.
+    pub settlements: bool,
+    /// Multiply land in the embedded raster by a NW-lit hillshade.
+    pub hillshade: bool,
     pub legend: bool,
     pub scale_bar: bool,
     pub line_style: LineStyle,
@@ -293,6 +300,9 @@ impl Default for PosterOptions {
             lakes: true,
             contour_step: None,
             labels: Vec::new(),
+            auto_labels: false,
+            settlements: false,
+            hillshade: false,
             legend: true,
             scale_bar: true,
             line_style: LineStyle::default(),
@@ -427,6 +437,72 @@ fn nice_length(target: f64) -> f64 {
     p
 }
 
+/// Most settlements a poster labels (largest first).
+const POSTER_MAX_SETTLEMENTS: usize = 25;
+/// Most automatic labels per kind (rivers, ranges, lakes, landforms …; highest rank first);
+/// continents, oceans and seas are always labelled.
+const POSTER_MAX_PER_KIND: usize = 8;
+
+/// Explicit labels plus the optional automatic map labels and settlements.
+fn poster_labels(world: &World, opts: &PosterOptions) -> Vec<Label> {
+    let mut out = opts.labels.clone();
+    if opts.auto_labels {
+        let mut auto = worldcore::labels::auto_labels(world);
+        auto.sort_by(|a, b| b.rank.total_cmp(&a.rank));
+        let mut per_kind: Vec<(&'static str, usize)> = Vec::new();
+        auto.retain(|l| {
+            if matches!(l.kind, "continent" | "ocean" | "sea") {
+                return true;
+            }
+            if l.kind == "landform" && l.tier > 1 {
+                return false;
+            }
+            let n = match per_kind.iter_mut().find(|(k, _)| *k == l.kind) {
+                Some((_, n)) => n,
+                None => {
+                    per_kind.push((l.kind, 0));
+                    &mut per_kind.last_mut().expect("pushed").1
+                }
+            };
+            *n += 1;
+            *n <= POSTER_MAX_PER_KIND
+        });
+        out.extend(
+            auto.into_iter()
+                .map(|l| Label {
+                    lat: l.lat,
+                    lon: l.lon,
+                    text: l.text,
+                    kind: match l.kind {
+                        "range" => "mountain",
+                        "island" | "desert" | "region" => "region",
+                        k => k,
+                    }
+                    .to_string(),
+                }),
+        );
+    }
+    if opts.settlements
+        && let Some(p) = &world.people
+    {
+        let mut s: Vec<_> = p
+            .settlements
+            .iter()
+            .filter(|s| {
+                !s.ruin && !matches!(s.tier, worldcore::population::SettlementTier::Village)
+            })
+            .collect();
+        s.sort_by(|a, b| b.population.total_cmp(&a.population));
+        out.extend(s.into_iter().take(POSTER_MAX_SETTLEMENTS).map(|s| Label {
+            lat: f64::from(s.lat),
+            lon: f64::from(s.lon),
+            text: s.name.clone(),
+            kind: "settlement".into(),
+        }));
+    }
+    out
+}
+
 /// Composes a poster SVG: embedded PNG raster of `layer`, vector overlays (coastlines,
 /// lakes, rivers, contours), graticule, title, legend, scale bar and labels.
 pub fn write_poster_svg<W: Write>(
@@ -483,8 +559,15 @@ pub fn write_poster_svg<W: Write>(
     );
     let spec = RasterSpec::new(projection, rw, rh).with_crop(crop);
     let mut rgba = Vec::with_capacity(rw as usize * rh as usize * 4);
+    let shade = opts
+        .hillshade
+        .then(|| crate::maps::hillshade_exaggeration(world, &spec));
     raster::render_spec(world, layer, &spec, |y0, rows| {
+        let start = rgba.len();
         rgba.extend_from_slice(rows);
+        if let Some(z) = shade {
+            crate::maps::shade_rows(world, &spec, y0, &mut rgba[start..], z);
+        }
         progress(0.6 * f64::from(y0) / f64::from(rh));
         Ok(())
     })?;
@@ -645,13 +728,14 @@ pub fn write_poster_svg<W: Write>(
     }
 
     // Labels.
-    if !opts.labels.is_empty() {
+    let labels = poster_labels(world, opts);
+    if !labels.is_empty() {
         let _ = writeln!(
             s,
             r##"<g id="labels" text-anchor="middle" paint-order="stroke" stroke="#f4efe3" stroke-linejoin="round">"##
         );
         let base = pw.min(ph) / 90.0;
-        for l in &opts.labels {
+        for l in &labels {
             let Some([x, y]) = frame.to_xy(l.lat, l.lon) else {
                 continue;
             };

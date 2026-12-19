@@ -191,6 +191,63 @@ fn metrics(world: &worldcore::world::World, people: &population::People) {
         "METRIC densest 0.5% of land cells ({top}) hosting a settlement: {:.2}",
         hosted as f64 / top as f64
     );
+    // Population and city sizes through time (pre-agricultural worlds should be tiny).
+    let s = &people.series;
+    let at = |kyr: f32| {
+        s.kyr_bp
+            .iter()
+            .position(|&k| k <= kyr + 1e-3)
+            .map_or(0.0, |i| s.population[i])
+    };
+    let times = [18.0f32, 15.0, 12.0, 10.0, 8.0, 5.0, 3.0, 2.0, 1.0, 0.0];
+    let pops: Vec<String> = times
+        .iter()
+        .map(|&k| format!("{k}k={:.2e}", at(k)))
+        .collect();
+    println!("METRIC world population: {}", pops.join(" "));
+    let largest: Vec<String> = times
+        .iter()
+        .map(|&k| {
+            let i = people
+                .snapshot_kyr
+                .iter()
+                .position(|&t| t <= k + 1e-3)
+                .unwrap_or(people.snapshot_kyr.len().saturating_sub(1));
+            let m = people
+                .settlements
+                .iter()
+                .filter_map(|x| x.size_history.get(i).copied())
+                .fold(0.0f32, f32::max);
+            format!("{k}k={m:.0}")
+        })
+        .collect();
+    println!("METRIC largest settlement: {}", largest.join(" "));
+    let founded: Vec<f32> = living.iter().map(|x| x.founded_kyr_bp).collect();
+    let oldest = founded.iter().copied().fold(0.0f32, f32::max);
+    let pre12 = founded.iter().filter(|&&f| f > 12.0).count();
+    let big = living
+        .iter()
+        .max_by(|a, b| a.population.total_cmp(&b.population))
+        .map_or(String::new(), |b| {
+            let tail: Vec<String> = people
+                .snapshot_kyr
+                .iter()
+                .zip(&b.size_history)
+                .rev()
+                .take(6)
+                .map(|(t, s)| format!("{t}k={s:.0}"))
+                .collect();
+            format!(
+                "{} pop {:.0} founded {:.1} kyr, history {}",
+                b.name,
+                b.population,
+                b.founded_kyr_bp,
+                tail.join(" ")
+            )
+        });
+    println!(
+        "METRIC founding: oldest living {oldest:.1} kyr BP, living founded > 12 kyr BP: {pre12}; largest: {big}"
+    );
 }
 
 fn main() {

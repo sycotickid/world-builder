@@ -272,18 +272,29 @@ pub fn place(
             && (s.tier != SettlementTier::Village
                 || s.site.contains(&SiteKind::Bay)
                 || s.site.contains(&SiteKind::RiverMouth));
-        // Size history at each snapshot.
-        let catch_now = catchment(world, env, c, |j| rec.density[j]).max(1.0);
+        // Size history at each snapshot, relative to the catchment in the last (present)
+        // snapshot: snapshots are log-quantised and saturate at 1000/km², so comparing with
+        // them (not the exact density) keeps the present entry equal to the population.
+        let catch_now = snaps.last().map_or_else(
+            || catchment(world, env, c, |j| rec.density[j]),
+            |(_, q)| catchment(world, env, c, |j| dequantize(q[j])),
+        );
+        let catch_now = catch_now.max(1.0);
         let ratio = if s.ruin {
             0.05
         } else {
             s.population / catch_now
         };
+        // Urban share grows with the hinterland (superlinear urban scaling): a city's size
+        // falls with the square of its catchment's, so cities of millions belong to the last
+        // few kyr and early farming towns stay at thousands.
         s.size_history = snaps
             .iter()
             .map(|(_, q)| {
                 if dequantize(q[c]) >= OCCUPIED {
-                    catchment(world, env, c, |j| dequantize(q[j])) * ratio.min(1.0)
+                    let catch = catchment(world, env, c, |j| dequantize(q[j]));
+                    let share = (catch / catch_now).min(1.0);
+                    (catch * ratio * share).max(20.0)
                 } else {
                     0.0
                 }

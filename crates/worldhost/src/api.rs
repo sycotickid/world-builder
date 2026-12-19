@@ -13,7 +13,7 @@ use worldcore::pipeline::{self, Stage};
 use worldcore::progress::Ctx;
 use worldcore::world::World;
 
-use crate::state::{AppState, EMPTY_ANNOTATIONS, Project, WorldMeta};
+use crate::state::{AppState, EMPTY_ANNOTATIONS, Project, StoredFinished, WorldMeta};
 use crate::store::{self, FinishedRef, ProjectFile};
 
 pub type R<T> = Result<T, String>;
@@ -58,6 +58,10 @@ pub struct WorldSummary {
     /// stage); gates tier-dependent layers such as regions (High+) and migrations (Extreme).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub population_detail: Option<PopulationDetail>,
+    /// Whether the world simulated historical eras (its own config, not the setup's): gates
+    /// the Chronicle.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub population_eras: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -65,6 +69,10 @@ pub struct WorldSummary {
 pub struct WorldRef {
     pub world_id: String,
     pub time_myr: f64,
+    /// Listed in the reopened project file but not rebuilt yet: `finish_world` with this
+    /// branch and time (and no config) re-finishes it under this id.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pending: bool,
 }
 
 #[derive(Serialize)]
@@ -144,27 +152,41 @@ pub fn summary(id: String, w: &World, millis: u64) -> WorldSummary {
         time_myr: w.time_myr,
         stages: pipeline::present(w),
         population_detail: w.people.as_ref().map(|p| p.detail),
+        population_eras: w.people.as_ref().map(|p| p.eras.is_some()),
     }
 }
 
 pub fn project_info(state: &AppState, p: &Project) -> ProjectInfo {
-    let h = p.history.read().expect("lock");
-    let finished = state.finished_worlds(&p.id);
-    let mut branches: Vec<BranchInfo> = h
-        .branches
-        .iter()
+    // Finished worlds: rebuilt ones, then those still pending from the project file.
+    let mut finished: Vec<(String, u32, f64, bool)> = state
+        .finished_worlds(&p.id)
+        .into_iter()
+        .map(|(id, b, t)| (id, b, t, false))
+        .collect();
+    finished.extend(
+        p.stored_finished
+            .lock()
+            .expect("lock")
+            .iter()
+            .map(|s| (s.world_id.clone(), s.branch, s.time_myr, true)),
+    );
+    // Branches: saved operations (pending ones report their saved end) — no replay needed.
+    let mut branches: Vec<BranchInfo> = p
+        .branch_ops()
+        .into_iter()
         .map(|b| BranchInfo {
             id: b.id,
-            name: b.name.clone(),
+            name: b.name,
             parent: b.parent,
             fork_myr: b.fork_myr,
-            end_myr: b.end_myr(),
+            end_myr: b.end_myr,
             worlds: finished
                 .iter()
-                .filter(|(_, br, _)| *br == b.id)
-                .map(|(id, _, t)| WorldRef {
+                .filter(|(_, br, _, _)| *br == b.id)
+                .map(|(id, _, t, pending)| WorldRef {
                     world_id: id.clone(),
                     time_myr: *t,
+                    pending: *pending,
                 })
                 .collect(),
         })
@@ -180,6 +202,11 @@ pub fn project_info(state: &AppState, p: &Project) -> ProjectInfo {
 
 fn cancelled<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
+}
+
+/// Lazily replays a reopened project's branch before it is read (SPEC §6.3).
+pub fn ensure_branch(p: &Project, branch: u32) -> R<()> {
+    p.ensure(branch, &Ctx::silent()).map_err(cancelled)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -222,6 +249,11 @@ pub fn run_branch(
     flag: &AtomicBool,
     between_chunks: &dyn Fn(),
 ) -> R<()> {
+    {
+        let noop = |_: &str, _: f64| {};
+        p.ensure(branch, &Ctx::new(&noop, flag))
+            .map_err(cancelled)?;
+    }
     let start = p
         .history
         .read()
@@ -262,6 +294,7 @@ pub fn history_target(p: &Project, until_myr: f64) -> f64 {
 
 /// Target time for `continue_branch`.
 pub fn continue_target(p: &Project, branch_id: u32, add_myr: f64) -> R<f64> {
+    ensure_branch(p, branch_id)?;
     let end = p
         .history
         .read()
@@ -281,6 +314,9 @@ pub fn fork_branch(
     name: String,
 ) -> R<ProjectInfo> {
     let p = state.project(project_id)?;
+    // New branch ids follow the saved ones, and the fork needs the parent's state.
+    p.ensure_created(&Ctx::silent()).map_err(cancelled)?;
+    ensure_branch(&p, from_branch)?;
     {
         let mut h = p.history.write().expect("lock");
         let end = h.branch(from_branch).ok_or("unknown branch")?.end_myr();
@@ -291,6 +327,7 @@ pub fn fork_branch(
 
 pub fn get_timeline(state: &AppState, project_id: &str, branch_id: u32) -> R<Timeline> {
     let p = state.project(project_id)?;
+    ensure_branch(&p, branch_id)?;
     let h = p.history.read().expect("lock");
     let b = h.branch(branch_id).ok_or("unknown branch")?;
     Ok(Timeline {
@@ -313,6 +350,7 @@ pub fn frame_world(
     t_myr: f64,
 ) -> R<WorldSummary> {
     let p = state.project(project_id)?;
+    ensure_branch(&p, branch_id)?;
     let w = p
         .history
         .read()
@@ -340,6 +378,11 @@ pub fn finish(
     rep: Report,
     flag: &AtomicBool,
 ) -> R<World> {
+    {
+        let noop = |_: &str, _: f64| {};
+        p.ensure(branch, &Ctx::new(&noop, flag))
+            .map_err(cancelled)?;
+    }
     rep("terrain", 0.0, Some(t));
     let mut w = p
         .history
@@ -364,7 +407,18 @@ pub fn finish_world(
     flag: &AtomicBool,
 ) -> R<WorldSummary> {
     let p = state.project(project_id)?;
-    let cfg = match config {
+    // A finished world listed in the reopened project file is rebuilt under its listed id,
+    // with the config it was finished with.
+    let stored = if config.is_none() {
+        let list = p.stored_finished.lock().expect("lock");
+        list.iter()
+            .find(|s| s.branch == branch_id && (s.time_myr - t_myr).abs() < 1e-6)
+            .cloned()
+    } else {
+        None
+    };
+    ensure_branch(&p, branch_id)?;
+    let cfg = match config.or_else(|| stored.as_ref().and_then(|s| s.config.clone())) {
         Some(c) => c,
         None => p
             .history
@@ -383,7 +437,17 @@ pub fn finish_world(
         finished: true,
     };
     let sum = summary(String::new(), &w, 0);
-    let id = state.insert_world(w, meta);
+    let id = match stored {
+        Some(s) => {
+            p.stored_finished
+                .lock()
+                .expect("lock")
+                .retain(|x| x.world_id != s.world_id);
+            state.insert_world_as(s.world_id.clone(), w, meta);
+            s.world_id
+        }
+        None => state.insert_world(w, meta),
+    };
     Ok(WorldSummary { id, ..sum })
 }
 
@@ -504,52 +568,125 @@ pub fn render_png(w: &World, layer: &str, width: u32, height: u32) -> R<Vec<u8>>
 
 /// The saved form of a project: recipe, finished-world times, annotations, thumbnail.
 pub fn project_file(s: &AppState, p: &Project) -> ProjectFile {
-    let h = p.history.read().expect("lock");
-    let finished: Vec<FinishedRef> = s
+    let branches = p.branch_ops();
+    // Only a config that differs from its branch's is stored (re-runs patch it).
+    let stored_config = |branch: u32, cfg: Option<WorldConfig>| {
+        cfg.filter(|c| {
+            branches
+                .iter()
+                .find(|b| b.id == branch)
+                .is_none_or(|b| b.config != *c)
+        })
+    };
+    // Rebuilt finished worlds plus those still pending from the file, in id order.
+    let mut refs: Vec<(u64, FinishedRef)> = s
         .finished_worlds(&p.id)
         .into_iter()
-        .map(|(_, branch, time_myr)| FinishedRef { branch, time_myr })
-        .collect();
-    let thumbnail = s
-        .finished_worlds(&p.id)
-        .last()
-        .and_then(|(id, _, _)| s.get(id))
-        .or_else(|| {
-            h.frame_world(0, h.branch(0).map_or(0.0, |b| b.end_myr()))
-                .map(Arc::new)
+        .map(|(id, branch, time_myr)| {
+            let cfg = s.get(&id).map(|w| w.config.clone());
+            (
+                world_seq(&id),
+                FinishedRef {
+                    branch,
+                    time_myr,
+                    config: stored_config(branch, cfg),
+                },
+            )
         })
-        .and_then(|w| {
-            let layer = if w.life.is_some() {
-                "satellite"
-            } else {
-                "elevation"
-            };
-            let png = render_png(&w, layer, 256, 128).ok()?;
-            Some(format!(
-                "data:image/png;base64,{}",
-                base64::engine::general_purpose::STANDARD.encode(png)
-            ))
-        });
+        .collect();
+    refs.extend(p.stored_finished.lock().expect("lock").iter().map(|x| {
+        (
+            world_seq(&x.world_id),
+            FinishedRef {
+                branch: x.branch,
+                time_myr: x.time_myr,
+                config: stored_config(x.branch, x.config.clone()),
+            },
+        )
+    }));
+    refs.sort_by_key(|(n, _)| *n);
+    let finished: Vec<FinishedRef> = refs.into_iter().map(|(_, r)| r).collect();
+    let last_finished = s
+        .finished_worlds(&p.id)
+        .into_iter()
+        .max_by_key(|(id, _, _)| world_seq(id))
+        .and_then(|(id, _, _)| s.get(&id));
+    let thumbnail = if last_finished.is_none() && !p.replay.is_done(0) {
+        // Main branch not replayed yet (reopened, untouched): keep the saved thumbnail.
+        p.replay.thumbnail.clone()
+    } else {
+        let h = p.history.read().expect("lock");
+        last_finished
+            .or_else(|| {
+                h.frame_world(0, h.branch(0).map_or(0.0, |b| b.end_myr()))
+                    .map(Arc::new)
+            })
+            .and_then(|w| {
+                let layer = if w.life.is_some() {
+                    "satellite"
+                } else {
+                    "elevation"
+                };
+                let png = render_png(&w, layer, 256, 128).ok()?;
+                Some(format!(
+                    "data:image/png;base64,{}",
+                    base64::engine::general_purpose::STANDARD.encode(png)
+                ))
+            })
+    };
     ProjectFile {
         format: 1,
         engine_version: worldcore::ENGINE_VERSION.into(),
         name: p.name.read().expect("lock").clone(),
         config: p.config.clone(),
-        branches: store::branch_ops(&h),
+        branches,
         finished,
         annotations: serde_json::from_str(&p.annotations.lock().expect("lock")).ok(),
         thumbnail,
     }
 }
 
-/// Registers a project from its saved form, replaying its history.
+/// Numeric part of a world id (`w12` → 12), for creation order.
+fn world_seq(id: &str) -> u64 {
+    id.get(1..).and_then(|n| n.parse().ok()).unwrap_or(u64::MAX)
+}
+
+/// Registers a project from its saved form. Nothing is simulated here: branches replay
+/// lazily on first access (`Project::ensure`) and finished worlds are listed as pending,
+/// re-finished on first open (`finish_world`) under the id reserved here (SPEC §6.3).
 pub fn load(state: &AppState, file: ProjectFile) -> R<Arc<Project>> {
-    let h = store::replay(&file.config, &file.branches, &Ctx::silent()).map_err(cancelled)?;
-    let p = state.add_project(file.name, file.config, h);
+    let h = History::new(&file.config);
+    let replay = crate::state::Replay::new(file.branches, file.thumbnail);
+    let p = state.add_project_with(file.name, file.config, h, replay);
     if let Some(a) = file.annotations {
         *p.annotations.lock().expect("lock") = a.to_string();
     }
+    let stored = file
+        .finished
+        .into_iter()
+        .map(|f| StoredFinished {
+            world_id: state.reserve_world_id(),
+            branch: f.branch,
+            time_myr: f.time_myr,
+            config: f.config,
+        })
+        .collect();
+    *p.stored_finished.lock().expect("lock") = stored;
     Ok(p)
+}
+
+/// Opens a saved project for the UI: registers it (`load`) and replays only its main
+/// branch, which the UI shows first. Other branches replay when first opened.
+pub fn open(state: &AppState, file: ProjectFile) -> R<ProjectInfo> {
+    let p = load(state, file)?;
+    let main = p
+        .replay
+        .ops
+        .iter()
+        .find(|o| o.parent.is_none())
+        .map_or(0, |o| o.id);
+    ensure_branch(&p, main)?;
+    Ok(project_info(state, &p))
 }
 
 pub fn recipe(state: &AppState, project_id: &str) -> R<String> {
@@ -559,8 +696,7 @@ pub fn recipe(state: &AppState, project_id: &str) -> R<String> {
 
 pub fn project_from_recipe(state: &AppState, recipe: &str) -> R<ProjectInfo> {
     let file = store::decode_recipe(recipe)?;
-    let p = load(state, file)?;
-    Ok(project_info(state, &p))
+    open(state, file)
 }
 
 /// ISO-8601 UTC timestamp for seconds since the Unix epoch.
@@ -609,9 +745,133 @@ mod tests {
         let file = project_file(&state, &p);
         assert!(file.thumbnail.is_some());
         let p2 = load(&state, file).unwrap();
+        // Lazy: replayed on first access.
+        ensure_branch(&p2, 0).unwrap();
         assert_eq!(
             p2.history.read().unwrap().branch(0).unwrap().head,
             p.history.read().unwrap().branch(0).unwrap().head
         );
+    }
+}
+
+#[cfg(test)]
+mod reopen_tests {
+    use super::*;
+    use worldcore::hashing::Fingerprint;
+
+    fn world_hash(w: &World) -> String {
+        let mut f = Fingerprint::default();
+        f.f64s(&[w.time_myr]).f32s(&w.elevation);
+        if let Some(c) = &w.climate {
+            let t: Vec<f32> = c.temp.iter().flatten().copied().collect();
+            f.f32s(&t).f32s(&[c.global_mean_c]);
+        }
+        f.bytes(serde_json::to_string(&w.config).unwrap().as_bytes());
+        f.hex()
+    }
+
+    /// Save → reopen restores the finished-world list (same ids, pending) and re-finishing
+    /// reproduces identical worlds; reopening replays nothing until a branch is read.
+    #[test]
+    fn reopen_restores_finished_worlds() {
+        let state = AppState::default();
+        let cfg = WorldConfig {
+            quality: worldcore::config::Quality::Draft,
+            ..Default::default()
+        };
+        let info = create_project(&state, cfg.clone(), "T".into());
+        let pid = info.id.clone();
+        let p = state.project(&pid).unwrap();
+        let rep = |_: &str, _: f64, _: Option<f64>| {};
+        let never = AtomicBool::new(false);
+        run_branch(&p, 0, 30.0, &rep, &never, &|| {}).unwrap();
+        let mut hot = cfg.clone();
+        hot.tectonics.mantle_heat = 1.6;
+        fork_branch(&state, &pid, 0, 14.0, hot, "hot".into()).unwrap();
+        run_branch(&p, 1, 40.0, &rep, &never, &|| {}).unwrap();
+        let a = finish_world(&state, &pid, 0, 20.0, None, &rep, &never).unwrap();
+        // A re-run with a patched config is stored with that config.
+        let mut patched = cfg.clone();
+        patched.atmosphere.co2_ppm *= 2.0;
+        let b = finish_world(&state, &pid, 1, 36.0, Some(patched), &rep, &never).unwrap();
+        let hashes: Vec<String> = [&a.id, &b.id]
+            .iter()
+            .map(|id| world_hash(&state.get(id).unwrap()))
+            .collect();
+
+        let file = project_file(&state, &p);
+        assert_eq!(file.finished.len(), 2);
+        assert!(
+            file.finished[0].config.is_none(),
+            "branch config is not duplicated"
+        );
+        assert!(file.finished[1].config.is_some());
+        let json = serde_json::to_vec(&file).unwrap();
+
+        let state2 = AppState::default();
+        let file2: ProjectFile = serde_json::from_slice(&json).unwrap();
+        let p2 = load(&state2, file2).unwrap();
+        // Nothing replayed yet: only the root branch exists, at t = 0.
+        {
+            let h = p2.history.read().unwrap();
+            assert_eq!(h.branches.len(), 1);
+            assert_eq!(h.branch(0).unwrap().end_myr(), 0.0);
+        }
+        let info2 = project_info(&state2, &p2);
+        assert_eq!(info2.branches.len(), 2);
+        let end1 = p.history.read().unwrap().branch(1).unwrap().end_myr();
+        assert_eq!(
+            info2.branches[1].end_myr, end1,
+            "pending branches report their saved end"
+        );
+        let listed: Vec<&WorldRef> = info2.branches.iter().flat_map(|b| &b.worlds).collect();
+        assert_eq!(listed.len(), 2, "finished worlds listed after reopen");
+        assert!(listed.iter().all(|w| w.pending));
+        // Saving an untouched reopened project round-trips the recipe.
+        let again = project_file(&state2, &p2);
+        assert_eq!(again.finished.len(), 2);
+        assert_eq!(
+            serde_json::to_value(&again.branches).unwrap(),
+            serde_json::to_value(&file.branches).unwrap()
+        );
+        assert_eq!(again.thumbnail, file.thumbnail);
+
+        // Re-finish both (fork first: replays branch 1 lazily, creating branch 0 to 14 Myr).
+        let ids: Vec<(String, u32, f64)> = listed
+            .iter()
+            .zip(
+                info2
+                    .branches
+                    .iter()
+                    .flat_map(|b| b.worlds.iter().map(move |_| b.id)),
+            )
+            .map(|(w, b)| (w.world_id.clone(), b, w.time_myr))
+            .collect();
+        let mut by_branch = ids.clone();
+        by_branch.sort_by_key(|x| std::cmp::Reverse(x.1));
+        let pid2 = p2.id.clone();
+        for (id, br, t) in &by_branch {
+            let s = finish_world(&state2, &pid2, *br, *t, None, &rep, &never).unwrap();
+            assert_eq!(&s.id, id, "re-finished under the listed id");
+        }
+        let hashes2: Vec<String> = ids
+            .iter()
+            .map(|(id, _, _)| world_hash(&state2.get(id).unwrap()))
+            .collect();
+        assert_eq!(hashes, hashes2, "identical worlds after reopen");
+        let info3 = project_info(&state2, &p2);
+        assert!(
+            info3
+                .branches
+                .iter()
+                .flat_map(|b| &b.worlds)
+                .all(|w| !w.pending)
+        );
+        // Histories match the original once replayed.
+        ensure_branch(&p2, 0).unwrap();
+        let (h1, h2) = (p.history.read().unwrap(), p2.history.read().unwrap());
+        for id in [0, 1] {
+            assert_eq!(h1.branch(id).unwrap().head, h2.branch(id).unwrap().head);
+        }
     }
 }
