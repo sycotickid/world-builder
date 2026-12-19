@@ -192,3 +192,69 @@ low-gradient retention share (`vol·0.2` in the routing), and `GRADE`.
 - **Strata and landforms.** Lithifying deep sediment trims columns from the bottom only; mesas and
   karst read the top units, so they should not change. Check layered-landform counts.
 - **R13 (PR #2)** uses the erosion rate for weathering supply. Recalibrate after both merge.
+
+## 9. Implementation results (Dec 2026, branch `feature/r18-erosion-uplift-decay`)
+
+Base: integration master at engine 0.14.1 (continent fix + worldcore audit fixes). The design's
+"today" column was measured on 0.13.1; after the continent fix the long-run land height was already
+much lower, so the baseline below is 0.14.1.
+
+### What was implemented
+- **Step 0 ledger** (commit 1, goldens unchanged): `tectonics::ledger` (cumulative budget in
+  `SimState`, `Budget` per history frame, `Rates`), scorecard "Continental mass budget" table,
+  `examples/longrun` ledger line.
+- **Step 1** `sim::relax_stable`: inland stable crust only thins toward `margin_target`. Deviation
+  from the note: the 2-cell margin strip (`MARGIN_STRIP_HOPS = 2`) keeps the two-way profile.
+  Without it passive coasts at 400 Myr fell from ≈ 160 m to ≈ 100–130 m and the relief gate's
+  0–100 km mean dropped below 250 m on kepler or alpha in every variant tried. The strip's regrowth
+  is small (see ledger) and is the margin structure R21 will replace.
+- **Step 2** `surface::lithify_deep_cover`: cover deeper than `BURIAL_DEPTH_M = 1000 m` (not 500 m)
+  converts with e-folding `BURIAL_MYR = 150` (not 50) at `BURIED_ROCK = 0.893` (2500/2800, not
+  2400/2800); `strata::Column::bury` removes the oldest units (`fit` trims the top, so the note's
+  "fit already trims the bottom" was wrong). The note's 500 m / 50 Myr left ≈ 0.5 km of cover and
+  lowered passive coasts by ≈ 25 m.
+- **Step 3** `K_PHYS`, `KAPPA_M2_PER_YR` with `fluvial_k`/`diffusion_k(spacing, radius_km)`;
+  the history mesh spacing equals √(mean cell area), so `K_FLUVIAL = K_PHYS · DROP_REF / Δx`.
+- **Step 5** `K_PHYS = 7.25` (+30 %, the note's limit) and `IDLE_BELT_FLOW_MYR = 70` (was 80).
+- Step 4 (m/n = 0.5) not attempted.
+
+### Ledger: what actually drives the budget (mean of 1000–3000 Myr, km³/yr, 4 seeds)
+
+| Term | 0.14.1 | R18 |
+|---|---|---|
+| Rock eroded from continents | 1.5–2.0 | 1.9–2.6 |
+| Sediment deposited on continents | 1.1–1.3 | 1.1–1.3 |
+| Sediment delivered onto oceanic crust | 1.7–2.4 | 2.0–2.6 |
+| Crust added by relaxation (regrowth) | 0.28–0.39 | 0.13–0.17 |
+| Crust removed by relaxation | 7.4–9.0 | 7.0–8.8 |
+| Sediment buried into crust | 0 | 0.36–0.50 |
+| Land denudation (m/Myr) | 19–24 | 20–26 |
+| Craton denudation (m/Myr) | 1.7–2.5 | 1.0–1.5 |
+| Active-uplift denudation (m/Myr) | 52–89 | 70–121 |
+
+- §2.1's regrowth term is real but small: ≈ 15–20 % of continental rock erosion, not the main
+  source. The dominant flux is tectonic thickening (≈ 8 km³/yr) removed again by relaxation;
+  erosion removes only ≈ 2 km³/yr. Long-run hypsometry is therefore set mostly by the balance of
+  collisional thickening and belt relaxation, i.e. by how many belts exist at the sampled time.
+- §2.2 is confirmed for sediment thickness (cover halves) but burying sediment **raises** mean land
+  height relative to sea level: it lowers basins and coastal plains (where the cover is) and not
+  belts, so the hypsometric cut at the fixed ocean fraction moves down. Variant without burial
+  (Step 1 only): mean land 777/954 m (terraforge/beta) against 1030/1183 m with the note's burial.
+- Denudation rates stay below the note's targets (land 30–100, craton 2–20, active 300–3000
+  m/Myr): at the 110 km history spacing slopes are small; +30 % K does not close a factor 3–10.
+
+### Long-run results (history mesh, mean over 1000–3000 Myr sampled every 250 Myr)
+
+| Seed | Land mean (m) | Land ≥ 1 km | Cover (m) | Crust (km) | Fatness mean (min) |
+|---|---|---|---|---|---|
+| terraforge | 974 → 861 | 33 → 24 % | 2124 → 981 | 40.2 → 38.2 | 0.59 (0.45) → 0.62 (0.58) |
+| alpha | 834 → 889 | 27 → 25 % | 2262 → 1083 | 39.8 → 38.9 | 0.58 (0.45) → 0.45 (0.35) |
+| kepler | 879 → 1024 | 30 → 31 % | 1662 → 989 | 38.4 → 39.6 | 0.54 (0.39) → 0.50 (0.38) |
+| beta | 1009 → 995 | 33 → 31 % | 1979 → 964 | 39.9 → 38.8 | 0.62 (0.58) → 0.56 (0.50) |
+
+Share of continental area with < 100 m cover: 18–22 % → 21–27 %. Single snapshots (e.g. the
+2000 Myr scorecard) swing ±200 m in land mean and ±8 points in relief with the belt configuration,
+so compare time means. The relief gate at 400 Myr holds on all four seeds (0–100 km 254–339 m,
+≥ 2000 m 5–10 %, synthesis peaks 7.9–8.9 km). The coastal mean is the most sensitive gate:
+across 28 tuning variants it moved ±60 m per seed with no systematic bias once the margin strip
+was kept.
