@@ -101,6 +101,15 @@ pub mod lit {
     pub const CONT_CRUST_PCT: f64 = 41.0;
     /// Number of continental-crust blocks (Cogley 1984).
     pub const CONT_BLOCKS: f64 = 14.0;
+    /// Ocean on continental crust (shelves, slopes, rises), share of the ocean: Cogley's
+    /// 41 % continental crust minus 29 % land is ≈ 12 % of the surface, 17 % of the ocean.
+    pub const OCEAN_ON_CONT_PCT: f64 = 17.0;
+    /// Mean shelf width on passive and active margins (Harris et al. 2014).
+    pub const SHELF_WIDTH_PASSIVE_KM: f64 = 88.0;
+    pub const SHELF_WIDTH_ACTIVE_KM: f64 = 31.0;
+    /// Coastline within this distance (km × r/R⊕) of a convergent or subduction boundary
+    /// counts as an active margin.
+    pub const ACTIVE_MARGIN_KM: f64 = 300.0;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1064,6 +1073,9 @@ pub const SETTLE_MYR: f64 = 100.0;
 #[derive(Clone, Debug, Default)]
 pub struct HistoryTrace {
     pub frames: Vec<CrustFrame>,
+    /// (time Myr, history sea level minus the configured-ocean-fraction level, m) at each
+    /// checkpoint and the branch head: the eustatic anomaly the history carried.
+    pub sea_anomaly: Vec<(f64, f64)>,
 }
 
 fn is_continental(crust: u8, thick_km: f64) -> bool {
@@ -1139,7 +1151,44 @@ impl HistoryTrace {
                 p90_km: weighted_quantile(&pairs, 0.9),
             });
         }
-        Self { frames: out }
+        let mut sea_anomaly = Vec::new();
+        if let Some(b) = history.branch(branch) {
+            let of = b.config.planet.ocean_fraction;
+            for st in b.checkpoints.iter().chain(std::iter::once(&b.head)) {
+                if st.surf.len() != n {
+                    continue;
+                }
+                let sl = crate::sealevel::solve(&st.surf, &mesh.area, of);
+                let point = (st.time_myr, f64::from(st.sea_level - sl));
+                if sea_anomaly
+                    .last()
+                    .is_none_or(|p: &(f64, f64)| p.0 < point.0)
+                {
+                    sea_anomaly.push(point);
+                }
+            }
+        }
+        Self {
+            frames: out,
+            sea_anomaly,
+        }
+    }
+
+    /// Range (max − min, m) and largest magnitude (m) of the eustatic anomaly after
+    /// [`SETTLE_MYR`].
+    pub fn sea_anomaly_range(&self) -> (f64, f64) {
+        let v: Vec<f64> = self
+            .sea_anomaly
+            .iter()
+            .filter(|p| p.0 >= SETTLE_MYR)
+            .map(|p| p.1)
+            .collect();
+        if v.is_empty() {
+            return (f64::NAN, f64::NAN);
+        }
+        let lo = v.iter().copied().fold(f64::INFINITY, f64::min);
+        let hi = v.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        (hi - lo, lo.abs().max(hi.abs()))
     }
 
     /// OLS trend of continental area, relative to its mean, in % per Gyr. Frames before
@@ -1314,6 +1363,8 @@ pub fn evaluate(world: &World, earth: Option<&Shape>, history: Option<&HistoryTr
         1.0,
         false,
     ));
+
+    ocean_metrics(world, &mask, k, &mut m);
 
     // Continents.
     const C: &str = "Continents";
@@ -1935,12 +1986,224 @@ pub fn evaluate(world: &World, earth: Option<&Shape>, history: Option<&HistoryTr
         false,
     ));
 
+    let (sea_range, sea_max) = history.map_or((f64::NAN, f64::NAN), |t| t.sea_anomaly_range());
+    for (id, name, value) in [
+        (
+            "sea_level_range_m",
+            "History eustatic sea-level range (≥ 100 Myr)",
+            sea_range,
+        ),
+        (
+            "sea_level_max_abs_m",
+            "History largest eustatic anomaly (bound 300 m)",
+            sea_max,
+        ),
+    ] {
+        m.push(Metric::new(
+            id,
+            T,
+            name,
+            " m",
+            value,
+            f64::NAN,
+            "diagnostic",
+            (NEG, POS),
+            (NEG, POS),
+            0.0,
+            false,
+        ));
+    }
+
     Report {
         seed: world.config.seed.clone(),
         cells: world.mesh.len(),
         time_myr: world.time_myr,
         metrics: m,
     }
+}
+
+/// Ocean depth budget, seafloor age and sediment, and shelf width by margin type (R8,
+/// R16). Diagnostics without an Earth value carry weight 0 (reported, never scored).
+fn ocean_metrics(world: &World, mask: &[bool], k: f64, m: &mut Vec<Metric>) {
+    const O: &str = "Ocean";
+    let mesh = &world.mesh;
+    let n = mesh.len();
+    let r = world.radius_km();
+    let nan = f64::NAN;
+    let (mut on_cont, mut d_ocean, mut d_cont) = (nan, nan, nan);
+    let (mut age_mean, mut age_p50, mut age_p99, mut sed_mean) = (nan, nan, nan, nan);
+    let (mut w_passive, mut w_active) = (nan, nan);
+    if let Some(g) = world.geology.as_ref().filter(|g| g.crust.len() == n) {
+        let cont = |c: usize| crate::tectonics::is_cont(g.crust[c]);
+        let (mut oa, mut ca, mut od, mut cd, mut sa) = (0.0, 0.0, 0.0, 0.0, 0.0);
+        let mut ages = Vec::new();
+        for c in 0..n {
+            if mask[c] {
+                continue;
+            }
+            let a = mesh.area[c];
+            let depth = -f64::from(world.elevation[c]);
+            if cont(c) {
+                ca += a;
+                cd += a * depth;
+            } else {
+                oa += a;
+                od += a * depth;
+                ages.push((f64::from(g.crust_age.get(c).copied().unwrap_or(0.0)), a));
+                sa += a * f64::from(g.sediment_m.get(c).copied().unwrap_or(0.0));
+            }
+        }
+        if oa + ca > 0.0 {
+            on_cont = 100.0 * ca / (oa + ca);
+        }
+        if oa > 0.0 {
+            d_ocean = od / oa;
+            sed_mean = if g.sediment_m.len() == n {
+                sa / oa
+            } else {
+                nan
+            };
+            age_mean = ages.iter().map(|p| p.0 * p.1).sum::<f64>() / oa;
+            age_p50 = weighted_quantile(&ages, 0.5);
+            age_p99 = weighted_quantile(&ages, 0.99);
+        }
+        if ca > 0.0 {
+            d_cont = cd / ca;
+        }
+        if g.boundary.len() == n {
+            let convergent = |c: usize| {
+                g.boundary[c] == crate::tectonics::Boundary::Convergent as u8
+                    || g.boundary[c] == crate::tectonics::Boundary::Subduction as u8
+            };
+            let to_conv = dijkstra(mesh, &convergent);
+            let active = |c: usize| to_conv[c] * r <= lit::ACTIVE_MARGIN_KM * k;
+            // [passive, active]: shelf area (unit sphere) and coastline length (km).
+            let mut shelf = [0.0f64; 2];
+            let mut coast = [0.0f64; 2];
+            for c in 0..n {
+                if !mask[c] && world.elevation[c] >= -200.0 {
+                    shelf[usize::from(active(c))] += mesh.area[c];
+                }
+                if !mask[c] {
+                    continue;
+                }
+                let nb = mesh.neighbors(c);
+                let tr = mesh.cell_tris(c);
+                let len = nb.len();
+                for i in 0..len {
+                    let b = nb[i] as usize;
+                    if mask[b] {
+                        continue;
+                    }
+                    let t0 = tr[(i + len - 1) % len] as usize;
+                    let t1 = tr[i] as usize;
+                    let edge = math::angle(mesh.circumcenters[t0], mesh.circumcenters[t1]) * r;
+                    coast[usize::from(active(c) || active(b))] += edge;
+                }
+            }
+            let width = |i: usize| {
+                if coast[i] > 0.0 {
+                    shelf[i] * r * r / coast[i]
+                } else {
+                    nan
+                }
+            };
+            w_passive = width(0);
+            w_active = width(1);
+        }
+    }
+    let info = |id, name, unit, value| {
+        Metric::new(
+            id,
+            O,
+            name,
+            unit,
+            value,
+            nan,
+            "diagnostic",
+            (NEG, POS),
+            (NEG, POS),
+            0.0,
+            false,
+        )
+    };
+    m.push(Metric::new(
+        "ocean_on_cont_pct",
+        O,
+        "Ocean on continental crust, share of ocean",
+        "%",
+        on_cont,
+        lit::OCEAN_ON_CONT_PCT,
+        "Cogley 1984",
+        (12.0, 22.0),
+        (4.0, 35.0),
+        0.5,
+        false,
+    ));
+    m.push(info(
+        "ocean_depth_oceanic_m",
+        "Mean ocean depth over oceanic crust",
+        " m",
+        d_ocean,
+    ));
+    m.push(info(
+        "ocean_depth_cont_m",
+        "Mean ocean depth over continental crust",
+        " m",
+        d_cont,
+    ));
+    m.push(info(
+        "seafloor_age_mean_myr",
+        "Mean seafloor age",
+        " Myr",
+        age_mean,
+    ));
+    m.push(info(
+        "seafloor_age_p50_myr",
+        "Median seafloor age",
+        " Myr",
+        age_p50,
+    ));
+    m.push(info(
+        "seafloor_age_p99_myr",
+        "99th percentile seafloor age",
+        " Myr",
+        age_p99,
+    ));
+    m.push(info(
+        "ocean_sed_mean_m",
+        "Mean sediment on oceanic crust",
+        " m",
+        sed_mean,
+    ));
+    let (g, f) = factor(lit::SHELF_WIDTH_PASSIVE_KM * k, 1.8, 4.0);
+    m.push(Metric::new(
+        "shelf_width_passive_km",
+        O,
+        "Mean shelf width, passive margins",
+        " km",
+        w_passive,
+        lit::SHELF_WIDTH_PASSIVE_KM * k,
+        "Harris et al. 2014",
+        g,
+        f,
+        0.5,
+        false,
+    ));
+    let (g, f) = factor(lit::SHELF_WIDTH_ACTIVE_KM * k, 2.5, 6.0);
+    m.push(Metric::new(
+        "shelf_width_active_km",
+        O,
+        "Mean shelf width, active margins (≤ 300 km × r/R⊕ from convergence)",
+        " km",
+        w_active,
+        lit::SHELF_WIDTH_ACTIVE_KM * k,
+        "Harris et al. 2014",
+        g,
+        f,
+        0.5,
+        false,
+    ));
 }
 
 /// Parses the raw ETOPO1 fixture bytes (little-endian i16).
