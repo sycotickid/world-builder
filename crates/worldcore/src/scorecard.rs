@@ -40,6 +40,9 @@ use crate::mesh::SphereMesh;
 use crate::tectonics::CrustType;
 use crate::world::World;
 
+pub mod kinematics;
+pub use kinematics::KinematicsFrame;
+
 /// ETOPO1 fixture grid (`tests/fixtures/earth_etopo1_0p5deg.i16`): 720 × 360, 0.5°,
 /// rows north → south from 89.75°N, columns west → east from 179.75°W.
 pub const DEM_W: usize = 720;
@@ -1077,6 +1080,8 @@ pub struct HistoryTrace {
     pub frames: Vec<CrustFrame>,
     /// Planet radius (km) of the history.
     pub radius_km: f64,
+    /// Seafloor-age and plate-speed statistics of the same frames (R10).
+    pub kinematics: Vec<KinematicsFrame>,
 }
 
 fn is_continental(crust: u8, thick_km: f64) -> bool {
@@ -1108,8 +1113,10 @@ impl HistoryTrace {
             picks.push(frames.len() - 1);
         }
         let mut out = Vec::new();
+        let mut kinematics = Vec::new();
         for i in picks {
             let f = frames[i];
+            kinematics.push(KinematicsFrame::of(mesh, f, r));
             let cont: Vec<bool> = (0..n)
                 .map(|c| is_continental(f.crust[c], f64::from(f.thick[c])))
                 .collect();
@@ -1169,6 +1176,7 @@ impl HistoryTrace {
         Self {
             frames: out,
             radius_km: r,
+            kinematics,
         }
     }
 
@@ -2013,6 +2021,8 @@ pub fn evaluate(world: &World, earth: Option<&Shape>, history: Option<&HistoryTr
         2.0,
         false,
     ));
+
+    kinematics::push_metrics(&mut m, history.map_or(&[], |h| &h.kinematics[..]));
 
     Report {
         seed: world.config.seed.clone(),

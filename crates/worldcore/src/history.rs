@@ -45,6 +45,8 @@ pub struct Frame {
     /// km.
     pub thick: Vec<u8>,
     pub boundary: Vec<u8>,
+    /// Euler vector of every plate id (rad/Myr), for the scorecard's plate-speed diagnostics.
+    pub plate_w: Vec<crate::math::Vec3>,
     pub metrics: Metrics,
     /// Continental mass budget at this frame (diagnostic).
     pub budget: tectonics::ledger::Budget,
@@ -445,6 +447,7 @@ fn make_frame(mesh: &SphereMesh, st: &SimState, config: &WorldConfig) -> Frame {
             .map(|&t| t.clamp(0.0, 255.0).round() as u8)
             .collect(),
         boundary: st.boundary.clone(),
+        plate_w: st.plates.iter().map(|p| p.w).collect(),
         metrics,
         budget: tectonics::ledger::Budget::of(mesh, st),
     }
