@@ -1,9 +1,10 @@
 # Terracana World Builder: Technical Specification
 
-**Status:** Draft v0.4.5, 2026-12-19 (private project)
+**Status:** Draft v0.4.6, 2026-12-19 (private project)
 **Scope:** Terracana World Builder is a procedural planet generator, delivered **first as a Windows desktop app (Tauri v2)** and later as a browser build from the same codebase. It simulates tectonics, climate, hydrology, erosion and population spread, keeps a replayable plate history, and lets the user explore, label and export the result.
 
 ### Changelog
+- **v0.4.6:** chronicle polish: generated names are never numbered (blended letter chains, look-alike rejection); era and chapter events are summarised as prose with a few notable events, the full log moving to an *Annals* appendix per civilization; causes read as prose; the geological backdrop is told in three short prose sections; the era heat map uses an equalised (rank) scale per snapshot. Default output unchanged.
 - **v0.4.5:** the **Chronicle**: a docked right-hand panel with an era ribbon, in-world historian prose (deterministic templates), a geological backdrop linked to the plate timeline, era snapshots on the map (paleo-coastline, ice, settlements, ruins, routes, population heat map), fly-to, era-by-era migration animation, renames and notes stored in the project, replaceable civilizations (own name lists, descriptions, merges), its own `chronicleDetail` setting, and Markdown / JSON / PDF history-book exports (§6.10.1, §7.5, §8). Default output unchanged.
 - **v0.4.4:** climate refinement: an ocean heat-transport model with real SST anomalies (warm boundary currents, cold upwelling), cold-air outbreaks, Bowen-ratio desert heating, high-plateau winter domes and a moisture rework (warm advection, trade inversion, land convection) that moves rain from the tropical oceans to land (engine 0.13.1).
 - **v0.4.3:** simulated volcanism. Arcs, mantle plumes (with plume-head flood basalts) and rifts build volcanic piles on the crust parcels during the history; calderas, volcanic arcs, shield volcanoes, island and seamount chains, traps and oceanic plateaus are detected from them instead of placed (engine 0.12.0).

@@ -15,6 +15,7 @@ import { useChronicle } from "../features/chronicle/state";
 import { store, useStore } from "../store";
 import type { VectorToggle } from "../store/types";
 import { allLayers, swapSource } from "./buffered";
+import { PRESENT_LAYERS } from "./chronicleSync";
 import type { Fonts } from "./glyphs";
 import { COARSE_RIVER_LAYERS, DETAIL_RIVERS_MINZOOM, detailRiverLayer, vectorLayers } from "./layerSpecs";
 import { setupFeatures } from "./setupFeatures";
@@ -137,6 +138,7 @@ export function VectorSync({ map, fonts }: Props & { fonts: Fonts | null }) {
   const annotations = useStore((s) => s.annotations);
   const selectedLabel = useStore((s) => s.selectedLabel);
   const namesVersion = useChronicle((s) => s.namesVersion);
+  const snapshotShown = useChronicle((s) => s.snapshotShown);
   const loaded = useRef<Partial<Record<VectorToggle, string>>>({});
   const rawLabels = useRef<GeoJSON.FeatureCollection>(EMPTY_FC);
 
@@ -156,7 +158,8 @@ export function VectorSync({ map, fonts }: Props & { fonts: Fonts | null }) {
     for (const def of VECTOR_DEFS) {
       const available = !!world && (def.stage === null || world.stages.includes(def.stage));
       const on = vectors[def.id] && available;
-      for (const { layer } of vectorLayers(def.id, fonts)) setVisible(map, layer.id, on);
+      // Under a chronicle era snapshot the present-day settlements, routes and migrations hide.
+      for (const { layer } of vectorLayers(def.id, fonts)) setVisible(map, layer.id, on && !(snapshotShown && PRESENT_LAYERS.has(layer.id)));
       if (!on || !world) continue;
       const kind = vectorKind(def.id, { contourStep, month });
       const key = `${world.id}|${kind}|${namesVersion}`;
@@ -180,7 +183,7 @@ export function VectorSync({ map, fonts }: Props & { fonts: Fonts | null }) {
         },
       );
     }
-  }, [map, fonts, world, vectors, contourStep, month, namesVersion]);
+  }, [map, fonts, world, vectors, contourStep, month, namesVersion, snapshotShown]);
 
   // Auto-label overrides follow the annotation collection.
   useEffect(() => {

@@ -10,7 +10,7 @@ use crate::labels::AutoLabel;
 use crate::math;
 use crate::world::World;
 
-use super::prose::{self, list_and};
+use super::prose::{self, list_and, number};
 
 /// Plate history of the world's branch up to the world's time.
 #[derive(Clone, Debug, Default)]
@@ -27,7 +27,28 @@ pub struct BackdropInput {
 #[serde(rename_all = "camelCase")]
 pub struct Backdrop {
     pub paragraphs: Vec<String>,
+    /// Events, repeated ones merged (the panel links each to its plate-history frame).
     pub events: Vec<BackdropEvent>,
+    /// The events told as prose, one short section per group (the book and Markdown).
+    pub groups: Vec<BackdropGroup>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackdropGroup {
+    pub title: String,
+    pub text: String,
+    /// Keys of its events.
+    pub events: Vec<String>,
+}
+
+/// "some sixty-two million years ago", or "in the recent past" within the last million.
+pub fn when(ago_myr: f64) -> String {
+    if ago_myr < 1.0 {
+        "in the recent past".into()
+    } else {
+        myr_ago(ago_myr)
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -43,6 +64,12 @@ pub struct BackdropEvent {
     pub text: String,
     pub lat: Option<f64>,
     pub lon: Option<f64>,
+    /// Share of land in the supercontinent (%) or number of lands at dispersal.
+    #[serde(skip)]
+    pub num: Option<u64>,
+    /// The range a collision raised.
+    #[serde(skip)]
+    pub range: Option<String>,
 }
 
 fn myr_ago(m: f64) -> String {
@@ -104,21 +131,23 @@ pub fn build(world: &World, labels: &[AutoLabel], input: Option<&BackdropInput>)
         }
         chosen.sort_by(|a, b| a.time_myr.total_cmp(&b.time_myr));
         let ranges: Vec<&AutoLabel> = labels.iter().filter(|l| l.kind == "range").collect();
-        let mut supers = 0;
-        let mut raised: Vec<String> = Vec::new();
         for m in &chosen {
             let ago = end - m.time_myr;
             let text = match m.kind {
-                "supercontinent" => {
-                    supers += 1;
-                    format!(
-                        "The lands gather into one great continent ({})",
-                        detail(&m.label)
-                    )
-                }
-                "dispersal" => {
-                    format!("The continents drift farthest apart ({})", detail(&m.label))
-                }
+                "supercontinent" => match leading_number(&detail(&m.label)) {
+                    Some(p) => format!(
+                        "The lands gather into one great continent, holding {} parts in a hundred of all dry land",
+                        prose::number(p)
+                    ),
+                    None => "The lands gather into one great continent".to_string(),
+                },
+                "dispersal" => match leading_number(&detail(&m.label)) {
+                    Some(n) => format!(
+                        "The continents drift farthest apart, scattered into {} lands",
+                        prose::number(n)
+                    ),
+                    None => "The continents drift farthest apart".to_string(),
+                },
                 "snowball" => "Ice closes over almost the whole world".to_string(),
                 "rift" => "A continent is torn apart and a new sea opens".to_string(),
                 _ => {
@@ -134,12 +163,7 @@ pub fn build(world: &World, labels: &[AutoLabel], input: Option<&BackdropInput>)
                         _ => None,
                     };
                     match near {
-                        Some(r) => {
-                            if !raised.contains(&r) {
-                                raised.push(r.clone());
-                            }
-                            format!("Land strikes land, and the {r} begin to rise")
-                        }
+                        Some(r) => format!("Land strikes land, and the {r} begin to rise"),
                         None => "Land strikes land, and mountains rise".to_string(),
                     }
                 }
@@ -149,72 +173,20 @@ pub fn build(world: &World, labels: &[AutoLabel], input: Option<&BackdropInput>)
                 time_myr: m.time_myr,
                 ago_myr: ago,
                 kind: m.kind.to_string(),
+                num: matches!(m.kind, "supercontinent" | "dispersal")
+                    .then(|| leading_number(&detail(&m.label)))
+                    .flatten(),
+                range: (m.kind == "collision")
+                    .then(|| {
+                        text.split_once("and the ")
+                            .and_then(|(_, r)| r.split_once(" begin to rise"))
+                            .map(|(r, _)| r.to_string())
+                    })
+                    .flatten(),
                 text,
                 lat: m.lat,
                 lon: m.lon,
             });
-        }
-        let mut story: Vec<String> = Vec::new();
-        if let Some(s) = chosen.iter().rev().find(|m| m.kind == "supercontinent") {
-            story.push(format!(
-                "{} the lands drew together into one great continent{}",
-                prose::cap(&myr_ago(end - s.time_myr)),
-                if supers > 1 {
-                    format!(
-                        ", not for the first time: {} times in all the world was gathered so",
-                        prose::number(supers)
-                    )
-                } else {
-                    String::new()
-                }
-            ));
-            if let Some(r) = chosen
-                .iter()
-                .find(|m| m.kind == "rift" && m.time_myr > s.time_myr)
-            {
-                story.push(format!(
-                    "in time it was torn apart, and the first rifts opened {}",
-                    myr_ago(end - r.time_myr)
-                ));
-            }
-        }
-        if let Some(d) = chosen.iter().rev().find(|m| m.kind == "dispersal") {
-            story.push(format!(
-                "the lands drifted farthest apart {}",
-                myr_ago(end - d.time_myr)
-            ));
-        }
-        if !story.is_empty() {
-            paras.push(format!("{}.", prose::cap(&story.join("; "))));
-        }
-        let snow = chosen.iter().filter(|m| m.kind == "snowball").count();
-        let mut third = String::new();
-        if !raised.is_empty() {
-            third.push_str(&format!(
-                "Where land struck land, mountains were raised: so rose {}.",
-                list_and(
-                    &raised
-                        .iter()
-                        .map(|r| format!("the {r}"))
-                        .collect::<Vec<_>>()
-                )
-            ));
-        } else if chosen.iter().any(|m| m.kind == "collision") {
-            third.push_str(
-                "Where land struck land, mountains were raised, and the oldest of them are worn low now.",
-            );
-        }
-        if snow > 0 {
-            if !third.is_empty() {
-                third.push(' ');
-            }
-            third.push_str(&format!(
-                "{} the whole world all but froze, and thawed again as the fire-mountains breathed.",
-                if snow == 1 { "Once".to_string() } else { format!("{} times", prose::cap(&prose::number(snow as u64))) }
-            ));
-        }
-        if !third.is_empty() {
-            paras.push(third);
         }
     }
     // The present face of the world.
@@ -298,12 +270,16 @@ pub fn build(world: &World, labels: &[AutoLabel], input: Option<&BackdropInput>)
                 ),
                 lat: None,
                 lon: None,
+                num: None,
+                range: None,
             });
         }
     }
+    let (events, groups) = finish(events);
     Backdrop {
         paragraphs: paras,
         events,
+        groups,
     }
 }
 
@@ -313,4 +289,257 @@ fn detail(label: &str) -> String {
         (Some(a), Some(b)) if b > a + 1 => label[a + 1..b].to_string(),
         _ => label.to_lowercase(),
     }
+}
+
+fn leading_number(s: &str) -> Option<u64> {
+    let d: String = s.chars().take_while(char::is_ascii_digit).collect();
+    d.parse().ok()
+}
+
+/// "some 340, 330 and 296 million years ago".
+fn myr_list(agos: &[f64]) -> String {
+    match agos {
+        [] => String::new(),
+        [one] => when(*one),
+        _ => {
+            let n: Vec<String> = agos
+                .iter()
+                .map(|a| (a.round().max(1.0) as u64).to_string())
+                .collect();
+            format!("some {} million years ago", list_and(&n))
+        }
+    }
+}
+
+/// Merges repeats (the same kind following each other) into one event told with all its
+/// times (the panel list), and tells each group of events as prose.
+fn finish(events: Vec<BackdropEvent>) -> (Vec<BackdropEvent>, Vec<BackdropGroup>) {
+    let groups = groups(&events);
+    let mut merged: Vec<(BackdropEvent, Vec<f64>)> = Vec::new();
+    let mut index: Vec<usize> = Vec::new();
+    for e in events {
+        if let Some(last) = merged.last_mut() {
+            let same_kind = last.0.kind == e.kind
+                && matches!(
+                    e.kind.as_str(),
+                    "supercontinent" | "dispersal" | "snowball" | "rift"
+                );
+            if same_kind || last.0.text == e.text {
+                last.1.push(e.ago_myr);
+                index.push(merged.len() - 1);
+                continue;
+            }
+        }
+        index.push(merged.len());
+        merged.push((e, Vec::new()));
+    }
+    let mut out = Vec::new();
+    for (i, (mut e, again)) in merged.into_iter().enumerate() {
+        e.key = format!("bd:{i}");
+        if !again.is_empty() {
+            let more: Vec<String> = again.iter().map(|&a| when(a)).collect();
+            e.text = format!("{}, and again {}", e.text, list_and(&more));
+        }
+        out.push(e);
+    }
+    let groups = groups
+        .into_iter()
+        .map(|(title, text, members)| {
+            let mut keys: Vec<String> = members
+                .iter()
+                .map(|&m| format!("bd:{}", index[m]))
+                .collect();
+            keys.dedup();
+            BackdropGroup {
+                title,
+                text,
+                events: keys,
+            }
+        })
+        .collect();
+    (out, groups)
+}
+
+/// (title, prose, indices of its events) for assembly and break-up, mountain building and
+/// the great freezes.
+fn groups(events: &[BackdropEvent]) -> Vec<(String, String, Vec<usize>)> {
+    let of = |k: &str| -> Vec<(usize, &BackdropEvent)> {
+        events
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.kind == k)
+            .collect()
+    };
+    let agos =
+        |v: &[(usize, &BackdropEvent)]| -> Vec<f64> { v.iter().map(|(_, e)| e.ago_myr).collect() };
+    let idx = |v: &[(usize, &BackdropEvent)]| -> Vec<usize> { v.iter().map(|(i, _)| *i).collect() };
+    let mut out = Vec::new();
+
+    // Gathering and sundering.
+    let sup = of("supercontinent");
+    let dis = of("dispersal");
+    let rif = of("rift");
+    let mut s: Vec<String> = Vec::new();
+    if let Some((_, last)) = sup.last() {
+        if sup.len() == 1 {
+            let share = last
+                .num
+                .map(|p| format!(", holding {} parts in a hundred of all dry land", number(p)))
+                .unwrap_or_default();
+            s.push(format!(
+                "{} the lands gathered into one great continent{share}.",
+                prose::cap(&when(last.ago_myr))
+            ));
+        } else {
+            let held = last
+                .num
+                .map(|p| format!(" held {} parts in a hundred of all dry land", number(p)))
+                .unwrap_or_default();
+            s.push(format!(
+                "{} times the lands gathered into one great continent, {}; the last of these{held}.",
+                prose::cap(&number(sup.len() as u64)),
+                myr_list(&agos(&sup)),
+            ));
+        }
+    }
+    if !rif.is_empty() {
+        s.push(format!(
+            "Rifts tore {} apart and opened new seas {}.",
+            if rif.len() == 1 {
+                "a continent"
+            } else {
+                "the continents"
+            },
+            myr_list(&agos(&rif))
+        ));
+    }
+    if !dis.is_empty() {
+        let widest = dis
+            .iter()
+            .filter(|(_, e)| e.num.is_some())
+            .max_by(|a, b| {
+                a.1.num
+                    .cmp(&b.1.num)
+                    .then(b.1.ago_myr.total_cmp(&a.1.ago_myr))
+            })
+            .map(|(_, e)| e);
+        let mut t = if dis.len() == 1 {
+            format!(
+                "The lands drifted farthest apart {}",
+                when(dis[0].1.ago_myr)
+            )
+        } else {
+            if dis.len() > 4 {
+                format!(
+                    "Between the gatherings the lands drifted far apart again and again, {} times in all, the last {}",
+                    number(dis.len() as u64),
+                    when(dis[dis.len() - 1].1.ago_myr)
+                )
+            } else {
+                format!(
+                    "Between the gatherings the lands drifted far apart, {}",
+                    myr_list(&agos(&dis))
+                )
+            }
+        };
+        if let Some(w) = widest.and_then(|w| w.num.map(|n| (w, n))) {
+            if dis.len() == 1 {
+                t.push_str(&format!(", scattered into {} lands", number(w.1)));
+            } else {
+                t.push_str(&format!(
+                    "; they lay most widely scattered, in {} lands, {}",
+                    number(w.1),
+                    when(w.0.ago_myr)
+                ));
+            }
+        }
+        s.push(format!("{t}."));
+    }
+    if !s.is_empty() {
+        let mut members = idx(&sup);
+        members.extend(idx(&rif));
+        members.extend(idx(&dis));
+        members.sort_unstable();
+        out.push((
+            "The Gathering and Sundering of the Lands".to_string(),
+            s.join(" "),
+            members,
+        ));
+    }
+
+    // Mountains.
+    let col = of("collision");
+    if !col.is_empty() {
+        let (named, plain): (Vec<_>, Vec<_>) =
+            col.iter().copied().partition(|(_, e)| e.range.is_some());
+        let mut s = Vec::new();
+        if !plain.is_empty() {
+            s.push(format!(
+                "Land struck land {}, and raised mountains that are worn low now.",
+                myr_list(&agos(&plain))
+            ));
+        }
+        if !named.is_empty() {
+            let mut seen: Vec<&str> = Vec::new();
+            let items: Vec<String> = named
+                .iter()
+                .filter(|(_, e)| {
+                    let r = e.range.as_deref().unwrap_or("");
+                    let new = !seen.contains(&r);
+                    seen.push(r);
+                    new
+                })
+                .map(|(_, e)| {
+                    format!(
+                        "the {} {}",
+                        e.range.as_deref().unwrap_or(""),
+                        when(e.ago_myr)
+                    )
+                })
+                .collect();
+            s.push(format!(
+                "{} rose the mountains that still stand: {}.",
+                if plain.is_empty() {
+                    "So"
+                } else {
+                    "More lately"
+                },
+                list_and(&items)
+            ));
+        }
+        let mut members = idx(&col);
+        members.sort_unstable();
+        out.push((
+            "The Raising of the Mountains".to_string(),
+            s.join(" "),
+            members,
+        ));
+    }
+
+    // Freezes.
+    let snow = of("snowball");
+    let ice = of("ice");
+    let mut s = Vec::new();
+    // Without a snowball the latest ice age alone is told by the closing paragraph.
+    if !snow.is_empty() {
+        s.push(format!(
+            "Ice closed over almost the whole world {}, and each time it thawed again as the fire-mountains breathed.",
+            myr_list(&agos(&snow))
+        ));
+    }
+    if let Some((_, e)) = ice.first().filter(|_| !snow.is_empty()) {
+        s.push(format!(
+            "{}.",
+            prose::cap(&e.text.replace(
+                "reaches its height; the seas stand",
+                "reached its height in the recent past, and the seas stood"
+            ))
+        ));
+    }
+    if !s.is_empty() {
+        let mut members = idx(&snow);
+        members.extend(idx(&ice));
+        out.push(("The Great Freezes".to_string(), s.join(" "), members));
+    }
+    out
 }

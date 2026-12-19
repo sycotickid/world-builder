@@ -133,15 +133,11 @@ impl ChronicleEdits {
             if civ.names.is_empty() && civ.style.is_none() {
                 continue;
             }
-            let lang = if civ.names.is_empty() {
-                Language::new(key.child(u64::from(root)), civ.style.unwrap_or(0))
-            } else {
-                Language::from_names(
-                    key.child(u64::from(root)),
-                    civ.style.unwrap_or(0),
-                    &civ.names,
-                )
-            };
+            let mut namer = super::namegen::NameGen::new(
+                key.child(u64::from(root)),
+                civ.style.unwrap_or(0),
+                &civ.names,
+            );
             let in_civ = |c: u16| {
                 people
                     .cultures
@@ -154,53 +150,34 @@ impl ChronicleEdits {
                 .filter(|s| in_civ(s.culture))
                 .collect();
             list.sort_by_key(|s| (s.ruin, if s.rank == 0 { u32::MAX } else { s.rank }, s.id));
+            let regions: Vec<&crate::population::Region> = people
+                .regions
+                .iter()
+                .filter(|r| in_civ(r.culture))
+                .collect();
             for s in &list {
                 used.remove(&s.name);
             }
-            let mut given = civ
-                .names
-                .iter()
-                .filter(|n| !n.contains(' ') || n.len() < 40);
+            for r in &regions {
+                used.remove(&r.name);
+            }
             for s in list {
-                let mut pick = None;
-                for n in given.by_ref() {
-                    if !used.contains(n) {
-                        pick = Some(n.clone());
-                        break;
-                    }
-                }
-                let name = pick.unwrap_or_else(|| {
-                    (0..32u64)
-                        .map(|k| names::capitalize(&lang.place(u64::from(s.cell) ^ (k << 40))))
-                        .find(|n| !used.contains(n))
-                        .unwrap_or_else(|| {
-                            format!(
-                                "{} {}",
-                                names::capitalize(&lang.place(u64::from(s.cell))),
-                                s.id
-                            )
-                        })
-                });
-                used.insert(name.clone());
+                let name = namer.settlement(u64::from(s.cell), &mut used);
                 self.derived.insert(format!("s:{}", s.id), name);
             }
-            for r in people.regions.iter().filter(|r| in_civ(r.culture)) {
-                let name = (0..48u64)
-                    .map(|k| {
-                        let stem = lang.place(0xA0_0000 + u64::from(r.id) + (k << 32));
-                        names::capitalize(&lang.land(&stem))
-                    })
-                    .find(|n| !used.contains(n))
-                    .unwrap_or_else(|| {
-                        format!(
-                            "{} {}",
-                            names::capitalize(&lang.land(&lang.place(u64::from(r.id)))),
-                            r.id
-                        )
-                    });
-                used.insert(name.clone());
+            for r in regions {
+                let name = namer.region(u64::from(r.id), &mut used);
                 self.derived.insert(format!("r:{}", r.id), name);
             }
+            let lang = if civ.names.is_empty() {
+                Language::new(key.child(u64::from(root)), civ.style.unwrap_or(0))
+            } else {
+                Language::from_names(
+                    key.child(u64::from(root)),
+                    civ.style.unwrap_or(0),
+                    &civ.names,
+                )
+            };
             if !self.renames.contains_key(ck.as_str()) {
                 let stem = lang.word(0xF0_0000 + u64::from(root), 4, 7);
                 self.derived
@@ -465,13 +442,15 @@ impl Chronicle {
 
     /// Plain text with tokens resolved (and renamed peoples substituted in literal text).
     pub fn plain(&self, edits: &ChronicleEdits, text: &str) -> String {
-        self.resolve(edits, text)
+        let s: String = self
+            .resolve(edits, text)
             .into_iter()
             .map(|s| match s {
                 Span::Text(t) => edits.substitute(&t),
                 Span::Ref { text, .. } => text,
             })
-            .collect()
+            .collect();
+        lower_inner_the(&s)
     }
 
     /// Book / Markdown grouping after civilization merges: (part, chapters of the part and
@@ -517,5 +496,56 @@ impl Chronicle {
         edits
             .rename(&ev.key)
             .map_or_else(|| self.plain(edits, &ev.text), str::to_string)
+    }
+
+    /// An event as a sentence for a list: its text with its causes folded in ("…, in the
+    /// wake of the great drought").
+    pub fn event_line(&self, edits: &ChronicleEdits, ev: &super::ChronEvent) -> String {
+        let mut t = self.event_text(edits, ev);
+        if let Some(a) = &ev.after {
+            t.push_str(", ");
+            t.push_str(&self.plain(edits, a));
+        }
+        t
+    }
+}
+
+/// "the Age of the X" inside a sentence: a "The " that follows a lowercase word, a comma,
+/// a semicolon, a colon or an opening bracket is lowercased (names keep "The" at a sentence start
+/// and in headings).
+pub fn lower_inner_the(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find("The ") {
+        out.push_str(&rest[..i]);
+        let prev = out.chars().last();
+        let starts_word = prev.is_none_or(|c| c.is_whitespace() || c == '(');
+        let before = out.chars().rev().find(|c| !c.is_whitespace());
+        let lower = starts_word
+            && prev.is_some()
+            && before.is_some_and(|c| c.is_lowercase() || matches!(c, ',' | ';' | ':' | '('));
+        out.push_str(if lower { "the " } else { "The " });
+        rest = &rest[i + 4..];
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(test)]
+mod the_tests {
+    #[test]
+    fn inner_the() {
+        let f = super::lower_inner_the;
+        assert_eq!(f("The Age of Iron came."), "The Age of Iron came.");
+        assert_eq!(
+            f("people knew The Age of the Essanen"),
+            "people knew the Age of the Essanen"
+        );
+        assert_eq!(f("Done. The Age began"), "Done. The Age began");
+        assert_eq!(
+            f("ages: The A, The B and The C"),
+            "ages: the A, the B and the C"
+        );
+        assert_eq!(f("OtherThe X"), "OtherThe X");
     }
 }

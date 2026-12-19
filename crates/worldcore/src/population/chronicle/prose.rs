@@ -162,9 +162,92 @@ pub fn list_and(items: &[String]) -> String {
     }
 }
 
+/// Ordinal in words: 1 → "first", 95 → "ninety-fifth", 112 → "one hundred and twelfth".
+pub fn ordinal(n: u64) -> String {
+    const SMALL: [&str; 20] = [
+        "zeroth",
+        "first",
+        "second",
+        "third",
+        "fourth",
+        "fifth",
+        "sixth",
+        "seventh",
+        "eighth",
+        "ninth",
+        "tenth",
+        "eleventh",
+        "twelfth",
+        "thirteenth",
+        "fourteenth",
+        "fifteenth",
+        "sixteenth",
+        "seventeenth",
+        "eighteenth",
+        "nineteenth",
+    ];
+    const TENTHS: [&str; 10] = [
+        "",
+        "",
+        "twentieth",
+        "thirtieth",
+        "fortieth",
+        "fiftieth",
+        "sixtieth",
+        "seventieth",
+        "eightieth",
+        "ninetieth",
+    ];
+    match n {
+        0..20 => SMALL[n as usize].into(),
+        20..100 if n.is_multiple_of(10) => TENTHS[(n / 10) as usize].into(),
+        20..100 => format!("{}-{}", TENS[(n / 10) as usize], SMALL[(n % 10) as usize]),
+        100..1000 => {
+            let h = number(n / 100);
+            if n.is_multiple_of(100) {
+                format!("{h} hundredth")
+            } else {
+                format!("{h} hundred and {}", ordinal(n % 100))
+            }
+        }
+        _ => format!("{}th", grouped(n)),
+    }
+}
+
+/// Century before the present of a time (kyr BP): 9.45 → 95.
+pub fn century(kyr: f32) -> u64 {
+    (f64::from(kyr.max(0.0)) * 10.0).floor() as u64 + 1
+}
+
+/// "in the ninety-fifth century before the present", or a span of centuries.
+pub fn in_centuries(from_kyr: f32, to_kyr: f32) -> String {
+    let (a, b) = (century(from_kyr.max(to_kyr)), century(from_kyr.min(to_kyr)));
+    if a == b {
+        format!("in the {} century before the present", ordinal(a))
+    } else {
+        format!(
+            "between the {} and the {} centuries before the present",
+            ordinal(a),
+            ordinal(b)
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ordinals_and_centuries() {
+        assert_eq!(ordinal(1), "first");
+        assert_eq!(ordinal(20), "twentieth");
+        assert_eq!(ordinal(95), "ninety-fifth");
+        assert_eq!(ordinal(112), "one hundred and twelfth");
+        assert_eq!(
+            in_centuries(9.45, 9.41),
+            "in the ninety-fifth century before the present"
+        );
+    }
 
     #[test]
     fn words() {

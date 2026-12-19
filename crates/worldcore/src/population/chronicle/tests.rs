@@ -109,6 +109,17 @@ fn chronicle_is_deterministic_and_deepens_with_the_tier() {
         }
         let md = markdown::render(&a, &ChronicleEdits::default());
         assert!(!md.contains("[["), "unresolved token in markdown");
+        assert!(!md.contains("(after:"), "causes are folded into prose");
+        // Notable events are a few of each era's events; the annals keep them all.
+        for e in &a.eras {
+            assert!(e.notable.len() <= 10);
+            assert!(e.notable.iter().all(|k| e.events.contains(k)));
+        }
+        if !a.events.is_empty() {
+            assert!(md.contains("## Appendix: The Annals"));
+            let listed = md.matches("\n- **").count();
+            assert!(listed >= a.events.len(), "every event in the annals");
+        }
         assert!(
             md.len() >= prev_len,
             "{chron:?} shorter than the tier below"
@@ -235,6 +246,12 @@ fn civilizations_are_replaceable() {
         "every settlement of the civilization renamed"
     );
     assert!(given.contains(&"Ashford".to_string()));
+    assert!(
+        e.derived
+            .values()
+            .all(|n| !n.chars().any(|c| c.is_ascii_digit())),
+        "generated names are never numbered"
+    );
     given.sort();
     given.dedup();
     assert_eq!(given.len(), ours.len(), "unique names");

@@ -126,14 +126,105 @@ pub fn density_snapshot_at(p: &crate::population::People, kyr_bp: f32) -> Option
     pick(&p.snapshots, kyr_bp).or_else(|| p.eras.as_ref().and_then(|e| pick(&e.density, kyr_bp)))
 }
 
-/// Heat-map colour of a past density (people/km²), transparent when empty.
-pub fn heat_color(d: f32) -> [u8; 4] {
-    if d < 0.005 {
-        return TRANSPARENT;
+/// Colour scale of a heat map: the rank of each density among the populated cells of the
+/// snapshot (an equalised log scale), so the colours spread over the land whether it holds
+/// a few thousand people or billions.
+#[derive(Clone, Debug)]
+pub struct HeatScale {
+    /// Fraction of populated cells at or below each quantised density.
+    cdf: Box<[f32; 256]>,
+}
+
+impl HeatScale {
+    fn from_quantised(q: impl Iterator<Item = u8>) -> Self {
+        let mut hist = [0u32; 256];
+        for v in q {
+            hist[usize::from(v)] += 1;
+        }
+        let total: u32 = hist[1..].iter().sum();
+        let mut cdf = Box::new([0.0f32; 256]);
+        let mut acc = 0u32;
+        for i in 1..256 {
+            acc += hist[i];
+            cdf[i] = if total == 0 {
+                // No people: a fixed log scale (0.001 … 100 000 /km²).
+                (i as f32 - 1.0) / 254.0
+            } else {
+                // Mid-rank, so the sparsest populated cells are not invisible.
+                (f64::from(acc) - f64::from(hist[i]) * 0.5) as f32 / total as f32
+            };
+        }
+        HeatScale { cdf }
     }
-    let v = ((math::log10(f64::from(d)) + 2.3) / 4.3).clamp(0.0, 1.0) as f32; // 0.005 … 100 /km²
-    let c = palette::HEAT.at(v);
-    [c[0], c[1], c[2], (150.0 + 100.0 * v) as u8]
+
+    /// The scale of the `population-at:<dec>` snapshot (the present density when `dec` is 0).
+    pub fn of(pe: &crate::population::People, dec: u32) -> Self {
+        match density_snapshot_at(pe, dec as f32 / 100.0) {
+            Some(q) => Self::from_quantised(q.iter().copied()),
+            None => {
+                Self::from_quantised(pe.density.iter().map(|&d| crate::population::quantize(d)))
+            }
+        }
+    }
+
+    /// The scale of the cells inside `[lat_min, lon_min, lat_max, lon_max]` (`lon_max` may
+    /// exceed 180 across the antimeridian), so a regional map shows its own gradient rather
+    /// than one colour where the whole region is among the world's densest lands. Falls back
+    /// to the whole world when the box holds few populated cells.
+    pub fn of_area(
+        world: &World,
+        pe: &crate::population::People,
+        dec: u32,
+        bbox: [f32; 4],
+    ) -> Self {
+        let present: Vec<u8>;
+        let q: &[u8] = match density_snapshot_at(pe, dec as f32 / 100.0) {
+            Some(q) => q,
+            None => {
+                present = pe
+                    .density
+                    .iter()
+                    .map(|&d| crate::population::quantize(d))
+                    .collect();
+                &present
+            }
+        };
+        let inside = |c: usize| {
+            let (lat, lon) = math::to_lat_lon(world.mesh.points[c]);
+            let (lat, mut lon) = (lat as f32, lon as f32);
+            if lon < bbox[1] {
+                lon += 360.0;
+            }
+            (bbox[0]..=bbox[2]).contains(&lat) && (bbox[1]..=bbox[3]).contains(&lon)
+        };
+        let cells: Vec<u8> = (0..q.len().min(world.mesh.len()))
+            .filter(|&c| q[c] > 0 && inside(c))
+            .map(|c| q[c])
+            .collect();
+        if cells.len() < 50 {
+            Self::from_quantised(q.iter().copied())
+        } else {
+            Self::from_quantised(cells.into_iter())
+        }
+    }
+
+    /// Colour of a density (people/km²), transparent when empty.
+    pub fn color(&self, d: f32) -> [u8; 4] {
+        let q = crate::population::quantize(d);
+        if q == 0 {
+            return TRANSPARENT;
+        }
+        let v = self.cdf[usize::from(q)].clamp(0.0, 1.0);
+        let c = palette::HEAT.at(v);
+        [c[0], c[1], c[2], (80.0 + 150.0 * v) as u8]
+    }
+}
+
+/// Per-sampler cache of the snapshot and colour scale used by `population-at`.
+struct HeatCache<'w> {
+    dec: u32,
+    snap: Option<&'w [u8]>,
+    scale: HeatScale,
 }
 
 const TRANSPARENT: [u8; 4] = [0, 0, 0, 0];
@@ -157,14 +248,27 @@ pub struct Sampler<'w> {
     pub world: &'w World,
     hint: Option<u32>,
     detail: Option<&'w dyn ElevationDetail>,
+    heat: Option<HeatCache<'w>>,
 }
 
 impl<'w> Sampler<'w> {
+    /// Presets the heat-map colour scale of `population-at:<dec>`, for renderers that split
+    /// one picture over several samplers (see [`HeatScale::of`]).
+    pub fn set_heat_scale(&mut self, dec: u32, scale: HeatScale) {
+        let snap = self
+            .world
+            .people
+            .as_ref()
+            .and_then(|pe| density_snapshot_at(pe, dec as f32 / 100.0));
+        self.heat = Some(HeatCache { dec, snap, scale });
+    }
+
     pub fn new(world: &'w World) -> Self {
         Self {
             world,
             hint: None,
             detail: None,
+            heat: None,
         }
     }
 
@@ -175,6 +279,7 @@ impl<'w> Sampler<'w> {
             world,
             hint: None,
             detail,
+            heat: None,
         }
     }
 
@@ -392,14 +497,20 @@ impl<'w> Sampler<'w> {
                 let Some(pe) = &world.people else {
                     return TRANSPARENT;
                 };
-                let kyr = dec as f32 / 100.0;
+                if self.heat.as_ref().is_none_or(|h| h.dec != dec) {
+                    let snap = density_snapshot_at(pe, dec as f32 / 100.0);
+                    let scale = HeatScale::of(pe, dec);
+                    self.heat = Some(HeatCache { dec, snap, scale });
+                }
+                let snap = self.heat.as_ref().and_then(|h| h.snap);
+                let present = dec <= 5;
                 let (t, w, _) = self.locate(p);
-                let d = match density_snapshot_at(pe, kyr) {
+                let d = match snap {
                     Some(q) => self.interp(t, w, |i| crate::population::dequantize(q[i])),
-                    None if kyr <= 0.05 => self.interp(t, w, |i| pe.density[i]),
+                    None if present => self.interp(t, w, |i| pe.density[i]),
                     None => 0.0,
                 };
-                heat_color(d)
+                self.heat.as_ref().map_or(TRANSPARENT, |h| h.scale.color(d))
             }
             Layer::Paleo(dec) => {
                 let kyr = dec as f32 / 100.0;

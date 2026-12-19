@@ -174,16 +174,7 @@ impl<'a> Book<'a> {
             return;
         };
         self.note_index(&ev.text);
-        let mut text = self.doc.event_text(self.edits, ev);
-        if !ev.causes.is_empty() {
-            let causes: Vec<String> = ev
-                .causes
-                .iter()
-                .filter_map(|c| self.doc.events.iter().find(|x| x.key == *c))
-                .map(|c| self.doc.event_text(self.edits, c))
-                .collect();
-            text.push_str(&format!(" (after: {})", causes.join("; ")));
-        }
+        let mut text = self.doc.event_line(self.edits, ev);
         if let Some(n) = self.edits.note(key) {
             text.push_str(&format!(" — Note: {n}"));
         }
@@ -449,29 +440,41 @@ pub fn render_map(world: &World, bbox: [f32; 4], w: u32, h: u32, kyr: f32) -> Ve
         Layer::Elevation
     };
     let dec = (kyr * 100.0).round().max(0.0) as u32;
-    let rows: Vec<Vec<u8>> = (0..h)
+    // One sampler per band of rows (its location hint is reused); the heat-map scale is
+    // computed once, from the cells inside the map.
+    const BAND: u32 = 32;
+    let scale = world
+        .people
+        .as_ref()
+        .map(|pe| worldcore::render::HeatScale::of_area(world, pe, dec, bbox));
+    let bands: Vec<Vec<u8>> = (0..h.div_ceil(BAND))
         .into_par_iter()
-        .map(|j| {
+        .map(|band| {
             let mut s = Sampler::new(world);
-            let lat = f64::from(bbox[2])
-                - (f64::from(j) + 0.5) / f64::from(h) * f64::from(bbox[2] - bbox[0]);
-            let mut row = Vec::with_capacity(w as usize * 3);
-            for i in 0..w {
-                let lon = f64::from(bbox[1])
-                    + (f64::from(i) + 0.5) / f64::from(w) * f64::from(bbox[3] - bbox[1]);
-                let p = math::from_lat_lon(lat, lon);
-                let b = s.pixel(base, p);
-                let mut c = [b[0], b[1], b[2]];
-                if dec > 0 {
-                    c = blend(c, s.pixel(Layer::Paleo(dec), p));
-                }
-                c = blend(c, s.pixel(Layer::PopulationAt(dec), p));
-                row.extend_from_slice(&c);
+            if let Some(r) = &scale {
+                s.set_heat_scale(dec, r.clone());
             }
-            row
+            let mut out = Vec::with_capacity((w * BAND * 3) as usize);
+            for j in band * BAND..((band + 1) * BAND).min(h) {
+                let lat = f64::from(bbox[2])
+                    - (f64::from(j) + 0.5) / f64::from(h) * f64::from(bbox[2] - bbox[0]);
+                for i in 0..w {
+                    let lon = f64::from(bbox[1])
+                        + (f64::from(i) + 0.5) / f64::from(w) * f64::from(bbox[3] - bbox[1]);
+                    let p = math::from_lat_lon(lat, lon);
+                    let b = s.pixel(base, p);
+                    let mut c = [b[0], b[1], b[2]];
+                    if dec > 0 {
+                        c = blend(c, s.pixel(Layer::Paleo(dec), p));
+                    }
+                    c = blend(c, s.pixel(Layer::PopulationAt(dec), p));
+                    out.extend_from_slice(&c);
+                }
+            }
+            out
         })
         .collect();
-    rows.concat()
+    bands.concat()
 }
 
 fn kyr(t: f32) -> String {
@@ -572,20 +575,23 @@ pub fn render(
     b.note("preface");
     if !doc.backdrop.paragraphs.is_empty() {
         b.heading("The Making of the World", 18.0, 0, false);
-        for p in &doc.backdrop.paragraphs {
-            let t = p.clone();
-            b.para_styled(&t, FontId::Regular, BODY, INK, 0.0);
+        // The opening, the story told by groups, then the present face of the world.
+        let (first, rest) = doc.backdrop.paragraphs.split_at(1);
+        for p in first {
+            b.para_styled(p, FontId::Regular, BODY, INK, 0.0);
+        }
+        for g in &doc.backdrop.groups {
+            b.ensure(60.0);
+            b.para_styled(&g.title, FontId::Bold, 11.0, INK, 0.0);
+            b.para_styled(&g.text, FontId::Regular, BODY, INK, 0.0);
+            for k in &g.events {
+                b.note(k);
+            }
+        }
+        for p in rest {
+            b.para_styled(p, FontId::Regular, BODY, INK, 0.0);
         }
         b.note("backdrop");
-        for e in &doc.backdrop.events {
-            let lead = if e.ago_myr < 1.0 {
-                format!("{:.0} kyr ago", (e.ago_myr * 1000.0).max(0.0))
-            } else {
-                format!("{:.0} Myr ago", e.ago_myr)
-            };
-            let text = edits.rename(&e.key).unwrap_or(&e.text).to_string();
-            b.bullet(&lead, &text);
-        }
     }
     tick(&b);
 
@@ -615,20 +621,20 @@ pub fn render(
             kyr(e.snapshot_kyr_bp),
             e.sea_level_m
         );
+        let caption = worldcore::population::chronicle::edits::lower_inner_the(&caption);
         b.map(WORLD_BOX, e.snapshot_kyr_bp, width(), &caption, 10);
         for p in &e.paragraphs {
             b.para(p);
         }
         b.note(&e.key);
-        if !e.events.is_empty() {
+        for p in &e.summary {
+            b.para(p);
+        }
+        if !e.notable.is_empty() {
             b.ensure(30.0);
-            b.para_styled("Events", FontId::Bold, 10.0, INK, 0.0);
-            for k in e.events.iter().take(60) {
+            b.para_styled("Notable events", FontId::Bold, 10.0, INK, 0.0);
+            for k in &e.notable {
                 b.event_bullet(k);
-            }
-            if e.events.len() > 60 {
-                let more = format!("… and {} more events.", e.events.len() - 60);
-                b.para_styled(&more, FontId::Italic, 9.0, MUTED, 12.0);
             }
         }
         tick(&b);
@@ -674,13 +680,16 @@ pub fn render(
                     ch.bbox,
                     snap,
                     width() * 0.62,
-                    &format!("{t} at the close of {en} ({}).", kyr(snap)),
+                    &worldcore::population::chronicle::edits::lower_inner_the(&format!(
+                        "{t} at the close of {en} ({}).",
+                        kyr(snap)
+                    )),
                     8,
                 );
-                for p in &s.paragraphs {
+                for p in s.paragraphs.iter().chain(&s.summary) {
                     b.para(p);
                 }
-                for k in s.events.iter().take(12) {
+                for k in &s.notable {
                     b.event_bullet(k);
                 }
             }
@@ -717,6 +726,33 @@ pub fn render(
             }
             b.bullet(&name, &text);
         }
+    }
+
+    // Appendix: the full annals, per civilization.
+    let annals = worldcore::population::chronicle::annals::appendix(doc, edits);
+    if !annals.is_empty() {
+        b.running = "The Annals".into();
+        b.heading("Appendix: The Annals", 18.0, 0, true);
+        b.para_styled(
+            "Every event the historian recorded, age by age, for those who would read the years one by one.",
+            FontId::Italic,
+            BODY,
+            MUTED,
+            0.0,
+        );
+        for (title, runs) in &annals {
+            b.running = title.clone();
+            b.heading(title, 14.0, 1, b.y > 160.0);
+            for (era, keys) in runs {
+                let en = doc.name_of(edits, &format!("era:{era}")).to_string();
+                b.ensure(40.0);
+                b.para_styled(&en, FontId::Bold, 10.0, INK, 0.0);
+                for k in keys {
+                    b.event_bullet(k);
+                }
+            }
+        }
+        tick(&b);
     }
 
     // Index of places.

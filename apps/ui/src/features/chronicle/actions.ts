@@ -11,9 +11,10 @@ import { chron, locate } from "./state";
 
 let loadToken = 0;
 
-/** Loads the chronicle document and edits of a finished world (no-op if already loaded). */
+/** Loads the chronicle document and edits of a finished world (no-op if already loaded or
+ * loading; a failed load is retried). */
 export async function loadChronicle(worldId: string | null): Promise<void> {
-  if (!worldId || chron().worldId === worldId) return;
+  if (!worldId || (chron().worldId === worldId && !chron().error)) return;
   const my = ++loadToken;
   chron().set({ worldId, doc: null, error: null, era: null, selected: null, highlight: null, playing: false, animKyr: null, home: { branchId: store().branchId, timeMyr: store().scrubMyr } });
   try {
