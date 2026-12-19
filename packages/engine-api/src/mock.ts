@@ -7,6 +7,9 @@
  */
 
 import type {
+  ChronicleDoc,
+  ChronicleEdits,
+  ChronicleEra,
   Annotations,
   BranchInfo,
   CellInfo,
@@ -1015,6 +1018,7 @@ export class MockEngine implements EngineAPI {
   private jobCounter = 0;
   private saved: SavedProject[] = loadJson<SavedProject[]>(LS_SAVED, []);
   private savedRecipes = new Map<string, string>(loadJson<[string, string][]>(`${LS_SAVED}.recipes`, []));
+  private chronicleEdits = new Map<string, ChronicleEdits>();
   private annotations = new Map<string, Annotations>(loadJson<[string, Annotations][]>(LS_ANN, []));
 
   private newJob(): string {
@@ -1260,6 +1264,33 @@ export class MockEngine implements EngineAPI {
     }
     md += `---\n\n> "Every river remembers the mountain it came from." — proverb of ${makeName(r)}\n`;
     return md;
+  }
+
+  async chronicleDoc(worldId: string): Promise<ChronicleDoc> {
+    const w = this.world(worldId);
+    const r = rng(w.seed ^ 0x52);
+    const names = ["The First Fires", "Age of Rivers", "The Long Winter"];
+    const eras: ChronicleEra[] = names.map((n, i) => ({
+      key: `era:${i}`, index: i, kind: "expansion", startKyrBp: 20 - i * 6, endKyrBp: 14 - i * 6,
+      snapshotKyrBp: 14 - i * 6, seaLevelM: -60 + i * 30, iceKm2: 0, populationStart: 1000 * (i + 1),
+      populationEnd: 1000 * (i + 2), paragraphs: [`In ${n} the people of ${makeName(r)} spread along the rivers.`],
+      events: [], migrations: [],
+    }));
+    const doc: ChronicleDoc = {
+      detail: "medium", title: `A History of ${makeName(r, 3)}`, historian: "the mock historian",
+      worldName: makeName(r, 3), startKyrBp: 20, population: 1e6, preface: ["Mock engine chronicle."],
+      backdrop: { paragraphs: ["The world was made long ago."], events: [] }, eras, events: [], parts: [],
+      places: [], migrations: [], names: Object.fromEntries(eras.map((e, i) => [e.key, names[i] ?? e.key])), forms: {},
+    };
+    return doc;
+  }
+
+  async getChronicleEdits(worldId: string): Promise<ChronicleEdits> {
+    return structuredClone(this.chronicleEdits.get(worldId) ?? { renames: {}, notes: {} });
+  }
+
+  async saveChronicleEdits(worldId: string, edits: ChronicleEdits): Promise<void> {
+    this.chronicleEdits.set(worldId, structuredClone(edits));
   }
 
   async getAnnotations(worldId: string): Promise<Annotations> {

@@ -390,7 +390,7 @@ fn main() {
         .map(|s| s.name.clone())
         .collect();
     println!("Cities: {}", biggest.join(", "));
-    let md = people.chronicle_markdown();
+    let md = people.chronicle_markdown(&world);
     println!("--- chronicle excerpt ---");
     for l in md.lines().take(70) {
         println!("{l}");

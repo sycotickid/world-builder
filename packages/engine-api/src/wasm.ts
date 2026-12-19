@@ -1,4 +1,6 @@
 import type {
+  ChronicleDoc,
+  ChronicleEdits,
   Annotations,
   CellInfo,
   DetailStatus,
@@ -275,6 +277,15 @@ export class WasmEngine implements EngineAPI {
   }
   chronicle(worldId: string): Promise<string> {
     return this.call("chronicle", [worldId]);
+  }
+  chronicleDoc(worldId: string): Promise<ChronicleDoc> {
+    return this.json("chronicle_doc", [worldId]);
+  }
+  getChronicleEdits(worldId: string): Promise<ChronicleEdits> {
+    return this.json("get_chronicle_edits", [worldId]);
+  }
+  async saveChronicleEdits(worldId: string, edits: ChronicleEdits): Promise<void> {
+    await this.call("save_chronicle_edits", [worldId, JSON.stringify(edits)]);
   }
   getAnnotations(worldId: string): Promise<Annotations> {
     return this.json("get_annotations", [worldId]);

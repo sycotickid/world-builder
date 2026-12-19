@@ -122,3 +122,12 @@ pub fn categorical(id: u32) -> Rgb {
         (f32::from(base[2]) * shade) as u8,
     ]
 }
+
+/// Heat-map ramp for past population density (chronicle era snapshots).
+pub const HEAT: Ramp = Ramp(&[
+    (0.0, [255, 214, 90]),
+    (0.25, [254, 178, 60]),
+    (0.5, [253, 141, 60]),
+    (0.75, [227, 26, 28]),
+    (1.0, [128, 0, 38]),
+]);

@@ -1,6 +1,8 @@
 //! Vector kinds and helpers backed by the climate and population stages.
 
 use serde_json::{Value, json};
+use worldcore::population::chronicle::NameOverrides;
+use worldcore::population::{People, Settlement, SettlementTier};
 use worldcore::world::World;
 
 fn fc(features: Vec<Value>) -> String {
@@ -34,7 +36,100 @@ fn multiline(parts: Vec<Vec<[f64; 2]>>, props: Value) -> Option<Value> {
     })
 }
 
+/// Size class at a time from the settlement's size history: (UI tier, class).
+fn class_at(p: &People, s: &Settlement, kyr: f32) -> (u8, &'static str, f32) {
+    let i = p
+        .snapshot_kyr
+        .iter()
+        .enumerate()
+        .min_by(|a, b| (a.1 - kyr).abs().total_cmp(&(b.1 - kyr).abs()))
+        .map(|x| x.0);
+    let size = i
+        .and_then(|i| s.size_history.get(i).copied())
+        .unwrap_or(s.population);
+    if size >= 20_000.0 {
+        (1, "city", size)
+    } else if size >= 2_000.0 {
+        (2, "town", size)
+    } else {
+        (3, "village", size)
+    }
+}
+
+/// Global era containing `kyr` (for era name forms).
+fn era_index(p: &People, kyr: f32) -> Option<usize> {
+    p.eras.as_ref().and_then(|e| {
+        e.global
+            .iter()
+            .position(|g| kyr <= g.start_kyr_bp + 1e-4 && kyr >= g.end_kyr_bp - 1e-4)
+    })
+}
+
+/// Settlements, ruins and routes as they stood at `kyr` BP (chronicle era snapshots).
+fn era_vectors(p: &People, names: &NameOverrides, name: &str, kyr: f32) -> Vec<Value> {
+    match name {
+        "era-settlements" => {
+            let era = era_index(p, kyr);
+            p.settlements
+                .iter()
+                .filter(|s| s.founded_kyr_bp >= kyr - 1e-4)
+                .filter_map(|s| {
+                    let alive = s.occupied.iter().any(|sp| sp[0] >= kyr && sp[1] <= kyr);
+                    if !alive && s.tier == SettlementTier::Village {
+                        return None; // village ruins only clutter a snapshot
+                    }
+                    let (tier, class, size) = if alive {
+                        class_at(p, s, kyr)
+                    } else {
+                        (4, "ruin", 0.0)
+                    };
+                    // A user's name (rename or civilization name list) replaces the drift forms.
+                    let form = era
+                        .filter(|_| !names.settlements.contains_key(&s.id))
+                        .and_then(|e| s.names_by_era.get(e))
+                        .filter(|f| !f.is_empty() && **f != s.name);
+                    let label = form.map_or_else(|| names.settlement(p, s.id).to_string(), Clone::clone);
+                    Some(point(
+                        f64::from(s.lat),
+                        f64::from(s.lon),
+                        json!({"name": label, "key": format!("s:{}", s.id), "id": s.id, "tier": tier, "class": class,
+                               "population": size, "rank": s.rank, "port": s.port, "ruin": !alive, "region": s.region,
+                               "foundedKyrBp": s.founded_kyr_bp}),
+                    ))
+                })
+                .collect()
+        }
+        "era-routes" => p
+            .routes
+            .iter()
+            .filter(|r| r.active_from_kyr_bp >= kyr - 1e-4 && r.active_to_kyr_bp.unwrap_or(0.0) <= kyr + 1e-4)
+            .filter_map(|r| {
+                let kind = match r.kind {
+                    worldcore::population::RouteKind::Track => "track",
+                    worldcore::population::RouteKind::Road => "road",
+                    worldcore::population::RouteKind::TradeRoute => "trade",
+                    worldcore::population::RouteKind::SeaLane => "sea",
+                };
+                let parts = line_parts(r.path.iter().map(|q| [f64::from(q[0]), f64::from(q[1])]));
+                multiline(parts, json!({"kind": kind, "traffic": r.traffic, "abandoned": false, "lengthKm": r.length_km}))
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 pub fn vectors(world: &World, name: &str, arg: Option<&str>) -> Result<Option<String>, String> {
+    vectors_named(world, name, arg, &NameOverrides::default())
+}
+
+/// [`vectors`] with the user's chronicle renames applied to settlement, region and people
+/// names.
+pub fn vectors_named(
+    world: &World,
+    name: &str,
+    arg: Option<&str>,
+    names: &NameOverrides,
+) -> Result<Option<String>, String> {
     let out = match name {
         "jets" => {
             let Some(c) = &world.climate else {
@@ -81,7 +176,7 @@ pub fn vectors(world: &World, name: &str, arg: Option<&str>) -> Result<Option<St
                     point(
                         f64::from(s.lat),
                         f64::from(s.lon),
-                        json!({"name": s.name, "tier": tier, "class": class, "population": s.population, "rank": s.rank,
+                        json!({"name": names.settlement(p, s.id), "key": format!("s:{}", s.id), "id": s.id, "tier": tier, "class": class, "population": s.population, "rank": s.rank,
                                "port": s.port, "ruin": s.ruin, "region": s.region, "foundedKyrBp": s.founded_kyr_bp}),
                     )
                 })
@@ -146,21 +241,40 @@ pub fn vectors(world: &World, name: &str, arg: Option<&str>) -> Result<Option<St
                         })
                         .collect();
                     f.push(json!({"type": "Feature", "geometry": {"type": "Polygon", "coordinates": coords},
-                        "properties": {"id": r.id, "name": r.name, "population": r.population, "colorIndex": r.id % 12}}));
+                        "properties": {"id": r.id, "key": format!("r:{}", r.id), "name": names.region(p, r.id), "population": r.population, "colorIndex": r.id % 12}}));
                 }
             }
             f
         }
-        "labels" => worldcore::labels::auto_labels(world)
-            .into_iter()
-            .map(|l| {
-                point(
-                    l.lat,
-                    l.lon,
-                    json!({"text": l.text, "name": l.text, "kind": l.kind, "rank": l.rank, "tier": l.tier}),
-                )
-            })
-            .collect(),
+        "labels" => {
+            let regions = world
+                .people
+                .as_ref()
+                .map(|p| names.region_text_map(p))
+                .unwrap_or_default();
+            worldcore::labels::auto_labels(world)
+                .into_iter()
+                .map(|l| {
+                    let text = if l.kind == "region" {
+                        regions.get(&l.text).cloned().unwrap_or(l.text)
+                    } else {
+                        l.text
+                    };
+                    point(
+                        l.lat,
+                        l.lon,
+                        json!({"text": text, "name": text, "kind": l.kind, "rank": l.rank, "tier": l.tier}),
+                    )
+                })
+                .collect()
+        }
+        "era-settlements" | "era-routes" => {
+            let Some(p) = &world.people else {
+                return Ok(None);
+            };
+            let kyr: f32 = arg.and_then(|a| a.parse().ok()).unwrap_or(0.0);
+            era_vectors(p, names, name, kyr)
+        }
         _ => return Ok(None),
     };
     Ok(Some(fc(out)))
@@ -176,12 +290,4 @@ pub fn sun_az_el(world: &World, day_of_year: f64, hour_utc: f64, lat: f64, lon: 
     let (el, az) =
         worldcore::climate::solar_position(&world.config.planet, day_of_year, hour_utc, lat, lon);
     (az, el)
-}
-
-pub fn chronicle(world: &World) -> Option<String> {
-    world
-        .people
-        .as_ref()
-        .filter(|p| !p.settlements.is_empty() || p.eras.is_some())
-        .map(|p| p.chronicle_markdown())
 }

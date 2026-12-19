@@ -500,12 +500,18 @@ pub fn inspect(
     lon: f64,
 ) -> R<worldcore::inspect::CellInfo> {
     let w = state.get(world_id).ok_or("unknown world")?;
-    Ok(worldcore::inspect::inspect(&w, lat, lon))
+    let mut info = worldcore::inspect::inspect(&w, lat, lon);
+    crate::chronicle::rename_cell_info(
+        &w,
+        &crate::chronicle::overrides(state, world_id),
+        &mut info,
+    );
+    Ok(info)
 }
 
 pub fn vectors(state: &AppState, world_id: &str, kind: &str) -> R<String> {
     let w = state.get(world_id).ok_or("unknown world")?;
-    crate::vectors::vectors(&w, kind)
+    crate::vectors::vectors_named(&w, kind, &crate::chronicle::overrides(state, world_id))
 }
 
 pub fn sun(
@@ -528,9 +534,23 @@ pub fn sun(
     })
 }
 
+/// Markdown chronicle with the user's renames and notes (empty without population eras).
 pub fn chronicle(state: &AppState, world_id: &str) -> R<String> {
-    let w = state.get(world_id).ok_or("unknown world")?;
-    Ok(crate::stagevec::chronicle(&w).unwrap_or_default())
+    state.get(world_id).ok_or("unknown world")?;
+    Ok(crate::chronicle::markdown(state, world_id).unwrap_or_default())
+}
+
+/// The chronicle document (JSON `Chronicle`, packages/engine-api `ChronicleDoc`).
+pub fn chronicle_doc(state: &AppState, world_id: &str) -> R<String> {
+    crate::chronicle::doc_json(state, world_id)
+}
+
+pub fn get_chronicle_edits(state: &AppState, world_id: &str) -> R<String> {
+    crate::chronicle::get_edits(state, world_id)
+}
+
+pub fn save_chronicle_edits(state: &AppState, world_id: &str, json: &str) -> R<()> {
+    crate::chronicle::save_edits(state, world_id, json)
 }
 
 pub fn get_annotations(state: &AppState, world_id: &str) -> R<String> {
@@ -643,6 +663,7 @@ pub fn project_file(s: &AppState, p: &Project) -> ProjectFile {
         finished,
         annotations: serde_json::from_str(&p.annotations.lock().expect("lock")).ok(),
         thumbnail,
+        chronicle: p.chronicle_edits.lock().expect("lock").clone(),
     }
 }
 
@@ -661,6 +682,7 @@ pub fn load(state: &AppState, file: ProjectFile) -> R<Arc<Project>> {
     if let Some(a) = file.annotations {
         *p.annotations.lock().expect("lock") = a.to_string();
     }
+    *p.chronicle_edits.lock().expect("lock") = file.chronicle;
     let stored = file
         .finished
         .into_iter()

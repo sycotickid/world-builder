@@ -1,9 +1,10 @@
 # Terracana World Builder: Technical Specification
 
-**Status:** Draft v0.4.4, 2026-12-19 (private project)
+**Status:** Draft v0.4.5, 2026-12-19 (private project)
 **Scope:** Terracana World Builder is a procedural planet generator, delivered **first as a Windows desktop app (Tauri v2)** and later as a browser build from the same codebase. It simulates tectonics, climate, hydrology, erosion and population spread, keeps a replayable plate history, and lets the user explore, label and export the result.
 
 ### Changelog
+- **v0.4.5:** the **Chronicle**: a docked right-hand panel with an era ribbon, in-world historian prose (deterministic templates), a geological backdrop linked to the plate timeline, era snapshots on the map (paleo-coastline, ice, settlements, ruins, routes, population heat map), fly-to, era-by-era migration animation, renames and notes stored in the project, replaceable civilizations (own name lists, descriptions, merges), its own `chronicleDetail` setting, and Markdown / JSON / PDF history-book exports (§6.10.1, §7.5, §8). Default output unchanged.
 - **v0.4.4:** climate refinement: an ocean heat-transport model with real SST anomalies (warm boundary currents, cold upwelling), cold-air outbreaks, Bowen-ratio desert heating, high-plateau winter domes and a moisture rework (warm advection, trade inversion, land convection) that moves rain from the tropical oceans to land (engine 0.13.1).
 - **v0.4.3:** simulated volcanism. Arcs, mantle plumes (with plume-head flood basalts) and rifts build volcanic piles on the crust parcels during the history; calderas, volcanic arcs, shield volcanoes, island and seamount chains, traps and oceanic plateaus are detected from them instead of placed (engine 0.12.0).
 - **v0.4.2:** emergent stratigraphy: the plate history records shale, sand/sandstone, limestone, evaporite and flood basalt by deposition environment; mesas, buttes and karst now emerge from scarp retreat and carbonate dissolution instead of placement (engine 0.10.1).
@@ -233,7 +234,8 @@ The planet is a sphere throughout. No flat-map shortcuts are taken in the simula
 
   "population": {
     "detail": "medium",                     // off | low | medium | high | extreme
-    "eras": true,                           // historical eras; depth follows `detail` (§6.10.1)
+    "eras": true,                           // historical eras (§6.10.1)
+    "chronicleDetail": "high",              // optional: low | medium | high | extreme; omitted = same as `detail` (§6.10.1)
     "spawns": "auto",                       // auto | [ { lat, lon, startKyrBP, initialSize } ]
     "simYears": 20000,
     "techMobility": 0.5
@@ -576,7 +578,7 @@ Eras are a **post-processing layer over the population run**. They are derived f
 - Each segment is linked to likely causes, such as a climate event within its window or a neighbouring region's expansion.
 - Global eras are segments that line up across a majority of the population, such as a world-wide glacial-maximum contraction.
 
-**Depth scales with the population tier:**
+**Depth follows the chronicle detail** (`population.chronicleDetail`; omitted = the population tier, Low when that is Low). A chronicle tier above the population tier runs the extra bookkeeping it needs (settlements from Medium, regions/cultures and era snapshots from High, band agents at Extreme) while the density simulation keeps the population tier's time step, so population density, goldens and the default output do not change; the setup panel notes the added cost.
 
 | Tier | Eras output |
 |---|---|
@@ -585,13 +587,23 @@ Eras are a **post-processing layer over the population run**. They are derived f
 | **High** | + **regional eras** per region/culture (rise, peak, decline). Era-scoped region names and borders. An era map for each boundary. An **event log** of notable shifts (e.g. "Drought drives the Vel peoples south, −8.2 kyr"). |
 | **Extreme** | + a full **chronicle**: culture splits and mergers (from the band agents' `cultureId` tree), named migrations with path geometry, settlement founding lineages (colony-of relationships), trade-route rise and fall, and per-era language drift in names (older eras use older name forms). |
 
-**Outputs:**
-- An era timeline in the timeline panel. It is a second, human-scale axis (kyr BP) that shows only within a Finished World.
-- Era map snapshots and the event log, which is searchable and click-to-locate on the map.
-- Ruins and paleo-settlement layers.
-- Export as JSON, plus Markdown for the chronicle.
+**The chronicle document** (`worldcore::population::chronicle`, a pure function of the world) is what the panel, the Markdown, the JSON and the history book render:
+- **Title and historian**: an in-world chronicler (named from the largest city); all prose is deterministic templates in the historian's voice (no LLM, no network).
+- **Geological backdrop**: a short preface from the plate history (supercontinent assembly and break-up, rifts, collisions that raised the present ranges, snowball episodes, the last ice age from the recent epoch), with events carrying their plate-history frame time.
+- **Ages of the world**: one chapter per global era with its sea level, ice area, population, opening paragraph (trajectory, causes, climate) and, by tier, settlements founded/abandoned (Medium), regions, civilizations, routes and migrations (High), lineages, cause chains, culture splits and older name forms (Extreme). Each era has a snapshot time (its end) and a density snapshot for the heat map (kept at every tier).
+- **Events**: climate (droughts, floods, pestilence, glacial maximum, land bridges), geology, foundings and abandonments, routes rising and falling, landfalls, regional expansion/decline/collapse, migrations, culture events; each with time, position, era, references and (Extreme) causes.
+- **Parts and chapters**: High+: one part per **civilization** (root culture; stable key `c:<id>`), a chapter per region with per-era sections and a bounding box for regional maps. Below High: chapters per landmass.
+- **Migrations** with paths (High: from regional migration segments; Extreme: band migrations) and an **index of places**.
+- Text references entries with tokens (`[[s:12]]`, `[[s:12@3]]` = the name used in era 3), so renames apply everywhere.
 
-**Budget (Standard):** Low ~0.2 s, Medium ~0.5 s, High ~2 s, Extreme ~10 s, on top of the population run.
+**User edits** (`ChronicleEdits`, stored per finished world in the project file, never in recipes, never changing simulation output): renames and notes by key (places, regions, civilizations, eras, events, migrations, lands); **civilizations are replaceable**: a civilization takes a user name, a description (quoted by the historian in the panel, Markdown and book), its own **place-name list or a naming style**, from which the names of its settlements, regions and migrations are regenerated deterministically (a letter chain trained on the user's names; explicit renames win), and can be **merged** into another (its chapters join that civilization's part; its people are called by that name). Renames reach map labels (settlements, regions, era snapshots), the inspector, poster labels and every chronicle export.
+
+**Outputs:**
+- The Chronicle panel (§7.5).
+- Era snapshot layers: `population-at:<kyr>` (density heat map), `paleo:<kyr>` (exposed shelf and ice at that time) and vectors `era-settlements:<kyr>`, `era-routes:<kyr>`.
+- Exports: Markdown, JSON (document + edits) and the printable **history book** PDF (§8).
+
+**Budget (Standard):** Low ~0.2 s, Medium ~0.5 s, High ~2 s, Extreme ~10 s, on top of the population run. Building the chronicle document from a finished world takes tens of milliseconds; the history book a few seconds.
 
 ### 6.11 Bake, vectorize, label
 - Tier B cube-sphere raster bake.
@@ -647,6 +659,14 @@ Eras are a **post-processing layer over the population run**. They are derived f
   - **Persistent patch cache (desktop).** Solved patches are also written to `<app cache dir>/detail-patches` (deflated, byte-plane-shuffled f32, ~1.0–1.6 MB per 1 km patch; 1 GB cap, least-recently-used eviction) and read back instead of solved (~10 ms vs ~4 s of a core per 1 km patch), so reopening a project or revisiting a range is instant. Keyed by `(engine version, world fingerprint, solver probe, level parameters, patch)`: the fingerprint hashes every world field the solve reads, and the probe is a tiny real solve on that world, so solver changes invalidate old entries without a version bump. Loaded patches are bit-identical to recomputed ones (`worldhost::detail` tests). Never part of the `.terracana` file. The web has no persistent cache yet (IndexedDB is asynchronous; see the design note).
   - **Rivers follow the carved valleys.** With detail relief on, the map draws rivers from map zoom 5 from `/{worldId}/rivers/{z}/{x}/{y}.pbf?detail=1&v=N` (`EngineAPI.vectorTileUrl`, 512-px MVT tiles, layer `rivers`: `order`, `detail`, `river`, `discharge`; source maxzoom 10, overzoomed beyond) and the coarse GeoJSON network stops there. MapLibre loads these at `floor(m)` but 256-px rasters at `round(m + 1)`, so a river tile of zoom `z` uses the cascade level of raster zoom `z + 2` and the channel threshold of `z + 1`. In the detail zone (coarse relief blend ≥ ½, land, not lake) lines are the level's grid cells whose blended runoff-weighted drainage area exceeds `2400 km² / 2^(z−6)` for raster zoom `z` (at least 6 cells), each flowing to its neighbour with the largest larger area (`worldcore::detail_rivers`); elsewhere the coarse polylines, clipped to outside the zone. Channels within 0.6 mesh spacings of a coarse river carrying ≥ 25 % of its discharge take its Strahler order and id (trunks keep width class and labels); a trunk carrying ≥ 50 % connects to the polyline where the zone ends; others get an order from a per-world discharge → order table of the coarse network. Every per-cell quantity is a pure function of `(world, level, cell)`, and a tile draws each segment that starts or ends in it, so lines are continuous across tiles and independent of request order. A tile with a missing patch shows the coarse network and queues the patch; the tile URL carries the detail version, so lines move into the valleys when the relief does.
 
+### 7.5 Chronicle panel
+Docked on the right of the map (resizable, collapses to a strip), opened from the top bar on a finished world with eras. Prose and map have equal weight and stay in sync:
+- **Era ribbon** (square-root kyr axis): eras as bands, event ticks coloured by kind; click or drag to scrub. The map then shows the **era snapshot** (coastline at that era's sea level, ice, settlements and ruins with era name forms, routes of the time) and, optionally, past population as a **heat map**. "Today" returns to the present.
+- **Playback**: era by era with play/pause and speed; each era's migrations animate along their paths; **follow text** scrolls the history to the era shown.
+- **Text**: foreword, the making of the world (backdrop events jump to that frame of the plate history), the ages with their events, civilizations with regional chapters, the great migrations and an index of places. Names are links: click to fly to and highlight the entry and open its editor.
+- **Editor**: rename, note; for civilizations also description, own place names, naming style and merge.
+- **Exports**: Markdown, JSON, history book (PDF).
+
 ---
 
 ## 8. Export
@@ -666,6 +686,7 @@ Exports run natively and stream to disk via a native save dialog. They are tiled
 | **Poster** | PNG / SVG / PDF | Projection, title, legend, labels, graticule, scale; overlays from the vector list (coastlines, rivers, lakes, contours, `labels`: continents, oceans and seas plus the 8 highest-ranked auto labels of each other kind, `settlements`: the 25 largest cities and towns, `graticule`); hillshade blend on the embedded raster |
 | **History frame** | PNG (plates, crust age, coarse elevation), GeoJSON boundaries | Any frame, no finishing required |
 | **History animation** | PNG sequence / WebM | Frame range, layer, projection |
+| **Chronicle** | Markdown, JSON, **history book PDF** | With the user's renames and notes. The book (A4, pure-Rust PDF writer, bundled Noto Sans under the OFL, outlines/bookmarks and a linked contents page) has a title page with a world map, the foreword and geological backdrop, the ages of the world with an era map each (satellite + paleo-coastline + population heat map rendered by `worldcore::render`, vector settlements, ruins, routes and migrations), one part per civilization (or land) with region chapters and era maps, the great migrations and an index of places with page numbers. Byte-identical for the same world and edits. |
 | **World / project** | `.world` (ZIP) | Finished World only, or the whole project with branches |
 
 **Projections:** equirectangular, mercator, Robinson, Mollweide, orthographic, cube faces, and a local azimuthal-equidistant crop for regional maps.
@@ -806,14 +827,14 @@ Tooling: pnpm workspaces, Cargo workspace, Tauri CLI v2, Biome, Vitest, Playwrig
 | 6 | End-state targets | **Goal steering is dropped.** It is replaced by history replay: scrub, auto markers, finish world at any time, continue, fork (§6.3). |
 | 7 | Name and license | **Terracana World Builder** (originally "Terraforge"; internal crate/package ids keep the `terraforge` prefix). Private for now: no license file, `"private": true` in package manifests, `publish = false` in crates. Project files use the `.terracana` extension (`.terraforge` still opens). |
 | 8 | Platforms | **Windows x64 only for v1.** Web build in M11. macOS and Linux later. |
-| 9 | Historical eras | A separate option (`population.eras`) whose depth scales with the population tier (§6.10.1) |
+| 9 | Historical eras | A separate option (`population.eras`); its chronicle depth has its own setting (`chronicleDetail`, default = the population tier) (§6.10.1) |
 | 10 | Updates | Tauri updater reading `latest.json` from **GitHub Releases**; CI builds and uploads signed update bundles on version tags. |
 | 11 | Code signing | Signing hooks in the Windows build/CI driven by env vars (certificate thumbprint or Azure Trusted Signing). **Unsigned** until a certificate is provided. |
 | 12 | Niche landforms | After the core pipeline: a sparse landforms stage (moraine islands à la Long Island, canyons à la Grand Canyon, glacial/fluvial/coastal features) between epoch and biomes. Each kind appears only where conditions justify it. |
 | 13 | Climate validation data | The Earth validation test (§6.6) uses a public-domain NOAA ETOPO1 fixture (0.5°, 518 KB, test-only, never shipped or used by world generation) and observed reference numbers hard-coded with citations (NCEP/NCAR R1, GPCP v2.3, University of Delaware v5.01, Peel et al. 2007). |
 
 ### Remaining open questions
-None blocking. Revisit during M10: how eras are presented (a chronicle view vs. a timeline-only view).
+None blocking. (Eras are presented in the Chronicle panel, §7.5; design in `docs/design/chronicle.md`.)
 
 ---
 

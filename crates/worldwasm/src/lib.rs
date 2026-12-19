@@ -339,6 +339,21 @@ pub fn chronicle(world_id: &str) -> Result<String, JsError> {
 }
 
 #[wasm_bindgen]
+pub fn chronicle_doc(world_id: &str) -> Result<String, JsError> {
+    with_state(|s| api::chronicle_doc(s, world_id)).map_err(err)
+}
+
+#[wasm_bindgen]
+pub fn get_chronicle_edits(world_id: &str) -> Result<String, JsError> {
+    with_state(|s| api::get_chronicle_edits(s, world_id)).map_err(err)
+}
+
+#[wasm_bindgen]
+pub fn save_chronicle_edits(world_id: &str, json: &str) -> Result<(), JsError> {
+    with_state(|s| api::save_chronicle_edits(s, world_id, json)).map_err(err)
+}
+
+#[wasm_bindgen]
 pub fn get_annotations(world_id: &str) -> Result<String, JsError> {
     with_state(|s| api::get_annotations(s, world_id)).map_err(err)
 }

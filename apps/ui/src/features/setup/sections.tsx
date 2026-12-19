@@ -507,6 +507,15 @@ export function ClimateSection({ cfg, edit }: SectionProps) {
   );
 }
 
+const RANK: Record<PopulationDetail, number> = { off: 0, low: 1, medium: 2, high: 3, extreme: 4 };
+
+/** Setup note: extra bookkeeping when the chronicle is deeper than the population tier. */
+function chronicleCost(pop: PopulationDetail, chron: PopulationDetail | undefined): string | null {
+  if (!chron || RANK[chron] <= RANK[pop]) return null;
+  const extra = chron === "extreme" ? "settlements, regions and band agents (≈ +5–10 s on Standard)" : chron === "high" ? "settlements, regions and routes (≈ +1–3 s on Standard)" : "settlements (≈ +0.5 s)";
+  return `Chronicle deeper than the population detail: the finish also tracks ${extra}. Population density is unchanged.`;
+}
+
 const DETAIL: readonly (readonly [PopulationDetail, string])[] = [
   ["off", "Off"],
   ["low", "Low"],
@@ -534,8 +543,22 @@ export function PeopleSection({ cfg, edit }: SectionProps) {
         disabled={off}
         checked={p.eras}
         onChange={(v) => edit((c) => void (c.population.eras = v))}
-        tip="Simulate eras of expansion, conflict and collapse; produces the Chronicle. Depth follows the detail level."
+        tip="Simulate eras of expansion, conflict and collapse; produces the Chronicle."
       />
+      <Select
+        label="Chronicle detail"
+        value={p.chronicleDetail ?? (p.detail === "off" ? "low" : p.detail)}
+        options={DETAIL.slice(1) as readonly (readonly [Exclude<PopulationDetail, "off">, string])[]}
+        onChange={(v) =>
+          edit((c) => {
+            // Same as the population tier = the default (kept out of the recipe).
+            if (v === c.population.detail) delete c.population.chronicleDetail;
+            else c.population.chronicleDetail = v;
+          })
+        }
+        tip="Depth of the written history, independent of the population detail. Low: the ages and their climate. Medium: + towns founded and abandoned. High: + regions, civilizations, routes and migrations, era maps by region. Extreme: + causes, lineages and older name forms."
+      />
+      {!off && p.eras && chronicleCost(p.detail, p.chronicleDetail) && <p className="hint">{chronicleCost(p.detail, p.chronicleDetail)}</p>}
       <Num
         label="Simulated years"
         unit="yr"

@@ -2,6 +2,7 @@ import maplibregl, { type Map as MlMap } from "maplibre-gl";
 import { useEffect, useRef, useState } from "react";
 import { useStore } from "../store";
 import { GLYPHS_URL, type Fonts, probeFonts } from "./glyphs";
+import { ChronicleSync } from "./chronicleSync";
 import { setMapInstance } from "./instance";
 import { attachInteractions } from "./interactions";
 import { overlayLayers } from "./layerSpecs";
@@ -78,6 +79,7 @@ export function MapView() {
           <InspectSync map={map} />
           <SunSync map={map} />
           <ViewSync map={map} />
+          <ChronicleSync map={map} fonts={fonts} />
         </>
       )}
     </div>

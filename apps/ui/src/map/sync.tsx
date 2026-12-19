@@ -11,6 +11,7 @@ import { errorText } from "../lib/errors";
 import { densify, terminatorPolygon } from "../lib/geo";
 import { layerDef, resolveLayer, VECTOR_DEFS, vectorKind } from "../lib/layers";
 import { EMPTY_FC, fetchVectors } from "../lib/vectorCache";
+import { useChronicle } from "../features/chronicle/state";
 import { store, useStore } from "../store";
 import type { VectorToggle } from "../store/types";
 import { allLayers, swapSource } from "./buffered";
@@ -135,6 +136,7 @@ export function VectorSync({ map, fonts }: Props & { fonts: Fonts | null }) {
   const month = useStore((s) => s.month);
   const annotations = useStore((s) => s.annotations);
   const selectedLabel = useStore((s) => s.selectedLabel);
+  const namesVersion = useChronicle((s) => s.namesVersion);
   const loaded = useRef<Partial<Record<VectorToggle, string>>>({});
   const rawLabels = useRef<GeoJSON.FeatureCollection>(EMPTY_FC);
 
@@ -157,7 +159,7 @@ export function VectorSync({ map, fonts }: Props & { fonts: Fonts | null }) {
       for (const { layer } of vectorLayers(def.id, fonts)) setVisible(map, layer.id, on);
       if (!on || !world) continue;
       const kind = vectorKind(def.id, { contourStep, month });
-      const key = `${world.id}|${kind}`;
+      const key = `${world.id}|${kind}|${namesVersion}`;
       if (loaded.current[def.id] === key) continue;
       loaded.current[def.id] = key;
       fetchVectors(world.id, kind).then(
@@ -178,7 +180,7 @@ export function VectorSync({ map, fonts }: Props & { fonts: Fonts | null }) {
         },
       );
     }
-  }, [map, fonts, world, vectors, contourStep, month]);
+  }, [map, fonts, world, vectors, contourStep, month, namesVersion]);
 
   // Auto-label overrides follow the annotation collection.
   useEffect(() => {

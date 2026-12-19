@@ -1,6 +1,8 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
+  ChronicleDoc,
+  ChronicleEdits,
   Annotations,
   CellInfo,
   DetailStatus,
@@ -98,6 +100,15 @@ export class NativeEngine implements EngineAPI {
   }
   chronicle(worldId: string): Promise<string> {
     return invoke("chronicle", { worldId });
+  }
+  async chronicleDoc(worldId: string): Promise<ChronicleDoc> {
+    return JSON.parse(await invoke<string>("chronicle_doc", { worldId })) as ChronicleDoc;
+  }
+  async getChronicleEdits(worldId: string): Promise<ChronicleEdits> {
+    return JSON.parse(await invoke<string>("get_chronicle_edits", { worldId })) as ChronicleEdits;
+  }
+  saveChronicleEdits(worldId: string, edits: ChronicleEdits): Promise<void> {
+    return invoke("save_chronicle_edits", { worldId, json: JSON.stringify(edits) });
   }
   async getAnnotations(worldId: string): Promise<Annotations> {
     const json: string = await invoke("get_annotations", { worldId });

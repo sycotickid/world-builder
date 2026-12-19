@@ -43,6 +43,12 @@ pub enum Layer {
     Ice,
     Population,
     Regions,
+    /// Past population density as a heat map at a time (decades before present, i.e. kyr BP
+    /// × 100), from the nearest recorded density snapshot (chronicle era snapshots).
+    PopulationAt(u32),
+    /// Paleogeography overlay at a time (decades BP): land exposed by the lower sea level of
+    /// that time and the ice cover of that time; transparent elsewhere.
+    Paleo(u32),
 }
 
 impl Layer {
@@ -89,9 +95,45 @@ impl Layer {
             "ice" => Self::Ice,
             "population" => Self::Population,
             "regions" => Self::Regions,
+            "population-at" => Self::PopulationAt(decades(arg?)?),
+            "paleo" => Self::Paleo(decades(arg?)?),
             _ => return None,
         })
     }
+}
+
+/// Parses a time in kyr BP into decades (`"12.5"` → 1250).
+fn decades(s: &str) -> Option<u32> {
+    let k: f64 = s.parse().ok()?;
+    (k.is_finite() && k >= 0.0).then(|| (k * 100.0).round().min(1e8) as u32)
+}
+
+/// Nearest density snapshot (quantised) to `kyr_bp`: the 500-year snapshots when kept
+/// (High+), else the era-end snapshots of the chronicle; `None` at the present.
+pub fn density_snapshot_at(p: &crate::population::People, kyr_bp: f32) -> Option<&[u8]> {
+    fn pick(v: &[crate::population::DensitySnapshot], kyr_bp: f32) -> Option<&[u8]> {
+        v.iter()
+            .min_by(|a, b| {
+                (a.kyr_bp - kyr_bp)
+                    .abs()
+                    .total_cmp(&(b.kyr_bp - kyr_bp).abs())
+            })
+            .map(|s| s.density.as_slice())
+    }
+    if kyr_bp <= 0.05 {
+        return None; // the present: use `People::density`
+    }
+    pick(&p.snapshots, kyr_bp).or_else(|| p.eras.as_ref().and_then(|e| pick(&e.density, kyr_bp)))
+}
+
+/// Heat-map colour of a past density (people/km²), transparent when empty.
+pub fn heat_color(d: f32) -> [u8; 4] {
+    if d < 0.005 {
+        return TRANSPARENT;
+    }
+    let v = ((math::log10(f64::from(d)) + 2.3) / 4.3).clamp(0.0, 1.0) as f32; // 0.005 … 100 /km²
+    let c = palette::HEAT.at(v);
+    [c[0], c[1], c[2], (150.0 + 100.0 * v) as u8]
 }
 
 const TRANSPARENT: [u8; 4] = [0, 0, 0, 0];
@@ -344,6 +386,44 @@ impl<'w> Sampler<'w> {
                             [235, 245, 255, (v.min(1.0) * 230.0) as u8]
                         }
                     }
+                }
+            }
+            Layer::PopulationAt(dec) => {
+                let Some(pe) = &world.people else {
+                    return TRANSPARENT;
+                };
+                let kyr = dec as f32 / 100.0;
+                let (t, w, _) = self.locate(p);
+                let d = match density_snapshot_at(pe, kyr) {
+                    Some(q) => self.interp(t, w, |i| crate::population::dequantize(q[i])),
+                    None if kyr <= 0.05 => self.interp(t, w, |i| pe.density[i]),
+                    None => 0.0,
+                };
+                heat_color(d)
+            }
+            Layer::Paleo(dec) => {
+                let kyr = dec as f32 / 100.0;
+                let Some(ep) = &world.epoch else {
+                    return TRANSPARENT;
+                };
+                let s = ep.sample_at(kyr);
+                let (t, w, _) = self.locate(p);
+                let ice = self.interp(t, w, |i| {
+                    if ep.ice[i] >= 0.5 || s.glacial_index >= ep.ice_onset[i] {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                });
+                if ice >= 0.5 {
+                    return [240, 247, 255, 225];
+                }
+                let e = self.elevation(p);
+                if e < 0.0 && e >= s.sea_level_m {
+                    // Exposed shelf: dry land at that time.
+                    [196, 184, 138, 215]
+                } else {
+                    TRANSPARENT
                 }
             }
             Layer::Population | Layer::Regions => {

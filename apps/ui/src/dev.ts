@@ -1,3 +1,5 @@
+import * as chronicleActions from "./features/chronicle/actions";
+import { useChronicle } from "./features/chronicle/state";
 import * as exportActions from "./features/export/actions";
 import * as inspectorActions from "./features/inspector/actions";
 import * as labelActions from "./features/labels/actions";
@@ -12,6 +14,8 @@ export function installDevHandle(): void {
     store: useStore,
     engine,
     getMap,
+    chronicle: useChronicle,
+    chronicleActions,
     actions: { ...timelineActions, ...inspectorActions, ...labelActions, ...exportActions },
   };
 }

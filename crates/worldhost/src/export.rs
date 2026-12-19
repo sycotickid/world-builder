@@ -45,7 +45,12 @@ pub struct UiExportRequest {
 pub fn is_history_kind(kind: &str) -> bool {
     matches!(
         kind,
-        "historyFrame" | "historyAnimation" | "chronicle" | "worldFile"
+        "historyFrame"
+            | "historyAnimation"
+            | "chronicle"
+            | "chronicleJson"
+            | "chronicleBook"
+            | "worldFile"
     )
 }
 
@@ -276,7 +281,10 @@ pub fn run(
         return run_history(state, world_id, req, memory, rep);
     }
     let w = state.get(world_id).ok_or("unknown world")?;
-    let (er, dir) = translate(req)?;
+    let (mut er, dir) = translate(req)?;
+    if let ExportKind::Poster { options, .. } = &mut er.kind {
+        options.names = crate::chronicle::overrides(state, world_id);
+    }
     let out = if memory {
         Output::memory()
     } else {
@@ -326,11 +334,11 @@ fn run_history(
         Ok((vec![display(&out, &file_name)], out.clone()))
     };
     match req.kind.as_str() {
-        "chronicle" => {
-            let w = state.get(world_id).ok_or("unknown world")?;
-            let md =
-                crate::stagevec::chronicle(&w).ok_or("this world has no population history")?;
-            single(md.as_bytes())
+        "chronicle" => single(crate::chronicle::markdown(state, world_id)?.as_bytes()),
+        "chronicleJson" => single(crate::chronicle::json_export(state, world_id)?.as_bytes()),
+        "chronicleBook" => {
+            let progress = |f: f64| rep(f, None);
+            single(&crate::chronicle::book(state, world_id, &progress)?)
         }
         "worldFile" => {
             let pid = meta.project.ok_or("world has no project")?;
@@ -406,7 +414,8 @@ mod tests {
     /// Splat sets go into a folder named after the chosen file (or the chosen folder).
     #[test]
     fn splat_maps_write_into_a_folder() {
-        let (r, dir) = translate(&req("splatMaps", "out/world.png", serde_json::json!({}))).unwrap();
+        let (r, dir) =
+            translate(&req("splatMaps", "out/world.png", serde_json::json!({}))).unwrap();
         assert_eq!(dir, PathBuf::from("out/world"));
         assert_eq!(r.name.as_deref(), Some("world"));
         let (r, dir) = translate(&req("splatMaps", "out/splats", serde_json::json!({}))).unwrap();
@@ -425,7 +434,12 @@ mod tests {
         assert!(options.auto_labels && options.settlements && options.hillshade);
         assert!(options.coastlines && !options.rivers);
         assert_eq!(options.graticule_deg, 0.0);
-        let (r, _) = translate(&req("poster", "out/p.svg", serde_json::json!({"vectors": []}))).unwrap();
+        let (r, _) = translate(&req(
+            "poster",
+            "out/p.svg",
+            serde_json::json!({"vectors": []}),
+        ))
+        .unwrap();
         let ExportKind::Poster { options, .. } = r.kind else {
             panic!("not a poster");
         };

@@ -27,7 +27,8 @@ use super::names;
 use super::regions;
 use super::spread::SimRecord;
 use super::{
-    CultureEventKind, Disturbance, DisturbanceKind, People, RouteKind, SettlementTier, dequantize,
+    CultureEventKind, DensitySnapshot, Disturbance, DisturbanceKind, Migration, People, RouteKind,
+    SettlementTier, dequantize,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -152,6 +153,12 @@ pub struct Eras {
     pub events: Vec<HistoryEvent>,
     pub maps: Vec<EraMap>,
     pub snapshots: Vec<EraSnapshot>,
+    /// Population density at the end of each global era (every tier; the nearest of the
+    /// 500-year density samples), for era snapshots and the chronicle's heat maps.
+    pub density: Vec<DensitySnapshot>,
+    /// Regional migrations (High: from the regional eras' centroid tracks; Extreme uses the
+    /// band agents' `People::migrations` instead).
+    pub migrations: Vec<Migration>,
 }
 
 // ---------------------------------------------------------------------------------------
@@ -589,7 +596,7 @@ fn era_name(
     format!("{} {}", cands[0], idx + 1)
 }
 
-fn bearing_word(from: [f32; 2], to: [f32; 2]) -> &'static str {
+pub fn bearing_word(from: [f32; 2], to: [f32; 2]) -> &'static str {
     let a = math::from_lat_lon(f64::from(from[0]), f64::from(from[1]));
     let b = math::from_lat_lon(f64::from(to[0]), f64::from(to[1]));
     let (e, n) = math::tangent_basis(a);
@@ -752,7 +759,7 @@ pub fn detect(
     key: Key,
     people: &mut People,
 ) -> Eras {
-    let tier = people.detail;
+    let tier = people.chronicle_detail;
     let key = key.derive("eras");
     let s = &rec.series;
     let ns = s.kyr_bp.len();
@@ -837,6 +844,21 @@ pub fn detect(
             causes: seg.causes.clone(),
             alignment: 1.0,
         });
+    }
+
+    // ----- Era-end density (all tiers): nearest recorded snapshot.
+    for e in &eras.global {
+        let t = e.end_kyr_bp;
+        if let Some((st, q)) = rec
+            .snapshots
+            .iter()
+            .min_by(|a, b| (a.0 - t).abs().total_cmp(&(b.0 - t).abs()))
+        {
+            eras.density.push(DensitySnapshot {
+                kyr_bp: *st,
+                density: q.clone(),
+            });
+        }
     }
 
     // ----- Medium: era-boundary snapshots of settlements and routes.
@@ -973,6 +995,36 @@ pub fn detect(
             .then(a.text.cmp(&b.text))
     });
     eras
+}
+
+/// "north" → "Northern", "southeast" → "Southeastern".
+pub fn direction_adjective(dir: &str) -> &'static str {
+    match dir {
+        "north" => "Northern",
+        "northeast" => "Northeastern",
+        "east" => "Eastern",
+        "southeast" => "Southeastern",
+        "south" => "Southern",
+        "southwest" => "Southwestern",
+        "west" => "Western",
+        _ => "Northwestern",
+    }
+}
+
+pub fn ordinal_word(n: u32) -> String {
+    match n {
+        1 => "First".into(),
+        2 => "Second".into(),
+        3 => "Third".into(),
+        4 => "Fourth".into(),
+        5 => "Fifth".into(),
+        6 => "Sixth".into(),
+        7 => "Seventh".into(),
+        8 => "Eighth".into(),
+        9 => "Ninth".into(),
+        10 => "Tenth".into(),
+        _ => format!("{n}th"),
+    }
 }
 
 fn or_unnamed(s: &str) -> &str {
@@ -1240,6 +1292,44 @@ fn regional(
                 EraKind::Resettlement => format!("The {folk} return to resettle {}", reg.name),
                 _ => String::new(),
             };
+            // Regional migrations with their centroid track (High; Extreme has band paths).
+            if sg.kind == EraKind::Migration && people.migrations.is_empty() {
+                let step = ((sg.b - sg.a) / 12).max(1);
+                let mut path: Vec<[f32; 3]> = Vec::new();
+                let mut k = sg.a;
+                loop {
+                    let ll = to_ll(cen[r][k]);
+                    path.push([ll[0], ll[1], s.kyr_bp[k]]);
+                    if k >= sg.b {
+                        break;
+                    }
+                    k = (k + step).min(sg.b);
+                }
+                let dist: f32 = path
+                    .windows(2)
+                    .map(|w| dist_km(world, [w[0][0], w[0][1]], [w[1][0], w[1][1]]))
+                    .sum();
+                if path.len() >= 2 && dist > 0.25 * shift_thr {
+                    let adj = direction_adjective(bearing_word(to_ll(c0), to_ll(c1)));
+                    let base = format!("The {adj} Wandering of the {folk}");
+                    let mut name = base.clone();
+                    let mut ord = 2;
+                    while eras.migrations.iter().any(|m| m.name == name) {
+                        name = format!("{base} ({})", ordinal_word(ord));
+                        ord += 1;
+                    }
+                    eras.migrations.push(Migration {
+                        id: eras.migrations.len() as u32,
+                        name,
+                        culture: reg.culture,
+                        start_kyr_bp: path[0][2],
+                        end_kyr_bp: path[path.len() - 1][2],
+                        path,
+                        distance_km: dist,
+                        sea_crossing: false,
+                    });
+                }
+            }
             if !text.is_empty() {
                 let kind = match sg.kind {
                     EraKind::Migration => EventKind::Migration,
