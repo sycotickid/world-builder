@@ -206,7 +206,18 @@ fn cancelled<E: std::fmt::Display>(e: E) -> String {
 
 /// Lazily replays a reopened project's branch before it is read (SPEC §6.3).
 pub fn ensure_branch(p: &Project, branch: u32) -> R<()> {
-    p.ensure(branch, &Ctx::silent()).map_err(cancelled)
+    p.ensure(branch, &Ctx::silent()).map_err(cancelled)?;
+    known_branch(p, branch)
+}
+
+/// Errors for a branch id the history does not have (a stale id from the UI or a project
+/// file): the core's branch accessors panic on unknown ids (audit L7).
+fn known_branch(p: &Project, branch: u32) -> R<()> {
+    if p.history.read().expect("lock").branch(branch).is_some() {
+        Ok(())
+    } else {
+        Err("unknown branch".into())
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -256,6 +267,7 @@ pub fn run_branch(
         p.ensure(branch, &Ctx::new(&noop, flag))
             .map_err(cancelled)?;
     }
+    known_branch(p, branch)?;
     let start = p
         .history
         .read()
@@ -387,6 +399,7 @@ pub fn finish(
         p.ensure(branch, &Ctx::new(&noop, flag))
             .map_err(cancelled)?;
     }
+    known_branch(p, branch)?;
     rep("terrain", 0.0, Some(t));
     let mut w = p
         .history
@@ -697,7 +710,7 @@ pub fn load(state: &AppState, file: ProjectFile) -> R<Arc<Project>> {
             world_id: state.reserve_world_id(),
             branch: f.branch,
             time_myr: f.time_myr,
-            config: f.config.sanitized(),
+            config: f.config.map(|c| c.sanitized()),
         })
         .collect();
     *p.stored_finished.lock().expect("lock") = stored;

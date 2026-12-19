@@ -1,9 +1,10 @@
 # Terracana World Builder: Technical Specification
 
-**Status:** Draft v0.4.5, 2026-12-19 (private project)
+**Status:** Draft v0.4.6, 2026-12-19 (private project)
 **Scope:** Terracana World Builder is a procedural planet generator, delivered **first as a Windows desktop app (Tauri v2)** and later as a browser build from the same codebase. It simulates tectonics, climate, hydrology, erosion and population spread, keeps a replayable plate history, and lets the user explore, label and export the result.
 
 ### Changelog
+- **v0.4.6:** engine audit fixes (engine 0.14.1). Re-running from a stage now equals a fresh generation (stage-input snapshots, §6 rerun contract). The final hydrology pass after the climate re-pass is routing only (§6.7.6), not a second erosion run. Planet inputs are sanitized (gravity 0.5–50 m/s², density 1–15 g/cm³, no NaN). One shared Thornthwaite PET with the planet's obliquity, exact solar declination and a hot-climate cap; tilt outside 0–90° folds to its obliquity. One shelf-break depth (130 m) and wave base (80 m). Coastal-flat smoothing is resolution-independent. Population runs are capped at 200 kyr with at most about 64 snapshots. Golden hashes are FNV-1a 64; new determinism tests cover a 200 Myr timeline, fork and resume, thread-count independence and rerun equivalence.
 - **v0.4.5:** the **Chronicle**: a docked right-hand panel with an era ribbon, in-world historian prose (deterministic templates), a geological backdrop linked to the plate timeline, era snapshots on the map (paleo-coastline, ice, settlements, ruins, routes, population heat map), fly-to, era-by-era migration animation, renames and notes stored in the project, replaceable civilizations (own name lists, descriptions, merges), its own `chronicleDetail` setting, and Markdown / JSON / PDF history-book exports (§6.10.1, §7.5, §8). Default output unchanged.
 - **v0.4.4:** climate refinement: an ocean heat-transport model with real SST anomalies (warm boundary currents, cold upwelling), cold-air outbreaks, Bowen-ratio desert heating, high-plateau winter domes and a moisture rework (warm advection, trade inversion, land convection) that moves rain from the tropical oceans to land (engine 0.13.1).
 - **v0.4.3:** simulated volcanism. Arcs, mantle plumes (with plume-head flood basalts) and rifts build volcanic piles on the crust parcels during the history; calderas, volcanic arcs, shield volcanoes, island and seamount chains, traps and oceanic plateaus are detected from them instead of placed (engine 0.12.0).
@@ -174,7 +175,7 @@ The planet is a sphere throughout. No flat-map shortcuts are taken in the simula
    - Parallel reductions use a fixed tree order: fixed chunk sizes, never dependent on the thread count.
 4. **Ordering.** No `HashMap` iteration in simulation logic (use `BTreeMap` or sorted vectors). Priority-queue ties are broken by cell id.
 5. **Versioning.** Any output-changing algorithm change bumps `engineVersion`, and projects record it. On a version mismatch, the user can open the project read-only or regenerate it.
-6. **Verification.** CI generates reference worlds (Draft preset, about 10 seeds, including history checkpoints and a resumed branch) on **Windows x64**. The core-only tests also run on a Linux x64 runner. They are cheap, and they catch platform-libm leaks early, before macOS/Linux or wasm32 (M11) are officially supported. A SHA-256 per stage is compared against golden hashes.
+6. **Verification.** CI generates reference worlds (Draft preset, about 10 seeds, including history checkpoints and a resumed branch) on **Windows x64**. The core-only tests also run on a Linux x64 runner. They are cheap, and they catch platform-libm leaks early, before macOS/Linux or wasm32 (M11) are officially supported. A 64-bit FNV-1a fingerprint per stage (`hashing.rs`; it detects drift, it is not a security hash) is compared against golden hashes, and the golden file's `# engine x.y.z` header must equal `ENGINE_VERSION`. Further tests (`tests/determinism.rs`): a 200 Myr Draft timeline, resume from a checkpoint equals a continuous run, forks are deterministic and leave the parent untouched, the pipeline gives identical output on 1 and N rayon threads, and `run_from` on a finished world equals a fresh generation for every stage.
 
 ---
 
@@ -279,6 +280,8 @@ The pipeline has two phases:
 ```
 
 Phase F stages are cached by `hash(config subset, upstream hashes)`. Changing a climate parameter therefore re-runs only climate and the stages after it.
+
+**Rerun contract.** `pipeline::run_from(stage)` on a finished world gives exactly what a fresh generation with the same config gives. Hydrology erodes and breaches the surface in place and landforms sculpts it, so the world keeps two stage-input snapshots (shared by clones, not saved): the terrain-synthesis elevation and the post-hydrology (elevation, hydrology) pair. A rerun from Climate or Hydrology restores the terrain surface (Hydrology starts at Climate, since the first climate pass feeds the first hydrology pass); a rerun from Epoch or Landforms restores the post-hydrology pair. A cancelled landforms stage restores that pair too. Hosts sanitize every config they receive (`WorldConfig::sanitized`: non-finite values fall back to defaults, unsafe ranges are clamped; valid configs are unchanged).
 
 ### 6.1 Mesh
 - Fibonacci lattice → jitter → Lloyd relaxation → convex hull → Voronoi dual → CSR adjacency.
@@ -464,14 +467,14 @@ Output: `tempMonthly`, `precipMonthly`, `windMonthly`, jets, currents.
    - Endorheic lake: level where inflow equals evaporation.
    - Playa or salt flat: small endorheic remnant.
 2. **Flow routing.** Single-flow steepest descent for rivers. Multiple-flow-direction (MFD) for wetness only.
-3. **Runoff.** `P − ET` (Thornthwaite PET, water-limited), accumulated into monthly discharge.
+3. **Runoff.** `P − ET` (Thornthwaite PET, water-limited), accumulated into monthly discharge. Biomes and hydrology share one PET: day length from the planet's obliquity with the exact declination `asin(sin ε · sin λ)`, and the Willmott hot-month extension held at its 37.5 °C maximum (it would otherwise fall to 0 near 58 °C).
 4. **Erosion.**
    - **FastScape implicit stream power** (Braun & Willett 2013): `∂h/∂t = U − K·A^m·S^n + D∇²h`. Deep-time erosion already ran during the history (§6.2 step 8), so this finished-map pass is light: it cuts valleys and drainage at full resolution without wearing the ranges down a second time.
    - Thermal (talus) erosion.
    - Sediment transport and deposition: fans, floodplains, deltas.
    - Glacial erosion: U-shaped valleys and fjords. Warm-based ice near the snowline scours 3× faster than rivers (the glacial buzzsaw); much colder summit ice (annual mean ≲ −12 °C) is frozen to its bed and erodes no faster than rivers, so the highest peaks (target 6–9 km) survive.
 5. **Rivers.** Cells above the discharge threshold, with Strahler order and width ∝ `Q^0.5`.
-6. **Coupling.** One climate re-pass on the eroded terrain, then a final hydrology pass.
+6. **Coupling.** One climate re-pass on the eroded terrain, then a final hydrology pass that only routes: water balance, lakes, outlet breaching and flow on the eroded surface. Landscape evolution runs once.
 
 **Outlet breaching.** Open lakes deeper than their equilibrium depth have their outlet channel incised (least-cost breaching, after Lindsay). Deep lakes keep their depth only where structure protects them: glacial scour on former ice-sheet beds, rift grabens and subsiding basins. Unprotected humid basins keep only a shallow floor lake, and pits smaller than 4 cells drain completely. Endorheic lakes are sized by the evaporation balance. The rule depends only on the lake bed, so a repeated hydro pass does not cut further. Target: open and salt lakes together cover about 1–3% of land.
 

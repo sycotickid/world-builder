@@ -178,22 +178,24 @@ impl StreamingDetail {
             }
         }
         let mut c = self.cache.write().expect("lock");
-        let before: Vec<usize> = c.sets.iter().map(|s| s.len()).collect();
-        let had: Vec<std::collections::BTreeSet<PatchId>> = (0..self.level.min(c.sets.len()))
-            .map(|l| c.sets[l].keys().copied().collect())
+        let had: Vec<std::collections::BTreeSet<PatchId>> = c
+            .sets
+            .iter()
+            .take(self.level)
+            .map(|s| s.keys().copied().collect())
             .collect();
         ensure_cascade(world, &self.cascade, self.level, points, &mut c);
         // Coarser parent patches solved for this chunk count as used now, so eviction does
         // not treat them as the oldest and re-solve them chunk after chunk (audit M8).
         let mut st = self.stamps.lock().expect("lock");
         let now = st.0;
-        for l in 0..self.level.min(c.sets.len()) {
-            if c.sets[l].len() == before.get(l).copied().unwrap_or(0) {
+        let empty = std::collections::BTreeSet::new();
+        for (l, set) in c.sets.iter().enumerate().take(self.level) {
+            let old = had.get(l).unwrap_or(&empty);
+            if set.len() == old.len() {
                 continue;
             }
-            let empty = std::collections::BTreeSet::new();
-            let old = had.get(l).unwrap_or(&empty);
-            for id in c.sets[l].keys() {
+            for id in set.keys() {
                 if !old.contains(id) {
                     st.1.insert((l, *id), now);
                 }

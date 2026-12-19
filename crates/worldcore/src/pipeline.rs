@@ -122,6 +122,9 @@ pub fn run_from(world: &mut World, from: Stage, ctx: &Ctx) -> StageResult<()> {
         // (water balance, lakes, breaching, flow; no second erosion run).
         run_climate(world, ctx)?;
         crate::hydro::route(world, ctx)?;
+        // Fill the relief cache once here rather than racing in every rayon worker that
+        // first asks for it (audit L13).
+        world.warm_caches();
     }
     if from <= Stage::Landforms {
         match &world.inputs.pre_landforms {
@@ -141,7 +144,10 @@ pub fn run_from(world: &mut World, from: Stage, ctx: &Ctx) -> StageResult<()> {
     }
     if from <= Stage::Landforms {
         match crate::landforms::apply(world, ctx) {
-            Ok(lf) => world.landforms = Some(lf),
+            Ok(lf) => {
+                world.landforms = Some(lf);
+                world.warm_caches();
+            }
             Err(e) => {
                 // Landforms takes and edits `world.hydro` while it runs: on cancel, put
                 // the stage input back so the world stays consistent (audit M11).

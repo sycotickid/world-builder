@@ -63,6 +63,13 @@ fn golden_hashes() {
     }
     let text =
         std::fs::read_to_string(&path).expect("golden file missing; run with TERRAFORGE_BLESS=1");
+    // A re-bless without an engine bump would hide an output change (SPEC §4.5).
+    let header = text.lines().next().unwrap_or_default();
+    assert_eq!(
+        header,
+        format!("# engine {}", worldcore::ENGINE_VERSION),
+        "golden file was blessed for another engine version: bump ENGINE_VERSION and re-bless"
+    );
     let expected: BTreeMap<String, String> = text
         .lines()
         .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
