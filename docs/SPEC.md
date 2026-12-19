@@ -405,10 +405,14 @@ Project
 
 **Climate model.** Layered and interpretable, not a GCM.
 1. **2D Budyko–Sellers EBM:** `C·∂T/∂t = Q(1 − α) − OLR + ∇·(D∇T)`.
-   - Albedo responds to ice, desert, forest and ocean.
-   - Heat capacity is high over ocean and low over land (continentality).
-   - The coarse EBM diffuses away the land–sea contrast below ≈ 3000 km, so the seasonal anomaly over land is amplified with distance from the sea (annual mean unchanged). The surface temperature *and* the circulation (thermal lows, ITCZ) use the amplified seasons, so summer continents pull the rain belt and monsoon inland (ITCZ to ≈ 15–20° over large tropical continents).
+   - **Two surface tiles per coarse cell**, land and ocean, each with its own heat capacity (land 5 MJ m⁻² K⁻¹, 40 m mixed layer, sea ice) and albedo. They share the cell's horizontal transport and exchange heat through the boundary layer (12 W m⁻² K⁻¹). A cell without land (or sea) keeps a virtual tile of the other kind, so land and sea temperatures interpolate cleanly across coasts. Mixing both into one cell temperature gave coastal land the ocean's thermal inertia and delayed the land seasons (and the monsoon rains) by about a month.
+   - Each monthly step eliminates the two tiles per cell and solves a symmetric system for the cell mean (conjugate gradients). Steps are time-centred (θ = 0.55); backward Euler would lag the fast land response by half a step.
+   - **Maritime advection:** a land tile also exchanges heat (up to 20 W m⁻² K⁻¹, scaled by wind speed) with the sea surface upwind along the monthly steering wind, sampled 200–2000 km back. Western coasts in the westerlies get mild winters; eastern coasts stay continental.
+   - Albedo responds to ice, desert, forest and ocean. Forest canopy masks lying snow (snow-covered forest albedo 0.35 rather than 0.62), so boreal springs are not held back by bright snow. Ice sheets keep albedo 0.7 year round.
+   - The coarse EBM still diffuses away part of the land–sea contrast, so the land tile's seasonal anomaly is amplified a little with distance from the sea (annual mean unchanged). The circulation (thermal lows, ITCZ) sees a stronger amplification, and the land heating leads the land temperature by half a month (`T + τ·dT/dt`, the column heating that drives the flow). Summer continents pull the rain belt and monsoon inland (ITCZ to ≈ 15–20° over large tropical continents) on time: rains peak in Jul–Aug north and Jan–Feb south.
+   - **Surface temperature** = sea-level temperature − lapse rate × surface height, plus plateau heating (2 K per km of broad, coarse-scale elevation: wide plateaus are warmer than the free air at their height) where ice free. Over ice sheets the surface inversion cools the polar night by up to 8 K.
    - Integrate in monthly steps until the seasonal cycle converges.
+   - **Ice sheets** (`climate/icesheet.rs`) are bistable, so their extent comes from the glacial maximum and the sheet's own mass balance. Start from the glacial extent (with ice-age cycles: land connected to an accumulation area with LGM summers below 10 °C; otherwise bare-ground accumulation areas). Thickness follows a Nye plastic profile `H = √(2·h₀·d)` from the margin distance `d` (τ = 100 kPa, ≤ 4 km); the surface rises by 0.7·H (isostasy). Surface mass balance is snowfall minus positive-degree-day melt (7 mm w.e. K⁻¹ day⁻¹, 4 K spread) at the ice-surface temperature (lapse rate plus the sunlight the ice reflects). A sheet survives while its *integrated* balance is non-negative (interior accumulation feeds an ablation zone at the margin); a sheet in deficit drops its ablating margin ring by ring, a sheet in surplus advances into land that gains mass as a thin margin, iterated to equilibrium. The sheets feed back on the second EBM pass (albedo, surface height); output temperatures are at the ice surface, and `Climate::ice_thickness` gives `H`. The recent epoch takes them as present-day ice.
 2. **Circulation.**
    - Cell count per hemisphere comes from the thermal Rossby number (rotation, radius, temperature contrast).
    - The ITCZ follows the thermal equator.
@@ -426,8 +430,12 @@ Project
    - The resulting SST anomalies feed back into the EBM (2 passes).
 5. **Moisture.**
    - Evaporation depends on SST and wind over ocean, and on soil moisture over land (recycling).
-   - Moisture is advected semi-Lagrangian along the monthly wind.
+   - Moisture is advected semi-Lagrangian along the monthly wind, and mixed by transient eddies (4 + 14 × storm-track factor, in 10⁶ m²/s). The eddy flux carries midlatitude vapour poleward, which feeds polar precipitation (polar land ≈ Earth's, polar ocean ≈ 0.6 of it).
    - Precipitation comes from orographic lift (giving rain shadows), convergence (ITCZ and monsoons), fronts (storm tracks) and convection.
+
+Output: `tempMonthly`, `precipMonthly`, `windMonthly`, jets, currents, ice-sheet thickness.
+
+**Earth validation** (`crates/worldcore/tests/earth_climate.rs`, ignored by default; see §13). Runs climate, recent epoch and biomes on ETOPO1 ice-surface topography (0.5° fixture) with Earth orbit and pre-industrial gases, and reports zonal-mean T and P against NCEP/NCAR, GPCP and University of Delaware climatologies, monthly cycles in 14 reference regions, Köppen shares against Peel et al. (2007) and ice-sheet cover. `climate::simulate_with` with `surface_includes_ice` keeps imported ice-surface topography from being raised twice. Current scores (Standard): zonal RMSE T 1.8 K (land 2.0 K), P 400 mm (land 245 mm); land P 720 mm (obs 725); monsoon rain-peak timing within ±0.6 month; Köppen A 16.5 / B 29.3 / C 11.4 / D 24.9 / E 18.0 % (Antarctica included); Antarctica 99 % and Greenland 76 % ice covered.
 
 Output: `tempMonthly`, `precipMonthly`, `windMonthly`, jets, currents.
 
@@ -449,7 +457,7 @@ Output: `tempMonthly`, `precipMonthly`, `windMonthly`, jets, currents.
 **Outlet breaching.** Open lakes deeper than their equilibrium depth have their outlet channel incised (least-cost breaching, after Lindsay). Deep lakes keep their depth only where structure protects them: glacial scour on former ice-sheet beds, rift grabens and subsiding basins. Unprotected humid basins keep only a shallow floor lake, and pits smaller than 4 cells drain completely. Endorheic lakes are sized by the evaporation balance. The rule depends only on the lake bed, so a repeated hydro pass does not cut further. Target: open and salt lakes together cover about 1–3% of land.
 
 ### 6.8 Recent epoch: weather and events
-- **Ice ages:** Milankovitch-style cycles change ice sheets and sea level (about −120 m), which opens land bridges. They also leave moraines, glacial lakes and loess.
+- **Ice ages:** Milankovitch-style cycles change ice sheets and sea level (about −120 m), which opens land bridges. They also leave moraines, glacial lakes and loess. Present-day ice sheets are the climate stage's equilibrium sheets (§6.6): polar land whose sheet survives on its own height and albedo stays glaciated, as Greenland and Antarctica do.
 - **ENSO-like variability** gives drought and flood frequencies.
 - **Floodplains and wetlands** are derived from slope, river order and discharge variance.
 - **Desertification and greening:** the aridity index `P/PET` evolves with a vegetation–albedo feedback. Paleo overlays mark former lakes and paleo-rivers.
@@ -751,7 +759,7 @@ Tooling: pnpm workspaces, Cargo workspace, Tauri CLI v2, Biome, Vitest, Playwrig
 | History storage grows large (long runs, many forks) | Frames f16 + zstd compressed. Checkpoints sparse, with deterministic re-sim between them. A "prune branch" action. |
 | Platform leaks block future macOS/Linux/web ports | Core-only determinism tests already run on Linux in CI. Platform code stays in `apps/desktop`. URLs go through `tileUrl()`. |
 | Memory at Ultra | Memory-mapped fields, Tier A only for monthly fields, a quality gate based on available RAM |
-| Climate looks "procedural" | Validate on a real Earth DEM fixture: zonal T/P and Köppen distribution against observed data |
+| Climate looks "procedural" | Validated on a real Earth DEM fixture (ETOPO1, 0.5°): zonal T/P, regional seasonal cycles, Köppen shares and ice-sheet cover against observed climatologies (§6.6, `tests/earth_climate.rs`) |
 | Extreme population is slow | Bands on a coarsened graph, yearly steps only within the last N kyr, decadal before that |
 
 ---
@@ -772,6 +780,7 @@ Tooling: pnpm workspaces, Cargo workspace, Tauri CLI v2, Biome, Vitest, Playwrig
 | 10 | Updates | Tauri updater reading `latest.json` from **GitHub Releases**; CI builds and uploads signed update bundles on version tags. |
 | 11 | Code signing | Signing hooks in the Windows build/CI driven by env vars (certificate thumbprint or Azure Trusted Signing). **Unsigned** until a certificate is provided. |
 | 12 | Niche landforms | After the core pipeline: a sparse landforms stage (moraine islands à la Long Island, canyons à la Grand Canyon, glacial/fluvial/coastal features) between epoch and biomes. Each kind appears only where conditions justify it. |
+| 13 | Climate validation data | The Earth validation test (§6.6) uses a public-domain NOAA ETOPO1 fixture (0.5°, 518 KB, test-only, never shipped or used by world generation) and observed reference numbers hard-coded with citations (NCEP/NCAR R1, GPCP v2.3, University of Delaware v5.01, Peel et al. 2007). |
 
 ### Remaining open questions
 None blocking. Revisit during M10: how eras are presented (a chronicle view vs. a timeline-only view).

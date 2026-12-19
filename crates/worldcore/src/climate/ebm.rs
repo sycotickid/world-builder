@@ -17,6 +17,10 @@ use crate::math::{self, lerp, smoothstep};
 pub const C_OCEAN: f64 = 4.18e6 * 40.0;
 pub const C_ICE: f64 = 1.2e7;
 pub const C_LAND: f64 = 5.0e6;
+/// Surface albedo of an ice sheet.
+pub const ICE_ALBEDO: f64 = 0.7;
+/// Albedo of snow-covered forest.
+pub const SNOW_FOREST_ALBEDO: f64 = 0.35;
 
 /// Per-cell surface description for the EBM.
 #[derive(Clone, Debug, Default)]
@@ -27,8 +31,12 @@ pub struct Surface {
     pub zland: Vec<f64>,
     /// Aridity 0 (humid) .. 1 (desert) of the land part.
     pub arid: Vec<f64>,
-    /// Extra heating from ocean heat transport anomalies (W/m², annual).
+    /// Extra heating of the ocean tile from ocean heat transport anomalies (W/m², annual).
     pub ocean_flux: Vec<f64>,
+    /// Share of the land part under an ice sheet (0..1).
+    pub ice: Vec<f64>,
+    /// Forest share of the land part (0..1): forest canopy masks lying snow.
+    pub forest: Vec<f64>,
 }
 
 /// Sea-ice cover (0..1) from the sea-level temperature of an ocean cell.
@@ -51,6 +59,15 @@ pub fn surface_albedo(t: f64, land: f64, zland: f64, arid: f64, lapse: f64) -> f
     lerp(a_o, a_l, land)
 }
 
+/// Land-surface albedo with snow masked by forest canopy (boreal forest stays dark under
+/// snow) and ice sheets bright year round.
+#[inline]
+pub fn land_albedo(t_surface: f64, arid: f64, forest: f64, ice: f64) -> f64 {
+    let snow_albedo = lerp(0.62, SNOW_FOREST_ALBEDO, forest);
+    let a = lerp(lerp(0.13, 0.27, arid), snow_albedo, snow(t_surface));
+    lerp(a, a.max(ICE_ALBEDO), ice)
+}
+
 /// Planetary (top-of-atmosphere) albedo: clouds plus attenuated surface albedo, with a
 /// zenith-angle/cloudiness term increasing poleward (Legendre P₂).
 #[inline]
@@ -64,15 +81,29 @@ pub fn heat_capacity(t: f64, land: f64) -> f64 {
     lerp(lerp(C_OCEAN, C_ICE, sea_ice(t)), C_LAND, land)
 }
 
-/// Converged seasonal cycle.
+/// Converged seasonal cycle. Each coarse cell carries two surface tiles, land and ocean,
+/// with their own heat capacity and albedo; they share the cell's horizontal heat transport
+/// and exchange heat through the boundary layer. A cell without land (or without sea)
+/// still carries a virtual tile of the other kind: what a small island (or lake) there
+/// would feel, used to interpolate land and sea temperatures across coasts.
 #[derive(Clone, Debug)]
 pub struct State {
-    /// Monthly-mean sea-level temperature per cell (°C).
+    /// Monthly-mean sea-level temperature per cell, area-weighted over the tiles (°C).
     pub monthly: Vec<[f64; 12]>,
-    /// Temperature at the end of December (restart state).
-    pub end: Vec<f64>,
+    /// Monthly-mean land-tile and ocean-tile temperatures (°C).
+    pub land: Vec<[f64; 12]>,
+    pub ocean: Vec<[f64; 12]>,
+    /// Tile temperatures at the end of December (restart state).
+    pub end: Tiles,
     pub years: usize,
     pub cg_iterations: usize,
+}
+
+/// Land and ocean tile temperatures per cell (°C).
+#[derive(Clone, Debug)]
+pub struct Tiles {
+    pub land: Vec<f64>,
+    pub ocean: Vec<f64>,
 }
 
 /// Jacobi-preconditioned CG for `(diag + L)·x = b`, `L` the graph Laplacian with per-slot
@@ -141,6 +172,55 @@ pub fn solve_cg(
     max_iter
 }
 
+/// Distances (km) of the upwind samples and the e-folding length of their weight.
+const UPWIND_KM: [f64; UPWIND_TAPS] = [200.0, 450.0, 750.0, 1100.0, 1500.0, 2000.0];
+const UPWIND_L_KM: f64 = 900.0;
+pub const UPWIND_TAPS: usize = 6;
+/// Maritime advection: heat exchange (W m⁻² K⁻¹) of a land tile with the sea surface
+/// upwind of it, at full maritime fetch and a strong wind.
+pub const ADVECTION_K: f64 = 20.0;
+
+/// Upwind sea fetch per cell and month: sample cells along the steering wind's back
+/// trajectory and the wind-speed factor. Westerlies carry ocean air far inland on western
+/// coasts (mild winters), while eastern coasts in the westerlies stay continental.
+#[derive(Clone, Debug, Default)]
+pub struct Upwind {
+    pub taps: Vec<[[u32; UPWIND_TAPS]; 12]>,
+    pub gain: Vec<[f64; 12]>,
+}
+
+impl Upwind {
+    /// From a monthly wind (east, north; m/s) per cell.
+    pub fn new(geo: &Geo, wind: &[[[f64; 2]; 12]], radius_km: f64) -> Self {
+        let mesh = geo.mesh;
+        let n = geo.len();
+        let mut taps = vec![[[0u32; UPWIND_TAPS]; 12]; n];
+        let mut gain = vec![[0.0; 12]; n];
+        for c in 0..n {
+            let p = mesh.points[c];
+            let mut hint = None;
+            for m in 0..12 {
+                let u = wind[c][m];
+                let s = math::sqrt(u[0] * u[0] + u[1] * u[1]);
+                gain[c][m] = s / (s + 5.0);
+                if s < 1e-6 {
+                    taps[c][m] = [c as u32; UPWIND_TAPS];
+                    continue;
+                }
+                let back = math::normalize(geo.to3(c, [-u[0] / s, -u[1] / s]));
+                let axis = math::normalize(math::cross(p, back));
+                for (k, &x) in UPWIND_KM.iter().enumerate() {
+                    let q = math::normalize(math::rotate(p, axis, x / radius_km));
+                    let t = mesh.nearest(q, hint);
+                    hint = Some(t);
+                    taps[c][m][k] = t;
+                }
+            }
+        }
+        Self { taps, gain }
+    }
+}
+
 pub struct Ebm<'a> {
     pub geo: &'a Geo<'a>,
     pub rad: &'a Radiative,
@@ -149,6 +229,8 @@ pub struct Ebm<'a> {
     pub surf: &'a Surface,
     /// Per-slot diffusion coefficient D·ℓ/d (see [`edge_diffusivity`]).
     pub dk: &'a [f64],
+    /// Upwind sea fetch for maritime advection over land (none: no advection).
+    pub upwind: Option<&'a Upwind>,
 }
 
 const RTOL: f64 = 3e-3;
@@ -156,19 +238,50 @@ const RTOL: f64 = 3e-3;
 /// drifts more than 20 times it.
 const DRIFT_TOL: f64 = 0.03;
 const MAX_CG: usize = 400;
+/// Boundary-layer heat exchange between the land and ocean tiles of a cell (W m⁻² K⁻¹,
+/// per unit area of the receiving tile, scaled by the other tile's share).
+pub const TILE_EXCHANGE: f64 = 12.0;
+/// Time-centring of the monthly steps (0.5 = Crank–Nicolson, 1 = backward Euler). Backward
+/// Euler delays a fast (land) response by about half a step, i.e. two weeks; slightly
+/// off-centre keeps the damping of stiff modes.
+const THETA: f64 = 0.55;
 
 impl Ebm<'_> {
-    fn albedo(&self, c: usize, t: f64) -> f64 {
+    fn albedo_land(&self, c: usize, t: f64) -> f64 {
         let s = &self.surf;
-        let a_s = surface_albedo(t, s.land[c], s.zland[c], s.arid[c], self.rad.lapse_rate);
+        let get = |v: &[f64]| v.get(c).copied().unwrap_or(0.0);
+        let a_s = land_albedo(
+            t - self.rad.lapse_rate * s.zland[c],
+            s.arid[c],
+            get(&s.forest),
+            get(&s.ice),
+        );
         planetary_albedo(a_s, math::sin(self.geo.lat[c]), self.rad.aerosol_albedo)
     }
 
-    fn forcing(&self, c: usize) -> f64 {
+    fn albedo_ocean(&self, c: usize, t: f64) -> f64 {
+        let a_s = surface_albedo(t, 0.0, 0.0, 0.0, self.rad.lapse_rate);
+        planetary_albedo(a_s, math::sin(self.geo.lat[c]), self.rad.aerosol_albedo)
+    }
+
+    fn albedo(&self, c: usize, t: f64) -> f64 {
+        let s = &self.surf;
+        let a_s = surface_albedo(t, s.land[c], s.zland[c], s.arid[c], self.rad.lapse_rate);
+        let ice = s.ice.get(c).copied().unwrap_or(0.0) * s.land[c];
+        let a_s = lerp(a_s, a_s.max(ICE_ALBEDO), ice);
+        planetary_albedo(a_s, math::sin(self.geo.lat[c]), self.rad.aerosol_albedo)
+    }
+
+    /// Constant forcing of the land tile and of the ocean tile (ocean heat transport).
+    fn forcing_land(&self) -> f64 {
+        -self.rad.a + self.rad.forcing
+    }
+    fn forcing_ocean(&self, c: usize) -> f64 {
         -self.rad.a + self.rad.forcing + self.surf.ocean_flux.get(c).copied().unwrap_or(0.0)
     }
 
-    /// Annual-mean steady state (no heat capacity), albedo iterated with damping.
+    /// Annual-mean steady state of the cell mean (no heat capacity), albedo iterated with
+    /// damping.
     pub fn steady_annual(&self) -> (Vec<f64>, usize) {
         let n = self.geo.len();
         let area = &self.geo.mesh.area;
@@ -188,7 +301,11 @@ impl Ebm<'_> {
         let mut iters = 0;
         for _ in 0..6 {
             let rhs: Vec<f64> = (0..n)
-                .map(|c| area[c] * (qa[c] * (1.0 - alb[c]) + self.forcing(c)))
+                .map(|c| {
+                    let f = self.surf.land[c];
+                    let forcing = f * self.forcing_land() + (1.0 - f) * self.forcing_ocean(c);
+                    area[c] * (qa[c] * (1.0 - alb[c]) + forcing)
+                })
                 .collect();
             iters += solve_cg(self.geo, &diag, self.dk, &rhs, &mut t, RTOL, MAX_CG);
             for c in 0..n {
@@ -198,79 +315,185 @@ impl Ebm<'_> {
         (t, iters)
     }
 
-    /// Integrates monthly steps until the seasonal cycle converges. `init` is a restart
-    /// state (end of December); otherwise the annual steady state is used. From the second
-    /// year on, each solve starts from last year's solution for the same month shifted by
-    /// the drift since then, so late years need only a few CG iterations.
-    pub fn run(&self, init: Option<&[f64]>, max_years: usize) -> State {
+    /// Integrates monthly θ-steps until the seasonal cycle converges. `init` is a restart
+    /// state (end of December); otherwise the annual steady state is used.
+    ///
+    /// Each step eliminates the two tiles per cell (a 2×2 system that depends on the cell's
+    /// diffusive heat convergence) and solves the remaining symmetric positive definite
+    /// system for the cell-mean temperature, on which the horizontal transport acts. From
+    /// the second year on, each solve starts from last year's solution for the same month
+    /// shifted by the drift since then, so late years need only a few CG iterations.
+    pub fn run(&self, init: Option<&Tiles>, max_years: usize) -> State {
         let n = self.geo.len();
-        let area = &self.geo.mesh.area;
-        let (mut t, mut iters) = match init {
-            Some(t) => (t.to_vec(), 0),
-            None => self.steady_annual(),
+        let mesh = self.geo.mesh;
+        let area = &mesh.area;
+        let b = self.rad.b;
+        let th = THETA;
+        let (mut tl, mut to, mut iters) = match init {
+            Some(t) => (t.land.clone(), t.ocean.clone(), 0),
+            None => {
+                let (t, it) = self.steady_annual();
+                (t.clone(), t, it)
+            }
+        };
+        let dk_imp: Vec<f64> = self.dk.iter().map(|d| d * th).collect();
+        let mean = |tl: &[f64], to: &[f64]| -> Vec<f64> {
+            (0..n)
+                .map(|c| {
+                    let f = self.surf.land[c];
+                    f * tl[c] + (1.0 - f) * to[c]
+                })
+                .collect()
         };
         let dt = MONTH_SECONDS;
         let mut monthly = vec![[0.0; 12]; n];
+        let mut mland = vec![[0.0; 12]; n];
+        let mut mocean = vec![[0.0; 12]; n];
         let mut years = 0;
         let mut diag = vec![0.0; n];
         let mut rhs = vec![0.0; n];
+        // Per cell: ā, b̄ and the 2×2 elimination terms.
+        let mut elim = vec![[0.0f64; 7]; n];
         let mut starts: Vec<Vec<f64>> = Vec::new();
         let mut ends: Vec<Vec<f64>> = Vec::new();
-        let mut prev_drift = vec![0.0; n];
+        let mut prev_drift = (vec![0.0; n], vec![0.0; n]);
         for year in 0..max_years.max(1) {
             years = year + 1;
-            let t_start = t.clone();
+            let start_l = tl.clone();
+            let start_o = to.clone();
             for m in 0..12 {
+                let tm = mean(&tl, &to);
+                // Explicit part of the diffusion: (1 − θ)·L·T̄.
+                let lexp: Vec<f64> = (0..n)
+                    .map(|c| {
+                        let mut s = 0.0;
+                        for k in self.geo.slots(c) {
+                            s += self.dk[k] * (tm[c] - tm[mesh.nbr[k] as usize]);
+                        }
+                        (1.0 - th) * s
+                    })
+                    .collect();
+                // Upwind sea temperature and maritime share (explicit in the sea temperature).
+                let adv: Vec<(f64, f64)> = match self.upwind {
+                    Some(up) => (0..n)
+                        .map(|c| {
+                            let (mut sw, mut st, mut wt) = (0.0, 0.0, 0.0);
+                            for (k, &t) in up.taps[c][m].iter().enumerate() {
+                                let t = t as usize;
+                                let w = math::exp(-UPWIND_KM[k] / UPWIND_L_KM);
+                                let sea = w * (1.0 - self.surf.land[t]);
+                                sw += sea;
+                                st += sea * to[t];
+                                wt += w;
+                            }
+                            if sw > 1e-9 {
+                                (ADVECTION_K * up.gain[c][m] * sw / wt, st / sw)
+                            } else {
+                                (0.0, 0.0)
+                            }
+                        })
+                        .collect(),
+                    None => vec![(0.0, 0.0); n],
+                };
                 for c in 0..n {
-                    let cap = heat_capacity(t[c], self.surf.land[c]);
-                    let a = self.albedo(c, t[c]);
-                    diag[c] = area[c] * (cap / dt + self.rad.b);
-                    rhs[c] =
-                        area[c] * (cap / dt * t[c] + self.q[c][m] * (1.0 - a) + self.forcing(c));
+                    let f = self.surf.land[c];
+                    let cl = C_LAND;
+                    let co = lerp(C_OCEAN, C_ICE, sea_ice(to[c]));
+                    let kl = TILE_EXCHANGE * (1.0 - f);
+                    let ko = TILE_EXCHANGE * f;
+                    let (ka, t_up) = adv[c];
+                    let all = cl / dt + th * (b + kl + ka);
+                    let alo = -th * kl;
+                    let aoo = co / dt + th * (b + ko);
+                    let aol = -th * ko;
+                    let q = self.q[c][m];
+                    // Explicit diffusion enters each tile per unit area.
+                    let dexp = -lexp[c] / area[c];
+                    let rl = cl / dt * tl[c]
+                        + q * (1.0 - self.albedo_land(c, tl[c]))
+                        + self.forcing_land()
+                        - (1.0 - th) * (b * tl[c] + kl * (tl[c] - to[c]) + ka * tl[c])
+                        + ka * t_up
+                        + dexp;
+                    let ro = co / dt * to[c]
+                        + q * (1.0 - self.albedo_ocean(c, to[c]))
+                        + self.forcing_ocean(c)
+                        - (1.0 - th) * (b * to[c] + ko * (to[c] - tl[c]))
+                        + dexp;
+                    let det = all * aoo - alo * aol;
+                    let a_bar = (f * (aoo * rl - alo * ro) + (1.0 - f) * (all * ro - aol * rl)) / det;
+                    let b_bar = (f * (aoo - alo) + (1.0 - f) * (all - aol)) / det;
+                    elim[c] = [a_bar, b_bar, rl, ro, all, alo, aoo];
+                    diag[c] = area[c] / b_bar;
+                    rhs[c] = area[c] * a_bar / b_bar;
                 }
                 let mut x: Vec<f64> = if year > 0 {
-                    (0..n).map(|c| ends[m][c] + (t[c] - starts[m][c])).collect()
+                    (0..n).map(|c| ends[m][c] + (tm[c] - starts[m][c])).collect()
                 } else {
-                    t.clone()
+                    tm.clone()
                 };
-                iters += solve_cg(self.geo, &diag, self.dk, &rhs, &mut x, RTOL, MAX_CG);
+                iters += solve_cg(self.geo, &diag, &dk_imp, &rhs, &mut x, RTOL, MAX_CG);
+                // Recover the tiles from the implicit diffusive convergence.
                 for c in 0..n {
-                    monthly[c][m] = 0.5 * (t[c] + x[c]);
+                    let [a_bar, b_bar, rl, ro, all, alo, aoo] = elim[c];
+                    let f = self.surf.land[c];
+                    let aol = -th * TILE_EXCHANGE * f;
+                    let dv = (x[c] - a_bar) / b_bar;
+                    let det = all * aoo - alo * aol;
+                    let nl = (aoo * (rl + dv) - alo * (ro + dv)) / det;
+                    let no = (all * (ro + dv) - aol * (rl + dv)) / det;
+                    mland[c][m] = 0.5 * (tl[c] + nl);
+                    mocean[c][m] = 0.5 * (to[c] + no);
+                    monthly[c][m] = f * mland[c][m] + (1.0 - f) * mocean[c][m];
+                    tl[c] = nl;
+                    to[c] = no;
                 }
-                let start = std::mem::replace(&mut t, x);
                 if year == 0 {
-                    starts.push(start);
-                    ends.push(t.clone());
+                    starts.push(tm);
+                    ends.push(x);
                 } else {
-                    starts[m] = start;
-                    ends[m].copy_from_slice(&t);
+                    starts[m] = tm;
+                    ends[m] = x;
                 }
             }
-            let mut max_drift: f64 = 0.0;
-            for c in 0..n {
-                max_drift = max_drift.max((t[c] - t_start[c]).abs());
-            }
-            let mean_drift = (0..n).map(|c| (t[c] - t_start[c]).abs()).sum::<f64>() / n as f64;
+            let drift_l: Vec<f64> = (0..n).map(|c| tl[c] - start_l[c]).collect();
+            let drift_o: Vec<f64> = (0..n).map(|c| to[c] - start_o[c]).collect();
+            let dmean: Vec<f64> = (0..n)
+                .map(|c| {
+                    let f = self.surf.land[c];
+                    f * drift_l[c] + (1.0 - f) * drift_o[c]
+                })
+                .collect();
+            let max_drift = dmean.iter().fold(0.0f64, |a, d| a.max(d.abs()));
+            let mean_drift = dmean.iter().map(|d| d.abs()).sum::<f64>() / n as f64;
             if mean_drift < DRIFT_TOL && max_drift < 20.0 * DRIFT_TOL {
                 break;
             }
             // Aitken extrapolation of the geometric approach to the periodic state (slow
-            // ocean mixed layer), per cell where two successive drifts agree in sign.
-            let drift: Vec<f64> = (0..n).map(|c| t[c] - t_start[c]).collect();
+            // ocean mixed layer), per tile where two successive drifts agree in sign.
             if year == 1 && year + 1 < max_years {
-                for c in 0..n {
-                    let (d, dp) = (drift[c], prev_drift[c]);
-                    if d * dp > 0.0 && d.abs() < 0.9 * dp.abs() {
-                        let rho = d / dp;
-                        t[c] += (d * rho / (1.0 - rho)).clamp(-4.0 * d.abs(), 4.0 * d.abs());
+                let aitken = |t: &mut [f64], drift: &[f64], prev: &[f64]| {
+                    for c in 0..n {
+                        let (d, dp) = (drift[c], prev[c]);
+                        if d * dp > 0.0 && d.abs() < 0.9 * dp.abs() {
+                            let rho = d / dp;
+                            t[c] += (d * rho / (1.0 - rho)).clamp(-4.0 * d.abs(), 4.0 * d.abs());
+                        }
                     }
-                }
+                };
+                aitken(&mut tl, &drift_l, &prev_drift.0);
+                aitken(&mut to, &drift_o, &prev_drift.1);
             }
-            prev_drift = drift;
+            prev_drift = (drift_l, drift_o);
         }
         State {
             monthly,
-            end: t,
+            land: mland,
+            ocean: mocean,
+            end: Tiles {
+                land: tl,
+                ocean: to,
+            },
             years,
             cg_iterations: iters,
         }

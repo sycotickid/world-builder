@@ -10,6 +10,7 @@ pub mod atmosphere;
 pub mod circulation;
 pub mod ebm;
 pub mod geom;
+pub mod icesheet;
 pub mod jets;
 pub mod moisture;
 pub mod ocean;
@@ -63,6 +64,9 @@ pub struct Climate {
     pub hadley_edge_deg: f32,
     /// Ocean basins large enough to carry gyres.
     pub ocean_basins: u32,
+    /// Equilibrium ice-sheet thickness (m, 0 = none). The ice surface stands
+    /// `icesheet::SURFACE_RISE·H` above the bedrock `elevation`; temperatures are given there.
+    pub ice_thickness: Vec<f32>,
 }
 
 impl Climate {
@@ -76,9 +80,26 @@ impl Climate {
 
 /// W/m² of EBM heating per K of SST anomaly.
 const OCEAN_COUPLING: f64 = 3.0;
-/// Seasonal-anomaly amplification over land: at the coast and deep inland (added).
-const CONT_COAST: f64 = 0.9;
-const CONT_INLAND: f64 = 1.1;
+/// Seasonal-anomaly amplification of the land surface temperature: at the coast and deep
+/// inland (added). Small, since the land tiles of the EBM already carry most of the
+/// continental seasonality; it restores what the coarse grid diffuses away.
+const CONT_COAST: f64 = 0.2;
+const CONT_INLAND: f64 = 0.4;
+/// The same for the circulation (thermal lows and the ITCZ): column heating over a summer
+/// continent outruns its surface warming, so monsoon lows respond more strongly.
+const CIRC_COAST: f64 = 0.9;
+const CIRC_INLAND: f64 = 1.1;
+/// Phase lead (months) of the land heating that drives the circulation over its surface
+/// temperature: thermal lows and the ITCZ follow the net energy input to the column, which
+/// leads the monthly-mean land temperature by about its thermal response time
+/// (`T + τ·dT/dt`, τ ≈ C_land/B ≈ 0.5–1 month).
+const CIRC_LEAD_MONTHS: f64 = 0.5;
+/// Surface warming per metre of broad (coarse-scale) elevation, K/m: wide plateaus stand
+/// several kelvin above the free-air lapse rate (Tibet ≈ +10 K).
+const PLATEAU_WARMING: f64 = 2.0e-3;
+/// Surface-based inversion over ice sheets in the polar night (K): the snow surface
+/// radiates far below the air aloft, giving the flat "coreless" Antarctic winter.
+const ICE_INVERSION_K: f64 = 8.0;
 /// Seasonal range (K) at which the amplification is halved.
 const CONT_RANGE_K: f64 = 15.0;
 
@@ -194,6 +215,19 @@ fn storm_field(geo: &Geo, jets: &[Vec<jets::Jet>]) -> Vec<[f64; 12]> {
 
 /// Runs the full climate stage on a world.
 pub fn simulate(world: &World, ctx: &Ctx) -> StageResult<Climate> {
+    simulate_with(world, ctx, &Options::default())
+}
+
+/// Options for validation runs; the default is what every generated world uses.
+#[derive(Clone, Debug, Default)]
+pub struct Options {
+    /// The elevation already includes ice sheets (imported ice-surface topography, e.g.
+    /// the Earth validation DEM): ice sheets are found but do not raise the surface again.
+    pub surface_includes_ice: bool,
+}
+
+/// [`simulate`] with explicit [`Options`].
+pub fn simulate_with(world: &World, ctx: &Ctx, opts: &Options) -> StageResult<Climate> {
     let cfg = &world.config;
     let key = Key::from_seed(&cfg.seed).derive("climate");
     let stage = "climate";
@@ -264,19 +298,52 @@ pub fn simulate(world: &World, ctx: &Ctx) -> StageResult<Climate> {
             |_| true,
             max_d,
         );
+        // Inland weight 0 (coast) .. 1 (deep interior); sea cells are marked −1.
         (0..nf)
             .map(|c| {
                 if land_f[c] < 0.5 {
-                    1.0
+                    -1.0
                 } else {
                     let km = f64::from(d[c]).min(max_d) * r_km;
-                    1.0 + CONT_COAST + CONT_INLAND * smoothstep(100.0, 2000.0, km)
+                    smoothstep(100.0, 2000.0, km)
                 }
             })
             .collect::<Vec<f64>>()
     };
-    let cont_c = grid.to_coarse(fine, &continentality);
+    let cont_gain = |w: f64, coast: f64, inland: f64| -> f64 {
+        if w < 0.0 { 1.0 } else { 1.0 + coast + inland * w }
+    };
+    // Continentality of the land part of each coarse cell (for its land tile).
+    let cont_c: Vec<f64> = {
+        let lc: Vec<f64> = (0..nf)
+            .map(|c| land_f[c] * cont_gain(continentality[c], CIRC_COAST, CIRC_INLAND))
+            .collect();
+        let lc = grid.to_coarse(fine, &lc);
+        (0..nc)
+            .map(|c| {
+                if land_c[c] > 1e-6 {
+                    lc[c] / land_c[c]
+                } else {
+                    1.0 + CIRC_COAST
+                }
+            })
+            .collect()
+    };
     let zmean_c = grid.to_coarse(fine, &zpos_f);
+    // Broad high terrain heats the air above it (elevated heat source): the surface of a
+    // wide plateau is warmer than the free atmosphere at its height. The excess scales with
+    // the large-scale (coarse, smoothed) elevation, so isolated peaks get none of it.
+    let zbig_c = {
+        let mut z = zmean_c.clone();
+        cgeo.smooth(&mut z, 1, None);
+        z
+    };
+    let plateau_f: Vec<f64> = {
+        let zb = grid.to_fine(&zbig_c);
+        (0..nf)
+            .map(|c| PLATEAU_WARMING * zb[c].min(zpos_f[c]).max(0.0))
+            .collect()
+    };
     let table = solar::InsolationTable::new(&cfg.planet);
     let q_c: Vec<[f64; 12]> = cgeo
         .lat
@@ -285,9 +352,14 @@ pub fn simulate(world: &World, ctx: &Ctx) -> StageResult<Climate> {
         .collect();
     let mut surf = ebm::Surface {
         land: land_c.clone(),
-        zland: zl_c,
+        // Snow cover is judged at the plateau-warmed surface.
+        zland: (0..nc)
+            .map(|c| zl_c[c] - PLATEAU_WARMING / lapse * zbig_c[c].min(zl_c[c]).max(0.0))
+            .collect(),
         arid: vec![0.0; nc],
         ocean_flux: vec![0.0; nc],
+        ice: vec![0.0; nc],
+        forest: vec![0.0; nc],
     };
     let ocean_c: Vec<bool> = land_c.iter().map(|&l| l < 0.5).collect();
     let hadley0 = circulation::belts(cfg, circulation::CONTRAST_EARTH).hadley_deg;
@@ -295,13 +367,59 @@ pub fn simulate(world: &World, ctx: &Ctx) -> StageResult<Climate> {
     ctx.report(stage, 0.05);
     ctx.check()?;
 
-    let amplified = |t: &[[f64; 12]]| -> Vec<[f64; 12]> {
-        t.iter()
-            .zip(&cont_c)
-            .map(|(&m, &g)| amplify_seasons(m, g))
+    // Temperature seen by the circulation: the land tile with its sub-grid continental
+    // seasons, mixed with the ocean tile by land fraction.
+    let amplified = |st: &ebm::State| -> Vec<[f64; 12]> {
+        (0..nc)
+            .map(|c| {
+                let l = amplify_seasons(st.land[c], cont_c[c]);
+                let l: [f64; 12] = std::array::from_fn(|m| {
+                    l[m] + CIRC_LEAD_MONTHS * 0.5 * (l[(m + 1) % 12] - l[(m + 11) % 12])
+                });
+                let f = land_c[c];
+                std::array::from_fn(|m| f * l[m] + (1.0 - f) * st.ocean[c][m])
+            })
             .collect()
     };
 
+    // Fine sea-level temperature: land cells take the land tile with the sub-grid
+    // continental seasons, sea cells the ocean tile.
+    let fine_sl = |st: &ebm::State| -> Vec<[f64; 12]> {
+        let mut out = vec![[0.0; 12]; nf];
+        for m in 0..12 {
+            let lcol: Vec<f64> = st.land.iter().map(|v| v[m]).collect();
+            let ocol: Vec<f64> = st.ocean.iter().map(|v| v[m]).collect();
+            let (lf, of) = (grid.to_fine(&lcol), grid.to_fine(&ocol));
+            for c in 0..nf {
+                out[c][m] = if land_f[c] > 0.5 { lf[c] } else { of[c] };
+            }
+        }
+        out.par_iter_mut()
+            .zip(&continentality)
+            .for_each(|(m, &w)| *m = amplify_seasons(*m, cont_gain(w, CONT_COAST, CONT_INLAND)));
+        out
+    };
+
+    let q_fine: Vec<[f64; 12]> = fgeo
+        .lat
+        .iter()
+        .map(|l| table.months(l.to_degrees()))
+        .collect();
+    let ice_h: Vec<f32>;
+    let zsurf_f: Vec<f64>;
+    // Maritime advection for the first pass: idealised trades and westerlies.
+    let up1 = {
+        let wind: Vec<[[f64; 2]; 12]> = (0..nc)
+            .map(|c| {
+                let la = cgeo.lat[c].to_degrees().abs();
+                let hd = hadley0;
+                let u = 8.0 * smoothstep(0.8 * hd, 1.15 * hd, la) * smoothstep(2.3 * hd, 1.9 * hd, la)
+                    - 6.0 * smoothstep(0.75 * hd, 0.4 * hd, la);
+                [[u, 0.0]; 12]
+            })
+            .collect();
+        ebm::Upwind::new(cgeo, &wind, s.radius_m / 1000.0)
+    };
     // Pass 1: EBM → circulation → ocean → coarse moisture (for desert albedo).
     let st1 = ebm::Ebm {
         geo: cgeo,
@@ -309,11 +427,12 @@ pub fn simulate(world: &World, ctx: &Ctx) -> StageResult<Climate> {
         q: &q_c,
         surf: &surf,
         dk: &dk,
+        upwind: Some(&up1),
     }
     .run(None, 12);
     ctx.report(stage, 0.25);
     ctx.check()?;
-    let circ1 = diagnose(&s, cgeo, &amplified(&st1.monthly), &land_c);
+    let circ1 = diagnose(&s, cgeo, &amplified(&st1), &land_c);
     let ann1 = annual(&st1.monthly);
     let ocean_input = |t_annual: &'_ [f64], wind: &'_ [[[f64; 2]; 12]]| -> ocean::OceanState {
         ocean::simulate(&ocean::OceanInput {
@@ -353,7 +472,7 @@ pub fn simulate(world: &World, ctx: &Ctx) -> StageResult<Climate> {
             elev: &zmean_c,
             land: &land_c,
             t_surf: &ts,
-            sst: &st1.monthly,
+            sst: &st1.ocean,
             wind: &circ1.wind,
             transport: &circ1.twind,
             itcz: &circ1.itcz,
@@ -366,6 +485,64 @@ pub fn simulate(world: &World, ctx: &Ctx) -> StageResult<Climate> {
             let t = ann1[c] - lapse * surf.zland[c];
             surf.arid[c] = (1.0 - smoothstep(150.0, 750.0, p)) * smoothstep(3.0, 15.0, t);
         }
+        // Forest cover (masks snow): humid land with a real growing season.
+        for c in 0..nc {
+            let warm = st1.land[c].iter().copied().fold(f64::MIN, f64::max) - lapse * surf.zland[c];
+            surf.forest[c] = (1.0 - surf.arid[c]) * smoothstep(6.0, 14.0, warm);
+        }
+        // Equilibrium ice sheets from the first-pass climate (SPEC §6.6): they feed back
+        // on the second pass through albedo and surface height.
+        let mut ts_f = surf_t(&fine_sl(&st1), &zpos_f);
+        for (t, &w) in ts_f.iter_mut().zip(&plateau_f) {
+            for v in t.iter_mut() {
+                *v += w;
+            }
+        }
+        let p_cols: Vec<Vec<f64>> = (0..12)
+            .map(|m| {
+                let col: Vec<f64> = m1.precip.iter().map(|v| v[m]).collect();
+                grid.to_fine(&col)
+            })
+            .collect();
+        let p_f: Vec<[f64; 12]> = (0..nf)
+            .map(|c| std::array::from_fn(|m| p_cols[m][c].max(0.0)))
+            .collect();
+        let land_b: Vec<bool> = land_f.iter().map(|&l| l > 0.5).collect();
+        ice_h = icesheet::IceInput {
+            mesh: fine,
+            radius_km: s.radius_m / 1000.0,
+            gravity_rel: cfg.planet.g_rel(),
+            land: &land_b,
+            t_surf: &ts_f,
+            precip: &p_f,
+            insolation: &q_fine,
+            lapse,
+            ice_ages: cfg.climate.ice_age_cycles,
+            surface_includes_ice: opts.surface_includes_ice,
+        }
+        .equilibrium();
+        let rise = |h: f32| {
+            if opts.surface_includes_ice {
+                0.0
+            } else {
+                icesheet::SURFACE_RISE * f64::from(h)
+            }
+        };
+        zsurf_f = (0..nf).map(|c| zpos_f[c] + rise(ice_h[c])).collect();
+        let iced: Vec<f64> = (0..nf)
+            .map(|c| if ice_h[c] > 0.0 { land_f[c] } else { 0.0 })
+            .collect();
+        let iced = grid.to_coarse(fine, &iced);
+        let lz: Vec<f64> = (0..nf).map(|c| land_f[c] * zsurf_f[c]).collect();
+        let lz = grid.to_coarse(fine, &lz);
+        for c in 0..nc {
+            if land_c[c] > 1e-6 {
+                surf.ice[c] = (iced[c] / land_c[c]).clamp(0.0, 1.0);
+                let zl = lz[c] / land_c[c];
+                surf.zland[c] = zl - PLATEAU_WARMING / lapse * zbig_c[c].min(zl).max(0.0);
+                surf.forest[c] *= 1.0 - surf.ice[c];
+            }
+        }
     }
     // Ocean heat-transport anomalies, energy-neutral over the ocean.
     let set_flux = |surf: &mut ebm::Surface, sst: &[f64]| {
@@ -377,7 +554,7 @@ pub fn simulate(world: &World, ctx: &Ctx) -> StageResult<Climate> {
         }
         let mean = if sw > 0.0 { sm / sw } else { 0.0 };
         for c in 0..nc {
-            surf.ocean_flux[c] = (1.0 - land_c[c]) * (OCEAN_COUPLING * sst[c] - mean);
+            surf.ocean_flux[c] = OCEAN_COUPLING * sst[c] - mean;
         }
     };
     set_flux(&mut surf, &oc1.sst_anomaly);
@@ -385,15 +562,17 @@ pub fn simulate(world: &World, ctx: &Ctx) -> StageResult<Climate> {
     ctx.check()?;
 
     // Pass 2: coupled EBM → circulation → ocean.
+    let up2 = ebm::Upwind::new(cgeo, &circ1.twind, s.radius_m / 1000.0);
     let st2 = ebm::Ebm {
         geo: cgeo,
         rad: &s.rad,
         q: &q_c,
         surf: &surf,
         dk: &dk,
+        upwind: Some(&up2),
     }
     .run(Some(&st1.end), 8);
-    let circ2 = diagnose(&s, cgeo, &amplified(&st2.monthly), &land_c);
+    let circ2 = diagnose(&s, cgeo, &amplified(&st2), &land_c);
     let ann2 = annual(&st2.monthly);
     let oc2 = ocean_input(&ann2, &circ2.wind);
     let jets2 = jets::jets(
@@ -410,25 +589,24 @@ pub fn simulate(world: &World, ctx: &Ctx) -> StageResult<Climate> {
     ctx.check()?;
 
     // Fine-resolution fields.
-    let t_sl: Vec<[f64; 12]> = {
-        let cols: Vec<Vec<f64>> = (0..12)
-            .map(|m| {
-                let col: Vec<f64> = st2.monthly.iter().map(|v| v[m]).collect();
-                grid.to_fine(&col)
-            })
-            .collect();
-        (0..nf)
-            .map(|c| std::array::from_fn(|m| cols[m][c]))
-            .collect()
-    };
-    // Consumes the raw field so only one fine monthly copy is alive.
-    let t_sl: Vec<[f64; 12]> = t_sl
-        .into_iter()
-        .zip(&continentality)
-        .map(|(m, &g)| amplify_seasons(m, g))
-        .collect();
+    let t_sl = fine_sl(&st2);
     drop(continentality);
-    let t_surf = surf_t(&t_sl, &zpos_f);
+    // Surface temperature: lapse rate to the (ice) surface, plateau heating where ice free,
+    // and the surface inversion over ice sheets in the polar night.
+    let t_surf: Vec<[f64; 12]> = (0..nf)
+        .into_par_iter()
+        .map(|c| {
+            let ice = ice_h[c] > 0.0;
+            let warm = if ice { 0.0 } else { plateau_f[c] };
+            std::array::from_fn(|m| {
+                let mut t = t_sl[c][m] - lapse * zsurf_f[c] + warm;
+                if ice {
+                    t -= ICE_INVERSION_K * smoothstep(100.0, 10.0, q_fine[c][m]);
+                }
+                t
+            })
+        })
+        .collect();
     // Only the f32 output is kept (the same rounding the output conversion applies).
     let pres_f: Vec<[f32; 12]> = {
         let cols: Vec<Vec<f64>> = (0..12)
@@ -444,7 +622,7 @@ pub fn simulate(world: &World, ctx: &Ctx) -> StageResult<Climate> {
     let gz_f: Vec<[f64; 2]> = (0..nf)
         .into_par_iter()
         .map(|c| {
-            let g = fgeo.grad(&zpos_f, c);
+            let g = fgeo.grad(&zsurf_f, c);
             [g[0] / s.radius_m, g[1] / s.radius_m]
         })
         .collect();
@@ -501,7 +679,7 @@ pub fn simulate(world: &World, ctx: &Ctx) -> StageResult<Climate> {
             .map(|c| std::array::from_fn(|m| cols[m][c]))
             .collect()
     };
-    let mut zsmooth = zpos_f.clone();
+    let mut zsmooth = zsurf_f.clone();
     fgeo.smooth(&mut zsmooth, 3, None);
     // The fine moisture model takes `div_f`, so it needs no diffusion stencils.
     fgeo.release_stencils();
@@ -533,13 +711,9 @@ pub fn simulate(world: &World, ctx: &Ctx) -> StageResult<Climate> {
         .map(|m| m.iter().sum::<f64>() / 12.0)
         .collect();
     let global_mean = fgeo.mean(&annual_surf);
-    let insolation: Vec<[f32; 12]> = fgeo
-        .lat
+    let insolation: Vec<[f32; 12]> = q_fine
         .iter()
-        .map(|l| {
-            let q = table.months(l.to_degrees());
-            std::array::from_fn(|m| q[m] as f32)
-        })
+        .map(|q| std::array::from_fn(|m| q[m] as f32))
         .collect();
     let to32 = |v: &[[f64; 12]]| -> Vec<[f32; 12]> {
         v.iter()
@@ -597,6 +771,7 @@ pub fn simulate(world: &World, ctx: &Ctx) -> StageResult<Climate> {
         hadley_cells: circ2.belts.cells as u32,
         hadley_edge_deg: circ2.belts.hadley_deg as f32,
         ocean_basins: oc2.basins as u32,
+        ice_thickness: ice_h,
     };
     ctx.report(stage, 1.0);
     Ok(climate)
