@@ -5,7 +5,7 @@
 
 use super::geom::Geo;
 use crate::graph;
-use crate::math::{self, Vec3};
+use crate::math::{self, Vec3, smoothstep};
 
 const RHO_WATER: f64 = 1025.0;
 const DRAG: f64 = 1.3e-3;
@@ -13,6 +13,91 @@ const DRAG: f64 = 1.3e-3;
 const SURFACE_DEPTH: f64 = 200.0;
 /// Basins smaller than this many coarse cells get no gyre (lakes, inland seas).
 const MIN_BASIN_CELLS: usize = 40;
+
+/// Relaxation time (s) of a temperature anomaly carried by a current: the warm water of a
+/// gyre reaches a few hundred metres down (≈ 300 m against ≈ 30 W m⁻² K⁻¹ of air–sea
+/// exchange), so boundary currents keep their warmth for thousands of kilometres.
+const SST_TAU: f64 = 400.0 * 86_400.0;
+/// Share of the (shallow) Ekman drift in the heat-carrying flow.
+const EKMAN_HEAT_SHARE: f64 = 0.3;
+/// Poleward drift (m/s, 35–55° latitude) of the upper-ocean overturning in the heat-carrying
+/// flow.
+const MOC_SPEED: f64 = 0.02;
+/// Cooling of the source water (K per m/s of Ekman upwelling) and its cap (K).
+const UPWELL_K: f64 = 6.0e5;
+const UPWELL_MAX: f64 = 9.0;
+/// Largest SST anomaly (K).
+const SST_MAX: f64 = 14.0;
+/// Annual air temperature (°C) range over which warm anomalies stop reaching the surface.
+const POLAR_CAP_T: (f64, f64) = (-6.0, 4.0);
+
+/// Steady state of `u·∇T = (src − T)/τ` on the ocean cells by semi-Lagrangian Jacobi sweeps:
+/// each cell looks one cell spacing upstream, `T = (src + a·T_up)/(1 + a)` with
+/// `a = τ·|u|/h` (the number of cell crossings within one relaxation time).
+fn advect_relax(geo: &Geo, ocean: &[bool], current: &[Vec3], src: &[f64], r_m: f64) -> Vec<f64> {
+    let mesh = geo.mesh;
+    let n = geo.len();
+    let h = mesh.spacing;
+    struct Up {
+        tri: [u32; 3],
+        w: [f64; 3],
+        a: f64,
+    }
+    let mut hint = None;
+    let up: Vec<Option<Up>> = (0..n)
+        .map(|c| {
+            if !ocean[c] {
+                return None;
+            }
+            let u = current[c];
+            let s = math::len(u);
+            if s < 1e-4 {
+                return None;
+            }
+            let p = mesh.points[c];
+            let dep = math::normalize(math::sub(p, math::scale(u, h / s)));
+            let (tri, w, t) = mesh.locate(dep, hint);
+            hint = Some(t);
+            // Upstream land carries no water: renormalise over the ocean vertices.
+            let mut wo = [0.0; 3];
+            let mut sw = 0.0;
+            for k in 0..3 {
+                if ocean[tri[k] as usize] {
+                    wo[k] = w[k];
+                    sw += w[k];
+                }
+            }
+            if sw < 1e-9 {
+                return None;
+            }
+            Some(Up {
+                tri,
+                w: [wo[0] / sw, wo[1] / sw, wo[2] / sw],
+                a: SST_TAU * s / (h * r_m),
+            })
+        })
+        .collect();
+    let mut t = src.to_vec();
+    let mut next = t.clone();
+    for _ in 0..600 {
+        let mut max_d: f64 = 0.0;
+        for c in 0..n {
+            if let Some(u) = &up[c] {
+                let tu = u.w[0] * t[u.tri[0] as usize]
+                    + u.w[1] * t[u.tri[1] as usize]
+                    + u.w[2] * t[u.tri[2] as usize];
+                let v = (src[c] + u.a * tu) / (1.0 + u.a);
+                max_d = max_d.max((v - t[c]).abs());
+                next[c] = v;
+            }
+        }
+        std::mem::swap(&mut t, &mut next);
+        if max_d < 1e-3 {
+            break;
+        }
+    }
+    t
+}
 
 pub struct OceanState {
     /// Surface current, 3D tangent vectors (m/s).
@@ -83,6 +168,11 @@ pub fn simulate(inp: &OceanInput) -> OceanState {
         open[k.saturating_sub(1)] || open[k] || open[(k + 1).min(180)]
     };
     let gyre: Vec<bool> = (0..n).map(|c| in_big[c] && !channel(c)).collect();
+    // A circumpolar channel blocks the meridional overturning of its hemisphere: with no
+    // zonal boundary there is no geostrophic return flow, and the circumpolar current
+    // isolates the polar ocean (Drake Passage).
+    let moc_south = !open[..90].iter().any(|&o| o);
+    let moc_north = !open[91..].iter().any(|&o| o);
 
     // Annual-mean wind stress and wind.
     let mut tau = vec![[0.0; 2]; n];
@@ -195,29 +285,49 @@ pub fn simulate(inp: &OceanInput) -> OceanState {
         }
     }
 
-    // Currents: geostrophic gyre transport + Ekman drift + circumpolar flow.
-    let current: Vec<Vec3> = (0..n)
+    // Currents: geostrophic gyre transport + Ekman drift + circumpolar flow. The heat-carrying
+    // flow weights the deep-reaching geostrophic and circumpolar parts fully and the shallow
+    // Ekman drift by its share of the warm layer.
+    let (current, heat_flow): (Vec<Vec3>, Vec<Vec3>) = (0..n)
         .map(|c| {
             if !ocean[c] {
-                return [0.0; 3];
+                return ([0.0; 3], [0.0; 3]);
             }
             let g = geo.grad(&psi, c);
             let mut u = [-g[1] / r_m / SURFACE_DEPTH, g[0] / r_m / SURFACE_DEPTH];
             let lat = geo.lat[c].to_degrees();
             let turn = -lat.signum() * 30f64.to_radians() * (lat.abs() / 10.0).min(1.0);
             let d = rotate2([0.015 * wmean[c][0], 0.015 * wmean[c][1]], turn);
-            u[0] += d[0];
-            u[1] += d[1];
             if channel(c) && in_big[c] {
                 let k = row(c);
                 let tx = if zw[k] > 0.0 { zs[k] / zw[k] } else { 0.0 };
                 u[0] += (tx / 0.1 * 0.25).clamp(-0.3, 0.6);
             }
+            // Upper-ocean overturning: warm surface water drifts poleward to replace water
+            // that sinks or is mixed down at high latitudes (strongest in midlatitudes).
+            let la = lat.abs();
+            let open_hemi = if lat >= 0.0 { moc_north } else { moc_south };
+            let moc = if open_hemi && in_big[c] {
+                lat.signum() * MOC_SPEED * smoothstep(15.0, 35.0, la) * smoothstep(62.0, 45.0, la)
+            } else {
+                0.0
+            };
+            let heat = [
+                u[0] + EKMAN_HEAT_SHARE * d[0],
+                u[1] + EKMAN_HEAT_SHARE * d[1] + moc,
+            ];
+            u[0] += d[0];
+            u[1] += d[1];
             let s = math::sqrt(u[0] * u[0] + u[1] * u[1]);
             let k = if s > 2.5 { 2.5 / s } else { 1.0 };
-            geo.to3(c, [u[0] * k, u[1] * k])
+            let sh = math::sqrt(heat[0] * heat[0] + heat[1] * heat[1]);
+            let kh = if sh > 2.5 { 2.5 / sh } else { 1.0 };
+            (
+                geo.to3(c, [u[0] * k, u[1] * k]),
+                geo.to3(c, [heat[0] * kh, heat[1] * kh]),
+            )
         })
-        .collect();
+        .unzip();
 
     // Ekman transport and pumping.
     let f_min = 2.0 * inp.omega * math::sin(4f64.to_radians());
@@ -242,20 +352,33 @@ pub fn simulate(inp: &OceanInput) -> OceanState {
         .map(|c| if ocean[c] { geo.div(&ek, c) / r_m } else { 0.0 })
         .collect();
 
-    // SST anomalies: cold upwelling and advection of the mean temperature gradient.
+    // SST anomalies: the mixed layer is carried along the currents while it relaxes to the
+    // local equilibrium, the annual air temperature or, where Ekman pumping brings it up,
+    // cold thermocline water: `u·∇T = (T_src − T)/τ`. Western boundary currents carry warm
+    // water poleward (Gulf Stream, North Atlantic Drift), eastern boundary currents carry
+    // upwelled water equatorward (California, Canary, Peru, Benguela) and the equatorial
+    // currents spread the cold tongue west.
+    let src: Vec<f64> = (0..n)
+        .map(|c| inp.t_annual[c] - (UPWELL_K * upwelling[c].max(0.0)).min(UPWELL_MAX))
+        .collect();
+    let sst = advect_relax(geo, ocean, &heat_flow, &src, r_m);
     let mut sst: Vec<f64> = (0..n)
         .map(|c| {
-            if !ocean[c] {
-                return 0.0;
+            if ocean[c] {
+                let a = (sst[c] - inp.t_annual[c]).clamp(-SST_MAX, SST_MAX);
+                // Warm water carried into a near-freezing polar sea sinks beneath its cold,
+                // fresh surface layer (halocline) instead of melting the sea ice from above.
+                if a > 0.0 {
+                    a * smoothstep(POLAR_CAP_T.0, POLAR_CAP_T.1, inp.t_annual[c])
+                } else {
+                    a
+                }
+            } else {
+                0.0
             }
-            let up = -(3.5e5 * upwelling[c].max(0.0)).min(6.0);
-            let g = geo.grad(inp.t_annual, c);
-            let u = geo.to2(c, current[c]);
-            let adv = -(u[0] * g[0] + u[1] * g[1]) / r_m * 12.0 * 86_400.0;
-            (up + adv.clamp(-6.0, 6.0)).clamp(-8.0, 8.0)
         })
         .collect();
-    geo.smooth(&mut sst, 2, Some(ocean));
+    geo.smooth(&mut sst, 1, Some(ocean));
 
     OceanState {
         current,

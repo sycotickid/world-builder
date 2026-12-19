@@ -18,9 +18,11 @@ const ITCZ_LON_SMOOTH: usize = 2;
 /// Belt pressure amplitude (hPa).
 const BELT_HPA: f64 = 10.0;
 /// Thermal low/high response (hPa per K of anomaly from the zonal mean).
-const THERMAL_HPA_PER_K: f64 = 0.8;
+const THERMAL_HPA_PER_K: f64 = 1.2;
 /// Share of the annual-mean thermal anomaly kept in the pressure field.
 const THERMAL_ANNUAL_KEEP: f64 = 0.3;
+/// Pressure response (hPa per K) to the ocean model's annual SST anomaly.
+const SST_HPA_PER_K: f64 = 1.5;
 /// Share of the land surface friction felt by the moisture-carrying steering flow, and its
 /// speed-up over the surface wind.
 const TRANSPORT_LAND_FRICTION: f64 = 0.3;
@@ -182,10 +184,46 @@ pub fn zonal_profile(geo: &Geo, f: impl Fn(usize) -> f64) -> Vec<f64> {
         .collect()
 }
 
+/// Meridional gradient (per radian of latitude, northward) of the zonal mean of a per-cell
+/// value in 2° latitude bands, interpolated to each cell.
+pub fn zonal_gradient(geo: &Geo, f: impl Fn(usize) -> f64) -> Vec<f64> {
+    const NB: usize = 90;
+    let mut s = [0.0; NB];
+    let mut w = [0.0; NB];
+    for c in 0..geo.len() {
+        let b = (((geo.lat[c].to_degrees() + 90.0) / 2.0) as usize).min(NB - 1);
+        s[b] += f(c) * geo.mesh.area[c];
+        w[b] += geo.mesh.area[c];
+    }
+    let mut prof = [0.0; NB];
+    let mut last = 0.0;
+    for b in 0..NB {
+        if w[b] > 0.0 {
+            last = s[b] / w[b];
+        }
+        prof[b] = last;
+    }
+    // Centred differences over ±2 bands (8° of latitude) to smooth band noise.
+    let step = 2.0f64.to_radians();
+    let grad: [f64; NB] = std::array::from_fn(|b| {
+        let (lo, hi) = (b.saturating_sub(2), (b + 2).min(NB - 1));
+        (prof[hi] - prof[lo]) / ((hi - lo) as f64 * step)
+    });
+    (0..geo.len())
+        .map(|c| {
+            let x = ((geo.lat[c].to_degrees() + 90.0) / 2.0 - 0.5).clamp(0.0, (NB - 1) as f64);
+            let k = (x as usize).min(NB - 2);
+            let t = x - k as f64;
+            grad[k] * (1.0 - t) + grad[k + 1] * t
+        })
+        .collect()
+}
+
 /// Sea-level pressure anomaly (hPa) per coarse cell and month.
 pub fn pressure(
     geo: &Geo,
     t: &[[f64; 12]],
+    sst_anomaly: Option<&[f64]>,
     belts: &Belts,
     itcz: &Itcz,
     decl_deg: &[f64; 12],
@@ -207,7 +245,14 @@ pub fn pressure(
         .collect();
     for m in 0..12 {
         let mut thermal: Vec<f64> = (0..n)
-            .map(|c| -THERMAL_HPA_PER_K * (anom[m][c] - (1.0 - THERMAL_ANNUAL_KEEP) * anom_ann[c]))
+            .map(|c| {
+                // Persistent SST anomalies are not shallow: cold upwelling water stabilises
+                // the air above it and anchors the subtropical highs over the eastern oceans,
+                // warm boundary currents lower the pressure over the western ones.
+                let sst = sst_anomaly.map_or(0.0, |s| s[c]);
+                -THERMAL_HPA_PER_K * (anom[m][c] - (1.0 - THERMAL_ANNUAL_KEEP) * anom_ann[c])
+                    - SST_HPA_PER_K * sst
+            })
             .collect();
         geo.smooth(&mut thermal, 12, None);
         let season = if tilt_deg > 0.5 {

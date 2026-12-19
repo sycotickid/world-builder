@@ -179,6 +179,11 @@ pub const UPWIND_TAPS: usize = 6;
 /// Maritime advection: heat exchange (W m⁻² K⁻¹) of a land tile with the sea surface
 /// upwind of it, at full maritime fetch and a strong wind.
 pub const ADVECTION_K: f64 = 20.0;
+/// Heat exchange (W m⁻² K⁻¹) of an ocean tile with continental air upwind of it (full
+/// continental fetch, strong wind), and the share left when that air is warmer than the
+/// sea (stable surface layer).
+pub const OUTBREAK_K: f64 = 10.0;
+const STABLE_SHARE: f64 = 0.3;
 
 /// Upwind sea fetch per cell and month: sample cells along the steering wind's back
 /// trajectory and the wind-speed factor. Westerlies carry ocean air far inland on western
@@ -374,26 +379,42 @@ impl Ebm<'_> {
                     })
                     .collect();
                 // Upwind sea temperature and maritime share (explicit in the sea temperature).
-                let adv: Vec<(f64, f64)> = match self.upwind {
+                // Upwind land temperature and continental share for the ocean tile: cold
+                // continental air flowing out over the sea draws heat from it (cold-air
+                // outbreaks off the east coasts in winter); warm air over cold water forms a
+                // stable layer and exchanges much less.
+                let adv: Vec<(f64, f64, f64, f64)> = match self.upwind {
                     Some(up) => (0..n)
                         .map(|c| {
                             let (mut sw, mut st, mut wt) = (0.0, 0.0, 0.0);
+                            let (mut lw, mut lt) = (0.0, 0.0);
                             for (k, &t) in up.taps[c][m].iter().enumerate() {
                                 let t = t as usize;
                                 let w = math::exp(-UPWIND_KM[k] / UPWIND_L_KM);
                                 let sea = w * (1.0 - self.surf.land[t]);
                                 sw += sea;
                                 st += sea * to[t];
+                                let land = w * self.surf.land[t];
+                                lw += land;
+                                lt += land * tl[t];
                                 wt += w;
                             }
-                            if sw > 1e-9 {
+                            let (ka, t_up) = if sw > 1e-9 {
                                 (ADVECTION_K * up.gain[c][m] * sw / wt, st / sw)
                             } else {
                                 (0.0, 0.0)
-                            }
+                            };
+                            let (ko, t_land) = if lw > 1e-9 {
+                                let t_land = lt / lw;
+                                let stable = if t_land < to[c] { 1.0 } else { STABLE_SHARE };
+                                (OUTBREAK_K * stable * up.gain[c][m] * lw / wt, t_land)
+                            } else {
+                                (0.0, 0.0)
+                            };
+                            (ka, t_up, ko, t_land)
                         })
                         .collect(),
-                    None => vec![(0.0, 0.0); n],
+                    None => vec![(0.0, 0.0, 0.0, 0.0); n],
                 };
                 for c in 0..n {
                     let f = self.surf.land[c];
@@ -401,10 +422,10 @@ impl Ebm<'_> {
                     let co = lerp(C_OCEAN, C_ICE, sea_ice(to[c]));
                     let kl = TILE_EXCHANGE * (1.0 - f);
                     let ko = TILE_EXCHANGE * f;
-                    let (ka, t_up) = adv[c];
+                    let (ka, t_up, kc, t_land) = adv[c];
                     let all = cl / dt + th * (b + kl + ka);
                     let alo = -th * kl;
-                    let aoo = co / dt + th * (b + ko);
+                    let aoo = co / dt + th * (b + ko + kc);
                     let aol = -th * ko;
                     let q = self.q[c][m];
                     // Explicit diffusion enters each tile per unit area.
@@ -418,17 +439,21 @@ impl Ebm<'_> {
                     let ro = co / dt * to[c]
                         + q * (1.0 - self.albedo_ocean(c, to[c]))
                         + self.forcing_ocean(c)
-                        - (1.0 - th) * (b * to[c] + ko * (to[c] - tl[c]))
+                        - (1.0 - th) * (b * to[c] + ko * (to[c] - tl[c]) + kc * to[c])
+                        + kc * t_land
                         + dexp;
                     let det = all * aoo - alo * aol;
-                    let a_bar = (f * (aoo * rl - alo * ro) + (1.0 - f) * (all * ro - aol * rl)) / det;
+                    let a_bar =
+                        (f * (aoo * rl - alo * ro) + (1.0 - f) * (all * ro - aol * rl)) / det;
                     let b_bar = (f * (aoo - alo) + (1.0 - f) * (all - aol)) / det;
                     elim[c] = [a_bar, b_bar, rl, ro, all, alo, aoo];
                     diag[c] = area[c] / b_bar;
                     rhs[c] = area[c] * a_bar / b_bar;
                 }
                 let mut x: Vec<f64> = if year > 0 {
-                    (0..n).map(|c| ends[m][c] + (tm[c] - starts[m][c])).collect()
+                    (0..n)
+                        .map(|c| ends[m][c] + (tm[c] - starts[m][c]))
+                        .collect()
                 } else {
                     tm.clone()
                 };

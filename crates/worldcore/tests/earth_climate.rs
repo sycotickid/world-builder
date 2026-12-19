@@ -56,8 +56,8 @@ const OBS_T_ALL: [f64; 18] = [
     -11.9, -16.3,
 ];
 const OBS_P_ALL: [f64; 18] = [
-    133.0, 269.0, 693.0, 1120.0, 1063.0, 959.0, 734.0, 904.0, 1425.0, 1893.0, 999.0, 665.0,
-    912.0, 961.0, 884.0, 656.0, 337.0, 196.0,
+    133.0, 269.0, 693.0, 1120.0, 1063.0, 959.0, 734.0, 904.0, 1425.0, 1893.0, 999.0, 665.0, 912.0,
+    961.0, 884.0, 656.0, 337.0, 196.0,
 ];
 const OBS_T_LAND: [f64; 18] = [
     -39.7, -35.2, -22.6, 5.8, 9.2, 16.0, 20.9, 23.0, 24.9, 25.4, 27.0, 22.6, 12.6, 6.6, 0.3, -7.2,
@@ -71,15 +71,7 @@ const OBS_P_LAND: [f64; 18] = [
 const OBS_GLOBAL: [f64; 4] = [14.2, 983.0, 9.37, 725.0];
 
 /// Reference regions (land only): name, lat range, lon range, monthly T (°C), P (mm).
-type Region = (
-    &'static str,
-    f64,
-    f64,
-    f64,
-    f64,
-    [f64; 12],
-    [f64; 12],
-);
+type Region = (&'static str, f64, f64, f64, f64, [f64; 12], [f64; 12]);
 #[rustfmt::skip]
 const REGIONS: [Region; 14] = [
     ("India", 10.0, 28.0, 72.0, 88.0, [19.7, 22.2, 26.4, 30.1, 31.9, 30.3, 27.6, 27.0, 27.1, 25.9, 22.6, 20.0], [16.0, 16.0, 18.0, 22.0, 47.0, 152.0, 283.0, 258.0, 174.0, 84.0, 38.0, 16.0]),
@@ -327,6 +319,7 @@ fn run() -> Metrics {
     let mut tropical_lag = Vec::new();
     for (name, la0, la1, lo0, lo1, ot, op) in REGIONS {
         let (mut mt, mut mp, mut w) = ([0.0; 12], [0.0; 12], 0.0);
+        let mut wind = [[0.0f64; 2]; 2];
         for c in 0..n {
             if !world.is_land(c) {
                 continue;
@@ -340,6 +333,10 @@ fn run() -> Metrics {
             for m in 0..12 {
                 mt[m] += a * f64::from(cl.temp[c][m]);
                 mp[m] += a * f64::from(cl.precip[c][m]);
+            }
+            for (k, m) in [0usize, 6].into_iter().enumerate() {
+                wind[k][0] += a * f64::from(cl.wind[c][m][0]);
+                wind[k][1] += a * f64::from(cl.wind[c][m][1]);
             }
         }
         for m in 0..12 {
@@ -367,16 +364,77 @@ fn run() -> Metrics {
             range(&ot),
         );
         println!(
-            "    P model {:?}\n    T model {:?} (obs {:?})",
+            "    P model {:?}\n    T model {:?} (obs {:?})  wind Jan ({:.1}, {:.1}) Jul ({:.1}, {:.1})",
             mp.iter().map(|x| x.round() as i32).collect::<Vec<_>>(),
             mt.iter().map(|x| x.round() as i32).collect::<Vec<_>>(),
-            ot.iter().map(|x| x.round() as i32).collect::<Vec<_>>()
+            ot.iter().map(|x| x.round() as i32).collect::<Vec<_>>(),
+            wind[0][0] / w,
+            wind[0][1] / w,
+            wind[1][0] / w,
+            wind[1][1] / w
         );
     }
-    for (name, lon) in [("S Africa", 25.0), ("N Australia", 135.0), ("India", 80.0), ("Amazon", -60.0)] {
+    for (name, lon) in [
+        ("S Africa", 25.0),
+        ("N Australia", 135.0),
+        ("India", 80.0),
+        ("Amazon", -60.0),
+    ] {
         let b = (((lon + 180.0) / 5.0) as usize).min(71);
         let row: Vec<i32> = (0..12).map(|m| cl.itcz[m][b].round() as i32).collect();
         println!("ITCZ lat by month at {name} ({lon}E): {row:?}");
+    }
+    // Ocean surface temperature at boundary-current and upwelling sites (approximate
+    // observed SST climatology, °C: January, July). Diagnostic only.
+    #[rustfmt::skip]
+    let sites: [(&str, f64, f64, f64, f64); 10] = [
+        ("NE Atlantic", 50.0, -20.0, 12.0, 16.0),
+        ("Norwegian Sea", 66.0, 4.0, 7.0, 11.0),
+        ("Gulf Stream", 38.0, -65.0, 19.0, 27.0),
+        ("NW Pacific", 45.0, 160.0, 3.0, 13.0),
+        ("NE Pacific", 45.0, -135.0, 10.0, 15.0),
+        ("Eq W Pacific", 0.0, 160.0, 29.5, 29.5),
+        ("Eq E Pacific", 0.0, -110.0, 25.0, 23.0),
+        ("Peru", -15.0, -78.0, 21.0, 17.0),
+        ("Canary", 25.0, -18.0, 19.0, 21.0),
+        ("Benguela", -20.0, 10.0, 20.0, 16.0),
+    ];
+    // Subtropical coasts: humid east coasts, dry west coasts (approximate observed annual
+    // precipitation, mm). Diagnostic only.
+    #[rustfmt::skip]
+    let coasts: [(&str, f64, f64, f64, f64, f64); 6] = [
+        ("SE China", 22.0, 32.0, 105.0, 122.0, 1500.0),
+        ("SE USA", 28.0, 36.0, -95.0, -78.0, 1300.0),
+        ("E Australia", -35.0, -25.0, 148.0, 154.0, 1000.0),
+        ("W Australia", -30.0, -20.0, 114.0, 125.0, 250.0),
+        ("Namib", -28.0, -18.0, 12.0, 17.0, 100.0),
+        ("Atacama", -28.0, -18.0, -71.0, -68.0, 30.0),
+    ];
+    for (name, la0, la1, lo0, lo1, obs) in coasts {
+        let (mut p, mut w) = (0.0, 0.0);
+        for c in 0..n {
+            let (lat, lon) = math::to_lat_lon(mesh.points[c]);
+            if world.is_land(c) && lat >= la0 && lat <= la1 && lon >= lo0 && lon <= lo1 {
+                p += mesh.area[c] * f64::from(cl.annual_precip(c));
+                w += mesh.area[c];
+            }
+        }
+        println!(
+            "coast {name:<12} P {:5.0} mm (obs ~{obs:.0})",
+            p / w.max(1e-12)
+        );
+    }
+    println!("ocean site       T Jan (obs)   T Jul (obs)   SST anomaly  current");
+    for (name, lat, lon, oj, ol) in sites {
+        let c = mesh.nearest(math::from_lat_lon(lat, lon), None) as usize;
+        println!(
+            "  {name:<14} {:5.1} ({oj:4.1})  {:5.1} ({ol:4.1})  {:+5.1}  {:.2} m/s{}",
+            cl.temp[c][0],
+            cl.temp[c][6],
+            cl.sst_anomaly[c],
+            (cl.current[c][0] * cl.current[c][0] + cl.current[c][1] * cl.current[c][1]).sqrt(),
+            if world.is_land(c) { " (land)" } else { "" }
+        );
     }
     let tropical_rain_lag = tropical_lag.iter().sum::<f64>() / tropical_lag.len() as f64;
     println!("mean tropical monsoon rain-peak lag {tropical_rain_lag:+.2} months");
@@ -472,6 +530,28 @@ fn run() -> Metrics {
         }
         a / t * 100.0
     };
+    {
+        let mut boxes: std::collections::BTreeMap<(i32, i32), (f64, f64)> = Default::default();
+        for c in 0..n {
+            let (lat, lon) = math::to_lat_lon(mesh.points[c]);
+            let greenland = lat > 59.5 && lat < 84.0 && lon > -74.0 && lon < -11.0;
+            if world.is_land(c) && ep.ice[c] >= 0.5 && lat > -60.0 && !greenland {
+                let e = boxes
+                    .entry((
+                        (lat / 10.0).floor() as i32 * 10,
+                        (lon / 20.0).floor() as i32 * 20,
+                    ))
+                    .or_default();
+                e.0 += mesh.area[c] * 6371.0 * 6371.0;
+                e.1 = e.1.max(f64::from(
+                    cl.temp[c].iter().copied().fold(f32::MIN, f32::max),
+                ));
+            }
+        }
+        for ((la, lo), (a, tmax)) in boxes.into_iter().filter(|b| b.1.0 > 20_000.0) {
+            println!("ice box lat {la} lon {lo}: {a:.0} km2, warmest month up to {tmax:.1} C");
+        }
+    }
     let biome_ice = {
         let (mut a, mut t) = (0.0, 0.0);
         for c in 0..n {
@@ -512,7 +592,18 @@ fn render(world: &World, dir: &std::path::Path) {
     std::fs::create_dir_all(dir).unwrap();
     world.warm_caches();
     let (w, h) = (1024u32, 512u32);
-    for name in ["temperature", "precipitation", "koppen", "biome", "satellite", "ice"] {
+    for name in [
+        "temperature",
+        "precipitation",
+        "koppen",
+        "biome",
+        "satellite",
+        "ice",
+        "temperature:0",
+        "temperature:6",
+        "precipitation:0",
+        "precipitation:6",
+    ] {
         let Some(layer) = Layer::parse(name) else {
             continue;
         };
@@ -525,7 +616,7 @@ fn render(world: &World, dir: &std::path::Path) {
                 rgba.extend_from_slice(&s.pixel(layer, math::from_lat_lon(lat, lon)));
             }
         }
-        let path = dir.join(format!("earth_{name}.png"));
+        let path = dir.join(format!("earth_{}.png", name.replace(':', "_")));
         let file = std::fs::File::create(&path).unwrap();
         let mut enc = png::Encoder::new(std::io::BufWriter::new(file), w, h);
         enc.set_color(png::ColorType::Rgba);
