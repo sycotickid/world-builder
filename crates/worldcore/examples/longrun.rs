@@ -158,13 +158,13 @@ fn main() {
                 od / oa.max(1e-12)
             );
         }
-        if pngs.iter().any(|&p| (p - st.time_myr).abs() < 1e-6) {
-            if let Some(w) = h.frame_world(0, st.time_myr) {
-                let tt = st.time_myr;
-                save(&w, "crust", out.join(format!("{seed}_crust_{tt:05.0}.png")));
-                save(&w, "elevation", out.join(format!("{seed}_elev_{tt:05.0}.png")));
-                save(&w, "plates", out.join(format!("{seed}_plates_{tt:05.0}.png")));
-            }
+        if pngs.iter().any(|&p| (p - st.time_myr).abs() < 1e-6)
+            && let Some(w) = h.frame_world(0, st.time_myr)
+        {
+            let tt = st.time_myr;
+            save(&w, "crust", out.join(format!("{seed}_crust_{tt:05.0}.png")));
+            save(&w, "elevation", out.join(format!("{seed}_elev_{tt:05.0}.png")));
+            save(&w, "plates", out.join(format!("{seed}_plates_{tt:05.0}.png")));
         }
         if t + 1e-9 >= myr {
             break;
