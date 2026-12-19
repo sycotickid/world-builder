@@ -1,0 +1,204 @@
+//! Markdown rendering of a chronicle with the user's renames and notes applied.
+
+use std::fmt::Write as _;
+
+use super::{Chronicle, ChronicleEdits};
+use crate::config::PopulationDetail;
+
+/// "12.3 kyr BP" / "present".
+pub fn kyr(t: f32) -> String {
+    if t.abs() < 0.05 {
+        "present".into()
+    } else {
+        format!("{t:.1} kyr BP")
+    }
+}
+
+fn note(out: &mut String, edits: &ChronicleEdits, key: &str) {
+    if let Some(n) = edits.note(key) {
+        for line in n.lines() {
+            let _ = writeln!(out, "> {line}");
+        }
+        let _ = writeln!(out);
+    }
+}
+
+pub fn render(doc: &Chronicle, edits: &ChronicleEdits) -> String {
+    let t = |s: &str| doc.plain(edits, s);
+    let mut out = String::new();
+    let _ = writeln!(out, "# {}\n", doc.title);
+    let _ = writeln!(out, "*As set down by {}*\n", t(&doc.historian));
+    for p in &doc.preface {
+        let _ = writeln!(out, "{}\n", t(p));
+    }
+    note(&mut out, edits, "preface");
+
+    if !doc.backdrop.paragraphs.is_empty() {
+        let _ = writeln!(out, "## The Making of the World\n");
+        for p in &doc.backdrop.paragraphs {
+            let _ = writeln!(out, "{p}\n");
+        }
+        note(&mut out, edits, "backdrop");
+        for e in &doc.backdrop.events {
+            let when = if e.ago_myr < 1.0 {
+                format!("{:.0} kyr ago", (e.ago_myr * 1000.0).max(0.0))
+            } else {
+                format!("{:.0} Myr ago", e.ago_myr)
+            };
+            let _ = writeln!(
+                out,
+                "- **{when}**: {}",
+                edits.rename(&e.key).unwrap_or(&e.text)
+            );
+            if let Some(n) = edits.note(&e.key) {
+                let _ = writeln!(out, "  - *Note:* {}", n.replace('\n', " "));
+            }
+        }
+        let _ = writeln!(out);
+    }
+
+    if !doc.eras.is_empty() {
+        let _ = writeln!(out, "## The Ages of the World\n");
+    }
+    for e in &doc.eras {
+        let _ = writeln!(
+            out,
+            "### {} ({} – {})\n",
+            doc.name_of(edits, &e.key),
+            kyr(e.start_kyr_bp),
+            kyr(e.end_kyr_bp)
+        );
+        let _ = writeln!(
+            out,
+            "*An age of {}. Sea level {:+.0} m; {} people at its close.*\n",
+            e.kind,
+            e.sea_level_m,
+            super::prose::grouped(e.population_end.round().max(0.0) as u64)
+        );
+        for p in &e.paragraphs {
+            let _ = writeln!(out, "{}\n", t(p));
+        }
+        note(&mut out, edits, &e.key);
+        if !e.events.is_empty() {
+            let _ = writeln!(out, "**Events**\n");
+            for k in &e.events {
+                let Some(ev) = doc.events.iter().find(|x| x.key == *k) else {
+                    continue;
+                };
+                let mut line = format!("- **{}**: {}", kyr(ev.kyr_bp), doc.event_text(edits, ev));
+                if !ev.causes.is_empty() {
+                    let causes: Vec<String> = ev
+                        .causes
+                        .iter()
+                        .filter_map(|c| doc.events.iter().find(|x| x.key == *c))
+                        .map(|c| doc.event_text(edits, c))
+                        .collect();
+                    let _ = write!(line, " *(after: {})*", causes.join("; "));
+                }
+                let _ = writeln!(out, "{line}");
+                if let Some(n) = edits.note(&ev.key) {
+                    let _ = writeln!(out, "  - *Note:* {}", n.replace('\n', " "));
+                }
+            }
+            let _ = writeln!(out);
+        }
+    }
+
+    for (part, chapters) in doc.merged_parts(edits) {
+        let _ = writeln!(out, "## {}\n", t(&part.title));
+        if part.key.starts_with("c:")
+            && let Some(d) = edits.note(&part.key)
+        {
+            // A civilization's description, quoted by the historian.
+            let _ = writeln!(out, "Of them it is written: “{}”\n", d.replace('\n', " "));
+        }
+        for p in &part.intro {
+            let _ = writeln!(out, "{}\n", t(p));
+        }
+        if !part.key.starts_with("c:") {
+            note(&mut out, edits, &part.key);
+        }
+        for ch in chapters {
+            let _ = writeln!(out, "### {}\n", t(&ch.title));
+            for p in &ch.intro {
+                let _ = writeln!(out, "{}\n", t(p));
+            }
+            note(&mut out, edits, &ch.key);
+            for s in &ch.sections {
+                let ek = format!("era:{}", s.era);
+                let _ = writeln!(out, "#### {}\n", doc.name_of(edits, &ek));
+                for p in &s.paragraphs {
+                    let _ = writeln!(out, "{}\n", t(p));
+                }
+            }
+        }
+    }
+
+    if doc.detail >= PopulationDetail::High && !doc.migrations.is_empty() {
+        let _ = writeln!(out, "## Great Migrations\n");
+        for m in &doc.migrations {
+            let _ = writeln!(
+                out,
+                "- **{}**: {:.0} km, {} – {}{}.",
+                doc.name_of(edits, &m.key),
+                m.distance_km,
+                kyr(m.start_kyr_bp),
+                kyr(m.end_kyr_bp),
+                if m.sea_crossing {
+                    ", across the sea"
+                } else {
+                    ""
+                }
+            );
+            if let Some(n) = edits.note(&m.key) {
+                let _ = writeln!(out, "  - *Note:* {}", n.replace('\n', " "));
+            }
+        }
+        let _ = writeln!(out);
+    }
+
+    if !doc.places.is_empty() {
+        let _ = writeln!(out, "## Index of Places\n");
+        let mut places: Vec<(String, &super::Place)> = doc
+            .places
+            .iter()
+            .map(|p| (doc.name_of(edits, &p.key).to_string(), p))
+            .collect();
+        places.sort_by(|a, b| {
+            a.0.to_lowercase()
+                .cmp(&b.0.to_lowercase())
+                .then(a.1.key.cmp(&b.1.key))
+        });
+        for (name, p) in places {
+            let mut line = format!(
+                "- **{name}** ({}, founded {}",
+                p.kind,
+                kyr(p.founded_kyr_bp)
+            );
+            if let Some(a) = p.abandoned_kyr_bp {
+                let _ = write!(line, ", abandoned {}", kyr(a));
+            }
+            if let Some(c) = &p.colony_of {
+                let _ = write!(line, ", a colony of {}", doc.name_of(edits, c));
+            }
+            line.push(')');
+            if let Some(forms) = doc.forms.get(&p.key) {
+                let olds: Vec<String> = forms
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, f)| !f.is_empty() && doc.names.get(&p.key) != Some(*f))
+                    .map(|(i, f)| format!("{f} in {}", doc.name_of(edits, &format!("era:{i}"))))
+                    .collect();
+                if !olds.is_empty() {
+                    let _ = write!(line, "; called {}", olds.join(", "));
+                }
+            }
+            let _ = writeln!(out, "{line}");
+            if let Some(n) = edits.note(&p.key) {
+                let _ = writeln!(out, "  - *Note:* {}", n.replace('\n', " "));
+            }
+        }
+        let _ = writeln!(out);
+    }
+    out
+}

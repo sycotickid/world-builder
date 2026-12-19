@@ -52,7 +52,7 @@ export function TopBar() {
 
       <div className="topbar-right">
         <UpdateButton />
-        <button className="small" disabled={!hasChronicle} onClick={() => setChronicle(true)} title="Historical eras of this world">
+        <button className="small" disabled={!hasChronicle} onClick={() => setChronicle(!useStore.getState().chronicleOpen)} title="Historical eras of this world">
           Chronicle
         </button>
         <button className="small" onClick={() => setDock({ open: !timelineOpen })}>

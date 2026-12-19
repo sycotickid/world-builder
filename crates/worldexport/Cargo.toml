@@ -10,6 +10,8 @@ name = "worldexport"
 
 [dependencies]
 terraforge-worldcore = { path = "../worldcore" }
+jpeg-encoder = { version = "0.7", default-features = false, features = ["std"] }
+miniz_oxide = "0.8"
 png = "0.18.1"
 rayon = "1.12.0"
 serde = { version = "1.0.230", features = ["derive"] }

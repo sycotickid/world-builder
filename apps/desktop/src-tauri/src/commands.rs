@@ -341,6 +341,21 @@ pub fn chronicle(state: State<'_, AppState>, world_id: String) -> R<String> {
 }
 
 #[tauri::command]
+pub fn chronicle_doc(state: State<'_, AppState>, world_id: String) -> R<String> {
+    api::chronicle_doc(&state, &world_id)
+}
+
+#[tauri::command]
+pub fn get_chronicle_edits(state: State<'_, AppState>, world_id: String) -> R<String> {
+    api::get_chronicle_edits(&state, &world_id)
+}
+
+#[tauri::command]
+pub fn save_chronicle_edits(state: State<'_, AppState>, world_id: String, json: String) -> R<()> {
+    api::save_chronicle_edits(&state, &world_id, &json)
+}
+
+#[tauri::command]
 pub fn get_annotations(state: State<'_, AppState>, world_id: String) -> R<String> {
     api::get_annotations(&state, &world_id)
 }

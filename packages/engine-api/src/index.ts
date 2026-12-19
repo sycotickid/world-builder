@@ -137,6 +137,127 @@ export interface CellInfo {
  */
 export type VectorKind = string;
 
+/**
+ * Chronicle document (SPEC §6.10.1). Text fields hold tokens `[[key]]` / `[[key@era]]`
+ * that resolve through {@link ChronicleEdits} renames, then `names` / `forms`.
+ * Keys: `s:<settlement>`, `r:<region>`, `c:<civilization/culture>`, `m:<migration>`,
+ * `era:<i>`, `ev:<i>`, `l:<land>`, `bd:<i>`.
+ */
+export interface ChronicleDoc {
+  detail: Exclude<PopulationDetail, "off">;
+  title: string;
+  historian: string;
+  worldName: string;
+  startKyrBp: number;
+  population: number;
+  preface: string[];
+  backdrop: { paragraphs: string[]; events: ChronicleBackdropEvent[] };
+  eras: ChronicleEra[];
+  events: ChronicleEvent[];
+  parts: ChroniclePart[];
+  places: ChroniclePlace[];
+  migrations: ChronicleMigration[];
+  names: Record<string, string>;
+  /** Era name forms (language drift, Extreme): key → name per era. */
+  forms: Record<string, string[]>;
+}
+export interface ChronicleBackdropEvent {
+  key: string;
+  /** Plate-history frame time (Myr since the start) — jump target on the timeline. */
+  timeMyr: number;
+  agoMyr: number;
+  kind: string;
+  text: string;
+  lat: number | null;
+  lon: number | null;
+}
+export interface ChronicleEra {
+  key: string;
+  index: number;
+  kind: string;
+  startKyrBp: number;
+  endKyrBp: number;
+  /** Time of the era snapshot (the era's end). */
+  snapshotKyrBp: number;
+  seaLevelM: number;
+  iceKm2: number;
+  populationStart: number;
+  populationEnd: number;
+  paragraphs: string[];
+  events: string[];
+  migrations: string[];
+}
+export interface ChronicleEvent {
+  key: string;
+  kyrBp: number;
+  kind: string;
+  text: string;
+  lat: number | null;
+  lon: number | null;
+  era: number;
+  region: number | null;
+  refs: string[];
+  causes: string[];
+  migration: string | null;
+}
+export interface ChroniclePart {
+  /** `c:<id>` (a civilization, High+) or `lands`. */
+  key: string;
+  title: string;
+  intro: string[];
+  chapters: ChronicleChapter[];
+}
+export interface ChronicleChapter {
+  key: string;
+  title: string;
+  intro: string[];
+  /** [lat0, lon0, lat1, lon1]; lon1 may exceed 180 across the antimeridian. */
+  bbox: [number, number, number, number];
+  sections: { era: number; population: number; paragraphs: string[]; events: string[] }[];
+  places: string[];
+}
+export interface ChroniclePlace {
+  key: string;
+  kind: string;
+  lat: number;
+  lon: number;
+  foundedKyrBp: number;
+  abandonedKyrBp: number | null;
+  population: number;
+  region: string | null;
+  colonyOf: string | null;
+  chapter: string | null;
+}
+export interface ChronicleMigration {
+  key: string;
+  culture: string | null;
+  startKyrBp: number;
+  endKyrBp: number;
+  /** [lat, lon, kyrBp] */
+  path: [number, number, number][];
+  distanceKm: number;
+  seaCrossing: boolean;
+  eras: [number, number];
+}
+/** A user's replacement naming for a civilization. */
+export interface CivilizationEdit {
+  /** Place names to use (largest settlements first); more are generated in their style. */
+  names?: string[];
+  /** Built-in naming style to regenerate names with (when no names are given). */
+  style?: number | null;
+  /** Merge into another civilization (root culture id). */
+  mergeInto?: number | null;
+}
+/** User edits to a chronicle; stored in the project file, never change simulation output. */
+export interface ChronicleEdits {
+  renames: Record<string, string>;
+  /** Notes per key; for a civilization (`c:<id>`) its description, quoted in the history. */
+  notes: Record<string, string>;
+  civilizations?: Record<string, CivilizationEdit>;
+  /** Read-only: names regenerated from civilization edits (renames take precedence). */
+  derived?: Record<string, string>;
+}
+
 /** User annotations (pins, text, lines, polygons) stored separately from generated data. */
 export type Annotations = GeoJSON.FeatureCollection;
 
@@ -168,6 +289,8 @@ export type ExportKind =
   | "historyFrame"
   | "historyAnimation"
   | "chronicle"
+  | "chronicleJson"
+  | "chronicleBook"
   | "worldFile";
 
 export type ProjectionId =
@@ -263,6 +386,11 @@ export interface EngineAPI {
   sun(worldId: string, dayOfYear: number, hourUtc: number, centerLat: number, centerLon: number): Promise<SunState>;
   /** Era list / chronicle (population eras), Markdown. */
   chronicle(worldId: string): Promise<string>;
+  /** Structured chronicle document (throws when the world has no population history). */
+  chronicleDoc(worldId: string): Promise<ChronicleDoc>;
+  getChronicleEdits(worldId: string): Promise<ChronicleEdits>;
+  /** Saved with the project (renames re-label map vectors, inspector and exports). */
+  saveChronicleEdits(worldId: string, edits: ChronicleEdits): Promise<void>;
 
   getAnnotations(worldId: string): Promise<Annotations>;
   saveAnnotations(worldId: string, annotations: Annotations): Promise<void>;

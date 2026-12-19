@@ -438,6 +438,12 @@ pub struct People {
     /// Region / culture id per cell (u16::MAX = none).
     pub region: Vec<u16>,
     pub detail: PopulationDetail,
+    /// Effective chronicle tier (`population.chronicleDetail`, else `detail`): gates the
+    /// depth of the eras and the chronicle (SPEC §6.10.1).
+    pub chronicle_detail: PopulationDetail,
+    /// Tier of the structural bookkeeping (settlements, routes, regions, band agents): the
+    /// higher of `detail` and `chronicle_detail`.
+    pub structure_detail: PopulationDetail,
     /// Present-day carrying capacity at full development (people/km²).
     pub capacity: Vec<f32>,
     /// Culture per cell (High+; u16::MAX = none).
@@ -474,6 +480,8 @@ impl People {
             region: vec![u16::MAX; n],
             culture: vec![u16::MAX; n],
             detail,
+            chronicle_detail: detail,
+            structure_detail: detail,
             ..Default::default()
         }
     }
@@ -518,9 +526,13 @@ impl People {
         }
     }
 
-    /// Markdown chronicle for export (depth follows the tier).
-    pub fn chronicle_markdown(&self) -> String {
-        chronicle::markdown(self)
+    /// Markdown chronicle (depth follows `chronicle_detail`), without the plate-history
+    /// backdrop or user edits.
+    pub fn chronicle_markdown(&self, world: &World) -> String {
+        chronicle::markdown::render(
+            &chronicle::build(world, self, None),
+            &chronicle::ChronicleEdits::default(),
+        )
     }
 }
 
@@ -537,6 +549,9 @@ pub fn simulate(world: &World, history: &dyn ClimateHistory, ctx: &Ctx) -> Stage
     if tier == PopulationDetail::Off {
         return Ok(People::empty(n, tier));
     }
+    // The density core keeps the population tier's time step; a deeper chronicle adds the
+    // bookkeeping of its tier (settlements, routes, regions, band agents) on top.
+    let structure = cfg.structure_tier();
     ctx.report("population", 0.0);
     let key = Key::from_seed(&world.config.seed).derive("population");
     // Century-aligned run length.
@@ -547,8 +562,8 @@ pub fn simulate(world: &World, history: &dyn ClimateHistory, ctx: &Ctx) -> Stage
     let env = capacity::Env::build(world, history, start_kyr);
     ctx.check()?;
     let spawns = spread::resolve_spawns(world, &env, key, start_kyr, &mut warnings);
-    let coarse = (tier >= PopulationDetail::High).then(|| coarse::Coarse::build(world, key));
-    let mut band_sim = (tier == PopulationDetail::Extreme)
+    let coarse = (structure >= PopulationDetail::High).then(|| coarse::Coarse::build(world, key));
+    let mut band_sim = (structure == PopulationDetail::Extreme)
         .then(|| bands::BandSim::new(world, &env, coarse.as_ref().expect("coarse"), &spawns, key));
 
     let rec = spread::run(
@@ -566,6 +581,8 @@ pub fn simulate(world: &World, history: &dyn ClimateHistory, ctx: &Ctx) -> Stage
     ctx.report("population", 0.7);
 
     let mut people = People::empty(n, tier);
+    people.chronicle_detail = cfg.chronicle_tier();
+    people.structure_detail = structure;
     people.capacity = env.k0.clone();
     people.start_kyr_bp = start_kyr;
     people.spawns = spawns;
@@ -577,14 +594,14 @@ pub fn simulate(world: &World, history: &dyn ClimateHistory, ctx: &Ctx) -> Stage
     // Cultures from bands (Extreme) are known before settlements; at High they follow regions.
     let band_out = band_sim.map(|b| b.finish());
 
-    if tier >= PopulationDetail::Medium {
-        people.settlements = settlements::place(world, &env, &rec, key, tier);
+    if structure >= PopulationDetail::Medium {
+        people.settlements = settlements::place(world, &env, &rec, key, structure);
         ctx.check()?;
-        people.routes = routes::build(world, &env, &people.settlements, key, tier);
+        people.routes = routes::build(world, &env, &people.settlements, key, structure);
         ctx.check()?;
     }
     ctx.report("population", 0.85);
-    if tier >= PopulationDetail::High {
+    if structure >= PopulationDetail::High {
         regions::assign(
             world,
             &env,
@@ -612,7 +629,7 @@ pub fn simulate(world: &World, history: &dyn ClimateHistory, ctx: &Ctx) -> Stage
         people.band_peak = b.band_peak;
     }
     people.density = rec.density.clone();
-    if tier >= PopulationDetail::High {
+    if structure >= PopulationDetail::High {
         people.snapshots = rec
             .snapshots
             .iter()

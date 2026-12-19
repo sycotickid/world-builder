@@ -11,6 +11,7 @@ use worldcore::progress::{Ctx, StageResult};
 use worldcore::world::World;
 
 use crate::store::BranchOp;
+use worldcore::population::chronicle::{Chronicle, ChronicleEdits};
 
 /// A finished world listed in a reopened project file, not yet rebuilt. Finished worlds are
 /// pure functions of (engine version, config, seed, branch, time), so they are re-finished
@@ -98,6 +99,8 @@ pub struct Project {
     pub replay: Replay,
     /// Finished worlds from the project file that have not been rebuilt yet.
     pub stored_finished: Mutex<Vec<StoredFinished>>,
+    /// Chronicle renames and notes per finished world (`chronicle::world_key`).
+    pub chronicle_edits: Mutex<std::collections::BTreeMap<String, ChronicleEdits>>,
 }
 
 impl Project {
@@ -199,6 +202,8 @@ pub struct AppState {
     next: AtomicU64,
     /// Detail-erosion patches for deep-zoom tiles (background solver + cache).
     pub detail: crate::detail::DetailService,
+    /// Generated chronicles by world id (pure functions of the world and its history).
+    pub chronicles: Mutex<HashMap<String, Arc<Chronicle>>>,
 }
 
 impl AppState {
@@ -294,6 +299,7 @@ impl AppState {
             path: Mutex::new(None),
             replay,
             stored_finished: Mutex::new(Vec::new()),
+            chronicle_edits: Mutex::new(Default::default()),
         });
         self.projects.write().expect("lock").insert(id, p.clone());
         p

@@ -55,6 +55,10 @@ pub struct ProjectFile {
     /// PNG data URL.
     #[serde(default)]
     pub thumbnail: Option<String>,
+    /// Chronicle renames and notes per finished world (key: `chronicle::world_key`).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub chronicle:
+        std::collections::BTreeMap<String, worldcore::population::chronicle::ChronicleEdits>,
 }
 
 pub fn branch_ops(h: &History) -> Vec<BranchOp> {
@@ -103,6 +107,7 @@ pub fn encode_recipe(file: &ProjectFile) -> String {
     let mut f = file.clone();
     f.annotations = None;
     f.thumbnail = None;
+    f.chronicle.clear();
     let json = serde_json::to_vec(&f).expect("serializable");
     format!(
         "{RECIPE_PREFIX}{}",
@@ -159,6 +164,7 @@ mod tests {
             finished: vec![],
             annotations: None,
             thumbnail: None,
+            chronicle: Default::default(),
         };
         let r = encode_recipe(&f);
         let back = decode_recipe(&r).unwrap();

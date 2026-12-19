@@ -283,6 +283,9 @@ pub struct PosterOptions {
     pub legend: bool,
     pub scale_bar: bool,
     pub line_style: LineStyle,
+    /// The user's chronicle renames (settlements, regions), applied to labels.
+    #[serde(skip)]
+    pub names: worldcore::population::chronicle::NameOverrides,
 }
 
 impl Default for PosterOptions {
@@ -306,6 +309,7 @@ impl Default for PosterOptions {
             legend: true,
             scale_bar: true,
             line_style: LineStyle::default(),
+            names: Default::default(),
         }
     }
 }
@@ -447,7 +451,19 @@ const POSTER_MAX_PER_KIND: usize = 8;
 fn poster_labels(world: &World, opts: &PosterOptions) -> Vec<Label> {
     let mut out = opts.labels.clone();
     if opts.auto_labels {
+        let regions = world
+            .people
+            .as_ref()
+            .map(|p| opts.names.region_text_map(p))
+            .unwrap_or_default();
         let mut auto = worldcore::labels::auto_labels(world);
+        for l in &mut auto {
+            if l.kind == "region"
+                && let Some(t) = regions.get(&l.text)
+            {
+                l.text = t.clone();
+            }
+        }
         auto.sort_by(|a, b| b.rank.total_cmp(&a.rank));
         let mut per_kind: Vec<(&'static str, usize)> = Vec::new();
         auto.retain(|l| {
@@ -467,20 +483,19 @@ fn poster_labels(world: &World, opts: &PosterOptions) -> Vec<Label> {
             *n += 1;
             *n <= POSTER_MAX_PER_KIND
         });
-        out.extend(
-            auto.into_iter()
-                .map(|l| Label {
-                    lat: l.lat,
-                    lon: l.lon,
-                    text: l.text,
-                    kind: match l.kind {
-                        "range" => "mountain",
-                        "island" | "desert" | "region" => "region",
-                        k => k,
-                    }
-                    .to_string(),
-                }),
-        );
+        out.extend(auto.into_iter().map(|l| {
+            Label {
+                lat: l.lat,
+                lon: l.lon,
+                text: l.text,
+                kind: match l.kind {
+                    "range" => "mountain",
+                    "island" | "desert" | "region" => "region",
+                    k => k,
+                }
+                .to_string(),
+            }
+        }));
     }
     if opts.settlements
         && let Some(p) = &world.people
@@ -496,7 +511,7 @@ fn poster_labels(world: &World, opts: &PosterOptions) -> Vec<Label> {
         out.extend(s.into_iter().take(POSTER_MAX_SETTLEMENTS).map(|s| Label {
             lat: f64::from(s.lat),
             lon: f64::from(s.lon),
-            text: s.name.clone(),
+            text: opts.names.settlement(p, s.id).to_string(),
             kind: "settlement".into(),
         }));
     }

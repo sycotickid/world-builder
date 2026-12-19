@@ -83,6 +83,12 @@ export interface Spawn {
 
 export interface PopulationConfig {
   detail: PopulationDetail;
+  /**
+   * Depth of the chronicle (history), independent of `detail`. Omitted = same as `detail`
+   * (Low when the population tier is Low). Above `detail` it adds settlement/region/band
+   * bookkeeping without changing the density simulation.
+   */
+  chronicleDetail?: Exclude<PopulationDetail, "off">;
   eras: boolean;
   spawns: Spawn[];
   simYears: number;

@@ -43,7 +43,9 @@ export const KINDS: Record<ExportKind, KindMeta> = {
   },
   historyFrame: { label: "History frame", group: "History", ext: "png", opts: ["layer", ...MAP_OPTS, "history"], layers: ["plates", "crust-age", "elevation"] },
   historyAnimation: { label: "History animation (PNG sequence)", group: "History", ext: null, opts: ["layer", "projection", "resolution", "history", "range"], layers: ["plates", "crust-age", "elevation"] },
-  chronicle: { label: "Chronicle (Markdown)", group: "World", ext: "md", opts: [] },
+  chronicle: { label: "Chronicle · Markdown", group: "History", ext: "md", opts: [] },
+  chronicleJson: { label: "Chronicle · JSON", group: "History", ext: "json", opts: [], note: "The structured chronicle with your renames and notes." },
+  chronicleBook: { label: "History book · PDF", group: "History", ext: "pdf", opts: [], note: "Printable A4 book: geological backdrop, the ages with era maps, chapters by civilization/region, index of places." },
   worldFile: { label: "World file (.world)", group: "World", ext: "world", opts: [] },
 };
 

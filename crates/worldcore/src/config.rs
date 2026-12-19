@@ -316,10 +316,41 @@ fn default_spawn_size() -> f64 {
 pub struct PopulationConfig {
     pub detail: PopulationDetail,
     pub eras: bool,
+    /// Depth of the historical chronicle (SPEC §6.10.1), independent of `detail`; `None`
+    /// (the default) follows `detail`. A chronicle tier above `detail` runs the extra
+    /// bookkeeping it needs (settlements, regions, band agents) without changing the
+    /// density simulation's time step.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chronicle_detail: Option<PopulationDetail>,
     /// Empty = automatic spawns.
     pub spawns: Vec<Spawn>,
     pub sim_years: f64,
     pub tech_mobility: f64,
+}
+
+impl PopulationConfig {
+    /// Effective chronicle tier: `chronicle_detail` when set (never `Off` while the
+    /// population runs), else the population tier.
+    pub fn chronicle_tier(&self) -> PopulationDetail {
+        if self.detail == PopulationDetail::Off {
+            return PopulationDetail::Off;
+        }
+        match self.chronicle_detail {
+            Some(PopulationDetail::Off) => PopulationDetail::Low,
+            Some(d) => d,
+            None => self.detail,
+        }
+    }
+
+    /// Tier of the structural bookkeeping (settlements, routes, regions, band agents):
+    /// the higher of the population and chronicle tiers when eras are on.
+    pub fn structure_tier(&self) -> PopulationDetail {
+        if self.eras {
+            self.detail.max(self.chronicle_tier())
+        } else {
+            self.detail
+        }
+    }
 }
 
 impl Default for PopulationConfig {
@@ -327,6 +358,7 @@ impl Default for PopulationConfig {
         Self {
             detail: PopulationDetail::Medium,
             eras: true,
+            chronicle_detail: None,
             spawns: Vec::new(),
             sim_years: 20_000.0,
             tech_mobility: 0.5,

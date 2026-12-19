@@ -148,6 +148,19 @@ fn lake_polygons(world: &World) -> Vec<Feature> {
 }
 
 pub fn vectors(world: &World, kind: &str) -> Result<String, String> {
+    vectors_named(
+        world,
+        kind,
+        &worldcore::population::chronicle::NameOverrides::default(),
+    )
+}
+
+/// [`vectors`] with chronicle renames applied (settlements, regions, peoples).
+pub fn vectors_named(
+    world: &World,
+    kind: &str,
+    names: &worldcore::population::chronicle::NameOverrides,
+) -> Result<String, String> {
     let style = LineStyle::default();
     let (name, arg) = kind
         .split_once(':')
@@ -183,8 +196,9 @@ pub fn vectors(world: &World, kind: &str) -> Result<String, String> {
         "lakes" => lake_polygons(world),
         "plates" => plate_boundaries(world),
         // Filled by later stages; empty until present.
-        "jets" | "settlements" | "routes" | "regions" | "migrations" | "labels" => {
-            return crate::stagevec::vectors(world, name, arg)
+        "jets" | "settlements" | "routes" | "regions" | "migrations" | "labels"
+        | "era-settlements" | "era-routes" => {
+            return crate::stagevec::vectors_named(world, name, arg, names)
                 .map(|v| v.unwrap_or_else(|| collection(Vec::new())));
         }
         other => return Err(format!("unknown vector kind `{other}`")),

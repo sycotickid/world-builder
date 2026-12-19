@@ -27,7 +27,7 @@ fn run(w: &World) -> People {
     simulate(w, &FlatHistory, &Ctx::silent()).unwrap()
 }
 
-fn fingerprint(p: &People) -> String {
+fn fingerprint(w: &World, p: &People) -> String {
     let mut f = Fingerprint::default();
     f.f32s(&p.density);
     f.u32s(&p.region.iter().map(|&r| u32::from(r)).collect::<Vec<_>>());
@@ -60,7 +60,7 @@ fn fingerprint(p: &People) -> String {
             f.bytes(ev.text.as_bytes());
         }
     }
-    f.bytes(p.chronicle_markdown().as_bytes());
+    f.bytes(p.chronicle_markdown(w).as_bytes());
     f.hex()
 }
 
@@ -281,7 +281,7 @@ fn names_deterministic_and_pronounceable() {
     assert_eq!(names(&p), names(&q));
 }
 
-fn check_eras(p: &People) {
+fn check_eras(w: &World, p: &People) {
     let e = p.eras.as_ref().expect("eras");
     assert!((3..=6).contains(&e.global.len()), "{} eras", e.global.len());
     assert_eq!(e.global[0].start_kyr_bp, p.start_kyr_bp);
@@ -299,14 +299,15 @@ fn check_eras(p: &People) {
             assert_eq!(w[0].end_kyr_bp, w[1].start_kyr_bp);
         }
     }
-    assert!(p.chronicle_markdown().contains(&e.global[0].name));
+    assert!(p.chronicle_markdown(w).contains(&e.global[0].name));
 }
 
 #[test]
 fn eras_cover_the_period_low_and_medium() {
     for d in [PopulationDetail::Low, PopulationDetail::Medium] {
-        let p = run(&world(d, "eras"));
-        check_eras(&p);
+        let w = world(d, "eras");
+        let p = run(&w);
+        check_eras(&w, &p);
         if d == PopulationDetail::Medium {
             let e = p.eras.as_ref().unwrap();
             assert_eq!(e.snapshots.len(), e.global.len());
@@ -319,7 +320,7 @@ fn glacial_history_drives_disturbances_and_regional_eras() {
     let w = world(PopulationDetail::High, "glacial");
     let h = GlacialHistory::new(&w);
     let p = simulate(&w, &h, &Ctx::silent()).unwrap();
-    check_eras(&p);
+    check_eras(&w, &p);
     let e = p.eras.as_ref().unwrap();
     assert!(!e.regional.is_empty());
     assert_eq!(e.maps.len(), e.global.len());
@@ -342,7 +343,11 @@ fn determinism_low_medium_high() {
         PopulationDetail::High,
     ] {
         let w = world(d, "determinism");
-        assert_eq!(fingerprint(&run(&w)), fingerprint(&run(&w)), "{d:?}");
+        assert_eq!(
+            fingerprint(&w, &run(&w)),
+            fingerprint(&w, &run(&w)),
+            "{d:?}"
+        );
     }
 }
 
@@ -352,8 +357,8 @@ fn extreme_bands_cultures_and_determinism() {
     let h = GlacialHistory::new(&w);
     let a = simulate(&w, &h, &Ctx::silent()).unwrap();
     let b = simulate(&w, &h, &Ctx::silent()).unwrap();
-    assert_eq!(fingerprint(&a), fingerprint(&b));
-    check_eras(&a);
+    assert_eq!(fingerprint(&w, &a), fingerprint(&w, &b));
+    check_eras(&w, &a);
     assert!(a.band_peak > 0 && a.band_peak as usize <= bands::MAX_BANDS);
     assert!(a.cultures.len() > a.spawns.len(), "no culture drift");
     for c in &a.cultures {
@@ -370,8 +375,8 @@ fn extreme_bands_cultures_and_determinism() {
     for s in &a.settlements {
         assert_eq!(s.names_by_era.len(), a.eras.as_ref().unwrap().global.len());
     }
-    let md = a.chronicle_markdown();
-    assert!(md.contains("## The tree of peoples"));
+    let md = a.chronicle_markdown(&w);
+    assert!(md.contains("## Great Migrations"), "{md}");
 }
 
 #[test]

@@ -11,12 +11,14 @@
 
 #![deny(clippy::disallowed_methods)]
 
+pub mod book;
 pub mod csv;
 pub mod features;
 pub mod geojson;
 pub mod heightmap;
 pub mod maps;
 pub mod output;
+pub mod pdf;
 pub mod pngio;
 pub mod raster;
 pub mod request;

@@ -1,6 +1,6 @@
-# Chronicle view — design draft (for approval, not implemented)
+# Chronicle view — design
 
-Status: draft from Q&A with the user, 2026-12-18. Replaces the current ChronicleDrawer once approved.
+Status: **implemented** (engine 0.12.x, SPEC v0.4.4 §6.10.1, §7.5, §8). Replaced the ChronicleDrawer.
 
 ## Decisions so far
 | Topic | Decision |
@@ -46,3 +46,5 @@ Cultures/civilizations are not a *content* focus because the user will mostly re
 - Free-text description/notes per civilization, quoted by the prose and the book.
 - Merge two generated civilizations (split is a nice-to-have).
 - The (renamed) name is used everywhere: prose, PDF book, map labels, inspector, exports.
+
+Implemented: stable key `c:<root culture id>`; rename, description (quoted as “Of them it is written”), own place-name list (a letter chain trained on it generates further names) or a built-in naming style, and merge. Route names follow their settlements; era and migration names that contain the people’s name are rewritten. Split is not implemented.

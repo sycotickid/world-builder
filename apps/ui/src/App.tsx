@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { ChronicleDrawer } from "./features/chronicle/ChronicleDrawer";
+import { ChroniclePanel } from "./features/chronicle/ChroniclePanel";
 import { loadAnnotations, scheduleSave } from "./features/labels/actions";
 import { PhaseFProgress } from "./features/timeline/PhaseFProgress";
 import { TimelinePanel } from "./features/timeline/TimelinePanel";
@@ -35,10 +35,12 @@ export function App() {
       <div className="workspace">
         <LeftPanel />
         <main className="stage">
-          <div className="map-wrap">
-            <MapView />
-            <PhaseFProgress />
-            <ChronicleDrawer />
+          <div className="stage-row">
+            <div className="map-wrap">
+              <MapView />
+              <PhaseFProgress />
+            </div>
+            <ChroniclePanel />
           </div>
           <TimelinePanel />
         </main>
