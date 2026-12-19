@@ -258,3 +258,19 @@ so compare time means. The relief gate at 400 Myr holds on all four seeds (0–1
 ≥ 2000 m 5–10 %, synthesis peaks 7.9–8.9 km). The coastal mean is the most sensitive gate:
 across 28 tuning variants it moved ±60 m per seed with no systematic bias once the margin strip
 was kept.
+
+### Effect on ocean depth (for R8+R16)
+History sea level on the isostasy datum, where fresh ridges stand at −2600 m, so the value is the
+excess of ridge depth over Earth's 2.6 km (R8's "sea-level offset"); mean continental crust in km.
+
+| Seed | t = 250 Myr: offset, crust | t = 400 Myr | Mean 1000–3000 Myr |
+|---|---|---|---|
+| terraforge | 741 → 692 m, 36.96 → 36.72 | 936 → 760 m, 38.44 → 37.78 | 1157 → 613 m, 40.2 → 38.2 |
+| alpha | 779 → 725 m, 36.77 → 36.51 | 750 → 557 m, 38.04 → 37.52 | 1346 → 792 m, 39.8 → 38.9 |
+| kepler | 942 → 801 m, 37.14 → 36.59 | 933 → 831 m, 37.12 → 37.29 | 818 → 682 m, 38.4 → 39.6 |
+| beta | 784 → 709 m, 37.00 → 36.80 | 791 → 799 m, 37.88 → 38.07 | 1036 → 604 m, 39.9 → 38.8 |
+
+R18 lowers the offset by 50–140 m at 250 Myr, 0–190 m at 400 Myr and 140–550 m over 1–3 Gyr
+(burial removes the sediment lift on continents, which the area-pinned sea level followed). Most
+of the ≈ 0.5–0.9 km offset at 250–400 Myr remains: it comes from collisional thickening
+(35.3 → 37–38 km in 400 Myr), not from regrowth.
