@@ -51,6 +51,8 @@ pub enum EventKind {
     Reorganisation,
     /// A microplate broke off at a triple junction.
     Microplate,
+    /// A plume head reached the surface: continental flood basalt or oceanic plateau.
+    LargeIgneousProvince,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -111,6 +113,9 @@ pub struct SimState {
     pub water_volume: f64,
     /// Seed of the drifting mantle swells (dynamic topography); fixed for the timeline.
     pub dyn_seed: u64,
+    /// Mantle heat of the run (`SimParams::mantle_heat`), which thins the plume birth
+    /// schedule (`volcanism::plumes`); refreshed every step so a fork can change it.
+    pub mantle_heat: f64,
     /// Thermal blanketing in the mantle frame (fixed mesh, 0…1): mantle under large,
     /// long-stationary continental interiors warms and swells them into broad plateaus.
     pub blanket: Vec<f32>,
@@ -592,6 +597,7 @@ impl SimState {
         let aged = super::secular::params_at(params, self.time_myr);
         let params = aged.as_ref().unwrap_or(params);
         let dt = params.dt;
+        self.mantle_heat = params.mantle_heat;
         let k = key.child(self.step);
         let max_w = self
             .plates
@@ -1306,10 +1312,10 @@ impl SimState {
         // Plumes thicken the crust right above them: intrusions under a continent, and on
         // the ocean floor a thick igneous root (Iceland, Hawaii ≈ 20–30 km) that stays with
         // the plate. Eruptions and the broader underplating are in `volcanism`.
-        for h in volcanism::active_hotspots(self, self.time_myr + dt) {
+        for (h, env) in volcanism::active_plumes(self, self.time_myr + dt) {
             let c = mesh.nearest(h, None) as usize;
             let target = if is_cont(self.crust[c]) {
-                self.thick[c] + 0.05 * dt as f32
+                self.thick[c] + 0.05 * (dt * env.min(2.0)) as f32
             } else {
                 30.0
             };

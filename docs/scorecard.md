@@ -103,6 +103,10 @@ literature values (below).
 | | Crust 90th pct distance, end (`crust_p90_km`) | R1 gate | ≥ 800 km | ≤ 450 km | |
 | | Crust median distance, minimum over frames ≥ 100 Myr (`crust_min_median_km`) | R1 gate | ≥ 300 km | ≤ 150 km | |
 | | Diagnostics, weight 0: history sea level minus the configured-fraction level over checkpoints ≥ 100 Myr, range and largest magnitude (`sea_level_range_m`, `sea_level_max_abs_m`; since R24 (released in 0.16.2) sea level follows the conserved water volume, so these are the free eustatic swings) | – | any | – | |
+| Plumes & LIPs (schedule, R11) | Large igneous provinces per 100 Myr (`lip_per_100myr`) | 5 (1 per 13–20 Myr; Bryan & Ernst 2008) | 3.5–7.5 × mantle heat | 1 / 12 × mantle heat | |
+| | Active deep plumes, median over 10 Myr samples ≥ 100 Myr (`active_plumes_median`) | 7 primary of 49 hotspots (Courtillot et al. 2003) | 7–15 × mantle heat | 3 / 30 × mantle heat | |
+| | LIP volume span, log₁₀(max / min) (`lip_volume_span_decades`) | 2 (10⁵–10⁷ km³; Coffin & Eldholm 1994) | ≥ 1.5 | ≤ 0.7 | |
+| | Plume heads over generation zones (`pgz_head_share`) | ≈ 0.8 (Torsvik et al. 2010) | ≥ 0.6 | ≤ 0.3 | |
 
 ### Method notes
 
@@ -349,8 +353,11 @@ own that term.
 ## References
 
 - Amante, C., Eakins, B. W. (2009). ETOPO1 1 Arc-Minute Global Relief Model. NOAA Tech. Memo. NESDIS NGDC-24.
+- Bryan, S. E., Ernst, R. E. (2008). Revised definition of Large Igneous Provinces (LIPs). *Earth-Sci. Rev.* 86, 175–202. https://doi.org/10.1016/j.earscirev.2007.08.008
 - Charette, M. A., Smith, W. H. F. (2010). The volume of Earth's ocean. *Oceanography* 23(2), 112–114.
+- Coffin, M. F., Eldholm, O. (1994). Large igneous provinces: crustal structure, dimensions, and external consequences. *Rev. Geophys.* 32, 1–36.
 - Cogley, J. G. (1984). Continental margins and the extent and number of the continents. *Rev. Geophys.* 22(2), 101–122. https://doi.org/10.1029/RG022i002p00101
+- Courtillot, V., Davaille, A., Besse, J., Stock, J. (2003). Three distinct types of hotspots in the Earth's mantle. *EPSL* 205, 295–308.
 - Dodds, P. S., Rothman, D. H. (2000). Scaling, universality, and geomorphology. *Annu. Rev. Earth Planet. Sci.* 28, 571–610; see also arXiv:cond-mat/9808244.
 - Hack, J. T. (1957). Studies of longitudinal stream profiles in Virginia and Maryland. USGS Prof. Paper 294-B.
 - Horton, R. E. (1945). Erosional development of streams and their drainage basins. *GSA Bull.* 56, 275–370.
@@ -365,6 +372,7 @@ own that term.
 - Small, C., Cohen, J. E. (2004). Continental physiography, climate, and the global distribution of human population. *Current Anthropology* 45(2), 269–277.
 - Strahler, A. N. (1957). Quantitative analysis of watershed geomorphology. *Trans. AGU* 38, 913–920.
 - Tarboton, D. G. (1996). Fractal river networks, Horton's laws and Tokunaga cyclicity. *J. Hydrol.* 187, 105–117.
+- Torsvik, T. H., Burke, K., Steinberger, B., Webb, S. J., Ashwal, L. D. (2010). Diamonds sampled by plumes from the core–mantle boundary. *Nature* 466, 352–355.
 - UN Atlas of the Oceans: ≈ 40 % of people live within 100 km of the coast.
 - Wang, J. et al. (2018). Recent global decline in endorheic basin water storages. *Nat. Geosci.* 11, 926–932 (endorheic basins ≈ 20 % of land).
 
