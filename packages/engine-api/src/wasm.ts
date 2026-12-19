@@ -206,6 +206,9 @@ export class WasmEngine implements EngineAPI {
   tileUrl(worldId: string, layer: LayerId, detail?: TileDetail): string {
     return `world://${worldId}/${encodeURIComponent(layer)}/{z}/{x}/{y}.png${tileQuery(detail)}`;
   }
+  vectorTileUrl(worldId: string, kind: "rivers", detail?: TileDetail): string {
+    return `world://${worldId}/${kind}/{z}/{x}/{y}.pbf${tileQuery(detail)}`;
+  }
   detailStatus(): Promise<DetailStatus> {
     return this.json("detail_status", []);
   }

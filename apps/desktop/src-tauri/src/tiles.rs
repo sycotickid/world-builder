@@ -1,17 +1,17 @@
-//! `world` URI-scheme handler. Route: `/{worldId}/{layer}/{z}/{x}/{y}.png` (rendering in
-//! `worldhost::tiles`). `worldId = none` serves the M0 test pattern.
+//! `world` URI-scheme handler. Route: `/{worldId}/{layer}/{z}/{x}/{y}.png`, or `.pbf` for vector
+//! tiles (rendering in `worldhost::tiles`). `worldId = none` serves the M0 test pattern.
 //!
 //! On Windows (WebView2) the webview reaches this as `http://world.localhost/...`.
 
 use tauri::http::{Request, Response, StatusCode, header};
 use worldhost::state::AppState;
-use worldhost::tiles::{TileError, route};
+use worldhost::tiles::{TileError, content_type, route};
 
 pub fn handle(state: &AppState, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
     let uri = request.uri();
     let path = uri.path_and_query().map_or(uri.path(), |pq| pq.as_str());
     match route(state, path) {
-        Ok(body) => response(StatusCode::OK, "image/png", body),
+        Ok(body) => response(StatusCode::OK, content_type(path), body),
         Err((kind, msg)) => {
             let status = match kind {
                 TileError::NotFound => StatusCode::NOT_FOUND,

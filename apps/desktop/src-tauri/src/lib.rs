@@ -8,12 +8,29 @@ use tauri::Manager;
 
 use worldhost::state::AppState;
 
+/// Disk cap of the detail-patch cache (~700 level-1 patches).
+const PATCH_CACHE_BYTES: u64 = 1 << 30;
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .manage(AppState::default())
+        .setup(|app| {
+            // Solved detail-erosion patches persist across sessions in the app cache dir
+            // (pure functions of world + engine: safe to delete, never part of projects).
+            if let Ok(dir) = app.path().app_cache_dir() {
+                let store = worldhost::patchcache::DirStore::new(
+                    dir.join("detail-patches"),
+                    PATCH_CACHE_BYTES,
+                );
+                app.state::<AppState>()
+                    .detail
+                    .set_store(Some(std::sync::Arc::new(store)));
+            }
+            Ok(())
+        })
         .register_asynchronous_uri_scheme_protocol("world", |ctx, request, responder| {
             let app = ctx.app_handle().clone();
             // Tile generation is CPU work: keep it off the IPC/main thread.

@@ -272,6 +272,13 @@ export interface EngineAPI {
    * `detail.version` (from `detailStatus`) busts the tile cache when more of it is solved.
    */
   tileUrl(worldId: string, layer: LayerId, detail?: TileDetail): string;
+  /**
+   * Optional: MVT vector-tile URL template (`.pbf`, one source layer named like the kind).
+   * Kinds: `rivers` — with `detail.on`, at detail-relief zooms (≥ 6) river lines follow the
+   * detail-eroded valleys as patches are solved (properties `order`, `detail`, `river`,
+   * `discharge`); elsewhere the coarse network clipped to the tile.
+   */
+  vectorTileUrl?(worldId: string, kind: "rivers", detail?: TileDetail): string;
   /** Optional: progress of background detail-erosion solving (absent = not supported). */
   detailStatus?(): Promise<DetailStatus>;
   /** Optional: drops queued detail-erosion work. */
@@ -303,6 +310,8 @@ export interface DetailStatus {
   lastBatchMs: number;
   /** Finest cascade level served (2 = 250 m desktop, 1 = 1 km web). */
   maxLevel: number;
+  /** Patches read back from the persistent patch cache (desktop) instead of solved. */
+  loaded?: number;
 }
 
 export { NativeEngine } from "./native";

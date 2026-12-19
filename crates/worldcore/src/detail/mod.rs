@@ -1218,6 +1218,49 @@ impl Patch {
     }
 }
 
+/// Like [`try_sample`], returning `(height m, drainage area km²)` (river networks, see
+/// `crate::detail_rivers`).
+pub fn try_sample_area(
+    world: &World,
+    prm: &DetailParams,
+    patches: &PatchSet,
+    p: Vec3,
+) -> Option<(f32, f32)> {
+    let grid = CubeGrid::new(world.radius_km(), prm.res_km);
+    let (mut h, mut a) = (0.0, 0.0);
+    for (id, w, x, y) in patch_weights(&grid, prm, p) {
+        let patch = patches.get(&id)?;
+        h += w * patch.bilinear(&patch.height, x, y);
+        a += w * patch.bilinear(&patch.area_km2, x, y);
+    }
+    Some((h as f32, a as f32))
+}
+
+impl CubeGrid {
+    /// The cell `(face, i, j)` that owns `p`: faces partition the sphere by their
+    /// `[0, n)²` cell ranges.
+    pub fn cell_of(&self, p: Vec3) -> (u8, u32, u32) {
+        let nf = f64::from(self.n);
+        let mut best = (0u8, 0u32, 0u32);
+        let mut best_out = f64::INFINITY;
+        for f in 0..6u8 {
+            if let Some((x, y)) = self.coords(f, p) {
+                // ≤ 0 inside the face's [0, n)² range (0 on its far edges).
+                let out = (-x).max(x - nf).max(-y).max(y - nf);
+                let c = |v: f64| (v.floor().max(0.0) as u32).min(self.n - 1);
+                if out < 0.0 {
+                    return (f, c(x), c(y));
+                }
+                if out < best_out {
+                    best = (f, c(x), c(y));
+                    best_out = out;
+                }
+            }
+        }
+        best
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

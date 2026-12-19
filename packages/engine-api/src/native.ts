@@ -141,6 +141,9 @@ export class NativeEngine implements EngineAPI {
   tileUrl(worldId: string, layer: LayerId, detail?: TileDetail): string {
     return `${this.tileBase}/${worldId}/${encodeURIComponent(layer)}/{z}/{x}/{y}.png${tileQuery(detail)}`;
   }
+  vectorTileUrl(worldId: string, kind: "rivers", detail?: TileDetail): string {
+    return `${this.tileBase}/${worldId}/${kind}/{z}/{x}/{y}.pbf${tileQuery(detail)}`;
+  }
   detailStatus(): Promise<DetailStatus> {
     return invoke("detail_status");
   }

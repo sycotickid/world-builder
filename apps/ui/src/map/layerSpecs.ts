@@ -11,6 +11,41 @@ export interface SlottedLayer {
 }
 
 
+/** Map zoom from which river lines come from the detail river tiles (detail relief on): 512-px
+ * vector tiles of zoom 5 match the 256-px z6 rasters, the first with detail relief. */
+export const DETAIL_RIVERS_MINZOOM = 5;
+/** Coarse river GeoJSON layers (hidden from `DETAIL_RIVERS_MINZOOM` when detail rivers draw). */
+export const COARSE_RIVER_LAYERS = ["v-rivers", "v-rivers-3", "v-rivers-2", "v-rivers-1"] as const;
+
+/**
+ * Line layer for the detail river vector tiles (`EngineAPI.vectorTileUrl(.., "rivers")`): same
+ * colour and order-graded width as the coarse network so the zoom hand-over is seamless.
+ */
+export function detailRiverLayer(source: string, id: string): AddLayerObject {
+  const order: ExpressionSpecification = ["to-number", ["get", "order"], 1];
+  return {
+    id,
+    type: "line",
+    source,
+    "source-layer": "rivers",
+    minzoom: DETAIL_RIVERS_MINZOOM,
+    layout: { "line-cap": "round", "line-join": "round" },
+    paint: {
+      "line-color": "#4aa3ff",
+      "line-width": [
+        "interpolate",
+        ["linear"],
+        ["zoom"],
+        5,
+        ["interpolate", ["linear"], order, 1, 0.5, 3, 1.4, 6, 3.4],
+        11,
+        ["interpolate", ["linear"], order, 1, 1.2, 3, 2.4, 6, 5],
+      ] as ExpressionSpecification,
+      "line-opacity": 0.9,
+    },
+  };
+}
+
 /** Layers per vector toggle. Source id is `v-<toggle>`. */
 export function vectorLayers(id: VectorToggle, fonts: Fonts | null): SlottedLayer[] {
   const source = `v-${id}`;

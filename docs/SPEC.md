@@ -574,7 +574,7 @@ Eras are a **post-processing layer over the population run**. They are derived f
 | Terrain | Hypsometric tint, hillshade, elevation steps, contours, bathymetry, slope |
 | Geology | Plates, boundary types, crust age and type, hotspots |
 | Climate | Temperature, precipitation (monthly and annual), animated wind streamlines, jet streams, ocean currents, insolation, Köppen, aridity, snow and ice |
-| Water | Rivers, lakes, wetlands, floodplains, watersheds |
+| Water | Rivers (with detail relief on, from z6 the lines follow the detail-eroded valleys: MVT river tiles, §7.4), lakes, wetlands, floodplains, watersheds |
 | Life | Biomes, satellite-style blend, NPP, soils |
 | People | Density, settlements, routes, regions, migration paths (Extreme) |
 | Overlay | Graticule, scale bar, day/night terminator, labels |
@@ -590,7 +590,7 @@ Eras are a **post-processing layer over the population run**. They are derived f
 - **Recipe string:** a compressed config + seed + branch path that recreates the world exactly.
 
 ### 7.4 Tiles
-- `world` URI scheme: `/{worldId}/{layer}/{z}/{x}/{y}`, handled asynchronously by a Rust thread pool.
+- `world` URI scheme: `/{worldId}/{layer}/{z}/{x}/{y}.png` (rasters) or `.pbf` (Mapbox Vector Tiles: `rivers`), handled asynchronously by a Rust thread pool.
 - z ≤ the baked level: resample from Tier B.
 - z > the baked level: the deterministic amplification kernel adds drainage-aligned ridged noise, river meanders and coastline detail.
 - An in-memory LRU cache with a disk spill in the project cache directory.
@@ -600,7 +600,8 @@ Eras are a **post-processing layer over the population run**. They are derived f
   - Never blocks a request: a tile renders from the patches already solved, plain elsewhere, and queues the missing patches. A background solver (desktop: one thread with its own rayon pool of half the cores; web: one patch per idle tick of the engine worker) fills a per-world patch cache (LRU, 640 MB desktop / 96 MB web, keyed by world id, level and patch). Each landed batch bumps a version reported by `EngineAPI.detailStatus()`; the UI polls it and puts the version in the tile URL (`&v=N`), so tiles re-render (tiles are served with immutable caching).
   - The first deep zoom on a world also prefetches the 4 km level over rugged land within ~1500 km.
   - A tile whose patches all exist is a pure function of `(world, layer, z, x, y)`: patches are pure functions of `(world, cascade, level, patch id)`, so request order never matters (`worldhost/tests/detail_tiles.rs`). World generation, goldens and plain tiles are unchanged.
-  - Rivers drawn at zoom still follow the coarse network (follow-up: route them along the eroded valleys).
+  - **Persistent patch cache (desktop).** Solved patches are also written to `<app cache dir>/detail-patches` (deflated, byte-plane-shuffled f32, ~1.0–1.6 MB per 1 km patch; 1 GB cap, least-recently-used eviction) and read back instead of solved (~10 ms vs ~4 s of a core per 1 km patch), so reopening a project or revisiting a range is instant. Keyed by `(engine version, world fingerprint, solver probe, level parameters, patch)`: the fingerprint hashes every world field the solve reads, and the probe is a tiny real solve on that world, so solver changes invalidate old entries without a version bump. Loaded patches are bit-identical to recomputed ones (`worldhost::detail` tests). Never part of the `.terracana` file. The web has no persistent cache yet (IndexedDB is asynchronous; see the design note).
+  - **Rivers follow the carved valleys.** With detail relief on, the map draws rivers from map zoom 5 from `/{worldId}/rivers/{z}/{x}/{y}.pbf?detail=1&v=N` (`EngineAPI.vectorTileUrl`, 512-px MVT tiles, layer `rivers`: `order`, `detail`, `river`, `discharge`; source maxzoom 10, overzoomed beyond) and the coarse GeoJSON network stops there. MapLibre loads these at `floor(m)` but 256-px rasters at `round(m + 1)`, so a river tile of zoom `z` uses the cascade level of raster zoom `z + 2` and the channel threshold of `z + 1`. In the detail zone (coarse relief blend ≥ ½, land, not lake) lines are the level's grid cells whose blended runoff-weighted drainage area exceeds `2400 km² / 2^(z−6)` for raster zoom `z` (at least 6 cells), each flowing to its neighbour with the largest larger area (`worldcore::detail_rivers`); elsewhere the coarse polylines, clipped to outside the zone. Channels within 0.6 mesh spacings of a coarse river carrying ≥ 25 % of its discharge take its Strahler order and id (trunks keep width class and labels); a trunk carrying ≥ 50 % connects to the polyline where the zone ends; others get an order from a per-world discharge → order table of the coarse network. Every per-cell quantity is a pure function of `(world, level, cell)`, and a tile draws each segment that starts or ends in it, so lines are continuous across tiles and independent of request order. A tile with a missing patch shows the coarse network and queues the patch; the tile URL carries the detail version, so lines move into the valleys when the relief does.
 
 ---
 

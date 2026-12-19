@@ -19,17 +19,21 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, RwLock, Weak};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock, Weak};
 
 use rayon::prelude::*;
 use serde::Serialize;
 use worldcore::detail::{
     Cascade, CascadeCache, CubeGrid, Patch, PatchId, patches_at, plan_cascade, solve_patch,
 };
+use worldcore::detail_rivers::{CoarseRivers, tile_rivers};
 use worldcore::detail_view::{self, PatchSource};
 use worldcore::math::{self, Vec3};
 use worldcore::render::{self, Layer};
 use worldcore::world::World;
+
+use crate::mvt::{LineFeature, Value};
+use crate::patchcache::{self, PatchStore};
 
 /// Finest level served on map tiles (web stops at 1 km: ~30 MB of solver scratch per patch).
 pub const MAX_LEVEL: usize = if cfg!(target_arch = "wasm32") { 1 } else { 2 };
@@ -57,6 +61,8 @@ pub struct DetailStatus {
     pub solved: u64,
     pub last_batch_ms: u64,
     pub max_level: usize,
+    /// Patches read back from the persistent patch cache instead of solved.
+    pub loaded: u64,
 }
 
 struct WorldDetail {
@@ -65,6 +71,10 @@ struct WorldDetail {
     stamps: Mutex<HashMap<(usize, PatchId), u64>>,
     world: Weak<World>,
     baked: std::sync::atomic::AtomicBool,
+    /// Coarse river network for river tiles.
+    coarse: OnceLock<Arc<CoarseRivers>>,
+    /// Persistent-cache identity of the world (`patchcache::world_key`).
+    key: OnceLock<u64>,
 }
 
 struct Job {
@@ -104,7 +114,10 @@ struct Shared {
     version: AtomicU64,
     tick: AtomicU64,
     solved: AtomicU64,
+    loaded: AtomicU64,
     last_batch_ms: AtomicU64,
+    /// Persistent patch cache (desktop: files in the app cache directory).
+    store: RwLock<Option<Arc<dyn PatchStore>>>,
     /// Serialises solving (the desktop thread and `drain`/`step` callers), so a level is
     /// never started before its parents are inserted.
     solving: Mutex<()>,
@@ -126,7 +139,9 @@ impl Default for DetailService {
                 version: AtomicU64::new(0),
                 tick: AtomicU64::new(0),
                 solved: AtomicU64::new(0),
+                loaded: AtomicU64::new(0),
                 last_batch_ms: AtomicU64::new(0),
+                store: RwLock::new(None),
                 solving: Mutex::new(()),
             }),
         }
@@ -163,6 +178,8 @@ impl DetailService {
                     stamps: Mutex::default(),
                     world: Arc::downgrade(world),
                     baked: false.into(),
+                    coarse: OnceLock::new(),
+                    key: OnceLock::new(),
                 })
             })
             .clone()
@@ -170,6 +187,147 @@ impl DetailService {
 
     fn tick(&self) -> u64 {
         self.shared.tick.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Sets (or removes) the persistent patch cache. Solved patches are written to it and
+    /// read back instead of solving (see [`crate::patchcache`]).
+    pub fn set_store(&self, store: Option<Arc<dyn PatchStore>>) {
+        *self.shared.store.write().expect("lock") = store;
+    }
+
+    fn store(&self) -> Option<Arc<dyn PatchStore>> {
+        self.shared.store.read().expect("lock").clone()
+    }
+
+    fn world_key(wd: &WorldDetail, world: &World, cascade: &Cascade) -> u64 {
+        if let Some(&k) = wd.key.get() {
+            return k;
+        }
+        let _ = wd.key.set(patchcache::world_key(world, &cascade.levels[0]));
+        *wd.key.get().expect("just set")
+    }
+
+    fn load_patch(
+        store: &dyn PatchStore,
+        world_key: u64,
+        level: usize,
+        prm: &worldcore::detail::DetailParams,
+        id: PatchId,
+    ) -> Option<Patch> {
+        let key = patchcache::patch_key(world_key, level, prm, id);
+        let bytes = store.load(&key)?;
+        patchcache::decode(&bytes, patchcache::key_hash(&key), id)
+    }
+
+    /// Reads a job's own patches from the persistent cache before planning it, so stored
+    /// patches do not pull in their (unneeded) parents.
+    fn preload(&self, wd: &WorldDetail, world: &World, job: &Job) {
+        let Some(store) = self.store() else { return };
+        let prm = &self.shared.cascade.levels[job.level];
+        let ids: Vec<PatchId> = {
+            let c = wd.cache.read().expect("lock");
+            patches_at(world, prm, &job.points)
+                .into_iter()
+                .filter(|id| !c.sets[job.level].contains_key(id))
+                .collect()
+        };
+        if ids.is_empty() {
+            return;
+        }
+        let wk = Self::world_key(wd, world, &self.shared.cascade);
+        let got: Vec<Patch> = ids
+            .iter()
+            .filter_map(|&id| Self::load_patch(store.as_ref(), wk, job.level, prm, id))
+            .collect();
+        if got.is_empty() {
+            return;
+        }
+        self.shared
+            .loaded
+            .fetch_add(got.len() as u64, Ordering::Relaxed);
+        let now = self.tick();
+        let mut c = wd.cache.write().expect("lock");
+        let mut st = wd.stamps.lock().expect("lock");
+        for p in got {
+            st.insert((job.level, p.id), now);
+            c.sets[job.level].insert(p.id, p);
+        }
+        drop((c, st));
+        self.shared.version.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Coarse river network of a world, indexed for tile queries (built once per world).
+    fn coarse_rivers(wd: &WorldDetail, world: &World) -> Arc<CoarseRivers> {
+        if let Some(c) = wd.coarse.get() {
+            return c.clone();
+        }
+        // Built outside `get_or_init` (it may run parallel work; racing threads agree).
+        let _ = wd.coarse.set(Arc::new(CoarseRivers::new(world)));
+        wd.coarse.get().expect("just set").clone()
+    }
+
+    /// River lines of tile `(z, x, y)` as an MVT tile (layer `rivers`; properties `order`,
+    /// `detail`, `river`, `discharge`). With `detail`, at zooms with detail relief, lines
+    /// follow the solved patches' valleys (`worldcore::detail_rivers`); missing patches are
+    /// queued like raster tiles', and until they land the tile shows the coarse network.
+    ///
+    /// Zoom offset: MapLibre loads 512-px vector tiles at `floor(m)` for map zoom `m` but
+    /// 256-px rasters at `round(m + 1)`, i.e. one or two levels deeper. The cascade level is
+    /// that of raster zoom `z + 2` (so lines never run along coarser valleys than the relief
+    /// shows; L1 valleys refine L0 ones, so the other way round still sits in the broad
+    /// valleys) and the channel threshold that of `z + 1`.
+    pub fn render_rivers(
+        &self,
+        world_id: &str,
+        world: &Arc<World>,
+        z: u8,
+        x: u32,
+        y: u32,
+        detail: bool,
+    ) -> Vec<u8> {
+        let wd = self.world_detail(world_id, world);
+        let coarse = Self::coarse_rivers(&wd, world);
+        let zr = z.saturating_add(1);
+        let level = detail
+            .then(|| Self::level_for_zoom(world, z.saturating_add(2)))
+            .flatten();
+        let feats = match level {
+            Some(level) => {
+                let prm = &self.shared.cascade.levels[level];
+                let amin = worldcore::detail_rivers::min_area_km2(zr, prm.res_km);
+                let (feats, missing) = {
+                    let cache = wd.cache.read().expect("lock");
+                    tile_rivers(
+                        world,
+                        Some((prm, &cache.sets[level], amin)),
+                        &coarse,
+                        z,
+                        x,
+                        y,
+                    )
+                };
+                if !missing.is_empty() {
+                    self.enqueue(world_id, world, level, missing);
+                    let c = tile_grid(z, x, y, 3)[4];
+                    self.bake_once(world_id, world, &wd, c);
+                }
+                feats
+            }
+            None => tile_rivers(world, None, &coarse, z, x, y).0,
+        };
+        let lines: Vec<LineFeature> = feats
+            .into_iter()
+            .map(|f| LineFeature {
+                lonlat: f.lonlat,
+                props: vec![
+                    ("order", Value::Int(i64::from(f.order))),
+                    ("detail", Value::Bool(f.detail)),
+                    ("river", Value::Int(f.river.map_or(-1, i64::from))),
+                    ("discharge", Value::Float(f64::from(f.discharge).round())),
+                ],
+            })
+            .collect();
+        crate::mvt::encode_lines("rivers", z, x, y, &lines)
     }
 
     /// Renders a tile with detail erosion where available; queues missing patches.
@@ -364,6 +522,10 @@ impl DetailService {
                         continue;
                     };
                     let wd = self.world_detail(&job.world_id, &world);
+                    // Disk reads without the queue lock (tile requests keep enqueueing).
+                    drop(q);
+                    self.preload(&wd, &world, &job);
+                    q = self.shared.queue.lock().expect("lock");
                     let plan = {
                         let c = wd.cache.read().expect("lock");
                         plan_cascade(&world, &self.shared.cascade, job.level, &job.points, &c)
@@ -395,6 +557,11 @@ impl DetailService {
         };
         #[cfg(not(target_arch = "wasm32"))]
         let t0 = std::time::Instant::now();
+        let store = self.store();
+        let loaded0 = self.shared.loaded.load(Ordering::Relaxed);
+        let wkey = store
+            .as_ref()
+            .map(|_| Self::world_key(&wd, &world, &self.shared.cascade));
         let solved: Vec<Patch> = {
             let c = wd.cache.read().expect("lock");
             let cascade = &self.shared.cascade;
@@ -404,7 +571,19 @@ impl DetailService {
             let coarse = c.coarse.as_ref().expect("built with the cache");
             ids.par_iter()
                 .filter(|id| !c.sets[level].contains_key(id))
-                .map(|&id| solve_patch(&world, coarse, &grid, prm, parent, id))
+                .map(|&id| {
+                    if let (Some(s), Some(wk)) = (&store, wkey) {
+                        if let Some(p) = Self::load_patch(s.as_ref(), wk, level, prm, id) {
+                            self.shared.loaded.fetch_add(1, Ordering::Relaxed);
+                            return p;
+                        }
+                        let p = solve_patch(&world, coarse, &grid, prm, parent, id);
+                        let key = patchcache::patch_key(wk, level, prm, id);
+                        s.save(&key, &patchcache::encode(&p, patchcache::key_hash(&key)));
+                        return p;
+                    }
+                    solve_patch(&world, coarse, &grid, prm, parent, id)
+                })
                 .collect()
         };
         #[cfg(not(target_arch = "wasm32"))]
@@ -421,7 +600,11 @@ impl DetailService {
                 c.sets[level].insert(p.id, p);
             }
         }
-        self.shared.solved.fetch_add(n as u64, Ordering::Relaxed);
+        // `solve_patch` runs only for patches the store did not have (step calls are serialised).
+        let read = self.shared.loaded.load(Ordering::Relaxed) - loaded0;
+        self.shared
+            .solved
+            .fetch_add(n as u64 - read, Ordering::Relaxed);
         {
             let mut q = self.shared.queue.lock().expect("lock");
             q.active_left = q.active_left.saturating_sub(ids.len());
@@ -524,6 +707,7 @@ impl DetailService {
             solved: self.shared.solved.load(Ordering::Relaxed),
             last_batch_ms: self.shared.last_batch_ms.load(Ordering::Relaxed),
             max_level: MAX_LEVEL,
+            loaded: self.shared.loaded.load(Ordering::Relaxed),
         }
     }
 
@@ -542,5 +726,142 @@ impl DetailService {
     /// calling thread's pool (tests, benchmarks).
     pub fn drain(&self) {
         while self.step_batch_with(usize::MAX, false) {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use worldcore::config::{Quality, WorldConfig};
+
+    fn world() -> Arc<World> {
+        let cfg = WorldConfig {
+            seed: "detail-cache".into(),
+            quality: Quality::Draft,
+            ..Default::default()
+        };
+        Arc::new(worldcore::terrain::noise_world(&cfg))
+    }
+
+    /// z6 tile over the most rugged land cell.
+    fn rugged_tile(w: &World) -> (u8, u32, u32) {
+        let relief = w.relief();
+        let c = (0..w.mesh.len())
+            .filter(|&c| w.elevation[c] > 300.0)
+            .max_by(|&a, &b| relief[a].total_cmp(&relief[b]).then(b.cmp(&a)))
+            .expect("land");
+        let (lat, lon) = math::to_lat_lon(w.mesh.points[c]);
+        let n = 64.0;
+        let x = ((lon + 180.0) / 360.0 * n) as u32;
+        let lr = lat.to_radians();
+        let y = ((1.0 - math::ln(math::tan(lr) + 1.0 / math::cos(lr)) / math::PI) * 0.5 * n) as u32;
+        (6, x, y)
+    }
+
+    fn patches(svc: &DetailService, id: &str) -> Vec<Patch> {
+        let wd = svc.shared.worlds.lock().expect("lock")[id].clone();
+        let c = wd.cache.read().expect("lock");
+        c.sets.iter().flat_map(|s| s.values().cloned()).collect()
+    }
+
+    fn same(a: &Patch, b: &Patch) -> bool {
+        let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        a.id == b.id
+            && (a.i0, a.j0, a.nx, a.ny) == (b.i0, b.j0, b.nx, b.ny)
+            && bits(&a.height) == bits(&b.height)
+            && bits(&a.area_km2) == bits(&b.area_km2)
+            && a.stats.lp_error_m.to_bits() == b.stats.lp_error_m.to_bits()
+            && a.stats.reroute_frac.to_bits() == b.stats.reroute_frac.to_bits()
+    }
+
+    /// Patches written to the persistent cache and read back by a fresh service are
+    /// bit-identical to the solved ones, and are loaded instead of solved.
+    #[test]
+    fn loaded_patches_are_bit_identical() {
+        let w = world();
+        let (z, x, y) = rugged_tile(&w);
+        let dir = std::env::temp_dir().join(format!(
+            "terracana-patch-test-{}-{}",
+            std::process::id(),
+            worldcore::hashing::Fingerprint::default()
+                .bytes(b"loaded_patches_are_bit_identical")
+                .hex()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let run = || {
+            let svc = DetailService::default();
+            svc.set_store(Some(Arc::new(patchcache::DirStore::new(
+                dir.clone(),
+                1 << 30,
+            ))));
+            let a = svc.render_tile("w1", &w, Layer::Elevation, z, x, y, 64);
+            svc.drain();
+            let b = svc.render_tile("w1", &w, Layer::Elevation, z, x, y, 64);
+            (svc.status(), patches(&svc, "w1"), a, b)
+        };
+        let (s1, p1, _, tile1) = run();
+        assert!(!p1.is_empty(), "no patches were needed");
+        assert_eq!(s1.loaded, 0);
+        let (s2, p2, first2, tile2) = run();
+        assert_eq!(
+            s2.loaded as usize,
+            p1.len(),
+            "every patch read back from disk"
+        );
+        assert_eq!(p1.len(), p2.len());
+        for a in &p1 {
+            let b = p2
+                .iter()
+                .find(|b| b.id == a.id && b.nx == a.nx)
+                .expect("same patch set");
+            assert!(
+                same(a, b),
+                "patch {:?} differs after a disk round trip",
+                a.id
+            );
+        }
+        assert_eq!(tile1, tile2);
+        // The second service only missed patches on its first render; with the disk
+        // cache it never solved anything.
+        assert!(first2.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn encode_roundtrip_and_rejects_other_keys() {
+        let w = world();
+        let cascade = detail_view::cascade();
+        let mut prm = cascade.levels[0];
+        (prm.patch, prm.margin, prm.blend) = (40, 12, 8);
+        prm.solver.iterations = 6;
+        let grid = CubeGrid::new(w.radius_km(), prm.res_km);
+        let id = PatchId {
+            face: 2,
+            pi: 3,
+            pj: 5,
+        };
+        let coarse = worldcore::detail::Coarse::new(&w, &prm.relief);
+        let p = solve_patch(&w, &coarse, &grid, &prm, None, id);
+        let bytes = patchcache::encode(&p, 42);
+        let q = patchcache::decode(&bytes, 42, id).expect("decodes");
+        assert!(same(&p, &q));
+        assert!(patchcache::decode(&bytes, 43, id).is_none());
+        let other = PatchId { pi: 4, ..id };
+        assert!(patchcache::decode(&bytes, 42, other).is_none());
+        let mut bad = bytes.clone();
+        let k = bad.len() - 3;
+        bad[k] ^= 0x55;
+        assert!(patchcache::decode(&bad, 42, id).is_none());
+    }
+
+    #[test]
+    fn river_tiles_are_mvt() {
+        let w = world();
+        let (z, x, y) = rugged_tile(&w);
+        let svc = DetailService::default();
+        let t = svc.render_rivers("w1", &w, z, x, y, true);
+        // Tile.layers (field 3, length-delimited) named "rivers".
+        assert_eq!(t[0], 0x1a);
+        assert!(t.windows(6).any(|s| s == b"rivers"));
     }
 }

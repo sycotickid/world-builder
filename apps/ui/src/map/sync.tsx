@@ -15,7 +15,7 @@ import { store, useStore } from "../store";
 import type { VectorToggle } from "../store/types";
 import { allLayers, swapSource } from "./buffered";
 import type { Fonts } from "./glyphs";
-import { vectorLayers } from "./layerSpecs";
+import { COARSE_RIVER_LAYERS, DETAIL_RIVERS_MINZOOM, detailRiverLayer, vectorLayers } from "./layerSpecs";
 import { setupFeatures } from "./setupFeatures";
 import { addLayerAt, ensureGeoJson, setGeoJson, setVisible, type Slot } from "./slots";
 
@@ -361,6 +361,37 @@ export function DetailSync({ map }: Props) {
       map.off("zoomend", poll);
     };
   }, [map, worldId, on]);
+
+  return null;
+}
+
+/**
+ * Detail rivers: with detail relief on, river lines from zoom 5 come from the engine's river
+ * vector tiles, which follow the detail-eroded valleys where patches are solved (and fall back to
+ * the coarse network elsewhere). The coarse GeoJSON layers stop at that zoom. The tile URL carries
+ * the detail version (double-buffered like the rasters), so lines move into the valleys as soon as
+ * the relief does.
+ */
+export function RiverDetailSync({ map }: Props) {
+  const world = useStore((s) => s.world);
+  const riversOn = useStore((s) => s.vectors.rivers);
+  const detailOn = useStore((s) => s.detailRelief);
+  const version = useStore((s) => s.detailVersion);
+  const urlOf = engine.vectorTileUrl?.bind(engine);
+  const active = !!world && !!urlOf && riversOn && detailOn && world.stages.includes("hydrology");
+
+  useEffect(() => {
+    const url = active && world && urlOf ? urlOf(world.id, "rivers", { on: true, version }) : null;
+    swapSource(map, "rivers-detail", url, {
+      source: (u) => ({ type: "vector", tiles: [u], minzoom: DETAIL_RIVERS_MINZOOM, maxzoom: 10 }),
+      layer: detailRiverLayer,
+      slot: "line",
+    });
+    for (const id of COARSE_RIVER_LAYERS) {
+      const layer = map.getLayer(id);
+      if (layer) map.setLayerZoomRange(id, layer.minzoom ?? 0, active ? DETAIL_RIVERS_MINZOOM : 24);
+    }
+  }, [map, world, urlOf, active, version]);
 
   return null;
 }

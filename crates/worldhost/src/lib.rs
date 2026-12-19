@@ -8,6 +8,8 @@
 pub mod api;
 pub mod detail;
 pub mod export;
+pub mod mvt;
+pub mod patchcache;
 pub mod stagevec;
 pub mod state;
 pub mod store;
