@@ -174,7 +174,7 @@ rates. It is fine as an async, cached tile source, and fine for exports.
    land with coarse relief > about 500 m (elsewhere, today's noise detail is fine and much
    cheaper).
    - Solve patches asynchronously on the worldhost pool and keep them in an LRU keyed by
-     `(engineVersion, worldHash, level, PatchId)`, spilled to the project cache directory.
+     `(engineVersion, worldHash, level, PatchId)`, spilled to the app cache directory (done on desktop, see "Persisting solved patches").
    - Until a patch is ready, render the tile from `Sampler::elevation` and swap it in when
      the patch arrives. A tile then reads patches; it does not own them.
    - Map pixels to the finest level whose resolution is ≥ the pixel size, and bilinearly
@@ -191,10 +191,118 @@ rates. It is fine as an async, cached tile source, and fine for exports.
    request cheaper and allow item 4.
 4. **Feed back (later).** The level-0 surface and its drainage area could feed back into:
    - landform detection (canyons and gorges where large `area_km2` crosses high relief);
-   - river polylines at zoom (they follow the eroded valleys instead of mesh edges);
+   - river polylines at zoom (done for map tiles from the solved patches, see "Rivers along the carved valleys");
    - snowline and glacier masks.
 
    This should be a separate, versioned stage, because it changes world output and goldens.
+
+## Rivers along the carved valleys (map tiles)
+
+Code: `crates/worldcore/src/detail_rivers.rs`, served by `worldhost::detail::render_rivers` as
+Mapbox Vector Tiles (`/{worldId}/rivers/{z}/{x}/{y}.pbf?detail=1&v=N`, encoder
+`worldhost::mvt`). QA mosaics: `cargo run -p terraforge-worldcore --release --example
+river_tiles -- <out> <seed> <z> <tiles> <site>` (left: coarse network, right: river tiles).
+
+**Why vector tiles.** The tile path already exists on both hosts (desktop URI scheme, web
+`addProtocol` → worker), carries the detail version like the rasters, and MapLibre handles
+per-zoom requests, caching, overzoom and clipping. A per-view GeoJSON request would need its own
+tiling, merging and invalidation in the UI.
+
+**Network.** Per tile, on the level's global cube grid (4 km at z6–7, 1 km from z8):
+
+1. *Zone*: cells where detail relief is shown in full (coarse relief blend `k ≥ ½`, land
+   ≥ 50 m, not a coarse lake). Only these need patches, the same ones the raster tiles queue.
+2. *Area*: blended runoff-weighted drainage area at the cell centre (`detail::try_sample_area`).
+3. *Channels*: area ≥ `2400 km² / 2^(z−6)` (at least 6 cells), so tributaries appear as you
+   zoom in. Zooms here are 256-px raster zooms: MapLibre loads the 512-px vector tiles at
+   `floor(m)` and rasters at `round(m + 1)`, so a river tile of zoom `z` uses the level of
+   raster zoom `z + 2` (never coarser than the relief on screen) and the threshold of `z + 1`.
+4. *Receiver*: the 8-neighbour (across cube faces via `CubeGrid::cell_of`) with the largest
+   area above the cell's own. Area grows strictly downstream, so this cannot cycle; it follows
+   the solver's valley floors and is robust to the small pits that smoothing and the patch
+   cross-fade leave in the blended surface (steepest descent on that surface is not).
+5. *Vertex*: `½·cell + ¼·receiver + ¼·main donor` (a per-cell smoothing, the same in every
+   tile, so lines still meet exactly at tile edges).
+6. *Identity*: a channel cell within 0.6 mesh spacings of a coarse river polyline whose
+   discharge it carries ≥ 25 % of (area × ≈ 0.0127 m³/s per weighted km²) takes the highest
+   such river's Strahler order and id; otherwise the order comes from a per-world table of
+   lower-quartile coarse discharge per order. Where a matched channel carrying ≥ 50 % of the
+   river leaves the zone, a connector (≤ 0.35 spacings) joins its coarse polyline, which is drawn outside the zone.
+
+A tile draws every segment that starts or ends in it (lines from in-tile heads down to the
+first out-of-tile receiver, plus the segments entering from out-of-tile donors), so lines are
+continuous across tiles while each tile only owns its cells. All per-cell values are pure
+functions of `(world, level, cell)`; a tile with any missing patch (also one needed by a cell
+just outside it) falls back to the coarse network and queues the patch, so a tile is a pure
+function of `(world, z, x, y)` once its patches exist
+(`detail_rivers::tests::tiles_independent_of_request_order`).
+
+Cost: 13–21 ms per tile natively once patches are cached (9-tile mosaics at z6, z8, z9).
+
+**Results.** At z6 (4 km level) the trunk rivers of the coarse network now wind along the
+level-0 valleys instead of cutting straight across spurs; at z8–9 the trunks keep their
+coarse width class and the tributary network fills the dendritic valleys. No seams at tile
+edges. Remaining limits: trunk alignment with the coarse polyline relies on the solver's
+valleys following the coarse network (rim inflow work in `solver.rs` improves this); a
+detail line that exits the zone unmatched just ends; tiny gaps can appear at the zone boundary
+where the coarse polyline is far from the carved valley.
+
+## Persisting solved patches
+
+**Question.** Patches live only in the per-process LRU. Is a disk cache worth it?
+
+**Measurements** (Standard `terraforge`, highest range; single thread, other builds running;
+`cargo run -p terraforge-worldhost --release --example patch_cache_bench`):
+
+| Level | Cells | Solve (1 core) | Raw | Encoded (shuffle + deflate) | Encode | Decode |
+|---|---|---|---|---|---|---|
+| 0 (4 km) | 384² | 1.5–2.4 s | 1.18 MB | 0.78 MB (66 %) | 39 ms | 8 ms |
+| 1 (1 km) | 512² | 3.5–5.0 s | 2.10 MB | 1.07–1.58 MB (51–75 %) | 54–81 ms | 8–10 ms |
+
+Plain gzip/xz of the raw f32 fields only reach 85–90 %; byte-plane shuffling first gets
+51–75 %. A 3 × 3 z8 view needs ~8 level-1 patches plus their level-0 parents (~7 s wall on
+24 threads, ~20–30 s on an 8-core laptop's half-pool; 1–2 min single-threaded in the web
+worker); the first deep zoom also bakes the 4 km level within 1500 km (10–30 patches). A
+session over a few ranges touches 50–150 patches, 75–200 MB encoded.
+
+**Decision: yes on desktop.** Reading a patch back is ~500× cheaper than solving it, so
+reopening a project (patches are pure functions of the world, and the world is regenerated
+bit-identically) or returning to a range after LRU eviction shows detail relief immediately.
+Implemented in `worldhost::patchcache`:
+
+- Files in `<app cache dir>/detail-patches`, 1 GB cap (~700 level-1 patches), LRU by
+  modification time (touched on read), pruned at start-up and every 16 writes. Write-then-rename.
+  Never part of the `.terracana` file: it would bloat a recipe-sized file by orders of
+  magnitude for data that can always be recomputed.
+- Key `(engine version, world fingerprint, solver probe, level params, patch id)`. The world
+  fingerprint hashes the config, time, mesh size, elevation, runoff and lakes; the probe is a
+  3-iteration 20² solve of a real patch on that world (4 ms), so changes to the solver or its
+  inputs invalidate entries even without an engine version bump.
+- Payload checksum and key hash in the header; a corrupt or foreign file is ignored and the
+  patch re-solved. `detail::tests::loaded_patches_are_bit_identical` checks a fresh service
+  reads every patch back from disk, bit-identical to the solved ones, and renders the same tile.
+- A job's own patches are read before planning, so stored patches do not pull in their
+  parents.
+
+**Web: not yet.** IndexedDB is asynchronous while the solver step is synchronous inside the
+wasm worker, so it needs a prefetch protocol (worker asks JS for keys before `detail_step`)
+and quota handling. Worth doing next: on the web a level-1 patch costs several seconds of the
+only engine thread.
+
+## Web: the engine worker blocks during a solve
+
+One level-1 patch (≈ 4–8 s in wasm) runs between messages in the single engine worker, so tile
+and inspector requests wait for it. Options considered:
+
+- **Dedicated detail worker.** A second worker with its own wasm instance would need the world:
+  regenerating it from the recipe costs as much as the original generation, and there is no
+  world snapshot format yet (mesh, elevation, hydro and config would suffice for
+  `solve_patch`). Patches would come back as `encode`d buffers (`patchcache`), which also
+  gives the IndexedDB cache its format. Best long-term fix; not implemented here.
+- **Smaller web patches** (256-cell cores): halves the stall but makes web relief differ from
+  desktop relief.
+- **Cooperative solve**: split `solver::solve` into resumable iterations (40 per patch) so a
+  step yields every ~100 ms. Lowest effort, but touches `solver.rs` (being reworked).
 
 ## Open questions
 

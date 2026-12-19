@@ -31,15 +31,55 @@ pub fn route(state: &AppState, path: &str) -> Result<Vec<u8>, RouteError> {
     let bad = |what: &str| (TileError::BadRequest, format!("bad {what} in {path}"));
     let z: u8 = z.parse().map_err(|_| bad("z"))?;
     let x: u32 = x.parse().map_err(|_| bad("x"))?;
+    let pbf = y.ends_with(".pbf");
     let y: u32 = y
         .strip_suffix(".png")
+        .or_else(|| y.strip_suffix(".pbf"))
         .unwrap_or(y)
         .parse()
         .map_err(|_| bad("y"))?;
     if z > MAX_ZOOM || x >= 1 << z || y >= 1 << z {
         return Err(bad("tile coordinates"));
     }
+    if pbf {
+        return vector_tile(state, world_id, &percent_decode(layer), z, x, y, detail);
+    }
     tile_with(state, world_id, &percent_decode(layer), z, x, y, detail)
+}
+
+/// MIME type of a tile path's response (`.pbf` vector tiles, otherwise PNG).
+pub fn content_type(path: &str) -> &'static str {
+    let path = path.split_once('?').map_or(path, |p| p.0);
+    if path.ends_with(".pbf") {
+        "application/x-protobuf"
+    } else {
+        "image/png"
+    }
+}
+
+/// Vector tile `/{worldId}/{kind}/{z}/{x}/{y}.pbf` (MVT). Kinds: `rivers` (with `detail`,
+/// lines follow detail-eroded valleys where solved; see [`crate::detail`]).
+pub fn vector_tile(
+    state: &AppState,
+    world_id: &str,
+    kind: &str,
+    z: u8,
+    x: u32,
+    y: u32,
+    detail: bool,
+) -> Result<Vec<u8>, RouteError> {
+    let world = state
+        .get(world_id)
+        .ok_or_else(|| (TileError::NotFound, format!("unknown world {world_id}")))?;
+    match kind {
+        "rivers" => Ok(state
+            .detail
+            .render_rivers(world_id, &world, z, x, y, detail)),
+        other => Err((
+            TileError::NotFound,
+            format!("unknown vector tile kind {other}"),
+        )),
+    }
 }
 
 /// Renders one tile as PNG (plain sampler).

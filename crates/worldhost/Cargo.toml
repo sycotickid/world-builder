@@ -16,4 +16,5 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 terraforge-worldcore = { path = "../worldcore" }
 terraforge-worldexport = { path = "../worldexport" }
+miniz_oxide = "0.8"
 zip = { version = "2.6.1", default-features = false }
