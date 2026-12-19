@@ -353,6 +353,107 @@ fn mat_t_vec(m: &Mat3, v: Vec3) -> Vec3 {
     ]
 }
 
+/// Slab-pull gain (cm/yr per unit boundary torque at mantle heat 1).
+const K_SLAB_CM_YR: f64 = 5.5;
+/// Slab pull saturates at this age, like plate thickness on the depth–age curve.
+const SLAB_SATURATION_MYR: f32 = 80.0;
+/// Speed-cap factor for plates whose craton share exceeds [`CRATON_SLOW_SHARE`]
+/// (Zahirovic et al. 2015: such plates have a median of 2.8 cm/yr).
+const CRATON_SPEED_FACTOR: f64 = 0.8;
+const CRATON_SLOW_SHARE: f64 = 0.25;
+/// Floor of a plate's RMS sin θ about its pole, so a small plate spinning about its own
+/// center cannot reach an unbounded angular speed.
+const MIN_RMS_SIN: f64 = 0.3;
+/// Outer bound on any plate's equatorial (angular) speed, kept from the pre-R10 kinematics.
+const ANGULAR_CAP_CM_YR: f64 = 11.0;
+
+/// Slab negative buoyancy grows with lithosphere thickness, ∝ √age, and saturates.
+fn slab_weight(age_myr: f32) -> f64 {
+    math::sqrt(f64::from(
+        age_myr.clamp(0.0, SLAB_SATURATION_MYR) / SLAB_SATURATION_MYR,
+    ))
+}
+
+/// RMS surface-speed cap (cm/yr) of a plate with continental fraction `cf` and craton share
+/// `craton`: 20 cm/yr × mantle heat for oceanic plates, 10 above half continental.
+fn speed_cap_cm_yr(cf: f64, craton: f64, mantle_heat: f64) -> f64 {
+    let cap = mantle_heat * (20.0 - 10.0 * math::smoothstep(0.25, 0.5, cf));
+    if craton > CRATON_SLOW_SHARE {
+        cap * CRATON_SPEED_FACTOR
+    } else {
+        cap
+    }
+}
+
+/// Adds `a · p pᵀ` to an area-weighted second moment stored as (xx, yy, zz, xy, xz, yz).
+fn accumulate_moment(m: &mut [f64; 6], p: Vec3, a: f64) {
+    m[0] += a * p[0] * p[0];
+    m[1] += a * p[1] * p[1];
+    m[2] += a * p[2] * p[2];
+    m[3] += a * p[0] * p[1];
+    m[4] += a * p[0] * p[2];
+    m[5] += a * p[1] * p[2];
+}
+
+/// RMS of sin θ over a plate of `area` with second moment `m`, θ measured from the pole of
+/// `w`: a plate rotating at |w| has RMS surface speed |w| · R · rms_sin. Floored at
+/// [`MIN_RMS_SIN`].
+fn rms_sin_about(m: &[f64; 6], area: f64, w: Vec3) -> f64 {
+    let om = math::len(w);
+    if om <= 0.0 || area <= 0.0 {
+        return 1.0;
+    }
+    let u = math::scale(w, 1.0 / om);
+    let q = m[0] * u[0] * u[0]
+        + m[1] * u[1] * u[1]
+        + m[2] * u[2] * u[2]
+        + 2.0 * (m[3] * u[0] * u[1] + m[4] * u[0] * u[2] + m[5] * u[1] * u[2]);
+    math::sqrt((1.0 - q / area).max(0.0)).max(MIN_RMS_SIN)
+}
+
+#[cfg(test)]
+mod kinematics_tests {
+    use super::*;
+
+    fn rms_sin_of(mesh: &SphereMesh, inside: impl Fn(Vec3) -> bool, w: Vec3) -> f64 {
+        let mut m = [0.0; 6];
+        let mut area = 0.0;
+        for c in 0..mesh.len() {
+            if inside(mesh.points[c]) {
+                accumulate_moment(&mut m, mesh.points[c], mesh.area[c]);
+                area += mesh.area[c];
+            }
+        }
+        rms_sin_about(&m, area, w)
+    }
+
+    #[test]
+    fn rms_sin_matches_analytic_cap_and_band() {
+        let mesh = SphereMesh::build(40_000, Key(11), 0.4, 1);
+        let z = [0.0, 0.0, 1.0];
+        let alpha: f64 = 0.9;
+        let ca = math::cos(alpha);
+        let cap = math::sqrt((2.0 / 3.0 - ca + ca * ca * ca / 3.0) / (1.0 - ca));
+        let got = rms_sin_of(&mesh, |p| p[2] > ca, z);
+        assert!((got / cap - 1.0).abs() < 0.02, "cap {got} vs {cap}");
+        let sb: f64 = 0.4;
+        let band = math::sqrt(1.0 - sb * sb / 3.0);
+        let got = rms_sin_of(&mesh, |p| p[2].abs() < sb, z);
+        assert!((got / band - 1.0).abs() < 0.02, "band {got} vs {band}");
+        let tiny = rms_sin_of(&mesh, |p| p[2] > 0.999, z);
+        assert_eq!(tiny, MIN_RMS_SIN);
+    }
+
+    #[test]
+    fn continental_plates_are_capped_at_ten() {
+        assert_eq!(speed_cap_cm_yr(0.0, 0.0, 1.0), 20.0);
+        assert_eq!(speed_cap_cm_yr(0.8, 0.0, 1.0), 10.0);
+        assert_eq!(speed_cap_cm_yr(0.8, 0.3, 1.0), 8.0);
+        assert!(slab_weight(0.0) == 0.0 && slab_weight(200.0) == 1.0);
+        assert!((slab_weight(20.0) - 0.5).abs() < 1e-12);
+    }
+}
+
 /// Parameters fixed for a run (derived from config).
 #[derive(Clone, Debug)]
 pub struct SimParams {
@@ -1447,7 +1548,7 @@ impl SimState {
     }
 
     /// Force-balance plate kinematics. Each plate's rotation relaxes toward the velocity
-    /// set by slab pull (trench length × slab age), ridge push, collision resistance and
+    /// set by slab pull (trench length × √slab age), ridge push, collision resistance and
     /// trench suction (the pull of a slab rolling back from its overriding plate), divided
     /// by basal drag (continental keels drag ~2.5× more), plus a
     /// slowly wandering mantle-convection drive and decaying post-rift boosts. Occasional
@@ -1460,6 +1561,8 @@ impl SimState {
         let cm = |v: f64| cm_per_yr_to_rad_per_myr(v, params.radius_km);
         let mut area = vec![0.0; np];
         let mut cont = vec![0.0; np];
+        let mut craton = vec![0.0; np];
+        let mut moment = vec![[0.0; 6]; np];
         let mut slab = vec![[0.0; 3]; np];
         let mut ridge = vec![[0.0; 3]; np];
         let mut coll = vec![[0.0; 3]; np];
@@ -1471,6 +1574,10 @@ impl SimState {
             if is_cont(self.crust[c]) {
                 cont[a] += mesh.area[c];
             }
+            if self.crust[c] == CrustType::Craton as u8 {
+                craton[a] += mesh.area[c];
+            }
+            accumulate_moment(&mut moment[a], mesh.points[c], mesh.area[c]);
             let kind = self.boundary[c];
             if kind == Boundary::None as u8 || kind == Boundary::Transform as u8 {
                 continue;
@@ -1495,8 +1602,7 @@ impl SimState {
                 math::sqrt(mesh.area[c]),
             );
             if kind == Boundary::Subduction as u8 {
-                let slab_age = 0.5 + 0.5 * f64::from(self.age[c].min(120.0)) / 120.0;
-                slab[a] = math::add(slab[a], math::scale(t, slab_age));
+                slab[a] = math::add(slab[a], math::scale(t, slab_weight(self.age[c])));
                 trench[a] += math::sqrt(mesh.area[c]);
             } else if kind == Boundary::Divergent as u8 {
             } else if is_cont(self.crust[c]) && nb_cont {
@@ -1518,14 +1624,13 @@ impl SimState {
         }
         let trench_resistance = TRENCH_RESISTANCE_KM / params.radius_km;
         let (k_slab, k_ridge, k_coll, k_suct) =
-            (cm(4.5) * mh, cm(1.5) * mh, cm(20.0), cm(1.0) * mh);
+            (cm(K_SLAB_CM_YR) * mh, cm(1.5) * mh, cm(20.0), cm(1.0) * mh);
         let dispersal = self.dispersal_flow(mesh, cm(DISPERSAL_CM_PER_YR) * mh);
         let relax = 1.0 - math::exp(-dt / 8.0);
         let decay = math::exp(-dt / 35.0);
         let tau_d = 70.0;
         let sigma = cm(2.8) * mh / math::sqrt(3.0) * math::sqrt(2.0 / tau_d) * math::sqrt(dt);
         let vmin = cm(0.3);
-        let vmax = cm(11.0 * mh);
         let reorg = key.unit(0, 31, 0) < dt / 110.0 * math::sqrt(mh);
         let gauss = |p: u64, ch: u64| {
             (key.unit(p, ch, 0) + key.unit(p, ch, 1) + key.unit(p, ch, 2) - 1.5) * 2.0
@@ -1565,6 +1670,9 @@ impl SimState {
             );
             let w = math::add(pl.w, math::scale(math::sub(target, pl.w), relax));
             let om = math::len(w);
+            let rms_sin = rms_sin_about(&moment[p], a, w);
+            let vmax = (cm(speed_cap_cm_yr(cf, craton[p] / a, mh)) / rms_sin)
+                .min(cm(ANGULAR_CAP_CM_YR * mh));
             pl.w = if om > 0.0 {
                 math::scale(w, om.clamp(vmin, vmax) / om)
             } else {
