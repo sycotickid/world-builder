@@ -1,7 +1,7 @@
 # Handoff: R18 erosion calibration and long-run uplift decay
 
 Branch `feature/r18-erosion-uplift-decay` (based on `integration/master`, engine 0.14.1), PR base
-`feature/integration-master`. Research PR: **never merge**; the owner reviews.
+`master` (integration-master merged as 9b21093). Research PR: **never merge**; the owner reviews.
 
 ## Status
 Implemented and measured; PR open. Engine 0.15.18, goldens re-blessed, SPEC v0.4.9.
