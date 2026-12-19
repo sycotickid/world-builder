@@ -34,6 +34,10 @@ pub fn landform_name(world: &World, l: &crate::landforms::Landform) -> String {
         .label()
         .split(' ')
         .map(|w| {
+            // Title case, but keep conjunctions lower case ("Mesas and Buttes").
+            if matches!(w, "and" | "of" | "the") {
+                return w.to_string();
+            }
             let mut ch = w.chars();
             ch.next()
                 .map(|f| f.to_ascii_uppercase().to_string() + ch.as_str())

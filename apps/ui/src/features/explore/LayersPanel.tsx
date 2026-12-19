@@ -35,7 +35,7 @@ export function LayersPanel() {
                     key={l.id}
                     className={`chip-btn ${s.baseLayer === l.id ? "active" : ""}`}
                     disabled={!ok}
-                    title={ok ? l.tip : `${l.tip} (needs the ${l.stage} stage)`}
+                    title={ok ? l.tip : l.stage && world && !world.stages.includes(l.stage) ? `${l.tip} (needs the ${l.stage} stage)` : `${l.tip} (not simulated at this population detail)`}
                     onClick={() => s.setMap({ baseLayer: l.id })}
                   >
                     {l.name}
@@ -141,9 +141,10 @@ export function LayersPanel() {
         {s.glyphsAvailable === false && <p className="hint warn">Label fonts are missing (public/glyphs); text labels are hidden.</p>}
         <div className="checks">
           {VECTOR_DEFS.map((v) => {
-            const ok = !world || v.stage === null || world.stages.includes(v.stage);
+            const ok = layerAvailable(v, world);
+            const why = v.stage && world && !world.stages.includes(v.stage) ? ` Needs the ${v.stage} stage.` : " Not simulated at this population detail.";
             return (
-              <Toggle key={v.id} label={v.name} checked={s.vectors[v.id]} disabled={!ok} onChange={(on) => s.toggleVector(v.id, on)} tip={ok ? v.tip : `${v.tip} Needs the ${v.stage} stage.`} />
+              <Toggle key={v.id} label={v.name} checked={s.vectors[v.id]} disabled={!ok} onChange={(on) => s.toggleVector(v.id, on)} tip={ok ? v.tip : `${v.tip}${why}`} />
             );
           })}
         </div>

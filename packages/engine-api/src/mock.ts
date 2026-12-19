@@ -256,6 +256,7 @@ function buildWorld(config: WorldConfig, timeMyr: number, stages: string[], bran
       millis: 0,
       timeMyr,
       stages,
+      ...(stages.includes("population") ? { populationDetail: config.population.detail } : {}),
     },
     seed,
     blobs,

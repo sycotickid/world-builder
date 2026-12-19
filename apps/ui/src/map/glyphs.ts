@@ -17,10 +17,14 @@ async function exists(font: string): Promise<boolean> {
   try {
     const res = await fetch(`/glyphs/${encodeURIComponent(font)}/0-255.pbf`);
     if (!res.ok) return false;
-    // Vite's SPA fallback answers unknown paths with index.html.
-    const type = res.headers.get("content-type") ?? "";
-    if (type.includes("html")) return false;
-    return (await res.arrayBuffer()).byteLength > 0;
+    // Vite's SPA fallback answers unknown paths with index.html. Sniff the body rather than
+    // trusting the content type: the Tauri asset protocol serves `.pbf` as `text/html`.
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    if (bytes.byteLength === 0) return false;
+    // A glyph PBF starts with a protobuf tag (0x0A: field 1, length-delimited); HTML with `<`
+    // (possibly after whitespace or a BOM).
+    const head = new TextDecoder().decode(bytes.subarray(0, 64)).trimStart().replace(/^\uFEFF/, "");
+    return bytes[0] === 0x0a || !head.startsWith("<");
   } catch {
     return false;
   }

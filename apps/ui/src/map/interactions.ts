@@ -26,7 +26,16 @@ function onClick(map: MlMap, e: MapMouseEvent): void {
       return s.selectSeed(store().config.tectonics.continentalSeeds.length - 1);
     }
     case "spawn":
-      return s.setConfig((c) => void c.population.spawns.push({ lat: pos[1], lon: pos[0], startKyrBp: 60, initialSize: 150 }));
+      // Start inside the simulated period (the engine clamps later starts and warns).
+      return s.setConfig(
+        (c) =>
+          void c.population.spawns.push({
+            lat: pos[1],
+            lon: pos[0],
+            startKyrBp: Math.max(1, Math.min(60, Math.floor(c.population.simYears / 1000))),
+            initialSize: 150,
+          }),
+      );
     case "pin":
     case "text":
       return addPoint(s.tool, pos);

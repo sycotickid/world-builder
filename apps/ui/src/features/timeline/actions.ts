@@ -7,7 +7,14 @@ import { store } from "../../store";
 
 const PHASE_F: StageId[] = ["terrain", "climate", "hydrology", "epoch", "landforms", "biomes", "population"];
 
+/**
+ * Frame worlds by project/branch/time. The engine keeps only the 8 most recently created
+ * frame worlds (`worldhost::state::AppState::prune_frames`); entries are evicted in creation
+ * order with the same bound, so a cached id is always still registered (a larger cache handed
+ * out pruned ids: blank tiles and "unknown world" history exports after scrubbing around).
+ */
 const frameCache = new Map<string, WorldSummary>();
+const FRAME_CACHE_MAX = 8;
 const worldCache = new Map<string, WorldSummary>();
 let frameToken = 0;
 
@@ -45,7 +52,7 @@ export async function showFrame(t: number): Promise<void> {
       return;
     }
     frameCache.set(key, w);
-    if (frameCache.size > 200) frameCache.delete(frameCache.keys().next().value as string);
+    while (frameCache.size > FRAME_CACHE_MAX) frameCache.delete(frameCache.keys().next().value as string);
   }
   if (my !== frameToken) return;
   ensureFrameLayer();

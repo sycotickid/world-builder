@@ -4,7 +4,7 @@
 //! checkpoints are exact `SimState` clones, so any time can be reproduced bit-for-bit by
 //! re-simulating forward from the nearest earlier checkpoint.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 
 use serde::Serialize;
 
@@ -81,6 +81,11 @@ impl Branch {
 pub struct History {
     pub mesh: Arc<SphereMesh>,
     pub branches: Vec<Branch>,
+    /// Phase F meshes already built, by (seed, quality). Weak: a mesh is reused only while
+    /// a finished world still holds it, so the cache itself costs no memory. The mesh is a
+    /// pure function of seed and quality, so reuse is bit-identical (Ultra: ~7 s saved per
+    /// re-finish).
+    fine_meshes: Mutex<Vec<(String, Quality, Weak<SphereMesh>)>>,
 }
 
 /// History always runs at Draft resolution (SPEC §13 mitigation); Phase F upsamples.
@@ -110,6 +115,7 @@ impl History {
         Self {
             mesh,
             branches: vec![b],
+            fine_meshes: Mutex::new(Vec::new()),
         }
     }
 
@@ -330,6 +336,29 @@ impl History {
         Some(w)
     }
 
+    /// The Phase F mesh for `config` (seed, quality), shared with any live world using it.
+    /// Built outside the lock (a rayon job must not block on a lock held across a parallel
+    /// build); racing callers build identical meshes.
+    fn fine_mesh(&self, config: &WorldConfig) -> Arc<SphereMesh> {
+        let find = |cache: &mut Vec<(String, Quality, Weak<SphereMesh>)>| {
+            cache.retain(|(_, _, w)| w.strong_count() > 0);
+            cache
+                .iter()
+                .find(|(seed, q, _)| *seed == config.seed && *q == config.quality)
+                .and_then(|(_, _, w)| w.upgrade())
+        };
+        if let Some(m) = find(&mut self.fine_meshes.lock().expect("lock")) {
+            return m;
+        }
+        let m = Arc::new(crate::terrain::build_mesh(config));
+        let mut cache = self.fine_meshes.lock().expect("lock");
+        if let Some(existing) = find(&mut cache) {
+            return existing;
+        }
+        cache.push((config.seed.clone(), config.quality, Arc::downgrade(&m)));
+        m
+    }
+
     /// Phase F, tectonic part: exact state at `t_myr` upsampled to the config quality with
     /// terrain synthesis. Later stages (climate, hydrology, …) run on the returned world.
     pub fn finish_terrain(&self, branch: u32, t_myr: f64, config: &WorldConfig) -> World {
@@ -337,7 +366,7 @@ impl History {
         let fine = if config.quality == Quality::Draft {
             self.mesh.clone()
         } else {
-            Arc::new(crate::terrain::build_mesh(config))
+            self.fine_mesh(config)
         };
         let geology =
             tectonics::upsample::upsample(&self.mesh, &st, &fine, config.planet.radius_km());
@@ -510,5 +539,27 @@ mod tests {
             );
             assert!(f.elevation[cell] > 0, "seed at {lat},{lon} should be land");
         }
+    }
+
+    #[test]
+    fn fine_mesh_is_shared_while_alive_and_identical() {
+        let c = WorldConfig {
+            quality: Quality::Standard,
+            ..cfg()
+        };
+        let mut h = History::new(&c);
+        h.run(0, 10.0, &Ctx::silent()).unwrap();
+        let a = h.finish_terrain(0, 10.0, &c);
+        let b = h.finish_terrain(0, 10.0, &c);
+        assert!(Arc::ptr_eq(&a.mesh, &b.mesh), "live mesh is reused");
+        let fresh = crate::terrain::build_mesh(&c);
+        assert_eq!(a.mesh.points, fresh.points);
+        assert_eq!(a.mesh.triangles, fresh.triangles);
+        assert_eq!(a.elevation, b.elevation);
+        drop((a, b));
+        // Dropped worlds release it: the next finish rebuilds the same mesh.
+        let d = h.finish_terrain(0, 10.0, &c);
+        assert_eq!(d.mesh.points, fresh.points);
+        assert_eq!(h.fine_meshes.lock().unwrap().len(), 1);
     }
 }

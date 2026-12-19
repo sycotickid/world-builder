@@ -584,11 +584,11 @@ export function PeopleSection({ cfg, edit }: SectionProps) {
               label="Start"
               unit="kyr BP"
               min={1}
-              max={300}
+              max={Math.max(1, Math.floor(p.simYears / 1000))}
               step={1}
               value={s.startKyrBp}
               onChange={(v) => edit((c) => void (c.population.spawns[i]!.startKyrBp = v))}
-              tip="When this population appears, in thousands of years before present."
+              tip="When this population appears, in thousands of years before present (within the simulated years; earlier starts are clamped)."
             />
             <Num
               label="Initial size"
