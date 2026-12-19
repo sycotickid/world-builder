@@ -13,8 +13,11 @@ use super::geom::Geo;
 use super::solar::MONTH_SECONDS;
 use crate::math::{self, lerp, smoothstep};
 
-/// Ocean mixed layer (40 m of water), sea ice, and land effective heat capacities (J m⁻² K⁻¹).
-pub const C_OCEAN: f64 = 4.18e6 * 40.0;
+/// Volumetric heat capacity of sea water (J m⁻³ K⁻¹).
+pub const RHO_CP_WATER: f64 = 4.18e6;
+/// Reference ocean mixed layer (40 m of water), sea ice, and land effective heat capacities
+/// (J m⁻² K⁻¹).
+pub const C_OCEAN: f64 = RHO_CP_WATER * 40.0;
 pub const C_ICE: f64 = 1.2e7;
 pub const C_LAND: f64 = 5.0e6;
 /// Surface albedo of an ice sheet.
@@ -37,6 +40,8 @@ pub struct Surface {
     pub ice: Vec<f64>,
     /// Forest share of the land part (0..1): forest canopy masks lying snow.
     pub forest: Vec<f64>,
+    /// Whether each hemisphere (north, south) has a circumpolar ocean channel.
+    pub channel: [bool; 2],
 }
 
 /// Sea-ice cover (0..1) from the sea-level temperature of an ocean cell.
@@ -76,6 +81,89 @@ pub fn planetary_albedo(a_s: f64, sinlat: f64, aerosol: f64) -> f64 {
     (0.20 + 0.5 * a_s + 0.10 * p2 + aerosol).clamp(0.05, 0.9)
 }
 
+/// Share of the winter deepening of the mixed layer reached in each month of the northern
+/// hemisphere (January first): slow convective deepening through autumn, deepest in
+/// February–March, rapid restratification in April–May, shallowest in June–August
+/// (de Boyer Montégut et al. 2004).
+pub const MLD_SEASON: [f64; 12] = [
+    0.85, 1.0, 1.0, 0.55, 0.15, 0.0, 0.0, 0.0, 0.05, 0.15, 0.35, 0.6,
+];
+/// Mixed-layer depth of the tropics, nearly constant through the year (m).
+pub const MLD_TROPICS: f64 = 40.0;
+/// Summer mixed-layer depth outside the tropics (m): a shallow layer capped by the
+/// seasonal thermocline (Monin–Obukhov depth of the wind stirring against solar heating).
+pub const MLD_SUMMER: f64 = 20.0;
+/// Summer depth (m) under the circumpolar westerlies of a hemisphere with an
+/// open-ocean channel: the strongest winds on the planet stir the layer to 50–80 m even in
+/// summer (Southern Ocean; Dong et al. 2008).
+pub const MLD_SUMMER_CHANNEL: f64 = 50.0;
+/// Winter mixed-layer depth of the midlatitude oceans (m): convective mode-water formation
+/// on the poleward sides of the subtropical gyres.
+pub const MLD_WINTER: f64 = 200.0;
+/// Extra winter depth (m) where a warm current gives up its heat to the air (deep
+/// convection in the subpolar North Atlantic and the Nordic Seas), reached at an ocean
+/// heat-transport heating of `MLD_CONVECTION_FLUX` (W/m²).
+pub const MLD_CONVECTION: f64 = 250.0;
+pub const MLD_CONVECTION_FLUX: f64 = 60.0;
+
+/// Winter (deepest) mixed-layer depth (m) at a latitude (degrees) over an ocean with the
+/// given heat-transport heating (W/m²). Polar seas keep a shallow halocline-capped layer.
+pub fn mld_winter(lat_deg: f64, ocean_flux: f64) -> f64 {
+    let la = lat_deg.abs();
+    let mid = smoothstep(20.0, 40.0, la) * smoothstep(72.0, 60.0, la);
+    let convection = smoothstep(0.0, MLD_CONVECTION_FLUX, ocean_flux)
+        * smoothstep(35.0, 50.0, la)
+        * smoothstep(82.0, 75.0, la);
+    MLD_TROPICS + (MLD_WINTER - MLD_TROPICS) * mid + MLD_CONVECTION * convection
+}
+
+/// Monthly mixed-layer depths (m) at a latitude (degrees) with the given heat-transport
+/// heating (W/m²), in a hemisphere with (`channel`) or without a circumpolar ocean
+/// channel: the summer depth plus the seasonal share of the winter deepening.
+pub fn mld_months(lat_deg: f64, ocean_flux: f64, channel: bool) -> [f64; 12] {
+    let la = lat_deg.abs();
+    let mut summer = MLD_TROPICS - (MLD_TROPICS - MLD_SUMMER) * smoothstep(10.0, 30.0, la);
+    if channel {
+        summer += (MLD_SUMMER_CHANNEL - MLD_SUMMER) * smoothstep(40.0, 55.0, la);
+    }
+    let winter = mld_winter(lat_deg, ocean_flux).max(summer);
+    let shift = if lat_deg < 0.0 { 6 } else { 0 };
+    std::array::from_fn(|m| summer + (winter - summer) * MLD_SEASON[(m + shift) % 12])
+}
+
+/// Freezing point of sea water (°C): sea ice keeps the water beneath it at this temperature.
+pub const T_FREEZE: f64 = -1.8;
+
+/// Moves the mixed layer from depth `h0` to `h1` (m) within a column of depth `h_col`,
+/// conserving heat (bulk mixed layer, Kraus & Turner 1967; reemergence, Alexander & Deser
+/// 1995). A deepening layer entrains water at the subsurface temperature `deep` (under sea
+/// ice its heat goes into the ice); a shoaling one leaves its water behind, which mixes
+/// into the subsurface layer. Returns the new (surface, subsurface) temperatures.
+pub fn mix_layers(t: f64, deep: f64, h0: f64, h1: f64, h_col: f64) -> (f64, f64) {
+    let water = t.max(T_FREEZE);
+    if h1 > h0 {
+        (t + (h1 - h0) / h1 * (deep - water), deep)
+    } else if h1 < h0 {
+        let below = h_col - h1;
+        (t, ((h_col - h0) * deep + (h0 - h1) * water) / below)
+    } else {
+        (t, deep)
+    }
+}
+
+/// Latent heat of fusion of sea ice per unit volume (J m⁻³).
+pub const ICE_FUSION: f64 = 917.0 * 3.34e5;
+/// Thickness of seasonal sea ice (m) whose latent heat the sea gives up while it freezes
+/// and takes back while it melts.
+pub const SEA_ICE_THICKNESS: f64 = 1.5;
+
+/// Apparent heat capacity (J m⁻² K⁻¹) of the seasonal sea ice at a sea-level temperature
+/// `t` (°C): its latent heat spread over the temperature range of the ice cover.
+pub fn sea_ice_latent(t: f64) -> f64 {
+    let x = ((t + 1.0) / -8.0).clamp(0.0, 1.0);
+    ICE_FUSION * SEA_ICE_THICKNESS * 6.0 * x * (1.0 - x) / 8.0
+}
+
 #[inline]
 pub fn heat_capacity(t: f64, land: f64) -> f64 {
     lerp(lerp(C_OCEAN, C_ICE, sea_ice(t)), C_LAND, land)
@@ -99,11 +187,13 @@ pub struct State {
     pub cg_iterations: usize,
 }
 
-/// Land and ocean tile temperatures per cell (°C).
+/// Land and ocean tile temperatures per cell (°C), and the temperature of the water below
+/// the ocean tile's mixed layer, down to its winter depth.
 #[derive(Clone, Debug)]
 pub struct Tiles {
     pub land: Vec<f64>,
     pub ocean: Vec<f64>,
+    pub deep: Vec<f64>,
 }
 
 /// Jacobi-preconditioned CG for `(diag + L)·x = b`, `L` the graph Laplacian with per-slot
@@ -334,13 +424,25 @@ impl Ebm<'_> {
         let area = &mesh.area;
         let b = self.rad.b;
         let th = THETA;
-        let (mut tl, mut to, mut iters) = match init {
-            Some(t) => (t.land.clone(), t.ocean.clone(), 0),
+        let (mut tl, mut to, mut td, mut iters) = match init {
+            Some(t) => (t.land.clone(), t.ocean.clone(), t.deep.clone(), 0),
             None => {
                 let (t, it) = self.steady_annual();
-                (t.clone(), t, it)
+                (t.clone(), t.clone(), t, it)
             }
         };
+        // Seasonal mixed layer of each ocean tile; its column reaches the winter depth.
+        let mld: Vec<[f64; 12]> = (0..n)
+            .map(|c| {
+                let flux = self.surf.ocean_flux.get(c).copied().unwrap_or(0.0);
+                let lat = self.geo.lat[c].to_degrees();
+                mld_months(lat, flux, self.surf.channel[usize::from(lat < 0.0)])
+            })
+            .collect();
+        let h_col: Vec<f64> = mld
+            .iter()
+            .map(|h| h.iter().copied().fold(0.0, f64::max))
+            .collect();
         let dk_imp: Vec<f64> = self.dk.iter().map(|d| d * th).collect();
         let mean = |tl: &[f64], to: &[f64]| -> Vec<f64> {
             (0..n)
@@ -367,6 +469,12 @@ impl Ebm<'_> {
             let start_l = tl.clone();
             let start_o = to.clone();
             for m in 0..12 {
+                for c in 0..n {
+                    let (t, d) =
+                        mix_layers(to[c], td[c], mld[c][(m + 11) % 12], mld[c][m], h_col[c]);
+                    to[c] = t;
+                    td[c] = d;
+                }
                 let tm = mean(&tl, &to);
                 // Explicit part of the diffusion: (1 − θ)·L·T̄.
                 let lexp: Vec<f64> = (0..n)
@@ -419,7 +527,8 @@ impl Ebm<'_> {
                 for c in 0..n {
                     let f = self.surf.land[c];
                     let cl = C_LAND;
-                    let co = lerp(C_OCEAN, C_ICE, sea_ice(to[c]));
+                    let co = lerp(RHO_CP_WATER * mld[c][m], C_ICE, sea_ice(to[c]))
+                        + sea_ice_latent(to[c]);
                     let kl = TILE_EXCHANGE * (1.0 - f);
                     let ko = TILE_EXCHANGE * f;
                     let (ka, t_up, kc, t_land) = adv[c];
@@ -518,6 +627,7 @@ impl Ebm<'_> {
             end: Tiles {
                 land: tl,
                 ocean: to,
+                deep: td,
             },
             years,
             cg_iterations: iters,

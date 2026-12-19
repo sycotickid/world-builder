@@ -325,8 +325,12 @@ in climate-coupling.md §7.
   Clausius–Clapeyron snowfall on raised ice, a sheet-size albedo share, an overturning that
   reaches polar-connected seas and adds poleward heat transport where no circumpolar channel
   blocks it, and a fog-desert gate to cold upwelling coasts. See `r12b-polar-climate.md`.
-  Still open: a seasonal mixed layer with entrainment (marginal seas freeze, so 60–70°N
-  summers and W European winters are too cold).
+- **R12c follow-up (seasonal ocean mixed layer):** shallow summer and deep winter mixed
+  layer with heat-conserving entrainment of a subsurface reservoir (reemergence), latent
+  heat of seasonal sea ice, OLR recalibration. Earth Köppen E 17.0 → 15.1 %, C 8.8 →
+  11.8 %, zonal T RMSE 1.66 → 1.26 K. See `r12c-seasonal-mixed-layer.md`. Still open: the
+  Norwegian Sea and W European winters (an annual-mean heat deficit of the Nordic Seas, not
+  a storage problem) and zonally asymmetric subtropical highs.
 
 ### R13. Steady-state carbon cycle (outgassing vs kinetic- and supply-limited weathering) — P1 / M
 - **What:** solve CO₂ each history step, since the carbon cycle turns over in ≪ 2 Myr, so it
