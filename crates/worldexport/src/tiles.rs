@@ -180,5 +180,7 @@ pub fn write_tiles_zip<W: Write + Seek>(
         zip.write_all(&dem_tile_png(world, opts, z, x, y)?)?;
         progress((i + 1) as f64 / list.len() as f64);
     }
-    Ok(zip.finish()?)
+    let mut w = zip.finish()?;
+    w.flush()?;
+    Ok(w)
 }

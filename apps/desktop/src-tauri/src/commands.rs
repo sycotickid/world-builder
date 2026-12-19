@@ -16,12 +16,15 @@ use worldhost::api::{
 use worldhost::export::UiExportRequest;
 use worldhost::state::AppState;
 use worldhost::store::{self, ProjectFile};
+use worldhost::sync::MutexExt;
 
 // ---------------------------------------------------------------------------------------
 // helpers
 
+/// Runs host work on a blocking thread (never the main/event-loop thread, HOST-06); a
+/// panic becomes an error instead of tearing down the command (HOST-05).
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> R<T> + Send + 'static) -> R<T> {
-    tauri::async_runtime::spawn_blocking(f)
+    tauri::async_runtime::spawn_blocking(move || worldhost::sync::catch("engine", f)?)
         .await
         .map_err(|e| e.to_string())?
 }
@@ -47,7 +50,7 @@ impl Reporter {
     }
     fn send(&self, stage: &str, fraction: f64, time_myr: Option<f64>) {
         {
-            let mut l = self.last.lock().expect("lock");
+            let mut l = self.last.lck();
             let now = Instant::now();
             if l.0 == stage && fraction < 1.0 && now.duration_since(l.1).as_millis() < 50 {
                 return;
@@ -67,13 +70,14 @@ impl Reporter {
 fn job<T>(
     s: &AppState,
     ch: Channel<ProgressEvent>,
-    f: impl FnOnce(&Reporter, &std::sync::atomic::AtomicBool) -> R<T>,
+    f: impl FnOnce(&Reporter, &std::sync::Arc<std::sync::atomic::AtomicBool>) -> R<T>,
 ) -> R<T> {
     let (id, flag) = s.new_job();
     let rep = Reporter::new(id.clone(), ch);
-    let r = f(&rep, &flag);
+    // End the job even if the closure panics (reported by blocking()).
+    let r = worldhost::sync::catch("job", || f(&rep, &flag));
     s.end_job(&id);
-    r
+    r?
 }
 
 fn projects_dir(app: &AppHandle) -> R<PathBuf> {
@@ -117,12 +121,33 @@ pub async fn preview_plates(app: AppHandle, config: WorldConfig) -> R<WorldSumma
 
 #[tauri::command]
 pub async fn create_project(app: AppHandle, config: WorldConfig, name: String) -> R<ProjectInfo> {
-    blocking(move || Ok(api::create_project(&app.state::<AppState>(), config, name))).await
+    blocking(move || api::try_create_project(&app.state::<AppState>(), config, name)).await
 }
 
 #[tauri::command]
-pub fn get_project(state: State<'_, AppState>, project_id: String) -> R<ProjectInfo> {
-    api::get_project(&state, &project_id)
+pub async fn get_project(app: AppHandle, project_id: String) -> R<ProjectInfo> {
+    blocking(move || api::get_project(&app.state::<AppState>(), &project_id)).await
+}
+
+/// Frees a project's history, worlds and caches (HOST-02).
+#[tauri::command]
+pub async fn close_project(app: AppHandle, project_id: String) -> R<()> {
+    blocking(move || {
+        api::close_project(&app.state::<AppState>(), &project_id);
+        Ok(())
+    })
+    .await
+}
+
+/// Releases a world: frames/previews dropped, finished worlds unloaded (kept listed as
+/// pending, rebuilt when reopened) (HOST-02).
+#[tauri::command]
+pub async fn release_world(app: AppHandle, world_id: String) -> R<()> {
+    blocking(move || {
+        api::release_world(&app.state::<AppState>(), &world_id);
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -277,8 +302,8 @@ pub async fn rerun_from(
 }
 
 #[tauri::command]
-pub fn world_summary(state: State<'_, AppState>, world_id: String) -> R<WorldSummary> {
-    api::world_summary(&state, &world_id)
+pub async fn world_summary(app: AppHandle, world_id: String) -> R<WorldSummary> {
+    blocking(move || api::world_summary(&app.state::<AppState>(), &world_id)).await
 }
 
 #[tauri::command]
@@ -302,67 +327,77 @@ pub fn detail_clear(state: State<'_, AppState>) {
 // explorer
 
 #[tauri::command]
-pub fn inspect(
-    state: State<'_, AppState>,
+pub async fn inspect(
+    app: AppHandle,
     world_id: String,
     lat: f64,
     lon: f64,
 ) -> R<worldcore::inspect::CellInfo> {
-    api::inspect(&state, &world_id, lat, lon)
+    blocking(move || api::inspect(&app.state::<AppState>(), &world_id, lat, lon)).await
+}
+
+/// GeoJSON as raw UTF-8 bytes: no JSON-in-JSON escaping and one parse in the page
+/// (HOST-17).
+#[tauri::command]
+pub async fn vectors(app: AppHandle, world_id: String, kind: String) -> R<tauri::ipc::Response> {
+    blocking(move || {
+        api::vectors(&app.state::<AppState>(), &world_id, &kind)
+            .map(|s| tauri::ipc::Response::new(s.into_bytes()))
+    })
+    .await
 }
 
 #[tauri::command]
-pub async fn vectors(app: AppHandle, world_id: String, kind: String) -> R<String> {
-    blocking(move || api::vectors(&app.state::<AppState>(), &world_id, &kind)).await
-}
-
-#[tauri::command]
-pub fn sun(
-    state: State<'_, AppState>,
+pub async fn sun(
+    app: AppHandle,
     world_id: String,
     day_of_year: f64,
     hour_utc: f64,
     center_lat: f64,
     center_lon: f64,
 ) -> R<SunState> {
-    api::sun(
-        &state,
-        &world_id,
-        day_of_year,
-        hour_utc,
-        center_lat,
-        center_lon,
-    )
+    blocking(move || {
+        api::sun(
+            &app.state::<AppState>(),
+            &world_id,
+            day_of_year,
+            hour_utc,
+            center_lat,
+            center_lon,
+        )
+    })
+    .await
+}
+
+/// Async: the first call on a world builds its chronicle (seconds on Extreme worlds).
+#[tauri::command]
+pub async fn chronicle(app: AppHandle, world_id: String) -> R<String> {
+    blocking(move || api::chronicle(&app.state::<AppState>(), &world_id)).await
 }
 
 #[tauri::command]
-pub fn chronicle(state: State<'_, AppState>, world_id: String) -> R<String> {
-    api::chronicle(&state, &world_id)
+pub async fn chronicle_doc(app: AppHandle, world_id: String) -> R<String> {
+    blocking(move || api::chronicle_doc(&app.state::<AppState>(), &world_id)).await
 }
 
 #[tauri::command]
-pub fn chronicle_doc(state: State<'_, AppState>, world_id: String) -> R<String> {
-    api::chronicle_doc(&state, &world_id)
+pub async fn get_chronicle_edits(app: AppHandle, world_id: String) -> R<String> {
+    blocking(move || api::get_chronicle_edits(&app.state::<AppState>(), &world_id)).await
 }
 
 #[tauri::command]
-pub fn get_chronicle_edits(state: State<'_, AppState>, world_id: String) -> R<String> {
-    api::get_chronicle_edits(&state, &world_id)
+pub async fn save_chronicle_edits(app: AppHandle, world_id: String, json: String) -> R<()> {
+    blocking(move || api::save_chronicle_edits(&app.state::<AppState>(), &world_id, &json)).await
 }
 
 #[tauri::command]
-pub fn save_chronicle_edits(state: State<'_, AppState>, world_id: String, json: String) -> R<()> {
-    api::save_chronicle_edits(&state, &world_id, &json)
+pub async fn get_annotations(app: AppHandle, world_id: String) -> R<String> {
+    blocking(move || api::get_annotations(&app.state::<AppState>(), &world_id)).await
 }
 
 #[tauri::command]
-pub fn get_annotations(state: State<'_, AppState>, world_id: String) -> R<String> {
-    api::get_annotations(&state, &world_id)
-}
-
-#[tauri::command]
-pub fn save_annotations(state: State<'_, AppState>, world_id: String, json: String) -> R<()> {
-    api::save_annotations(&state, &world_id, json)
+pub async fn save_annotations(app: AppHandle, world_id: String, json: String) -> R<()> {
+    blocking(move || api::save_annotations(&app.state::<AppState>(), &world_id, json)).await
 }
 
 // ---------------------------------------------------------------------------------------
@@ -378,8 +413,15 @@ pub async fn export_world(
     blocking(move || {
         let start = Instant::now();
         let s = app.state::<AppState>();
-        let (files, _) = job(&s, on_progress, |rep, _flag| {
-            worldhost::export::run(&s, &world_id, &req, false, &|f, t| rep.send("export", f, t))
+        let (files, _) = job(&s, on_progress, |rep, flag| {
+            worldhost::export::run_cancellable(
+                &s,
+                &world_id,
+                &req,
+                false,
+                &|f, t| rep.send("export", f, t),
+                flag,
+            )
         })?;
         Ok(ExportResult {
             files,
@@ -424,7 +466,10 @@ pub async fn list_projects(app: AppHandle) -> R<Vec<SavedProject>> {
             if !store::is_project_file(&path) {
                 continue;
             }
-            if let Ok(bytes) = std::fs::read(&path)
+            let small = std::fs::metadata(&path)
+                .is_ok_and(|m| m.len() <= worldhost::validate::MAX_FILE_BYTES as u64);
+            if small
+                && let Ok(bytes) = std::fs::read(&path)
                 && let Ok(file) = serde_json::from_slice::<ProjectFile>(&bytes)
             {
                 out.push(saved(&path, &file));
@@ -461,21 +506,35 @@ pub async fn save_project(app: AppHandle, project_id: String) -> R<SavedProject>
             }
         };
         let json = serde_json::to_vec_pretty(&file).map_err(|e| e.to_string())?;
-        std::fs::write(&path, json).map_err(|e| e.to_string())?;
+        // Temp file + fsync + rename: a crash mid-save never truncates the project (HOST-10).
+        worldexport_write_atomic(&path, &json).map_err(|e| format!("{}: {e}", path.display()))?;
         Ok(saved(&path, &file))
     })
     .await
 }
 
+/// Opens a project file: validated before anything is simulated (HOST-03); the main
+/// branch replay is a cancellable job reporting `replay` progress (HOST-18).
 #[tauri::command]
-pub async fn open_project(app: AppHandle, path: String) -> R<ProjectInfo> {
+pub async fn open_project(
+    app: AppHandle,
+    path: String,
+    on_progress: Channel<ProgressEvent>,
+) -> R<ProjectInfo> {
     blocking(move || {
+        let len = std::fs::metadata(&path)
+            .map_err(|e| format!("{path}: {e}"))?
+            .len();
+        if len > worldhost::validate::MAX_FILE_BYTES as u64 {
+            return Err(format!("{path}: project file is too large"));
+        }
         let bytes = std::fs::read(&path).map_err(|e| format!("{path}: {e}"))?;
-        let file: ProjectFile =
-            serde_json::from_slice(&bytes).map_err(|e| format!("not a Terracana project: {e}"))?;
+        let file = worldhost::validate::parse_project(&bytes)?;
         let s = app.state::<AppState>();
-        let info = api::open(&s, file)?;
-        *s.project(&info.id)?.path.lock().expect("lock") = Some(PathBuf::from(path));
+        let info = job(&s, on_progress, |rep, flag| {
+            api::open_job(&s, file, &|st, f, t| rep.send(st, f, t), flag)
+        })?;
+        *s.project(&info.id)?.path.lck() = Some(PathBuf::from(path));
         Ok(info)
     })
     .await
@@ -499,12 +558,27 @@ pub async fn delete_project(app: AppHandle, path: String) -> R<()> {
     .await
 }
 
+/// Async: may render a thumbnail and read the history (HOST-06).
 #[tauri::command]
-pub fn recipe(state: State<'_, AppState>, project_id: String) -> R<String> {
-    api::recipe(&state, &project_id)
+pub async fn recipe(app: AppHandle, project_id: String) -> R<String> {
+    blocking(move || api::recipe(&app.state::<AppState>(), &project_id)).await
 }
 
 #[tauri::command]
-pub async fn project_from_recipe(app: AppHandle, recipe: String) -> R<ProjectInfo> {
-    blocking(move || api::project_from_recipe(&app.state::<AppState>(), &recipe)).await
+pub async fn project_from_recipe(
+    app: AppHandle,
+    recipe: String,
+    on_progress: Channel<ProgressEvent>,
+) -> R<ProjectInfo> {
+    blocking(move || {
+        let s = app.state::<AppState>();
+        job(&s, on_progress, |rep, flag| {
+            api::project_from_recipe_job(&s, &recipe, &|st, f, t| rep.send(st, f, t), flag)
+        })
+    })
+    .await
+}
+
+fn worldexport_write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    worldhost::export::write_atomic(path, bytes)
 }

@@ -117,10 +117,22 @@ export async function previewPlates(): Promise<void> {
   store().showWorld(w, "preview");
 }
 
+/**
+ * Frees the engine memory of the project being replaced (UI-04 / HOST-02): its history, frames,
+ * finished worlds and caches. Fire-and-forget; engines without `closeProject` keep it.
+ */
+function releaseReplacedProject(next: ProjectInfo): void {
+  const prev = store().project;
+  if (!prev || prev.id === next.id || !engine.closeProject) return;
+  for (const k of [...frameCache.keys()]) if (k.startsWith(`${prev.id}:`)) frameCache.delete(k);
+  void engine.closeProject(prev.id).catch(() => {});
+}
+
 export async function createAndRun(): Promise<void> {
   const { config, projectName } = store();
   const project = await runJob("other", "Create project", () => engine.createProject(config, projectName));
   if (!project) return;
+  releaseReplacedProject(project);
   const main = project.branches.find((b) => b.parent === null) ?? project.branches[0];
   store().setProject(project);
   store().setBranch(main?.id ?? 0);
@@ -203,7 +215,16 @@ export async function rerunFrom(stage: StageId): Promise<void> {
  * `pending` and re-finished here (deterministic: identical to the saved world) under their id.
  */
 export async function openFinished(worldId: string, branchId: number, timeMyr: number, pending = false): Promise<void> {
-  if (pending && !worldCache.has(worldId)) {
+  // The engine unloads least-recently-used finished worlds (listed as pending again): rebuild
+  // when pending, or when the engine no longer knows the id.
+  let rebuild = pending;
+  if (!rebuild && engine.worldSummary) {
+    rebuild = await engine.worldSummary(worldId).then(
+      (s) => (worldCache.set(worldId, s), false),
+      () => true,
+    );
+  }
+  if (rebuild) {
     const project = store().project;
     if (!project) return;
     const rebuilt = await runJob("finish", `Rebuild finished world @ ${timeMyr} Myr`, (onP) => engine.finishWorld(project.id, branchId, timeMyr, null, onP));
@@ -246,6 +267,7 @@ export async function openFinished(worldId: string, branchId: number, timeMyr: n
 
 /** Adopts a project from the library or a recipe. */
 export async function adoptProject(p: ProjectInfo): Promise<void> {
+  releaseReplacedProject(p);
   store().setProject(p);
   store().replaceConfig(p.config);
   store().setProjectName(p.name);

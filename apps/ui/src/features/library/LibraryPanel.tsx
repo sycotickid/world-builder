@@ -24,7 +24,7 @@ export function LibraryPanel() {
   }, [refresh]);
 
   const open = async (path: string) => {
-    const p = await runJob("other", "Open project", () => engine.openProject(path));
+    const p = await runJob("other", "Open project", (onP) => engine.openProject(path, onP));
     if (p) await adoptProject(p);
   };
 
@@ -69,7 +69,7 @@ export function LibraryPanel() {
 
   const fromRecipe = async () => {
     setRecipeOpen(false);
-    const p = await runJob("history", "Rebuild from recipe", () => engine.projectFromRecipe(recipe.trim()));
+    const p = await runJob("history", "Rebuild from recipe", (onP) => engine.projectFromRecipe(recipe.trim(), onP));
     if (p) await adoptProject(p);
   };
 
