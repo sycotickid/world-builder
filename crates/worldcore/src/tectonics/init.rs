@@ -443,6 +443,8 @@ pub fn initial_state(config: &WorldConfig, mesh: &SphereMesh, key: Key) -> SimSt
         dyn_seed: key.derive("mantle-swells").0,
         blanket: Vec::new(),
         strata: Vec::new(),
+        volc: vec![super::volcanism::Volc::NONE; n],
+        basalt_pending: Vec::new(),
     };
     super::surface::init(
         &mut st,

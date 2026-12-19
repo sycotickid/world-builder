@@ -97,6 +97,14 @@ export interface CellInfo {
   crust: string | null;
   crustAgeMyr: number | null;
   boundary: string | null;
+  /** Volcanic rocks from the history's magmatism; null where there are none. */
+  volcanic: {
+    rock: string;
+    thicknessM: number;
+    source: string;
+    /** Myr since the last eruption; null if erupting now. */
+    lastEruptionMyr: number | null;
+  } | null;
   /** Monthly °C and mm. */
   temperature: number[] | null;
   precipitation: number[] | null;

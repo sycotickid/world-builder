@@ -133,6 +133,17 @@ fn profile(world: &World) {
                 100.0 * a / all
             );
         }
+        // Islands on oceanic crust (volcanic islands, arcs) within the coastal band.
+        let (mut s, mut a) = (0.0, 0.0);
+        for c in (0..n).filter(|&c| coastal(c) && !worldcore::tectonics::is_cont(g.crust[c])) {
+            s += f64::from(world.elevation[c]) * mesh.area[c];
+            a += mesh.area[c];
+        }
+        line += &format!(
+            " [coast oceanic {:.0} m, {:.1}%]",
+            s / a.max(1e-12),
+            100.0 * a / all
+        );
     }
     let deep = |c: usize| land(c) && km(c) > 500.0;
     let high = |c: usize| deep(c) && world.elevation[c] >= 1500.0;
@@ -313,6 +324,67 @@ fn geo_field(world: &World, name: &str) -> (Vec<f32>, GeoRamp) {
             c
         }
     }
+    // Magmatism fields (owned: some are categorical).
+    let volc: Option<(Vec<f32>, GeoRamp)> = match name {
+        "volcanic" => Some((g.volcanic_m.clone(), |v, e| {
+            dim(SEQUENTIAL.at((v.max(0.0) / 6000.0).sqrt()), e)
+        })),
+        "magma" => Some((g.magma_flux.clone(), |v, e| {
+            dim(SEQUENTIAL.at((v.max(0.0) / 400.0).sqrt()), e)
+        })),
+        "silicic" => Some((
+            g.volcanic_m
+                .iter()
+                .zip(&g.volcanic_silicic)
+                .map(|(&p, &s)| if p < 50.0 { -1.0 } else { s })
+                .collect(),
+            |v, e| {
+                if v < 0.0 {
+                    dim([40, 40, 40], e)
+                } else {
+                    // Basalt dark red → rhyolite pale yellow.
+                    let t = v.clamp(0.0, 1.0);
+                    dim(
+                        [
+                            (150.0 + 105.0 * t) as u8,
+                            (30.0 + 200.0 * t) as u8,
+                            (30.0 + 120.0 * t) as u8,
+                        ],
+                        e,
+                    )
+                }
+            },
+        )),
+        "eruption" => Some((g.eruption_age_myr.clone(), |v, e| {
+            if v > 200.0 {
+                dim([40, 40, 40], e)
+            } else {
+                dim(SEQUENTIAL.at(1.0 - (v / 200.0).sqrt()), e)
+            }
+        })),
+        "vsource" => Some((
+            g.volcanic_source
+                .iter()
+                .zip(&g.volcanic_m)
+                .map(|(&s, &p)| if p < 100.0 { 0.0 } else { f32::from(s) })
+                .collect(),
+            |v, e| {
+                let c = match v as u8 {
+                    1 => [230, 90, 40],
+                    2 => [240, 220, 60],
+                    3 => [60, 200, 120],
+                    4 => [170, 60, 200],
+                    _ => [45, 45, 45],
+                };
+                dim(c, e)
+            },
+        )),
+        _ => None,
+    };
+    if let Some((f, ramp)) = volc {
+        assert_eq!(f.len(), world.mesh.len(), "geo field {name} unavailable");
+        return (f, ramp);
+    }
     let (f, ramp): (&Vec<f32>, GeoRamp) = match name {
         "relief" => (&g.relief_m, |v, _| palette::elevation(v)),
         "sediment" => (&g.sediment_m, |v, e| {
@@ -464,6 +536,7 @@ fn main() {
         profile(&world);
         life_stats(&world);
         layered_stats(&world);
+        volcanic_stats(&world);
     }
 
     // Optional regional view: PREVIEW_VIEW="lat_north,lat_south,lon_west,lon_east".
@@ -539,6 +612,70 @@ fn main() {
         enc.set_depth(png::BitDepth::Eight);
         enc.write_header().unwrap().write_image_data(&rgba).unwrap();
         eprintln!("wrote {}", path.display());
+    }
+}
+
+/// Prints volcanic piles by source and the volcanic landforms detected from them.
+fn volcanic_stats(world: &World) {
+    let Some(g) = world.geology.as_ref().filter(|g| g.has_volcanism(world.mesh.len())) else {
+        return;
+    };
+    let all: f64 = world.mesh.area.iter().sum();
+    let mut line = String::from("[volcanism] pile >100 m by source (% sphere, mean m):");
+    for (k, name) in ["none", "arc", "hotspot", "rift", "flood"].iter().enumerate() {
+        let (mut a, mut v) = (0.0, 0.0);
+        for c in 0..world.mesh.len() {
+            if g.volcanic_m[c] > 100.0 && g.volcanic_source[c] as usize == k {
+                a += world.mesh.area[c];
+                v += world.mesh.area[c] * f64::from(g.volcanic_m[c]);
+            }
+        }
+        if a > 0.0 {
+            line += &format!(" {name} {:.2}% {:.0} m", 100.0 * a / all, v / a);
+        }
+    }
+    let active = (0..world.mesh.len())
+        .filter(|&c| g.magma_flux[c] > 5.0)
+        .map(|c| world.mesh.area[c])
+        .sum::<f64>();
+    line += &format!(" | active (flux > 5 m/Myr) {:.2}%", 100.0 * active / all);
+    line += &format!(" | hotspots active {}", g.hotspots.len());
+    eprintln!("{line}");
+    let Some(lf) = world.landforms.as_ref() else {
+        return;
+    };
+    use worldcore::landforms::LandformKind as K;
+    for f in &lf.features {
+        if !matches!(
+            f.kind,
+            K::Caldera
+                | K::VolcanicArc
+                | K::ShieldVolcano
+                | K::IslandChain
+                | K::SeamountChain
+                | K::FloodBasalt
+                | K::OceanicPlateau
+        ) {
+            continue;
+        }
+        let c = f.name_hint_cell as usize;
+        eprintln!(
+            "[volcanic] {:<22} at {:>6.1},{:>7.1}  {:>5.0} km  cells {:>4}  pile {:>5.0} m  sil {:.2}  flux {:>6.1}  last {:>6.1} Myr  src {}  thick {:.0} km  elev {:.0} m  score {:.1}{}",
+            f.kind.label(),
+            f.lat,
+            f.lon,
+            f.length_km,
+            f.cells.len(),
+            g.volcanic_m[c],
+            g.volcanic_silicic[c],
+            g.magma_flux[c],
+            g.eruption_age_myr[c],
+            g.volcanic_source[c],
+            g.thickness[c],
+            world.elevation[c],
+            f.score,
+            if f.label_rank.is_some() { "  [labelled]" } else { "" }
+        );
     }
 }
 

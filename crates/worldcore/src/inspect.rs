@@ -41,6 +41,20 @@ pub struct LandformInfo {
     pub length_km: f64,
 }
 
+/// Volcanic rocks at a cell, from the history's magmatism (`tectonics::volcanism`).
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VolcanicInfo {
+    /// "basalt", "andesite" or "rhyolite and tuff".
+    pub rock: &'static str,
+    /// Volcanic pile thickness (m).
+    pub thickness_m: f32,
+    /// "arc", "plume", "rift" or "flood basalt".
+    pub source: &'static str,
+    /// Time since the last eruption (Myr); `None` if active within the last step.
+    pub last_eruption_myr: Option<f32>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CellInfo {
@@ -52,6 +66,7 @@ pub struct CellInfo {
     pub crust: Option<&'static str>,
     pub crust_age_myr: Option<f32>,
     pub boundary: Option<&'static str>,
+    pub volcanic: Option<VolcanicInfo>,
     pub temperature: Option<[f32; 12]>,
     pub precipitation: Option<[f32; 12]>,
     pub wind_annual: Option<Wind>,
@@ -67,6 +82,33 @@ pub struct CellInfo {
     pub region: Option<String>,
     pub landform: Option<LandformInfo>,
     pub nearest_settlement: Option<Settlement>,
+}
+
+fn volcanic_info(g: &crate::tectonics::Geology, c: usize) -> Option<VolcanicInfo> {
+    use crate::tectonics::volcanism::Source;
+    if !g.has_volcanism(g.crust.len()) {
+        return None;
+    }
+    let rock = match g.volcanic_rock(c) {
+        1 => "basalt",
+        2 => "andesite",
+        3 => "rhyolite and tuff",
+        _ => return None,
+    };
+    let since = g.eruption_age_myr[c];
+    Some(VolcanicInfo {
+        rock,
+        thickness_m: g.volcanic_m[c],
+        source: match Source::from_u8(g.volcanic_source[c]) {
+            Source::Arc => "arc",
+            Source::Hotspot => "plume",
+            Source::Rift => "rift",
+            Source::FloodBasalt => "flood basalt",
+            Source::None => "unknown",
+        },
+        // Flank spill-over never erupted itself: no older than its crust.
+        last_eruption_myr: (since > 0.0).then_some(since.min(g.crust_age[c].max(0.0))),
+    })
 }
 
 fn crust_name(c: u8) -> &'static str {
@@ -143,6 +185,7 @@ pub fn inspect(world: &World, lat: f64, lon: f64) -> CellInfo {
         crust: g.map(|g| crust_name(g.crust[c])),
         crust_age_myr: g.map(|g| g.crust_age[c]),
         boundary: g.map(|g| boundary_name(g.boundary[c])),
+        volcanic: g.and_then(|g| volcanic_info(g, c)),
         temperature: cl.map(|x| x.temp[c]),
         precipitation: cl.map(|x| x.precip[c]),
         wind_annual,

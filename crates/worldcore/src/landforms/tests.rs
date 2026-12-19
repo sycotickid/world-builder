@@ -128,7 +128,11 @@ fn cap_scaling() {
     assert_eq!(LandformKind::Esker.cap_for(Some(4)), 3);
     assert_eq!(LandformKind::AlluvialFan.cap_for(Some(8)), 8);
     assert_eq!(LandformKind::Esker.cap_for(Some(1)), 1);
-    assert_eq!(LandformKind::Caldera.cap_for(None), 2);
+    assert_eq!(LandformKind::Mesa.cap_for(None), usize::MAX);
+    assert_eq!(LandformKind::Mesa.cap_for(Some(4)), 3);
+    // Calderas are detected from the magmatism fields too: no limit by default.
+    assert_eq!(LandformKind::Caldera.cap_for(None), usize::MAX);
+    assert_eq!(LandformKind::Caldera.cap_for(Some(4)), 2);
 }
 
 #[test]
@@ -325,4 +329,47 @@ fn mesas_and_karst_emerge_from_the_layered_cover() {
             _ => {}
         }
     }
+}
+
+#[test]
+fn calderas_emerge_from_magma_fields() {
+    // A strong, recent silicic magma supply under thick continental crust collapses a
+    // caldera there; with the supply switched off, none forms at that site.
+    let mut w = base().clone();
+    let n = w.mesh.len();
+    let site = (0..n)
+        .filter(|&c| {
+            w.elevation[c] > 400.0
+                && w.hydro.as_ref().unwrap().lake[c] == 0
+                && w.hydro.as_ref().unwrap().order[c] == 0
+                && w.epoch.as_ref().unwrap().ice[c] < 0.5
+                && w
+                    .mesh
+                    .neighbors(c)
+                    .iter()
+                    .all(|&j| w.elevation[j as usize] > 100.0)
+        })
+        .max_by(|&a, &b| w.elevation[a].total_cmp(&w.elevation[b]).then(b.cmp(&a)))
+        .expect("a highland site");
+    {
+        let g = w.geology.as_mut().unwrap();
+        assert!(g.has_volcanism(n));
+        for c in 0..n {
+            g.magma_flux[c] = 0.0;
+            g.eruption_age_myr[c] = crate::tectonics::volcanism::NEVER_MYR;
+        }
+        g.crust[site] = crate::tectonics::CrustType::Continental as u8;
+        g.thickness[site] = 45.0;
+        g.magma_flux[site] = 400.0;
+        g.magma_silicic[site] = 0.8;
+        g.eruption_age_myr[site] = 0.0;
+    }
+    let lf = apply(&mut w, &Ctx::silent()).unwrap();
+    let cal: Vec<&Landform> = lf.of_kind(LandformKind::Caldera).collect();
+    assert_eq!(cal.len(), 1, "one caldera from one magma system");
+    assert_eq!(cal[0].name_hint_cell as usize, site);
+    // ≈ 1600 km³ per cycle: a Yellowstone-sized caldera (≈ 40 km across).
+    assert!((30.0..60.0).contains(&cal[0].length_km), "{}", cal[0].length_km);
+    assert!(w.elevation[site] < base().elevation[site]);
+    validate_hydro(&w).expect("hydrology valid after collapse");
 }

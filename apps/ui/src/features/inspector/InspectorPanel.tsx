@@ -46,6 +46,16 @@ function CellTable({ c }: { c: CellInfo }) {
             <Row k="Crust" v={c.crust} />
             <Row k="Crust age" v={n(c.crustAgeMyr, 0, " Myr")} />
             <Row k="Boundary" v={c.boundary ?? "interior"} />
+            {c.volcanic && (
+              <Row
+                k="Volcanic"
+                v={`${c.volcanic.rock}, ${Math.round(c.volcanic.thicknessM)} m (${c.volcanic.source}; ${
+                  c.volcanic.lastEruptionMyr === null
+                    ? "active"
+                    : `last erupted ${Math.round(c.volcanic.lastEruptionMyr)} Myr ago`
+                })`}
+              />
+            )}
           </tbody>
         </table>
       </Section>

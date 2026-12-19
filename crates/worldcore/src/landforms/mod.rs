@@ -31,7 +31,12 @@
 //! recorded (no per-kind limit unless `landforms.perKindCap` is set); the map labels only
 //! the `landforms.maxLabelled` most notable (default 30, range 10–150): the largest of
 //! each kind first, then the second largest, and so on (`Landform::label_rank`).
-//! Calderas are still placed by rule (`volcanic`).
+//! Volcanic landforms (`magma`) are detected from the magmatism of the plate history:
+//! calderas collapse where silicic magma supply under thick crust (or a mature basaltic
+//! shield) is high and recent, sized by the magma volume; volcanic arcs, shield volcanoes,
+//! island and seamount chains, traps and oceanic plateaus are classified from the volcanic
+//! piles, their source and eruption age. Mesas, buttes and karst emerge from the layered
+//! cover (`layered`). No landform is placed by rule any more.
 //!
 //! Hydrology stays consistent (`edit`, `basins`): incision lowers cells along the flow
 //! graph monotonically, closed basins left by the processes become registered lakes or
@@ -47,8 +52,8 @@ mod edit;
 mod geo;
 mod ice;
 mod layered;
+mod magma;
 mod rivers;
-mod volcanic;
 
 #[cfg(test)]
 mod tests;
@@ -88,13 +93,19 @@ pub enum LandformKind {
     Ria,
     SeaCliff,
     Caldera,
+    VolcanicArc,
+    ShieldVolcano,
+    IslandChain,
+    SeamountChain,
+    FloodBasalt,
+    OceanicPlateau,
     Mesa,
     Karst,
     SinkholePlain,
 }
 
 impl LandformKind {
-    pub const ALL: [LandformKind; 25] = [
+    pub const ALL: [LandformKind; 31] = [
         Self::TerminalMoraine,
         Self::MoraineIsland,
         Self::MoraineForeland,
@@ -117,6 +128,12 @@ impl LandformKind {
         Self::Ria,
         Self::SeaCliff,
         Self::Caldera,
+        Self::VolcanicArc,
+        Self::ShieldVolcano,
+        Self::IslandChain,
+        Self::SeamountChain,
+        Self::FloodBasalt,
+        Self::OceanicPlateau,
         Self::Mesa,
         Self::Karst,
         Self::SinkholePlain,
@@ -147,6 +164,12 @@ impl LandformKind {
             Self::Ria => "ria",
             Self::SeaCliff => "sea cliffs",
             Self::Caldera => "caldera",
+            Self::VolcanicArc => "volcanic arc",
+            Self::ShieldVolcano => "shield volcano",
+            Self::IslandChain => "volcanic islands",
+            Self::SeamountChain => "seamounts",
+            Self::FloodBasalt => "traps",
+            Self::OceanicPlateau => "oceanic plateau",
             Self::Mesa => "mesas and buttes",
             Self::Karst => "tower karst",
             Self::SinkholePlain => "sinkhole plain",
@@ -178,6 +201,12 @@ impl LandformKind {
             Self::Ria => "ria",
             Self::SeaCliff => "sea_cliff",
             Self::Caldera => "caldera",
+            Self::VolcanicArc => "volcanic_arc",
+            Self::ShieldVolcano => "shield_volcano",
+            Self::IslandChain => "island_chain",
+            Self::SeamountChain => "seamount_chain",
+            Self::FloodBasalt => "flood_basalt",
+            Self::OceanicPlateau => "oceanic_plateau",
             Self::Mesa => "mesa",
             Self::Karst => "karst",
             Self::SinkholePlain => "sinkhole_plain",
@@ -186,7 +215,7 @@ impl LandformKind {
 
     /// Rule-placed kinds (not detected from the process simulation).
     pub fn placed(self) -> bool {
-        matches!(self, Self::Caldera)
+        false
     }
 
     /// Limit on features of this kind per world for the optional `per_kind_cap` setting:
@@ -207,7 +236,7 @@ impl LandformKind {
     /// Classic per-kind cap (`per_kind_cap = Some(4)`).
     pub fn cap(self) -> usize {
         match self {
-            Self::Caldera => 2,
+            Self::Caldera | Self::FloodBasalt | Self::OceanicPlateau | Self::ShieldVolcano => 2,
             Self::Mesa | Self::Karst | Self::SinkholePlain => 3,
             Self::DrumlinField | Self::Esker | Self::Scabland => 3,
             _ => 4,
@@ -312,7 +341,7 @@ pub fn apply(world: &mut World, ctx: &Ctx) -> StageResult<Landforms> {
     coast::drift(&mut s, &mut t);
     ctx.check()?;
     ctx.report("landforms", 0.65);
-    volcanic::calderas(&mut s);
+    magma::calderas(&mut s);
     layered::karst(&mut s, &mut t);
     let lakes = basins::resolve(&mut s, |_, cells, depth| {
         // Closed basins become lakes on former ice-sheet beds (overdeepenings, moraine

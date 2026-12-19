@@ -16,16 +16,16 @@ use crate::graph;
 use crate::tectonics::CrustType;
 
 /// One detected candidate.
-struct Cand {
-    kind: K,
-    cells: Vec<usize>,
-    anchor: usize,
-    score: f32,
+pub(super) struct Cand {
+    pub kind: K,
+    pub cells: Vec<usize>,
+    pub anchor: usize,
+    pub score: f32,
 }
 
 /// Splits `cells` into reaches grown from the strongest cells, each within `radius_km`
 /// of its seed (through member cells). Reaches smaller than `min` cells are dropped.
-fn chunks(
+pub(super) fn chunks(
     s: &Sculpt<'_>,
     cells: &[usize],
     weight: impl Fn(usize) -> f32,
@@ -60,7 +60,7 @@ fn chunks(
 }
 
 /// Connected components of `pred` as cell lists.
-fn comps(s: &Sculpt<'_>, pred: impl Fn(usize) -> bool) -> Vec<Vec<usize>> {
+pub(super) fn comps(s: &Sculpt<'_>, pred: impl Fn(usize) -> bool) -> Vec<Vec<usize>> {
     graph::components(s.mesh, pred)
         .1
         .into_iter()
@@ -68,7 +68,7 @@ fn comps(s: &Sculpt<'_>, pred: impl Fn(usize) -> bool) -> Vec<Vec<usize>> {
         .collect()
 }
 
-fn argmax(cells: &[usize], f: impl Fn(usize) -> f32) -> usize {
+pub(super) fn argmax(cells: &[usize], f: impl Fn(usize) -> f32) -> usize {
     *cells
         .iter()
         .max_by(|&&a, &&b| f(a).total_cmp(&f(b)).then(b.cmp(&a)))
@@ -124,6 +124,11 @@ fn min_extent_km(kind: K) -> f32 {
         K::Ria | K::BarrierIsland => 250.0,
         K::FingerLake | K::Delta | K::SeaCliff => 200.0,
         K::MoraineIsland | K::MoraineForeland => 150.0,
+        K::VolcanicArc => 400.0,
+        K::FloodBasalt => 300.0,
+        K::SeamountChain => 800.0,
+        K::OceanicPlateau => 600.0,
+        K::IslandChain => 250.0,
         K::Spit => 120.0,
         K::Mesa => 100.0,
         K::Karst => 150.0,
@@ -139,6 +144,7 @@ pub(super) fn run(s: &mut Sculpt<'_>, t: &Trace, lakes: &[NewLake]) {
     fluvial(s, t, &mut cands);
     coastal(s, t, &mut cands);
     layered(s, t, &mut cands);
+    super::magma::candidates(s, &mut cands);
     // Most significant first within each kind; kinds in `ALL` order so that composite
     // features (moraine islands) claim their cells before the generic ones.
     cands.sort_by(|a, b| {
@@ -185,45 +191,56 @@ pub(super) fn run(s: &mut Sculpt<'_>, t: &Trace, lakes: &[NewLake]) {
     }
     // Map labels go to the most notable ones on the whole world: the rule-placed features
     // first, then the largest detected feature of each kind, then the second largest, …,
-    // each round by notability.
+    // each round by notability. Features recorded before detection that are not
+    // rule-placed (calderas sculpted from the magma fields) join the detected ones.
+    let pre = s.features.len();
+    // (feature index, kind, notability), most significant first within each kind.
+    let mut entries: Vec<(usize, K, f32)> = (0..pre)
+        .filter(|&i| !s.features[i].kind.placed())
+        .map(|i| {
+            let f = &s.features[i];
+            (i, f.kind, f.length_km as f32 / 100.0)
+        })
+        .collect();
+    for (c, notability) in kept {
+        let cells: Vec<u32> = c.cells.iter().map(|&x| x as u32).collect();
+        if s.record(c.kind, cells, c.anchor, c.score) {
+            entries.push((s.features.len() - 1, c.kind, notability));
+        }
+    }
     let mut seen: Vec<K> = Vec::new();
-    let rank: Vec<usize> = kept
+    let rank: Vec<usize> = entries
         .iter()
-        .map(|(c, _)| {
-            let r = seen.iter().filter(|&&k| k == c.kind).count();
-            seen.push(c.kind);
+        .map(|&(_, k, _)| {
+            let r = seen.iter().filter(|&&x| x == k).count();
+            seen.push(k);
             r
         })
         .collect();
-    let mut order: Vec<usize> = (0..kept.len()).collect();
+    let mut order: Vec<usize> = (0..entries.len()).collect();
     order.sort_by(|&a, &b| {
         rank[a]
             .cmp(&rank[b])
-            .then(kept[b].1.total_cmp(&kept[a].1))
+            .then(entries[b].2.total_cmp(&entries[a].2))
             .then(a.cmp(&b))
     });
-    let placed = s.features.len();
-    let mut feature_of = vec![None; kept.len()];
-    for (i, (c, _)) in kept.into_iter().enumerate() {
-        let cells: Vec<u32> = c.cells.iter().map(|&x| x as u32).collect();
-        if s.record(c.kind, cells, c.anchor, c.score) {
-            feature_of[i] = Some(s.features.len() - 1);
-        }
-    }
     let max = s.max_labelled();
     let mut next = 0u32;
-    for f in s.features.iter_mut().take(placed.min(max)) {
-        f.label_rank = Some(next);
-        next += 1;
+    for f in s.features.iter_mut().take(pre) {
+        if next as usize >= max {
+            break;
+        }
+        if f.kind.placed() {
+            f.label_rank = Some(next);
+            next += 1;
+        }
     }
     for &i in &order {
         if next as usize >= max {
             break;
         }
-        if let Some(f) = feature_of[i] {
-            s.features[f].label_rank = Some(next);
-            next += 1;
-        }
+        s.features[entries[i].0].label_rank = Some(next);
+        next += 1;
     }
 }
 
