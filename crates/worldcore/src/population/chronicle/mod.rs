@@ -18,9 +18,11 @@
 //! * **Extreme**: + colony lineages, cause chains between events, culture splits and
 //!   mergers, and older name forms in older eras (language drift).
 
+pub mod annals;
 pub mod backdrop;
 pub mod edits;
 pub mod markdown;
+pub mod namegen;
 pub mod prose;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -86,6 +88,10 @@ pub struct ChronEra {
     pub population_start: f64,
     pub population_end: f64,
     pub paragraphs: Vec<String>,
+    /// The era's lesser events told in a few sentences (token text).
+    pub summary: Vec<String>,
+    /// Keys of its notable events (shown as a list; the full log is `events`).
+    pub notable: Vec<String>,
     /// Keys of the events in this era.
     pub events: Vec<String>,
     /// Keys of the migrations under way in this era.
@@ -110,6 +116,8 @@ pub struct ChronEvent {
     pub refs: Vec<String>,
     /// Keys of the events that led to it (Extreme).
     pub causes: Vec<String>,
+    /// The causes as a phrase ("in the wake of the great drought").
+    pub after: Option<String>,
     pub migration: Option<String>,
 }
 
@@ -141,6 +149,8 @@ pub struct ChapterEra {
     pub era: u32,
     pub population: f64,
     pub paragraphs: Vec<String>,
+    pub summary: Vec<String>,
+    pub notable: Vec<String>,
     pub events: Vec<String>,
 }
 
@@ -470,6 +480,7 @@ impl<'a> Builder<'a> {
         self.eras();
         self.parts();
         self.places();
+        self.digests();
         self.preface();
         self.doc
     }
@@ -1052,8 +1063,39 @@ impl<'a> Builder<'a> {
                 region: e.region,
                 refs: e.refs,
                 causes: c,
+                after: None,
                 migration: e.migration,
             });
+        }
+        for i in 0..self.doc.events.len() {
+            let after = self.doc.events[i]
+                .causes
+                .first()
+                .and_then(|c| c.strip_prefix("ev:"))
+                .and_then(|j| j.parse::<usize>().ok())
+                .and_then(|j| self.doc.events.get(j))
+                .and_then(annals::after_phrase);
+            self.doc.events[i].after = after;
+        }
+    }
+
+    /// Summaries and notable events of every era and chapter section.
+    fn digests(&mut self) {
+        for i in 0..self.doc.eras.len() {
+            let (s, n) = annals::digest(&self.doc, &self.doc.eras[i].events, 10, false);
+            self.doc.eras[i].summary = s;
+            self.doc.eras[i].notable = n;
+        }
+        for pi in 0..self.doc.parts.len() {
+            for ci in 0..self.doc.parts[pi].chapters.len() {
+                for si in 0..self.doc.parts[pi].chapters[ci].sections.len() {
+                    let keys = self.doc.parts[pi].chapters[ci].sections[si].events.clone();
+                    let (s, n) = annals::digest(&self.doc, &keys, 5, true);
+                    let sec = &mut self.doc.parts[pi].chapters[ci].sections[si];
+                    sec.summary = s;
+                    sec.notable = n;
+                }
+            }
         }
     }
 
@@ -1078,6 +1120,8 @@ impl<'a> Builder<'a> {
                 population_start: g.population_start,
                 population_end: g.population_end,
                 paragraphs: Vec::new(),
+                summary: Vec::new(),
+                notable: Vec::new(),
                 events: self
                     .doc
                     .events
@@ -1556,16 +1600,8 @@ impl<'a> Builder<'a> {
             .filter(|x| x.era == i as u32 && !x.causes.is_empty() && x.kind != "climate")
             .take(2)
             .filter_map(|x| {
-                let c = self.doc.events.iter().find(|c| c.key == x.causes[0])?;
-                let mut root = String::new();
-                if let Some(cc) = c
-                    .causes
-                    .first()
-                    .and_then(|k| self.doc.events.iter().find(|y| y.key == *k))
-                {
-                    root = format!(", which itself followed when {}", lower_first(&cc.text));
-                }
-                Some(format!("{} because {}{root}", x.text, lower_first(&c.text)))
+                let a = x.after.as_ref()?;
+                Some(format!("{}, {}", cap(a), lower_first(&x.text)))
             })
             .collect();
         if !chained.is_empty() {
@@ -1718,7 +1754,7 @@ impl<'a> Builder<'a> {
             "these peoples".into()
         };
         format!(
-            "Of {who}, whose line reaches back {}, there are {} today, dwelling in {}.",
+            "Of {who}, whose line began {}, there are {} today, dwelling in {}.",
             ago(founded),
             souls(pop),
             list_and(&names)
@@ -1840,6 +1876,8 @@ impl<'a> Builder<'a> {
                 ));
             }
             sections.push(ChapterEra {
+                summary: Vec::new(),
+                notable: Vec::new(),
                 era: i as u32,
                 population: pop,
                 paragraphs: paras,
@@ -1943,6 +1981,8 @@ impl<'a> Builder<'a> {
                 continue;
             }
             sections.push(ChapterEra {
+                summary: Vec::new(),
+                notable: Vec::new(),
                 era: i as u32,
                 population: pop,
                 paragraphs: paras,

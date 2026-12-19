@@ -214,8 +214,9 @@ impl Language {
     }
 
     /// A language whose letter chain is trained on user-supplied names (a civilization's
-    /// own naming style). Letters outside a–z are dropped; with fewer than three usable
-    /// names the built-in language `id` is kept.
+    /// own naming style), blended with the built-in language `id` for variety. Letters
+    /// outside a–z are dropped; with fewer than three usable names the built-in language is
+    /// used alone.
     pub fn from_names(key: Key, id: u32, names: &[String]) -> Self {
         let mut lang = Language::new(key, id);
         let words: Vec<String> = names
@@ -230,10 +231,11 @@ impl Language {
             .filter(|w| w.len() >= 3)
             .collect();
         if words.len() >= 3 {
-            lang.counts.iter_mut().for_each(|c| *c = 0);
-            lang.totals.iter_mut().for_each(|c| *c = 0);
-            // Repeat the (small) corpus so the chain has enough mass.
-            for _ in 0..4 {
+            // The user's names dominate (about twice the mass of the built-in corpus),
+            // the built-in chain keeps the name space large enough for hundreds of
+            // distinct names.
+            let reps = (800 / words.len()).max(4);
+            for _ in 0..reps {
                 for w in &words {
                     lang.train(w);
                 }

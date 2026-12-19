@@ -3,28 +3,27 @@
  * that era), past population as a heat map, the highlighted entry and era-by-era migration
  * animation.
  */
-import type { Map as MlMap, RasterSourceSpecification } from "maplibre-gl";
+import type { Map as MlMap } from "maplibre-gl";
 import { useEffect, useRef } from "react";
 import { engine } from "../engine";
 import { useChronicle } from "../features/chronicle/state";
 import { EMPTY_FC, fetchVectors } from "../lib/vectorCache";
 import { useStore } from "../store";
+import { swapSource } from "./buffered";
 import type { Fonts } from "./glyphs";
 import { addLayerAt, ensureGeoJson, setGeoJson, setVisible } from "./slots";
 
-const PRESENT_LAYERS = ["v-settlements", "v-settlements-label", "v-routes", "v-migrations"];
+/** Present-day vector layers hidden under an era snapshot (VectorSync owns their visibility). */
+export const PRESENT_LAYERS = new Set(["v-settlements", "v-settlements-label", "v-routes", "v-migrations"]);
 
-const rasterUrls = new Map<string, string | null>();
-
+/** Double-buffered raster: a new time keeps the old tiles up until the new ones have loaded,
+ * so scrubbing never flashes the overlay empty or shows late tiles of an old time. */
 function setRaster(map: MlMap, id: string, url: string | null, opacity: number): void {
-  if ((rasterUrls.get(id) ?? null) === url && (url === null || map.getSource(id))) return;
-  rasterUrls.set(id, url);
-  if (map.getLayer(id)) map.removeLayer(id);
-  if (map.getSource(id)) map.removeSource(id);
-  if (!url) return;
-  const spec: RasterSourceSpecification = { type: "raster", tiles: [url], tileSize: 256, maxzoom: 10 };
-  map.addSource(id, spec);
-  addLayerAt(map, { id, type: "raster", source: id, paint: { "raster-opacity": opacity, "raster-fade-duration": 0 } }, "overlay");
+  swapSource(map, id, url, {
+    source: (u) => ({ type: "raster", tiles: [u], tileSize: 256, maxzoom: 10 }),
+    layer: (source, layerId) => ({ id: layerId, type: "raster", source, paint: { "raster-opacity": opacity, "raster-fade-duration": 0 } }),
+    slot: "overlay",
+  });
 }
 
 /** Migration path up to `kyr` (paths are [lat, lon, kyrBp], oldest first). */
@@ -111,13 +110,11 @@ export function ChronicleSync({ map, fonts }: { map: MlMap; fonts: Fonts | null 
     const w = worldId ?? "";
     setRaster(map, "chron-paleo", show ? engine.tileUrl(w, `paleo:${kyr!.toFixed(3)}`) : null, 0.95);
     for (const id of ["chron-routes", "chron-settlements", "chron-settlements-label"]) setVisible(map, id, show);
-    for (const id of PRESENT_LAYERS) if (map.getLayer(id) && show) setVisible(map, id, false);
+    // VectorSync hides the present-day layers while this is set (one owner of their visibility).
+    if (useChronicle.getState().snapshotShown !== show) useChronicle.getState().set({ snapshotShown: show });
     if (!show) {
       setGeoJson(map, "chron-routes", EMPTY_FC);
       setGeoJson(map, "chron-settlements", EMPTY_FC);
-      // Present layers come back with their toggles.
-      const v = useStore.getState().vectors as Record<string, boolean>;
-      for (const id of PRESENT_LAYERS) setVisible(map, id, !!v[id.replace(/^v-/, "").replace(/-label$/, "")]);
       return;
     }
     const my = ++token.current;

@@ -1,6 +1,9 @@
 //! Writes a world's chronicle (Markdown, JSON) and history book (PDF) and reports timings.
 //!
-//! `cargo run -p terraforge-worldhost --release --example chronicle_book -- <out dir> [chronicle tier] [draft|standard] [population tier]`
+//! `cargo run -p terraforge-worldhost --release --example chronicle_book -- <out dir> [chronicle tier] [draft|standard] [population tier] [civ]`
+//!
+//! With `civ`, every civilization gets a five-name list (as a user replacing them would),
+//! so the book shows generated names.
 
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
@@ -43,6 +46,30 @@ fn main() {
     let t0 = Instant::now();
     let w = api::finish_world(&state, &info.id, 0, end, None, &rep, &never).unwrap();
     println!("finish {:.1}s", t0.elapsed().as_secs_f64());
+    if args.get(5).map(String::as_str) == Some("civ") {
+        let v: serde_json::Value =
+            serde_json::from_str(&chronicle::doc_json(&state, &w.id).unwrap()).unwrap();
+        let lists = [
+            [
+                "Ashford",
+                "Kingsbridge",
+                "Coldharbour",
+                "Elmstead",
+                "Wexley",
+            ],
+            ["Toledo", "Alcara", "Murcia", "Sevilla", "Granada"],
+            ["Kyoto", "Nara", "Osaka", "Sendai", "Hakata"],
+        ];
+        let mut civs = serde_json::Map::new();
+        for (i, part) in v["parts"].as_array().unwrap().iter().enumerate() {
+            let k = part["key"].as_str().unwrap();
+            if k.starts_with("c:") {
+                civs.insert(k.into(), serde_json::json!({ "names": lists[i % 3] }));
+            }
+        }
+        let edits = serde_json::json!({ "renames": {}, "notes": {}, "civilizations": civs });
+        chronicle::save_edits(&state, &w.id, &edits.to_string()).unwrap();
+    }
     let t1 = Instant::now();
     let _ = chronicle::doc(&state, &w.id).unwrap();
     println!("chronicle doc {:.2}s", t1.elapsed().as_secs_f64());

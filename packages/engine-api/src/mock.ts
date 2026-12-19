@@ -1274,12 +1274,12 @@ export class MockEngine implements EngineAPI {
       key: `era:${i}`, index: i, kind: "expansion", startKyrBp: 20 - i * 6, endKyrBp: 14 - i * 6,
       snapshotKyrBp: 14 - i * 6, seaLevelM: -60 + i * 30, iceKm2: 0, populationStart: 1000 * (i + 1),
       populationEnd: 1000 * (i + 2), paragraphs: [`In ${n} the people of ${makeName(r)} spread along the rivers.`],
-      events: [], migrations: [],
+      summary: [], notable: [], events: [], migrations: [],
     }));
     const doc: ChronicleDoc = {
       detail: "medium", title: `A History of ${makeName(r, 3)}`, historian: "the mock historian",
       worldName: makeName(r, 3), startKyrBp: 20, population: 1e6, preface: ["Mock engine chronicle."],
-      backdrop: { paragraphs: ["The world was made long ago."], events: [] }, eras, events: [], parts: [],
+      backdrop: { paragraphs: ["The world was made long ago."], events: [], groups: [] }, eras, events: [], parts: [],
       places: [], migrations: [], names: Object.fromEntries(eras.map((e, i) => [e.key, names[i] ?? e.key])), forms: {},
     };
     return doc;

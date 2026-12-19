@@ -151,7 +151,12 @@ export interface ChronicleDoc {
   startKyrBp: number;
   population: number;
   preface: string[];
-  backdrop: { paragraphs: string[]; events: ChronicleBackdropEvent[] };
+  backdrop: {
+    paragraphs: string[];
+    events: ChronicleBackdropEvent[];
+    /** The events as prose, one short section per group. */
+    groups: { title: string; text: string; events: string[] }[];
+  };
   eras: ChronicleEra[];
   events: ChronicleEvent[];
   parts: ChroniclePart[];
@@ -184,6 +189,10 @@ export interface ChronicleEra {
   populationStart: number;
   populationEnd: number;
   paragraphs: string[];
+  /** Lesser events told in a few sentences (token text). */
+  summary: string[];
+  /** Keys of notable events (the full log is `events`). */
+  notable: string[];
   events: string[];
   migrations: string[];
 }
@@ -198,6 +207,8 @@ export interface ChronicleEvent {
   region: number | null;
   refs: string[];
   causes: string[];
+  /** Causes as a phrase ("in the wake of the great drought"). */
+  after: string | null;
   migration: string | null;
 }
 export interface ChroniclePart {
@@ -213,7 +224,14 @@ export interface ChronicleChapter {
   intro: string[];
   /** [lat0, lon0, lat1, lon1]; lon1 may exceed 180 across the antimeridian. */
   bbox: [number, number, number, number];
-  sections: { era: number; population: number; paragraphs: string[]; events: string[] }[];
+  sections: {
+    era: number;
+    population: number;
+    paragraphs: string[];
+    summary: string[];
+    notable: string[];
+    events: string[];
+  }[];
   places: string[];
 }
 export interface ChroniclePlace {

@@ -30,6 +30,8 @@ export interface ChronicleState {
   collapsed: boolean;
   /** Bumped when renames change: map vectors re-fetch. */
   namesVersion: number;
+  /** An era snapshot is on the map (present-day settlements, routes and migrations hide). */
+  snapshotShown: boolean;
   set: (p: Partial<ChronicleState>) => void;
 }
 
@@ -52,6 +54,7 @@ export const useChronicle = create<ChronicleState>((set) => ({
   width: 440,
   collapsed: false,
   namesVersion: 0,
+  snapshotShown: false,
   set: (p) => set(p),
 }));
 
@@ -82,9 +85,18 @@ export function substitutions(doc: ChronicleDoc, edits: ChronicleEdits): [string
   return out.sort((a, b) => b[0].length - a[0].length);
 }
 
+/** Compiled whole-word patterns of a substitution list (built once per list). */
+const compiled = new WeakMap<[string, string][], [RegExp, string][]>();
+
 function substitute(text: string, subs: [string, string][]): string {
+  if (subs.length === 0) return text;
+  let rx = compiled.get(subs);
+  if (!rx) {
+    rx = subs.map(([a, b]) => [new RegExp(`(?<![\\p{L}\\p{N}])${a.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, "gu"), b]);
+    compiled.set(subs, rx);
+  }
   let t = text;
-  for (const [a, b] of subs) t = t.replace(new RegExp(`(?<![\\p{L}\\p{N}])${a.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, "gu"), b);
+  for (const [r, b] of rx) t = t.replace(r, b);
   return t;
 }
 
@@ -101,7 +113,31 @@ export function spans(doc: ChronicleDoc, edits: ChronicleEdits, text: string, su
     last = m.index + m[0].length;
   }
   if (last < text.length) out.push({ text: substitute(text.slice(last), subs) });
+  // "the Age of the X" inside a sentence (as the engine's plain text does).
+  let before = "";
+  for (const sp of out) {
+    sp.text = lowerInnerThe(before, sp.text);
+    before += sp.text;
+  }
   return out;
+}
+
+/** Lowercases a "The " that follows a lowercase word, a comma, a semicolon, a colon or "(". */
+export function lowerInnerThe(before: string, text: string): string {
+  let out = "";
+  let rest = text;
+  for (;;) {
+    const i = rest.indexOf("The ");
+    if (i < 0) break;
+    out += rest.slice(0, i);
+    const ctx = before + out;
+    const prev = ctx.slice(-1);
+    const lead = ctx.trimEnd().slice(-1);
+    const lower = prev !== "" && (/\s/.test(prev) || prev === "(") && lead !== "" && (/\p{Ll}/u.test(lead) || ",;:(".includes(lead));
+    out += lower ? "the " : "The ";
+    rest = rest.slice(i + 4);
+  }
+  return out + rest;
 }
 
 export function plain(doc: ChronicleDoc, edits: ChronicleEdits, text: string): string {

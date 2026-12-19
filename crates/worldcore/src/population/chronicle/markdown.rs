@@ -23,6 +23,31 @@ fn note(out: &mut String, edits: &ChronicleEdits, key: &str) {
     }
 }
 
+/// A list of events (dates, text with causes folded in, notes).
+fn events(out: &mut String, doc: &Chronicle, edits: &ChronicleEdits, head: &str, keys: &[String]) {
+    if keys.is_empty() {
+        return;
+    }
+    if !head.is_empty() {
+        let _ = writeln!(out, "{head}\n");
+    }
+    for k in keys {
+        let Some(ev) = doc.events.iter().find(|x| x.key == *k) else {
+            continue;
+        };
+        let _ = writeln!(
+            out,
+            "- **{}**: {}",
+            kyr(ev.kyr_bp),
+            doc.event_line(edits, ev)
+        );
+        if let Some(n) = edits.note(&ev.key) {
+            let _ = writeln!(out, "  - *Note:* {}", n.replace('\n', " "));
+        }
+    }
+    let _ = writeln!(out);
+}
+
 pub fn render(doc: &Chronicle, edits: &ChronicleEdits) -> String {
     let t = |s: &str| doc.plain(edits, s);
     let mut out = String::new();
@@ -35,26 +60,21 @@ pub fn render(doc: &Chronicle, edits: &ChronicleEdits) -> String {
 
     if !doc.backdrop.paragraphs.is_empty() {
         let _ = writeln!(out, "## The Making of the World\n");
-        for p in &doc.backdrop.paragraphs {
+        // The opening, the story told by groups, then the present face of the world.
+        let (first, rest) = doc.backdrop.paragraphs.split_at(1);
+        for p in first {
+            let _ = writeln!(out, "{p}\n");
+        }
+        for g in &doc.backdrop.groups {
+            let _ = writeln!(out, "### {}\n\n{}\n", g.title, g.text);
+            for k in &g.events {
+                note(&mut out, edits, k);
+            }
+        }
+        for p in rest {
             let _ = writeln!(out, "{p}\n");
         }
         note(&mut out, edits, "backdrop");
-        for e in &doc.backdrop.events {
-            let when = if e.ago_myr < 1.0 {
-                format!("{:.0} kyr ago", (e.ago_myr * 1000.0).max(0.0))
-            } else {
-                format!("{:.0} Myr ago", e.ago_myr)
-            };
-            let _ = writeln!(
-                out,
-                "- **{when}**: {}",
-                edits.rename(&e.key).unwrap_or(&e.text)
-            );
-            if let Some(n) = edits.note(&e.key) {
-                let _ = writeln!(out, "  - *Note:* {}", n.replace('\n', " "));
-            }
-        }
-        let _ = writeln!(out);
     }
 
     if !doc.eras.is_empty() {
@@ -79,29 +99,10 @@ pub fn render(doc: &Chronicle, edits: &ChronicleEdits) -> String {
             let _ = writeln!(out, "{}\n", t(p));
         }
         note(&mut out, edits, &e.key);
-        if !e.events.is_empty() {
-            let _ = writeln!(out, "**Events**\n");
-            for k in &e.events {
-                let Some(ev) = doc.events.iter().find(|x| x.key == *k) else {
-                    continue;
-                };
-                let mut line = format!("- **{}**: {}", kyr(ev.kyr_bp), doc.event_text(edits, ev));
-                if !ev.causes.is_empty() {
-                    let causes: Vec<String> = ev
-                        .causes
-                        .iter()
-                        .filter_map(|c| doc.events.iter().find(|x| x.key == *c))
-                        .map(|c| doc.event_text(edits, c))
-                        .collect();
-                    let _ = write!(line, " *(after: {})*", causes.join("; "));
-                }
-                let _ = writeln!(out, "{line}");
-                if let Some(n) = edits.note(&ev.key) {
-                    let _ = writeln!(out, "  - *Note:* {}", n.replace('\n', " "));
-                }
-            }
-            let _ = writeln!(out);
+        for p in &e.summary {
+            let _ = writeln!(out, "{}\n", t(p));
         }
+        events(&mut out, doc, edits, "**Notable events**", &e.notable);
     }
 
     for (part, chapters) in doc.merged_parts(edits) {
@@ -127,9 +128,10 @@ pub fn render(doc: &Chronicle, edits: &ChronicleEdits) -> String {
             for s in &ch.sections {
                 let ek = format!("era:{}", s.era);
                 let _ = writeln!(out, "#### {}\n", doc.name_of(edits, &ek));
-                for p in &s.paragraphs {
+                for p in s.paragraphs.iter().chain(&s.summary) {
                     let _ = writeln!(out, "{}\n", t(p));
                 }
+                events(&mut out, doc, edits, "", &s.notable);
             }
         }
     }
@@ -155,6 +157,24 @@ pub fn render(doc: &Chronicle, edits: &ChronicleEdits) -> String {
             }
         }
         let _ = writeln!(out);
+    }
+
+    let annals = super::annals::appendix(doc, edits);
+    if !annals.is_empty() {
+        let _ = writeln!(out, "## Appendix: The Annals\n");
+        for (title, runs) in &annals {
+            let _ = writeln!(out, "### {title}\n");
+            for (era, keys) in runs {
+                let ek = format!("era:{era}");
+                events(
+                    &mut out,
+                    doc,
+                    edits,
+                    &format!("*{}*", doc.name_of(edits, &ek)),
+                    keys,
+                );
+            }
+        }
     }
 
     if !doc.places.is_empty() {

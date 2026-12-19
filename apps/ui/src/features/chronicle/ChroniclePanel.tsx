@@ -1,5 +1,5 @@
-import type { ChronicleChapter, ChronicleDoc, ChronicleEdits, ChroniclePart, CivilizationEdit } from "@terraforge/engine-api";
-import { type PointerEvent as RPointerEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import type { ChronicleChapter, ChronicleDoc, ChronicleEdits, ChronicleEvent, ChroniclePart, CivilizationEdit } from "@terraforge/engine-api";
+import { memo, type PointerEvent as RPointerEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "../../store";
 import { backToWorld, exportChronicle, flyToKey, jumpToPlateTime, loadChronicle, saveEdits } from "./actions";
 import { chron, kyrText, nameOf, plain, spans, substitutions, useChronicle } from "./state";
@@ -24,7 +24,18 @@ export function ChroniclePanel() {
   const setOpen = useStore((s) => s.setChronicleOpen);
   const world = useStore((s) => s.world);
   const worldKind = useStore((s) => s.worldKind);
-  const st = useChronicle();
+  // Narrow selectors: the migration animation time (`animKyr`, set every frame while playing)
+  // is read only by the map sync, so the panel does not re-render 60 times a second.
+  const doc = useChronicle((s) => s.doc);
+  const edits = useChronicle((s) => s.edits);
+  const error = useChronicle((s) => s.error);
+  const worldId = useChronicle((s) => s.worldId);
+  const playing = useChronicle((s) => s.playing);
+  const era = useChronicle((s) => s.era);
+  const follow = useChronicle((s) => s.follow);
+  const selected = useChronicle((s) => s.selected);
+  const width = useChronicle((s) => s.width);
+  const collapsed = useChronicle((s) => s.collapsed);
   const body = useRef<HTMLDivElement>(null);
 
   // Load for the finished world on show.
@@ -34,10 +45,9 @@ export function ChroniclePanel() {
 
   // Era-by-era playback: animate each era's migrations, then move on.
   useEffect(() => {
-    if (!st.playing || !st.doc) return;
-    const doc = st.doc;
+    if (!playing || !doc) return;
     let raf = 0;
-    let era = st.era ?? 0;
+    let era = chron().era ?? 0;
     let t0 = performance.now();
     const step = (now: number) => {
       const e = doc.eras[era];
@@ -61,39 +71,46 @@ export function ChroniclePanel() {
     };
     raf = requestAnimationFrame(step);
     return () => cancelAnimationFrame(raf);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [st.playing, st.doc]);
+  }, [playing, doc]);
 
   // Follow text: keep the selected era in view.
   useEffect(() => {
-    if (!st.follow || st.era === null) return;
-    body.current?.querySelector(`[data-era="${st.era}"]`)?.scrollIntoView({ behavior: "smooth", block: "start" });
-  }, [st.era, st.follow]);
+    if (!follow || era === null) return;
+    body.current?.querySelector(`[data-era="${era}"]`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [era, follow]);
 
   if (!open) return null;
-  if (st.collapsed)
+  if (collapsed)
     return (
-      <aside className="chron-strip" onClick={() => st.set({ collapsed: false })} title="Show the chronicle">
+      <aside className="chron-strip" onClick={() => chron().set({ collapsed: false })} title="Show the chronicle">
         <span>Chronicle</span>
       </aside>
     );
 
-  const doc = st.doc;
-  const away = worldKind !== "finished" || world?.id !== st.worldId;
+  const away = worldKind !== "finished" || world?.id !== worldId;
   return (
-    <aside className="chron" style={{ width: st.width }}>
+    <aside className="chron" style={{ width }}>
       <Resizer />
       <header className="chron-head">
         <h3 title={doc?.title}>{doc ? doc.title : "Chronicle"}</h3>
-        <button className="icon" title="Collapse to a strip" onClick={() => st.set({ collapsed: true })}>
+        <button className="icon" title="Collapse to a strip" onClick={() => chron().set({ collapsed: true })}>
           ›
         </button>
         <button className="icon" onClick={() => setOpen(false)} aria-label="Close">
           ×
         </button>
       </header>
-      {st.error && <p className="hint warn pad">{st.error}</p>}
-      {!doc && !st.error && <p className="hint pad">{worldKind === "finished" ? "Writing the history…" : "Finish a world with people and eras to read its chronicle."}</p>}
+      {error && (
+        <p className="hint warn pad">
+          {error}{" "}
+          {world && worldKind === "finished" && (
+            <button className="small" onClick={() => void loadChronicle(world.id)}>
+              Retry
+            </button>
+          )}
+        </p>
+      )}
+      {!doc && !error && <p className="hint pad">{worldKind === "finished" ? "Writing the history…" : "Finish a world with people and eras to read its chronicle."}</p>}
       {doc && (
         <>
           {away && (
@@ -106,9 +123,9 @@ export function ChroniclePanel() {
           )}
           <Ribbon doc={doc} />
           <Controls doc={doc} />
-          {st.selected && <Editor doc={doc} edits={st.edits} k={st.selected} />}
+          {selected && <Editor doc={doc} edits={edits} k={selected} />}
           <div className="chron-body" ref={body}>
-            <History doc={doc} edits={st.edits} />
+            <History doc={doc} edits={edits} />
           </div>
           <footer className="chron-foot">
             <span className="muted small">Export</span>
@@ -161,10 +178,15 @@ function Ribbon({ doc }: { doc: ChronicleDoc }) {
       chron().set({ era: null, at: null, animKyr: null, playing: false });
       return;
     }
-    // Snapshot at the scrubbed time (0.1 kyr steps, so tiles are reused while dragging).
-    const kyr = Math.max(0.1, Math.round(t0 * (1 - f) ** 2 * 10) / 10);
-    const i = doc.eras.findIndex((e) => kyr <= e.startKyrBp + 1e-6 && kyr >= e.endKyrBp - 1e-6);
-    if (i >= 0 && (i !== chron().era || kyr !== chron().at)) chron().set({ era: i, at: kyr, animKyr: null });
+    // Snapshot at the scrubbed time, snapped to 1/40 of the era (at least 0.1 kyr) so a drag
+    // asks for a few dozen snapshots, not hundreds, and tiles / vectors are reused.
+    const raw = Math.max(0.1, t0 * (1 - f) ** 2);
+    const i = doc.eras.findIndex((e) => raw <= e.startKyrBp + 1e-6 && raw >= e.endKyrBp - 1e-6);
+    if (i < 0) return;
+    const e = doc.eras[i]!;
+    const step = Math.max(0.1, Math.round(((e.startKyrBp - e.endKyrBp) / 40) * 10) / 10);
+    const kyr = Math.max(0.1, Math.min(e.startKyrBp, Math.round((e.endKyrBp + Math.round((raw - e.endKyrBp) / step) * step) * 10) / 10));
+    if (i !== chron().era || kyr !== chron().at) chron().set({ era: i, at: kyr, animKyr: null, playing: false });
   };
   return (
     <div className="chron-ribbon">
@@ -212,7 +234,13 @@ function Ribbon({ doc }: { doc: ChronicleDoc }) {
 }
 
 function Controls({ doc }: { doc: ChronicleDoc }) {
-  const st = useChronicle();
+  const era = useChronicle((s) => s.era);
+  const playing = useChronicle((s) => s.playing);
+  const speed = useChronicle((s) => s.speed);
+  const snapshot = useChronicle((s) => s.snapshot);
+  const heat = useChronicle((s) => s.heat);
+  const follow = useChronicle((s) => s.follow);
+  const st = { era, playing, speed, snapshot, heat, follow, set: chron().set };
   return (
     <div className="chron-controls">
       <button className="small" title="Previous era" onClick={() => st.set({ era: Math.max(0, (st.era ?? doc.eras.length) - 1), at: null, animKyr: null, playing: false })}>
@@ -395,27 +423,34 @@ function Heading({ doc, edits, k, children, level = 4 }: { doc: ChronicleDoc; ed
   );
 }
 
-function History({ doc, edits }: { doc: ChronicleDoc; edits: ChronicleEdits }) {
+/** One event of a list (module level, so list items are not remounted on every render). */
+function EventItem({ k, e, doc, edits, subs }: { k: string; e: ChronicleEvent | undefined; doc: ChronicleDoc; edits: ChronicleEdits; subs: [string, string][] }) {
+  if (!e) return null;
+  return (
+    <li>
+      <button className="chron-date" onClick={() => (chron().set({ selected: k, era: e.era, at: Math.max(0.1, Math.round(e.kyrBp * 10) / 10), animKyr: null }), flyToKey(k))} title="Show on the map">
+        <i style={{ background: EVENT_COLORS[e.kind] ?? "#aaa" }} />
+        {kyrText(e.kyrBp)}
+      </button>{" "}
+      {edits.renames[k] ? <strong>{edits.renames[k]}: </strong> : null}
+      <Tokens doc={doc} edits={edits} text={e.text} subs={subs} />
+      {e.after ? (
+        <>
+          , <Tokens doc={doc} edits={edits} text={e.after} subs={subs} />
+        </>
+      ) : null}
+      <Note edits={edits} k={k} />
+    </li>
+  );
+}
+
+const History = memo(function History({ doc, edits }: { doc: ChronicleDoc; edits: ChronicleEdits }) {
   const era = useChronicle((s) => s.era);
   const subs = useMemo(() => substitutions(doc, edits), [doc, edits]);
   const T = (t: string) => <Tokens doc={doc} edits={edits} text={t} subs={subs} />;
   const parts = useMemo(() => mergedParts(doc, edits), [doc, edits]);
   const events = useMemo(() => new Map(doc.events.map((e) => [e.key, e])), [doc]);
-  const Ev = ({ k }: { k: string }) => {
-    const e = events.get(k);
-    if (!e) return null;
-    return (
-      <li>
-        <button className="chron-date" onClick={() => (chron().set({ selected: k, era: e.era, at: Math.max(0.1, Math.round(e.kyrBp * 10) / 10), animKyr: null }), flyToKey(k))} title="Show on the map">
-          <i style={{ background: EVENT_COLORS[e.kind] ?? "#aaa" }} />
-          {kyrText(e.kyrBp)}
-        </button>{" "}
-        {edits.renames[k] ? <strong>{edits.renames[k]}: </strong> : null}
-        {T(e.text)}
-        <Note edits={edits} k={k} />
-      </li>
-    );
-  };
+  const index = useMemo(() => [...doc.places].map((p) => [nameOf(doc, edits, p.key), p] as const).sort((a, b) => a[0].localeCompare(b[0])), [doc, edits]);
   return (
     <div className="chron-doc">
       <p className="muted">as set down by {T(doc.historian)}</p>
@@ -424,22 +459,34 @@ function History({ doc, edits }: { doc: ChronicleDoc; edits: ChronicleEdits }) {
       ))}
       <Note edits={edits} k="preface" />
       <h3>The Making of the World</h3>
-      {doc.backdrop.paragraphs.map((p, i) => (
+      {doc.backdrop.paragraphs.slice(0, 1).map((p, i) => (
+        <p key={i}>{p}</p>
+      ))}
+      {doc.backdrop.groups.map((g) => (
+        <div key={g.title}>
+          <h5>{g.title}</h5>
+          <p>{g.text}</p>
+        </div>
+      ))}
+      {doc.backdrop.paragraphs.slice(1).map((p, i) => (
         <p key={i}>{p}</p>
       ))}
       {doc.backdrop.events.length > 0 && (
-        <ul className="chron-events">
-          {doc.backdrop.events.map((e) => (
-            <li key={e.key}>
-              <button className="chron-date" onClick={() => void jumpToPlateTime(e.timeMyr)} title="Open the plate history at this frame">
-                <i style={{ background: EVENT_COLORS.geology }} />
-                {e.agoMyr < 1 ? `${Math.round(e.agoMyr * 1000)} kyr ago` : `${Math.round(e.agoMyr)} Myr ago`}
-              </button>{" "}
-              {edits.renames[e.key] ?? e.text}
-              <Note edits={edits} k={e.key} />
-            </li>
-          ))}
-        </ul>
+        <details>
+          <summary>Timeline: {doc.backdrop.events.length} events (open the plate history)</summary>
+          <ul className="chron-events">
+            {doc.backdrop.events.map((e) => (
+              <li key={e.key}>
+                <button className="chron-date" onClick={() => void jumpToPlateTime(e.timeMyr)} title="Open the plate history at this frame">
+                  <i style={{ background: EVENT_COLORS.geology }} />
+                  {e.agoMyr < 1 ? "recent past" : `${Math.round(e.agoMyr)} Myr ago`}
+                </button>{" "}
+                {edits.renames[e.key] ?? e.text}
+                <Note edits={edits} k={e.key} />
+              </li>
+            ))}
+          </ul>
+        </details>
       )}
       <h3>The Ages of the World</h3>
       {doc.eras.map((e, i) => (
@@ -456,12 +503,22 @@ function History({ doc, edits }: { doc: ChronicleDoc; edits: ChronicleEdits }) {
             <p key={j}>{T(p)}</p>
           ))}
           <Note edits={edits} k={e.key} />
-          {e.events.length > 0 && (
-            <details open={era === i}>
-              <summary>{e.events.length} events</summary>
+          {e.summary.map((p, j) => (
+            <p key={j}>{T(p)}</p>
+          ))}
+          {e.notable.length > 0 && (
+            <ul className="chron-events">
+              {e.notable.map((k) => (
+                <EventItem key={k} k={k} e={events.get(k)} doc={doc} edits={edits} subs={subs} />
+              ))}
+            </ul>
+          )}
+          {e.events.length > e.notable.length && (
+            <details>
+              <summary>Annals: all {e.events.length} events</summary>
               <ul className="chron-events">
                 {e.events.map((k) => (
-                  <Ev key={k} k={k} />
+                  <EventItem key={k} k={k} e={events.get(k)} doc={doc} edits={edits} subs={subs} />
                 ))}
               </ul>
             </details>
@@ -495,13 +552,13 @@ function History({ doc, edits }: { doc: ChronicleDoc; edits: ChronicleEdits }) {
                       {nameOf(doc, edits, `era:${s.era}`)}
                     </button>
                   </h5>
-                  {s.paragraphs.map((p, i) => (
+                  {[...s.paragraphs, ...s.summary].map((p, i) => (
                     <p key={i}>{T(p)}</p>
                   ))}
-                  {s.events.length > 0 && (
+                  {s.notable.length > 0 && (
                     <ul className="chron-events">
-                      {s.events.slice(0, 12).map((k) => (
-                        <Ev key={k} k={k} />
+                      {s.notable.map((k) => (
+                        <EventItem key={k} k={k} e={events.get(k)} doc={doc} edits={edits} subs={subs} />
                       ))}
                     </ul>
                   )}
@@ -536,10 +593,7 @@ function History({ doc, edits }: { doc: ChronicleDoc; edits: ChronicleEdits }) {
             <strong>Index of places</strong> ({doc.places.length})
           </summary>
           <ul className="chron-index">
-            {[...doc.places]
-              .map((p) => [nameOf(doc, edits, p.key), p] as const)
-              .sort((a, b) => a[0].localeCompare(b[0]))
-              .map(([n, p]) => (
+            {index.map(([n, p]) => (
                 <li key={p.key}>
                   <button className="chron-ref" onClick={() => (chron().set({ selected: p.key }), flyToKey(p.key))}>
                     {n}
@@ -555,7 +609,7 @@ function History({ doc, edits }: { doc: ChronicleDoc; edits: ChronicleEdits }) {
       )}
     </div>
   );
-}
+});
 
 /** Parts after civilization merges (merged civilizations' chapters join their new part). */
 function mergedParts(doc: ChronicleDoc, edits: ChronicleEdits) {

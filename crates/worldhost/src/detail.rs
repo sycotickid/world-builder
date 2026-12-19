@@ -789,7 +789,11 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         let run = || {
+            // No background solver: only `drain` (this thread) solves and saves, so every
+            // patch is on disk before the second service starts and no prefetch patch
+            // lands at a load-dependent moment.
             let svc = DetailService::default();
+            svc.shared.queue.lock().expect("lock").worker = true;
             svc.set_store(Some(Arc::new(patchcache::DirStore::new(
                 dir.clone(),
                 1 << 30,
