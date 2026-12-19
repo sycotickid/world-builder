@@ -7,7 +7,7 @@ use std::sync::atomic::AtomicBool;
 
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
-use worldcore::config::WorldConfig;
+use worldcore::config::{PopulationDetail, WorldConfig};
 use worldcore::history::{History, Marker, Metrics};
 use worldcore::pipeline::{self, Stage};
 use worldcore::progress::Ctx;
@@ -54,6 +54,10 @@ pub struct WorldSummary {
     pub millis: u64,
     pub time_myr: f64,
     pub stages: Vec<&'static str>,
+    /// Population detail tier the world was simulated at (absent before the population
+    /// stage); gates tier-dependent layers such as regions (High+) and migrations (Extreme).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub population_detail: Option<PopulationDetail>,
 }
 
 #[derive(Serialize)]
@@ -139,6 +143,7 @@ pub fn summary(id: String, w: &World, millis: u64) -> WorldSummary {
         millis,
         time_myr: w.time_myr,
         stages: pipeline::present(w),
+        population_detail: w.people.as_ref().map(|p| p.detail),
     }
 }
 

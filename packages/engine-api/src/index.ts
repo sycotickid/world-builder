@@ -5,7 +5,7 @@
  * to WebAssembly in a Web Worker (web build, M11); `MockEngine` is a TypeScript stand-in for UI work.
  */
 
-import type { WorldConfig } from "./config";
+import type { PopulationDetail, WorldConfig } from "./config";
 
 export * from "./config";
 
@@ -28,6 +28,8 @@ export interface WorldSummary {
   timeMyr: number;
   /** Stages present: "terrain" | "climate" | "hydrology" | "epoch" | "landforms" | "biomes" | "population". */
   stages: string[];
+  /** Population detail tier the world was simulated at (absent before the population stage). */
+  populationDetail?: PopulationDetail;
 }
 
 /** Streaming progress for long jobs. */

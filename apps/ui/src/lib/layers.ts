@@ -1,4 +1,4 @@
-import type { WorldSummary } from "@terraforge/engine-api";
+import type { PopulationDetail, WorldSummary } from "@terraforge/engine-api";
 import type { VectorToggle } from "../store/types";
 
 export interface LayerDef {
@@ -11,6 +11,8 @@ export interface LayerDef {
   stepped?: boolean;
   /** Phase F stage that must be present; null = available on history frames too. */
   stage: string | null;
+  /** Lowest population detail tier that produces the data (default: any). */
+  minDetail?: PopulationDetail;
   tip: string;
 }
 
@@ -60,7 +62,7 @@ export const LAYER_GROUPS: LayerGroup[] = [
     name: "People",
     layers: [
       { id: "population", name: "Population density", stage: "population", tip: "People per km²." },
-      { id: "regions", name: "Regions", stage: "population", tip: "Political or cultural regions." },
+      { id: "regions", name: "Regions", stage: "population", minDetail: "high", tip: "Political or cultural regions (High population detail or above)." },
     ],
   },
   {
@@ -87,9 +89,15 @@ export function resolveLayer(family: string, month: number, stepM: number): stri
   return family;
 }
 
-export function layerAvailable(def: LayerDef, world: WorldSummary | null): boolean {
+const DETAIL_RANK: Record<PopulationDetail, number> = { off: 0, low: 1, medium: 2, high: 3, extreme: 4 };
+
+/** Whether `world` has the stage (and population tier) a layer or vector overlay needs. */
+export function layerAvailable(def: { stage: string | null; minDetail?: PopulationDetail }, world: WorldSummary | null): boolean {
   if (!world || def.stage === null) return true;
-  return world.stages.includes(def.stage);
+  if (!world.stages.includes(def.stage)) return false;
+  // Older hosts omit the tier: assume available.
+  if (def.minDetail && world.populationDetail) return DETAIL_RANK[world.populationDetail] >= DETAIL_RANK[def.minDetail];
+  return true;
 }
 
 export const MONTHS = ["Annual", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -98,6 +106,7 @@ export interface VectorDef {
   id: VectorToggle;
   name: string;
   stage: string | null;
+  minDetail?: PopulationDetail;
   tip: string;
 }
 
@@ -110,8 +119,8 @@ export const VECTOR_DEFS: VectorDef[] = [
   { id: "jets", name: "Jet streams", stage: "climate", tip: "Jet stream axes for the selected month." },
   { id: "settlements", name: "Settlements", stage: "population", tip: "Settlements sized by tier." },
   { id: "routes", name: "Routes", stage: "population", tip: "Trade routes and roads." },
-  { id: "regions", name: "Regions", stage: "population", tip: "Region outlines." },
-  { id: "migrations", name: "Migrations", stage: "population", tip: "Migration paths (Extreme detail)." },
+  { id: "regions", name: "Regions", stage: "population", minDetail: "high", tip: "Region outlines (High population detail or above)." },
+  { id: "migrations", name: "Migrations", stage: "population", minDetail: "extreme", tip: "Migration paths (Extreme detail)." },
   { id: "graticule", name: "Graticule", stage: null, tip: "15° latitude/longitude grid." },
   { id: "labels", name: "Auto labels", stage: "hydrology", tip: "Generated names for continents, oceans, ranges, rivers and cities." },
 ];

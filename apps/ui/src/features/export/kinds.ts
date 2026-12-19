@@ -28,7 +28,7 @@ export const KINDS: Record<ExportKind, KindMeta> = {
   normalMap: { label: "Normal map", group: "Maps", ext: "png", opts: [...MAP_OPTS, "detail"] },
   splatMaps: { label: "Splat / mask maps", group: "Maps", ext: null, opts: MAP_OPTS, note: "RGBA sets: biome weights, water, snow, rock." },
   cubeMap: { label: "Cube map (6 faces)", group: "Maps", ext: null, opts: ["layer", "resolution"], layers: COLOR_LAYERS },
-  poster: { label: "Poster", group: "Maps", ext: "png", opts: ["layer", ...MAP_OPTS, "vectors", "title", "hillshade"], layers: COLOR_LAYERS },
+  poster: { label: "Poster (SVG)", group: "Maps", ext: "svg", opts: ["layer", ...MAP_OPTS, "vectors", "title", "hillshade"], layers: COLOR_LAYERS },
   vectorGeoJson: { label: "Vectors · GeoJSON", group: "Vectors & data", ext: "geojson", opts: ["vectors", "crop"] },
   vectorSvg: { label: "Vectors · SVG", group: "Vectors & data", ext: "svg", opts: ["vectors", ...MAP_OPTS] },
   dataCsv: {
