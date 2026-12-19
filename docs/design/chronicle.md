@@ -29,10 +29,12 @@ Status: draft from Q&A with the user, 2026-12-18. Replaces the current Chronicle
 
 Higher tiers need richer population output; a tier above the population tier would run the extra bookkeeping it needs (cost noted in setup).
 
-## Open questions (next round)
-1. Is the docked panel on the left (replacing the tool tabs while open) or right side?
-2. Should era snapshots also show past **population density** as a heat layer, or only settlements/routes?
-3. Animated migrations: play the whole human era as one animation, or per era?
-4. Exports: is Markdown + JSON enough, or do you want a printable/PDF "history book" with era maps?
-5. Should geological events in the backdrop link to the plate-history timeline (jump to that Myr frame)?
-6. Language drift (older name forms) at Extreme: keep, or drop since cultures aren't a focus?
+## Answers (round 3)
+1. Panel docks on the **right**.
+2. Era snapshots include past **population density as a heat map**.
+3. Migrations animate **era by era**.
+4. Export a **printable history book** (PDF) with era maps, **grouped by region / civilization** (plus Markdown + JSON).
+5. Geological backdrop events **link to the plate-history timeline** (jump to that Myr frame).
+6. **Keep language drift**: older eras use older name forms (Extreme).
+
+Status: approved for implementation.
