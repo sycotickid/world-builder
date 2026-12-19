@@ -1,6 +1,7 @@
 //! Vector features extracted from a world: coastlines, contours, rivers, lakes, biome
 //! boundaries and filled elevation bands (all `[lat, lon]` degrees, antimeridian-split).
 
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use worldcore::math::Vec3;
 use worldcore::vector::{self, Polyline, Ring};
@@ -28,7 +29,7 @@ impl Default for LineStyle {
 impl LineStyle {
     pub fn apply(&self, lines: Vec<Polyline>) -> Vec<Polyline> {
         lines
-            .into_iter()
+            .into_par_iter()
             .map(|l| {
                 let l = if self.smooth > 0 {
                     vector::chaikin(&l, self.smooth)
@@ -88,8 +89,9 @@ pub fn contours(
     land_only: bool,
     style: &LineStyle,
 ) -> Vec<(f32, Vec<Polyline>)> {
+    // One marching-triangles pass per level, levels in parallel (order kept).
     contour_levels(world, step, land_only)
-        .into_iter()
+        .into_par_iter()
         .map(|l| {
             (
                 l,
@@ -206,7 +208,7 @@ pub fn biome_boundaries(world: &World, style: &LineStyle) -> Vec<(u8, Vec<Polyli
     let mut ids: Vec<u8> = life.biome.clone();
     ids.sort_unstable();
     ids.dedup();
-    ids.into_iter()
+    ids.into_par_iter()
         .map(|b| {
             let ind: Vec<f32> = life
                 .biome

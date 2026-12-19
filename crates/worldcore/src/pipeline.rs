@@ -125,6 +125,9 @@ pub fn finish(world: &mut World, ctx: &Ctx) -> StageResult<()> {
 }
 
 fn run_climate(world: &mut World, ctx: &Ctx) -> StageResult<()> {
+    // The climate stage reads only the terrain, never a previous climate: free the old one
+    // first so the re-pass does not hold both (≈ 0.8 GB at Ultra) at its memory peak.
+    world.climate = None;
     world.climate = Some(crate::climate::simulate(world, ctx)?);
     Ok(())
 }

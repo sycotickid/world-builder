@@ -6,7 +6,6 @@ use rayon::prelude::*;
 use super::flood;
 use super::flow;
 use super::water::Water;
-use crate::mesh::SphereMesh;
 use crate::progress::{Ctx, StageResult};
 use crate::world::World;
 
@@ -48,17 +47,6 @@ const DELTA_TOP: f64 = 2.0;
 const EPS: f64 = 1e-4;
 const LAPSE: f64 = 0.0065;
 
-/// Distance (m) between neighbouring cells `c` and `r`.
-fn ndist(mesh: &SphereMesh, nd: &[f64], c: usize, r: usize) -> f64 {
-    let off = mesh.off[c] as usize;
-    let k = mesh
-        .neighbors(c)
-        .iter()
-        .position(|&j| j as usize == r)
-        .expect("receiver is a neighbour");
-    nd[off + k]
-}
-
 /// Evolves `h` in place; returns sediment thickness (m).
 pub(super) fn run(
     world: &World,
@@ -97,96 +85,209 @@ pub(super) fn run(
     };
     let valley_a = 6.0 * area.iter().sum::<f64>() / n as f64;
 
+    // Per-step work runs in flood-order position space: `p` indexes `fl.order` (land
+    // cells, downstream first), so the serial tree passes walk their inputs sequentially
+    // and only touch the receiver's slot at random. Every value is computed with exactly
+    // the same operations, in the same order, as the plain cell-space formulation.
+    let mut pos = vec![u32::MAX; n];
     for step in 0..steps {
         let fl = flood::priority_flood(mesh, h, EPS);
         let hs: &[f64] = h;
-        let rcv = flow::steepest(mesh, nd, &fl.filled, |c| hs[c] < 0.0);
+        let (rcv, rdist) = flow::steepest_dist(mesh, nd, &fl.filled, |c| hs[c] < 0.0);
         let glacial: Vec<bool> = (0..n)
+            .into_par_iter()
             .map(|c| {
                 let t = f64::from(water.temp_ann[c]) - LAPSE * (h[c].max(0.0) - h_init[c].max(0.0));
                 h[c] >= 0.0 && t < GLACIAL_T
             })
             .collect();
+        let ord = &fl.order;
+        let m = ord.len();
+        for (p, &c) in ord.iter().enumerate() {
+            pos[c as usize] = p as u32;
+        }
+        let pos_r: &[u32] = &pos;
+        // Receiver slot: `SELF` (sink), `OUT` (a cell outside the order: sea), else its
+        // position.
+        const SELF: u32 = u32::MAX;
+        const OUT: u32 = u32::MAX - 1;
+        let rp: Vec<u32> = ord
+            .par_iter()
+            .map(|&c| {
+                let r = rcv[c as usize];
+                if r == c {
+                    SELF
+                } else if hs[r as usize] < 0.0 {
+                    OUT
+                } else {
+                    pos_r[r as usize]
+                }
+            })
+            .collect();
+        // Receiver distance and cell area per position (gathered once, read sequentially).
+        let dp: Vec<[f64; 2]> = ord
+            .par_iter()
+            .map(|&c| [rdist[c as usize], area[c as usize]])
+            .collect();
 
         // Runoff-weighted drainage area (m²), upstream first.
-        let mut a: Vec<f64> = (0..n).map(|c| area[c] * weight[c]).collect();
-        for &c in fl.order.iter().rev() {
-            let (c, r) = (c as usize, rcv[c as usize] as usize);
-            if r != c {
-                a[r] += a[c];
+        let mut a: Vec<f64> = (0..n)
+            .into_par_iter()
+            .map(|c| area[c] * weight[c])
+            .collect();
+        let mut ap: Vec<f64> = ord.par_iter().map(|&c| a[c as usize]).collect();
+        for p in (0..m).rev() {
+            let v = ap[p];
+            match rp[p] {
+                SELF => {}
+                OUT => a[rcv[ord[p] as usize] as usize] += v,
+                q => ap[q as usize] += v,
             }
         }
+        {
+            let ap = &ap;
+            a.par_iter_mut().enumerate().for_each(|(c, v)| {
+                if pos_r[c] != u32::MAX && hs[c] >= 0.0 {
+                    *v = ap[pos_r[c] as usize];
+                }
+            });
+        }
 
-        // Implicit stream power, downstream first.
-        let mut hn = h.to_vec();
-        let mut ero = vec![0.0f64; n];
-        for &c in &fl.order {
-            let c = c as usize;
-            let r = rcv[c] as usize;
-            let h0 = h[c] + uplift[c] * DT_MYR;
-            if r == c {
-                hn[c] = h0;
-                continue;
-            }
-            let floor = if glacial[c] && coastal0[c] {
-                -FJORD_DEPTH
-            } else {
-                0.0
+        // Implicit stream power, downstream first. Per-cell inputs first (parallel):
+        // uplifted height, base-level floor and the implicit coefficient.
+        struct Sp {
+            h0: f64,
+            f: f64,
+            floor: f64,
+        }
+        let sp: Vec<Sp> = ord
+            .par_iter()
+            .enumerate()
+            .map(|(p, &c)| {
+                let c = c as usize;
+                let h0 = h[c] + uplift[c] * DT_MYR;
+                if rp[p] == SELF {
+                    return Sp {
+                        h0,
+                        f: 0.0,
+                        floor: 0.0,
+                    };
+                }
+                let floor = if glacial[c] && coastal0[c] {
+                    -FJORD_DEPTH
+                } else {
+                    0.0
+                };
+                let k = if glacial[c] {
+                    // Warm-based ice near the snowline slides and scours (the glacial
+                    // buzzsaw); far colder summit ice is frozen to its bed and protects the
+                    // highest peaks.
+                    let t =
+                        f64::from(water.temp_ann[c]) - LAPSE * (h[c].max(0.0) - h_init[c].max(0.0));
+                    let warm =
+                        1.0 - crate::math::smoothstep(COLD_BASED_T + 3.0, COLD_BASED_T - 3.0, t);
+                    K_F * (1.0 + (GLACIAL_MULT - 1.0) * warm)
+                } else {
+                    K_F
+                };
+                let f = k * dt_yr * ap[p].sqrt() / dp[p][0];
+                Sp { h0, f, floor }
+            })
+            .collect();
+        // Position-space state: [height, sediment flux, lowest donor height, pad].
+        let mut st: Vec<[f64; 4]> = vec![[0.0, 0.0, f64::INFINITY, 0.0]; m];
+        for p in 0..m {
+            let s = &sp[p];
+            let h0 = s.h0;
+            let base_src = match rp[p] {
+                SELF => {
+                    st[p][0] = h0;
+                    continue;
+                }
+                OUT => h[rcv[ord[p] as usize] as usize],
+                q => st[q as usize][0],
             };
-            let base = hn[r].max(floor);
-            let k = if glacial[c] {
-                // Warm-based ice near the snowline slides and scours (the glacial
-                // buzzsaw); far colder summit ice is frozen to its bed and protects the
-                // highest peaks.
-                let t = f64::from(water.temp_ann[c]) - LAPSE * (h[c].max(0.0) - h_init[c].max(0.0));
-                let warm = 1.0 - crate::math::smoothstep(COLD_BASED_T + 3.0, COLD_BASED_T - 3.0, t);
-                K_F * (1.0 + (GLACIAL_MULT - 1.0) * warm)
-            } else {
-                K_F
-            };
-            let f = k * dt_yr * a[c].sqrt() / ndist(mesh, nd, c, r);
-            let new = if h0 > base {
-                (h0 + f * base) / (1.0 + f)
+            let base = base_src.max(s.floor);
+            st[p][0] = if h0 > base {
+                (h0 + s.f * base) / (1.0 + s.f)
             } else {
                 h0
             };
-            hn[c] = new;
-            let e = (h0 - new).max(0.0);
-            ero[c] = e * area[c];
-            sediment[c] = (sediment[c] - e).max(0.0);
         }
+        // Erosion volume and sediment stripping (parallel; `sediment` is updated in
+        // position space and written back below).
+        let mut sed_p: Vec<f64> = ord.par_iter().map(|&c| sediment[c as usize]).collect();
+        let ero_p: Vec<f64> = sed_p
+            .par_iter_mut()
+            .zip(st.par_iter())
+            .zip(sp.par_iter())
+            .zip(dp.par_iter())
+            .zip(rp.par_iter())
+            .map(|((((sd, s), spv), d), &r)| {
+                if r == SELF {
+                    return 0.0;
+                }
+                let e = (spv.h0 - s[0]).max(0.0);
+                *sd = (*sd - e).max(0.0);
+                e * d[1]
+            })
+            .collect();
+        drop(sp);
 
         // Sediment transport, upstream first: deposit where the slope falls below the
         // equilibrium slope for the incoming flux (fans, floodplains, pit filling).
-        let mut qs = vec![0.0f64; n];
-        let mut donor_min = vec![f64::INFINITY; n];
         let mut ocean_in = vec![0.0f64; n];
-        for &c in fl.order.iter().rev() {
-            let c = c as usize;
-            let r = rcv[c] as usize;
-            qs[c] += ero[c];
-            if r == c {
+        for p in (0..m).rev() {
+            st[p][1] += ero_p[p];
+            let q = match rp[p] {
+                SELF => continue,
+                OUT => {
+                    ocean_in[rcv[ord[p] as usize] as usize] += st[p][1];
+                    continue;
+                }
+                q => q as usize,
+            };
+            let hr = st[q][0];
+            if hr < 0.0 {
+                ocean_in[rcv[ord[p] as usize] as usize] += st[p][1];
                 continue;
             }
-            if hn[r] < 0.0 {
-                ocean_in[r] += qs[c];
-                continue;
-            }
-            if qs[c] > 0.0 {
-                let s_eq = qs[c] / (KCAP * a[c] * DT_MYR);
-                let target = (hn[r] + s_eq * ndist(mesh, nd, c, r))
-                    .min(donor_min[c] - 0.01)
-                    .min(hn[c] + MAX_DEP);
-                if target > hn[c] {
-                    let dep = qs[c].min((target - hn[c]) * area[c]);
-                    hn[c] += dep / area[c];
-                    sediment[c] += dep / area[c];
-                    qs[c] -= dep;
+            let [hc, mut qs, dmin, _] = st[p];
+            let mut hc = hc;
+            if qs > 0.0 {
+                let s_eq = qs / (KCAP * ap[p] * DT_MYR);
+                let target = (hr + s_eq * dp[p][0]).min(dmin - 0.01).min(hc + MAX_DEP);
+                if target > hc {
+                    let ar = dp[p][1];
+                    let dep = qs.min((target - hc) * ar);
+                    hc += dep / ar;
+                    sed_p[p] += dep / ar;
+                    qs -= dep;
+                    st[p][0] = hc;
+                    st[p][1] = qs;
                 }
             }
-            qs[r] += qs[c];
-            donor_min[r] = donor_min[r].min(hn[c]);
+            st[q][1] += qs;
+            st[q][2] = st[q][2].min(hc);
         }
+        drop(ero_p);
+        // Back to cell space (sea cells keep their height).
+        let mut hn = h.to_vec();
+        {
+            let (st, sed_p) = (&st, &sed_p);
+            hn.par_iter_mut()
+                .zip(sediment.par_iter_mut())
+                .enumerate()
+                .for_each(|(c, (hv, sd))| {
+                    if hs[c] >= 0.0 {
+                        let p = pos_r[c] as usize;
+                        *hv = st[p][0];
+                        *sd = sed_p[p];
+                    }
+                });
+        }
+        drop(st);
+        drop(sed_p);
 
         // Marine deposition at river mouths: deltas on shallow shelves, fill elsewhere.
         for c in 0..n {

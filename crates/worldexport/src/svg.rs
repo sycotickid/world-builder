@@ -407,11 +407,7 @@ fn graticule(deg: f64) -> Vec<Polyline> {
 
 fn legend_stops(layer: Layer) -> Option<(&'static str, Vec<(f32, Rgb)>)> {
     match layer {
-        Layer::Elevation
-        | Layer::ElevationSteps(_)
-        | Layer::Satellite
-        | Layer::Dem
-        | Layer::DemBathy => {
+        Layer::Elevation | Layer::ElevationSteps(_) | Layer::Dem | Layer::DemBathy => {
             let mut v: Vec<(f32, Rgb)> = palette::OCEAN
                 .0
                 .iter()
@@ -424,6 +420,8 @@ fn legend_stops(layer: Layer) -> Option<(&'static str, Vec<(f32, Rgb)>)> {
         }
         Layer::Temperature(_) => Some(("Temperature (°C)", palette::TEMPERATURE.0.to_vec())),
         Layer::Precipitation(_) => Some(("Precipitation (mm/yr)", palette::PRECIP.0.to_vec())),
+        // No ramp for satellite imagery (true colour, no quantitative scale; it used to
+        // get the elevation ramp titled "Elevation (m)") or categorical layers.
         _ => None,
     }
 }

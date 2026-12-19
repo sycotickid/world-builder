@@ -1,6 +1,7 @@
 //! GeoJSON overlays for the map (`EngineAPI.vectors`). Stage-dependent kinds return an
 //! empty collection when their stage has not run.
 
+use rayon::prelude::*;
 use serde_json::{Value, json};
 use worldcore::vector::{self, Polyline};
 use worldcore::world::World;
@@ -8,7 +9,7 @@ use worldexport::features::{self, LineStyle};
 use worldexport::geojson::{Feature, Geometry};
 
 fn collection(features: Vec<Feature>) -> String {
-    let v: Vec<Value> = features.iter().map(Feature::to_json).collect();
+    let v: Vec<Value> = features.par_iter().map(Feature::to_json).collect();
     json!({"type": "FeatureCollection", "features": v}).to_string()
 }
 
@@ -52,21 +53,26 @@ fn plate_boundaries(world: &World) -> Vec<Feature> {
         return Vec::new();
     };
     let max = g.plate.iter().copied().max().unwrap_or(0);
-    let mut out = Vec::new();
-    for p in 0..=max {
-        let ind: Vec<f32> = g
-            .plate
-            .iter()
-            .map(|&x| if x == p { 1.0 } else { 0.0 })
-            .collect();
-        if ind.iter().all(|&v| v == 0.0) {
-            continue;
-        }
-        for l in vector::isolines(&world.mesh, &ind, 0.5) {
-            out.extend(split_by_boundary(world, &g.boundary, &l, p));
-        }
-    }
-    out
+    // Plates in parallel; the per-plate lists are concatenated in plate order.
+    (0..=max)
+        .into_par_iter()
+        .map(|p| {
+            let mut out = Vec::new();
+            let ind: Vec<f32> = g
+                .plate
+                .iter()
+                .map(|&x| if x == p { 1.0 } else { 0.0 })
+                .collect();
+            if ind.iter().all(|&v| v == 0.0) {
+                return out;
+            }
+            for l in vector::isolines(&world.mesh, &ind, 0.5) {
+                out.extend(split_by_boundary(world, &g.boundary, &l, p));
+            }
+            out
+        })
+        .collect::<Vec<_>>()
+        .concat()
 }
 
 /// Splits a boundary line into runs of one boundary type (from the nearest cell).

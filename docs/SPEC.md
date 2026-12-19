@@ -732,22 +732,22 @@ On desktop, each method maps to a Tauri command. Progress and previews stream ov
 
 ## 10. Performance budget (Standard, 8-core laptop, native)
 
-| Stage | Target | Measured (engine 0.9.0) |
+| Stage | Target | Measured (engine 0.13.1) |
 |---|---|---|
-| Mesh + plate init + preview | < 1 s | 0.15 s |
-| **Phase H:** 400 Myr (200 steps) incl. frames, checkpoints, coarse erosion | < 15 s | 3.5 s |
-| Resume from checkpoint (≤ 12 steps) | < 2 s | 0.2 s |
-| **Phase F:** isostasy + terrain | < 2 s | 0.3 s |
-| Climate | < 8 s | 2.2–2.4 s |
-| Hydrology + erosion (+ climate re-pass) | < 8 s | 3.4–3.6 s |
-| Recent epoch + landforms + biomes | < 4 s | 0.4 s |
-| Population | 1 s (Low) to 60 s (Extreme) | 1.5–1.9 s (Medium) |
-| Bake + vectors + labels | < 5 s | 0.65–0.75 s (all overlay kinds) |
-| **Total** (Medium population) | **≈ 45 s** | **12.5–13.2 s** |
+| Mesh + plate init + preview | < 1 s | 0.18–0.22 s |
+| **Phase H:** 400 Myr (200 steps) incl. frames, checkpoints, coarse erosion | < 15 s | 4.9–5.1 s |
+| Resume from checkpoint (≤ 12 steps) | < 2 s | 0.28–0.30 s |
+| **Phase F:** isostasy + terrain | < 2 s | 0.35–0.39 s |
+| Climate | < 8 s | 3.2–3.6 s |
+| Hydrology + erosion (+ climate re-pass) | < 8 s | 4.4–4.9 s (hydrology alone ≈ 0.6 s per pass) |
+| Recent epoch + landforms + biomes | < 4 s | 0.27–0.33 s |
+| Population | 1 s (Low) to 60 s (Extreme) | 1.7–1.9 s (Medium) |
+| Bake + vectors + labels | < 5 s | 0.45–0.61 s (all overlay kinds) |
+| **Total** (Medium population) | **≈ 45 s** | **15.9–17.2 s** |
 
 Explorer targets: 60 fps, under 30 ms per amplified tile. Measured plain tiles (render + PNG): median 1.5 ms, worst 19 ms (satellite/elevation ≈ 12 ms; the first tile of a world pays ≈ 40 ms of cache warm-up). Detail-erosion tiles are asynchronous and not included.
 
-Measured on a 24-thread Windows desktop (Dec 2026) with other builds running, seeds `terraforge` and `alpha`, median of three runs (`cargo run -p terraforge-worldhost --release --example budget_bench -- standard <seed> medium`; per-stage fingerprints: `worldcore` example `stage_bench`). Peak working set 365 MB. An 8-core laptop should land at roughly 2–3× these times, still within budget. **Ultra** (2.6 M cells, one run per seed under load): ≈ 5.3 min total, Phase F ≈ 270–280 s (population ≈ 100–120 s, climate ≈ 35–44 s per pass, hydrology ≈ 27–33 s per pass, landforms ≈ 15–25 s, Phase F mesh ≈ 7 s), contours ≈ 4–8 s and labels ≈ 3.5–4 s per request, peak working set ≈ 5.1 GB (second climate pass).
+Measured on a 24-thread Windows desktop (Dec 2026) with other builds running, seeds `terraforge` and `alpha`, two runs per seed (`cargo run -p terraforge-worldhost --release --example budget_bench -- standard <seed> medium`; per-stage fingerprints: `worldcore` example `stage_bench`). Peak working set ≈ 380 MB. An 8-core laptop should land at roughly 2–3× these times, still within budget. **Ultra** (2.6 M cells, seed `terraforge`, engine 0.13.1, two runs under load, ranges cover both): ≈ 3.0 min total in the less loaded run, of which population ≈ 64 s, climate ≈ 38–39 s per pass, hydrology ≈ 9–18 s per pass, landforms ≈ 4–7 s, Phase F terrain ≈ 6.5 s (mostly Delaunay triangulation); vector requests: contours ≈ 0.5–0.7 s, labels ≈ 1.5–1.8 s, plates ≈ 0.4–0.5 s. Peak working set ≈ 4.9–5.0 GB, reached during a climate pass.
 
 ---
 

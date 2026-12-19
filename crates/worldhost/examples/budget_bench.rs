@@ -69,7 +69,8 @@ fn main() {
 
     // Resume: the last checkpoint before the end plus up to 12 steps.
     let ci = cfg.timeline.checkpoint_interval_myr;
-    let resume_t = (cfg.timeline.duration_myr / ci).floor() * ci - ci + 12.0 * cfg.timeline.step_myr;
+    let resume_t =
+        (cfg.timeline.duration_myr / ci).floor() * ci - ci + 12.0 * cfg.timeline.step_myr;
     let t = Instant::now();
     let _st = h.state_at(0, resume_t);
     row("resume_12_steps", secs(t));
@@ -88,6 +89,7 @@ fn main() {
     worldcore::hydro::simulate(&mut w, &ctx).expect("hydro");
     let t_h1 = secs(t);
     let t2 = Instant::now();
+    w.climate = None; // as `pipeline::run_climate`: the re-pass does not hold both
     w.climate = Some(worldcore::climate::simulate(&w, &ctx).expect("climate"));
     let t_c2 = secs(t2);
     let t2 = Instant::now();
@@ -123,6 +125,7 @@ fn main() {
 
     let t = Instant::now();
     let mut vec_total = 0.0_f64;
+    let mut vec_hashes = Vec::new();
     for kind in [
         "coastline",
         "contours",
@@ -140,6 +143,7 @@ fn main() {
         let s = worldhost::vectors::vectors(&w, kind).expect("vectors");
         let dt = secs(tk);
         vec_total += dt;
+        vec_hashes.push((kind, hash_str(&s)));
         println!("  vec {kind:<18} {dt:>8.3}  ({} KB)", s.len() / 1024);
     }
     let _ = vec_total;
@@ -147,8 +151,22 @@ fn main() {
     row("TOTAL", secs(total));
 
     // Tiles (render + PNG encode), plain layers, several zooms.
-    let layers = ["elevation", "satellite", "biome", "temperature", "precipitation", "population"];
-    let tiles: [(u8, u32, u32); 6] = [(0, 0, 0), (2, 1, 1), (4, 9, 6), (6, 33, 25), (8, 130, 100), (10, 520, 400)];
+    let layers = [
+        "elevation",
+        "satellite",
+        "biome",
+        "temperature",
+        "precipitation",
+        "population",
+    ];
+    let tiles: [(u8, u32, u32); 6] = [
+        (0, 0, 0),
+        (2, 1, 1),
+        (4, 9, 6),
+        (6, 33, 25),
+        (8, 130, 100),
+        (10, 520, 400),
+    ];
     let mut all = Vec::new();
     for l in layers {
         let layer = Layer::parse(l).expect("layer");
@@ -181,8 +199,52 @@ fn main() {
             ])
             .output()
         {
-            let b: f64 = String::from_utf8_lossy(&o.stdout).trim().parse().unwrap_or(0.0);
+            let b: f64 = String::from_utf8_lossy(&o.stdout)
+                .trim()
+                .parse()
+                .unwrap_or(0.0);
             println!("peak_working_set_mb {:.0}", b / 1048576.0);
         }
     }
+
+    // Full output fingerprints (Debug streams every field; f32/f64 Debug is round-trip
+    // exact), computed after the peak-memory probe so they do not distort it.
+    if std::env::var_os("BUDGET_BENCH_NO_HASH").is_none() {
+        println!("fp mesh        {}", hash_dbg(&*w.mesh));
+        println!("fp elevation   {}", hash_dbg(&w.elevation));
+        println!("fp geology     {}", hash_dbg(&w.geology));
+        println!("fp climate     {}", hash_dbg(&w.climate));
+        println!("fp hydro       {}", hash_dbg(&w.hydro));
+        println!("fp epoch       {}", hash_dbg(&w.epoch));
+        // `elapsed_ms` is wall-clock diagnostics, not output.
+        let lf = w.landforms.as_ref().map(|l| (&l.features, &l.cell_feature));
+        println!("fp landforms   {}", hash_dbg(&lf));
+        println!("fp life        {}", hash_dbg(&w.life));
+        println!("fp people      {}", hash_dbg(&w.people));
+        for (k, hsh) in vec_hashes {
+            println!("fp vec {k:<14} {hsh}");
+        }
+    }
+}
+
+struct FpWriter(worldcore::hashing::Fingerprint);
+
+impl std::fmt::Write for FpWriter {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        self.0.bytes(s.as_bytes());
+        Ok(())
+    }
+}
+
+fn hash_dbg<T: std::fmt::Debug + ?Sized>(v: &T) -> String {
+    use std::fmt::Write;
+    let mut h = FpWriter(worldcore::hashing::Fingerprint::default());
+    let _ = write!(h, "{v:?}");
+    h.0.hex()
+}
+
+fn hash_str(s: &str) -> String {
+    let mut f = worldcore::hashing::Fingerprint::default();
+    f.bytes(s.as_bytes());
+    f.hex()
 }

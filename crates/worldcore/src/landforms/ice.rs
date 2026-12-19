@@ -26,6 +26,8 @@
 //!    are left as low ridges where the ice retreated; **drumlins** form under fast,
 //!    temperate ice on soft beds behind the margin.
 
+use rayon::prelude::*;
+
 use super::basins::priority_flood;
 use super::{Sculpt, Trace, geo};
 use crate::epoch::RecentEpoch;
@@ -649,32 +651,45 @@ fn megafloods(s: &mut Sculpt<'_>, ep: &RecentEpoch, iced: &[bool], t: &mut Trace
     if g_lgm <= 0.0 {
         return;
     }
+    // The ice-dammed and ice-free spill surfaces of each stage are independent: flood
+    // them all in parallel, then pick lakes stage by stage as before.
+    let e0: &[f32] = &s.e0;
+    let stages: Vec<(f32, f32, Vec<f32>, Vec<f32>)> = [1.0f32, 0.8, 0.6, 0.4]
+        .par_iter()
+        .map(|&frac| {
+            let g = frac * g_lgm;
+            let sea = crate::epoch::LGM_SEA_LEVEL_M * g;
+            let cover = |c: usize| iced[c] && ep.ice_onset[c] <= g;
+            // Ice thickness from the distance behind the margin at that time.
+            let surf: Vec<f32> = (0..n)
+                .into_par_iter()
+                .map(|c| {
+                    if cover(c) {
+                        let d_m = f64::from(g - ep.ice_onset[c]).max(0.0) * 3.0e6;
+                        let hh = math::sqrt(2.0 * TAU0 / (RHO_I * G) * d_m).clamp(300.0, H_MAX);
+                        e0[c] + hh as f32
+                    } else {
+                        e0[c]
+                    }
+                })
+                .collect();
+            let seed = |c: usize| (e0[c] < sea).then_some(sea);
+            let (with_ice, no_ice) = rayon::join(
+                || priority_flood(mesh, &surf, seed, 0.0).filled,
+                || priority_flood(mesh, e0, seed, 0.0).filled,
+            );
+            (g, sea, with_ice, no_ice)
+        })
+        .collect();
     let mut used = vec![false; n];
     let mut lakes: Vec<(f64, Vec<u32>)> = Vec::new();
-    for frac in [1.0f32, 0.8, 0.6, 0.4] {
-        let g = frac * g_lgm;
-        let sea = crate::epoch::LGM_SEA_LEVEL_M * g;
+    for (g, sea, with_ice, no_ice) in stages {
         let cover = |c: usize| iced[c] && ep.ice_onset[c] <= g;
-        // Ice thickness from the distance behind the margin at that time.
-        let surf: Vec<f32> = (0..n)
-            .map(|c| {
-                if cover(c) {
-                    let d_m = f64::from(g - ep.ice_onset[c]).max(0.0) * 3.0e6;
-                    let hh = math::sqrt(2.0 * TAU0 / (RHO_I * G) * d_m).clamp(300.0, H_MAX);
-                    s.e0[c] + hh as f32
-                } else {
-                    s.e0[c]
-                }
-            })
-            .collect();
-        let seed = |c: usize| (s.e0[c] < sea).then_some(sea);
-        let with_ice = priority_flood(mesh, &surf, seed, 0.0);
-        let no_ice = priority_flood(mesh, &s.e0, seed, 0.0);
         let dam = |c: usize| {
             if cover(c) || s.e0[c] < sea {
                 return 0.0;
             }
-            with_ice.filled[c] - with_ice.filled[c].min(no_ice.filled[c].max(s.e0[c]))
+            with_ice[c] - with_ice[c].min(no_ice[c].max(s.e0[c]))
         };
         let (_, list) = crate::graph::components(mesh, |c| dam(c) > 5.0 && !used[c]);
         for cells in list {

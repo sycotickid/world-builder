@@ -56,8 +56,12 @@ pub(super) fn route(world: &World, h: &[f64], water: &Water, nd: &[f64]) -> Rout
     let n = mesh.len();
     let ocean = |c: usize| h[c] < 0.0;
     let area_km2: Vec<f64> = (0..n).map(|c| world.cell_area_km2(c)).collect();
-    let fe = flood::priority_flood(mesh, h, EPS);
-    let w = flood::priority_flood(mesh, h, 0.0).filled;
+    // The epsilon flood (routing) and the plain fill (spill levels) are independent.
+    let (fe, w) = rayon::join(
+        || flood::priority_flood(mesh, h, EPS),
+        || flood::priority_flood(mesh, h, 0.0).filled,
+    );
+    let mut marks = Marks::new(n);
     let mut pos = vec![u32::MAX; n];
     for (i, &c) in fe.order.iter().enumerate() {
         pos[c as usize] = i as u32;
@@ -115,7 +119,13 @@ pub(super) fn route(world: &World, h: &[f64], water: &Water, nd: &[f64]) -> Rout
     }
     for (id, d) in deps.iter().enumerate() {
         rcv[d.exit] = d.spill;
-        bfs_tree(mesh, &[d.exit as u32], |c| dep[c] == id as u32, &mut rcv);
+        bfs_tree(
+            mesh,
+            &[d.exit as u32],
+            |c| dep[c] == id as u32,
+            &mut rcv,
+            &mut marks,
+        );
     }
 
     let runoff: Vec<f64> = (0..n)
@@ -187,8 +197,8 @@ pub(super) fn route(world: &World, h: &[f64], water: &Water, nd: &[f64]) -> Rout
                 // Grow the lake from the deepest cell until evaporation balances inflow.
                 let mut heap = BinaryHeap::new();
                 let mut seen = Vec::new();
-                let mut in_heap = std::collections::BTreeSet::new();
-                in_heap.insert(d.pit as u32);
+                marks.reset();
+                marks.insert(d.pit as u32);
                 heap.push(Entry {
                     key: h[d.pit],
                     cell: d.pit as u32,
@@ -203,7 +213,7 @@ pub(super) fn route(world: &World, h: &[f64], water: &Water, nd: &[f64]) -> Rout
                         break;
                     }
                     for &j in mesh.neighbors(cell as usize) {
-                        if dep[j as usize] == di as u32 && in_heap.insert(j) {
+                        if dep[j as usize] == di as u32 && marks.insert(j) {
                             heap.push(Entry {
                                 key: h[j as usize].max(key),
                                 cell: j,
@@ -252,12 +262,19 @@ pub(super) fn route(world: &World, h: &[f64], water: &Water, nd: &[f64]) -> Rout
     for &(di, id) in &endorheic {
         let d = &deps[di];
         rcv[d.pit] = NO_FLOW;
-        let lake_cells = bfs_tree(mesh, &[d.pit as u32], |c| lake[c] == id, &mut rcv);
+        let lake_cells = bfs_tree(
+            mesh,
+            &[d.pit as u32],
+            |c| lake[c] == id,
+            &mut rcv,
+            &mut marks,
+        );
         bfs_tree(
             mesh,
             &lake_cells,
             |c| dep[c] == di as u32 && lake[c] != id,
             &mut rcv,
+            &mut marks,
         );
     }
 
@@ -297,6 +314,37 @@ pub(super) fn route(world: &World, h: &[f64], water: &Water, nd: &[f64]) -> Rout
     }
 }
 
+/// Visited set over cell ids, cleared in O(1) by bumping a generation stamp.
+struct Marks {
+    stamp: Vec<u32>,
+    generation: u32,
+}
+
+impl Marks {
+    fn new(n: usize) -> Self {
+        Self {
+            stamp: vec![0; n],
+            generation: 1,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.generation += 1;
+    }
+
+    /// Marks `c`; true if it was not marked yet (like `BTreeSet::insert`).
+    #[inline]
+    fn insert(&mut self, c: u32) -> bool {
+        let s = &mut self.stamp[c as usize];
+        if *s == self.generation {
+            false
+        } else {
+            *s = self.generation;
+            true
+        }
+    }
+}
+
 /// BFS from `seeds` over cells where `inside` holds (seeds excluded), setting each newly
 /// reached cell's receiver to the cell it was reached from. Returns seeds + reached cells
 /// in visit order.
@@ -305,10 +353,13 @@ fn bfs_tree(
     seeds: &[u32],
     inside: impl Fn(usize) -> bool,
     rcv: &mut [u32],
+    mark: &mut Marks,
 ) -> Vec<u32> {
     let mut visited: Vec<u32> = seeds.to_vec();
-    let mut mark = std::collections::BTreeSet::new();
-    mark.extend(seeds.iter().copied());
+    mark.reset();
+    for &s in seeds {
+        mark.insert(s);
+    }
     let mut q: VecDeque<u32> = seeds.iter().copied().collect();
     while let Some(c) = q.pop_front() {
         for &j in mesh.neighbors(c as usize) {
