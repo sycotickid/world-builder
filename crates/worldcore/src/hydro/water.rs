@@ -15,13 +15,6 @@ const SOIL_MAX: f64 = 150.0;
 /// Extra open-water evaporation in fully arid climates (fraction of the temperature-based
 /// estimate).
 const ARID_EVAP_BOOST: f64 = 0.6;
-/// Mid-month day of year.
-const MID_DOY: [f64; 12] = [
-    15.0, 46.0, 74.0, 105.0, 135.0, 162.0, 198.0, 228.0, 258.0, 288.0, 318.0, 344.0,
-];
-const MONTH_DAYS: [f64; 12] = [
-    31.0, 28.0, 31.0, 30.0, 31.0, 30.0, 31.0, 31.0, 30.0, 31.0, 30.0, 31.0,
-];
 
 pub(super) struct Water {
     /// Annual runoff (mm/yr).
@@ -51,43 +44,9 @@ fn synth_precip(lat: f64) -> f64 {
         * (1.0 - 0.5 * math::exp(-s * s))
 }
 
-/// Daylength (hours) at latitude/day of year.
-fn daylength(lat_rad: f64, doy: f64) -> f64 {
-    let decl = 23.44f64.to_radians() * math::sin(math::TAU * (284.0 + doy) / 365.0);
-    let x = (-math::tan(lat_rad) * math::tan(decl)).clamp(-1.0, 1.0);
-    24.0 * math::acos(x) / math::PI
-}
-
-/// Thornthwaite potential evapotranspiration (mm/month).
-fn thornthwaite(t: &[f64; 12], lat_rad: f64) -> [f64; 12] {
-    let i: f64 = t
-        .iter()
-        .filter(|&&x| x > 0.0)
-        .map(|&x| math::pow(x / 5.0, 1.514))
-        .sum();
-    let mut pet = [0.0; 12];
-    if i <= 0.0 {
-        return pet;
-    }
-    let a = 6.75e-7 * i * i * i - 7.71e-5 * i * i + 1.792e-2 * i + 0.49239;
-    for m in 0..12 {
-        let tm = t[m];
-        if tm <= 0.0 {
-            continue;
-        }
-        let base = if tm >= 26.5 {
-            -415.85 + 32.24 * tm - 0.43 * tm * tm
-        } else {
-            16.0 * math::pow(10.0 * tm / i, a)
-        };
-        pet[m] = base.max(0.0) * (daylength(lat_rad, MID_DOY[m]) / 12.0) * (MONTH_DAYS[m] / 30.0);
-    }
-    pet
-}
-
 /// Annual (runoff, open-water evaporation) in mm from monthly T (°C), P (mm).
-fn bucket(t: &[f64; 12], p: &[f64; 12], lat_rad: f64) -> (f64, f64) {
-    let pet = thornthwaite(t, lat_rad);
+fn bucket(t: &[f64; 12], p: &[f64; 12], lat_deg: f64, tilt_deg: f64) -> (f64, f64) {
+    let pet = crate::biome::pet_thornthwaite_f64(t, lat_deg, tilt_deg);
     let mut soil = SOIL_MAX * 0.5;
     let mut snow = 0.0;
     let mut runoff = 0.0;
@@ -139,6 +98,7 @@ pub(super) fn balance(world: &World, h: &[f64], ref_elev: &[f32]) -> Water {
     let mesh = &world.mesh;
     let n = mesh.len();
     let evap_factor = world.config.hydrology.lake_evaporation_factor.max(0.0);
+    let tilt = world.config.planet.axial_tilt_deg;
     let climate = world
         .climate
         .as_ref()
@@ -185,7 +145,7 @@ pub(super) fn balance(world: &World, h: &[f64], ref_elev: &[f32]) -> Water {
                     p[m] = pann / 12.0;
                 }
             }
-            let (ro, ev) = bucket(&t, &p, lat_rad);
+            let (ro, ev) = bucket(&t, &p, lat, tilt);
             let tann = t.iter().sum::<f64>() / 12.0;
             (
                 ro as f32,

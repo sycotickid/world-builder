@@ -12,6 +12,18 @@ use crate::mesh::SphereMesh;
 use crate::noise;
 use crate::rng::Key;
 
+/// Surfaces the pipeline stages started from (rerun contract, SPEC §6.1). Hydrology
+/// erodes and breaches `World::elevation` in place and landforms sculpts it, so a rerun
+/// restores the snapshot matching its first stage instead of re-processing the finished
+/// surface. Shared (`Arc`) by clones.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct StageInputs {
+    /// Elevation as produced by terrain synthesis (input of the first climate pass).
+    pub terrain: Option<Arc<Vec<f32>>>,
+    /// Elevation and hydrology after the hydrology stage (input of epoch and landforms).
+    pub pre_landforms: Option<Arc<(Vec<f32>, Option<crate::hydro::Hydrology>)>>,
+}
+
 #[derive(Clone, Debug)]
 pub struct World {
     pub config: WorldConfig,
@@ -27,6 +39,7 @@ pub struct World {
     pub epoch: Option<crate::epoch::RecentEpoch>,
     pub people: Option<crate::population::People>,
     pub landforms: Option<crate::landforms::Landforms>,
+    pub(crate) inputs: StageInputs,
     detail_seed: u64,
     relief: OnceLock<Vec<f32>>,
     bathy_grad: OnceLock<Vec<[f32; 3]>>,
@@ -47,6 +60,7 @@ impl World {
             epoch: None,
             people: None,
             landforms: None,
+            inputs: StageInputs::default(),
             detail_seed,
             relief: OnceLock::new(),
             bathy_grad: OnceLock::new(),

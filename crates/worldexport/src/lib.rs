@@ -26,7 +26,7 @@ pub mod svg;
 pub mod tiff;
 pub mod tiles;
 
-pub use output::{OutFile, Output};
+pub use output::{OutFile, Output, with_cancel};
 pub use raster::{RasterSpec, Registration, render_projected};
 pub use request::{ExportKind, ExportRequest, run_export, run_export_to};
 

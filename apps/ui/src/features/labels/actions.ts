@@ -87,6 +87,12 @@ export async function flushSave(): Promise<boolean> {
   return write(p.worldId, p.fc);
 }
 
+/** Drops debounced edits without writing them (their world no longer exists in the engine). */
+export function discardPendingSave(): void {
+  clearTimeout(saveTimer);
+  pendingSave = null;
+}
+
 /** Saves the current world's annotations now (the Save button). */
 export async function saveNow(): Promise<boolean> {
   clearTimeout(saveTimer);

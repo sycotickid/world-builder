@@ -8,6 +8,8 @@
  *   → { type: "call", id, fn, args, progress?: boolean }
  *   ← { type: "progress", id, event } (JSON ProgressEvent string)
  *   ← { type: "result", id, value } | { type: "error", id, message }
+ *   → { type: "interaction" } (the user is panning/zooming: postpone detail solving)
+ *   ← { type: "crashed", message } (a background detail step trapped the instance)
  *
  * Between messages the worker solves queued detail-erosion patches (`detail_step`).
  */
@@ -27,10 +29,31 @@ interface WorkerScope {
 
 const scope = self as unknown as WorkerScope;
 let glue: Glue | null = null;
-let cancel: Int32Array | null = null;
 
-/** Functions that take a trailing progress callback and reset the cancel flag. */
-const JOBS = new Set(["run_history", "continue_branch", "finish_world", "rerun_from", "export_world"]);
+/** Functions that take a trailing progress callback (jobs). */
+const JOBS = new Set([
+  "run_history",
+  "continue_branch",
+  "finish_world",
+  "rerun_from",
+  "export_world",
+  "load_project",
+  "project_from_recipe",
+]);
+
+/** Detail solving yields until this time (HOST-15): calls and map interaction push it back. */
+let quietUntil = 0;
+/** Detail steps wait until calls have been quiet this long (tiles stream in while panning). */
+const DETAIL_QUIET_MS = 150;
+/**
+ * After a map interaction hint, detail steps wait this long: a patch solve cannot be interrupted,
+ * so one must not start while the user is still dragging (the page sends hints every ~100 ms).
+ */
+const INTERACTION_QUIET_MS = 400;
+
+function postpone(ms: number): void {
+  quietUntil = Math.max(quietUntil, performance.now() + ms);
+}
 
 function transferables(v: unknown): Transferable[] {
   if (v && typeof v === "object") {
@@ -57,11 +80,19 @@ function scheduleDetail(delayMs = 40): void {
   if (detailTimer !== null || !glue || typeof glue.detail_step !== "function") return;
   detailTimer = setTimeout(() => {
     detailTimer = null;
+    // A patch solve blocks the worker for seconds: while tile/inspect calls are arriving,
+    // keep postponing it so they are served first (HOST-15).
+    const wait = quietUntil - performance.now();
+    if (wait > 0) {
+      scheduleDetail(wait + 10);
+      return;
+    }
     let more = false;
     try {
       more = (glue!.detail_step as () => boolean)();
     } catch (err) {
-      console.warn("detail erosion step failed", err);
+      // The page decides whether the instance trapped and must be replaced.
+      scope.postMessage({ type: "crashed", message: `detail erosion step failed: ${message(err)}` });
     }
     if (more) scheduleDetail();
   }, delayMs);
@@ -70,29 +101,33 @@ function scheduleDetail(delayMs = 40): void {
 scope.onmessage = async (e: MessageEvent) => {
   const msg = e.data as
     | { type: "init"; glueUrl: string; wasmUrl: string; cancel?: Int32Array }
-    | { type: "call"; id: number; fn: string; args: unknown[] };
+    | { type: "call"; id: number; fn: string; args: unknown[] }
+    | { type: "interaction" };
   if (msg.type === "init") {
     try {
       glue = (await import(/* @vite-ignore */ msg.glueUrl)) as Glue;
       await glue.default({ module_or_path: msg.wasmUrl });
-      if (msg.cancel) {
-        cancel = msg.cancel;
-        glue.set_cancel_buffer(msg.cancel);
-      }
+      if (msg.cancel) glue.set_cancel_buffer(msg.cancel);
       scope.postMessage({ type: "ready", info: glue.engine_info() });
     } catch (err) {
       scope.postMessage({ type: "error", id: 0, message: `WASM engine failed to load: ${message(err)}` });
     }
     return;
   }
+  if (msg.type === "interaction") {
+    postpone(INTERACTION_QUIET_MS);
+    return;
+  }
   const { id, fn, args } = msg;
+  postpone(DETAIL_QUIET_MS);
   try {
     if (!glue) throw new Error("engine not initialised");
     const f = glue[fn];
     if (typeof f !== "function") throw new Error(`unknown engine function ${fn}`);
     const callArgs = [...args];
     if (JOBS.has(fn)) {
-      if (cancel) Atomics.store(cancel, 0, 0);
+      // The page resets the cancel flag before posting a job (a cancel issued while the
+      // job was queued must survive).
       callArgs.push((event: string) => scope.postMessage({ type: "progress", id, event }));
     }
     const value: unknown = (f as (...a: unknown[]) => unknown)(...callArgs);
@@ -100,5 +135,7 @@ scope.onmessage = async (e: MessageEvent) => {
   } catch (err) {
     scope.postMessage({ type: "error", id, message: message(err) });
   }
+  postpone(DETAIL_QUIET_MS);
   scheduleDetail();
 };
+export {};

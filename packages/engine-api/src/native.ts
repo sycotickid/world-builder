@@ -33,7 +33,7 @@ function schemeBase(scheme: string): string {
   return windowsLike ? `http://${scheme}.localhost` : `${scheme}://localhost`;
 }
 
-function channel(onProgress: (e: ProgressEvent) => void): Channel<ProgressEvent> {
+function channel(onProgress: (e: ProgressEvent) => void = () => {}): Channel<ProgressEvent> {
   const ch = new Channel<ProgressEvent>();
   ch.onmessage = onProgress;
   return ch;
@@ -85,6 +85,12 @@ export class NativeEngine implements EngineAPI {
   worldSummary(worldId: string): Promise<WorldSummary> {
     return invoke("world_summary", { worldId });
   }
+  releaseWorld(worldId: string): Promise<void> {
+    return invoke("release_world", { worldId });
+  }
+  closeProject(projectId: string): Promise<void> {
+    return invoke("close_project", { projectId });
+  }
   cancel(jobId: string): Promise<void> {
     return invoke("cancel_job", { jobId });
   }
@@ -92,7 +98,9 @@ export class NativeEngine implements EngineAPI {
     return invoke("inspect", { worldId, lat, lon });
   }
   async vectors(worldId: string, kind: VectorKind): Promise<GeoJSON.FeatureCollection> {
-    const json: string = await invoke("vectors", { worldId, kind });
+    // Raw UTF-8 bytes (`tauri::ipc::Response`): one parse, no JSON-in-JSON escaping.
+    const raw: ArrayBuffer | string = await invoke("vectors", { worldId, kind });
+    const json = typeof raw === "string" ? raw : new TextDecoder().decode(raw);
     return JSON.parse(json) as GeoJSON.FeatureCollection;
   }
   sun(worldId: string, dayOfYear: number, hourUtc: number, centerLat: number, centerLon: number): Promise<SunState> {
@@ -137,8 +145,8 @@ export class NativeEngine implements EngineAPI {
   saveProject(projectId: string): Promise<SavedProject> {
     return invoke("save_project", { projectId });
   }
-  openProject(path: string): Promise<ProjectInfo> {
-    return invoke("open_project", { path });
+  openProject(path: string, onProgress?: (e: ProgressEvent) => void): Promise<ProjectInfo> {
+    return invoke("open_project", { path, onProgress: channel(onProgress) });
   }
   deleteProject(path: string): Promise<void> {
     return invoke("delete_project", { path });
@@ -146,8 +154,8 @@ export class NativeEngine implements EngineAPI {
   recipe(projectId: string): Promise<string> {
     return invoke("recipe", { projectId });
   }
-  projectFromRecipe(recipe: string): Promise<ProjectInfo> {
-    return invoke("project_from_recipe", { recipe });
+  projectFromRecipe(recipe: string, onProgress?: (e: ProgressEvent) => void): Promise<ProjectInfo> {
+    return invoke("project_from_recipe", { recipe, onProgress: channel(onProgress) });
   }
   tileUrl(worldId: string, layer: LayerId, detail?: TileDetail): string {
     return `${this.tileBase}/${worldId}/${encodeURIComponent(layer)}/{z}/{x}/{y}.png${tileQuery(detail)}`;

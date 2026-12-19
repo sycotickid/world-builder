@@ -4,7 +4,7 @@
 //! thickness plus a lighter sediment layer), depressed regionally beside thick loads
 //! (flexural foreland basins), and lifted or lowered by slowly drifting mantle swells and
 //! hotspot plumes (dynamic topography). Erosion and deposition move mass between parcels:
-//! * **Fluvial erosion:** stream-power law `E = K·A^m·S` (`m = 0.5`, `n = 1`), solved
+//! * **Fluvial erosion:** stream-power law `E = K·A^m·S^n` (`m = 0.5`, `n = 2`), solved
 //!   implicitly along a priority-flood drainage stack (Braun & Willett 2013), with `K` set by
 //!   rock erodibility and a latitude/continentality precipitation proxy.
 //! * **Hillslope diffusion** between land parcels.
@@ -280,9 +280,7 @@ pub fn equilibrium(st: &SimState, mesh: &SphereMesh, g: f32, t: f64) -> Vec<f32>
                 .blanket
                 .get(c)
                 .map_or(0.0, |&b| BLANKET_M * f64::from(b) * f64::from(b));
-            local[c]
-                + flex
-                + ((mantle_topo(&bl, &hot, mesh.points[c]) + blanket) * gk) as f32
+            local[c] + flex + ((mantle_topo(&bl, &hot, mesh.points[c]) + blanket) * gk) as f32
         })
         .collect()
 }

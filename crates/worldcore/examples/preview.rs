@@ -487,11 +487,18 @@ fn main() {
     };
     let layers = args.next().unwrap_or_else(|| "elevation".into());
     std::fs::create_dir_all(&out).unwrap();
-    let cfg = WorldConfig {
+    let mut cfg = WorldConfig {
         seed,
         quality,
         ..Default::default()
     };
+    // `PREVIEW_MYR=3000` runs a longer timeline.
+    if let Some(m) = std::env::var("PREVIEW_MYR")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        cfg.timeline.duration_myr = m;
+    }
     let ctx = Ctx::silent();
     let t = Instant::now();
     let mut h = History::new(&cfg);
@@ -526,7 +533,7 @@ fn main() {
         hypsometry("hydro1", &world);
         world.climate = Some(worldcore::climate::simulate(&world, &ctx).expect("not cancelled"));
         let t = Instant::now();
-        worldcore::hydro::simulate(&mut world, &ctx).expect("not cancelled");
+        worldcore::hydro::route(&mut world, &ctx).expect("not cancelled");
         eprintln!("hydro #2 {:.2?}", t.elapsed());
         let t = Instant::now();
         worldcore::pipeline::run_from(&mut world, worldcore::pipeline::Stage::Epoch, &ctx)
@@ -617,12 +624,19 @@ fn main() {
 
 /// Prints volcanic piles by source and the volcanic landforms detected from them.
 fn volcanic_stats(world: &World) {
-    let Some(g) = world.geology.as_ref().filter(|g| g.has_volcanism(world.mesh.len())) else {
+    let Some(g) = world
+        .geology
+        .as_ref()
+        .filter(|g| g.has_volcanism(world.mesh.len()))
+    else {
         return;
     };
     let all: f64 = world.mesh.area.iter().sum();
     let mut line = String::from("[volcanism] pile >100 m by source (% sphere, mean m):");
-    for (k, name) in ["none", "arc", "hotspot", "rift", "flood"].iter().enumerate() {
+    for (k, name) in ["none", "arc", "hotspot", "rift", "flood"]
+        .iter()
+        .enumerate()
+    {
         let (mut a, mut v) = (0.0, 0.0);
         for c in 0..world.mesh.len() {
             if g.volcanic_m[c] > 100.0 && g.volcanic_source[c] as usize == k {
@@ -674,7 +688,11 @@ fn volcanic_stats(world: &World) {
             g.thickness[c],
             world.elevation[c],
             f.score,
-            if f.label_rank.is_some() { "  [labelled]" } else { "" }
+            if f.label_rank.is_some() {
+                "  [labelled]"
+            } else {
+                ""
+            }
         );
     }
 }

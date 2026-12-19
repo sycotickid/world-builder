@@ -14,5 +14,7 @@ pub mod patchcache;
 pub mod stagevec;
 pub mod state;
 pub mod store;
+pub mod sync;
 pub mod tiles;
+pub mod validate;
 pub mod vectors;

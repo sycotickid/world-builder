@@ -201,6 +201,8 @@ impl Default for VectorLayers {
 /// `{"type": "heightmap", "raster": {...}, "format": "png16"}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
+// One value per export request: the poster variant's size does not matter.
+#[allow(clippy::large_enum_variant)]
 pub enum ExportKind {
     /// RGBA PNG of any layer id (`elevation`, `satellite`, `biome`, `steps:500`, …).
     #[serde(rename_all = "camelCase")]
@@ -348,6 +350,26 @@ pub fn run_export(
     Ok(files.iter().map(|f| out.path(f)).collect())
 }
 
+/// A single path component that is safe to create (HOST-34): no separators, not `.`/`..`,
+/// not a Windows device name. `My..map` is fine.
+fn valid_name(name: &str) -> bool {
+    const DEVICES: [&str; 22] = [
+        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+        "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    ];
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_uppercase();
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains(['/', '\\', '\0', ':'])
+        && !DEVICES.contains(&stem.as_str())
+}
+
 /// Runs an export into any [`Output`] (disk or memory), returning the relative names of
 /// every file written, in order.
 pub fn run_export_to(
@@ -360,7 +382,7 @@ pub fn run_export_to(
         .name
         .clone()
         .unwrap_or_else(|| req.kind.default_name().to_string());
-    if name.is_empty() || name.contains(['/', '\\']) || name.contains("..") {
+    if !valid_name(&name) {
         return Err(Error::Invalid(format!("bad export name `{name}`")));
     }
     let file = |ext: &str| format!("{name}.{ext}");

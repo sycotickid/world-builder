@@ -1,0 +1,301 @@
+# Earth-likeness scorecard
+
+Research item **R7** (with the **R1** continent-health metrics) from
+`docs/research/README.md`; metric definitions follow `docs/research/validation-stats.md`.
+
+The scorecard measures how Earth-like a *finished, generated* world is. It complements
+`docs/earth-validation.md`, which runs the climate on real Earth topography. Here the
+world's own shape, rivers, climate and history are scored against Earth.
+
+- Code: `crates/worldcore/src/scorecard.rs` (pure diagnostics, no effect on world output;
+  goldens unchanged).
+- Example: `crates/worldcore/examples/scorecard.rs`.
+- Test: `crates/worldcore/tests/earth_scorecard.rs` (ignored by default).
+
+## Running it
+
+```sh
+# report for one or more seeds (default: terraforge,alpha,kepler,beta at Standard, 400 Myr)
+cargo run -p terraforge-worldcore --release --example scorecard -- terraforge,alpha standard
+# args: [seeds] [draft|standard|high] [duration_myr] [out.md]
+cargo run -p terraforge-worldcore --release --example scorecard -- terraforge standard 2000 report.md
+
+# ignored tests: Earth self-check (≈ 1 s) and the four-seed gate (≈ 1–2 min per seed)
+cargo test -p terraforge-worldcore --release --test earth_scorecard -- --ignored --nocapture
+# overrides: SCORECARD_SEEDS, SCORECARD_QUALITY, SCORECARD_MYR, SCORECARD_OUT=<file.md>
+```
+
+## How it scores
+
+Each metric has a **good band** (score 1) and a **fail edge** (score 0), with a linear ramp
+between. The status is **pass** (score 1), **warn** (0 < score < 1) or **fail** (score 0),
+and **n/a** when the stage is missing. The report also gives a weighted geometric mean
+of the scores, with each score floored at 0.05 so a single catastrophic metric pulls the
+aggregate down.
+
+Metrics marked **hard** are gates for catastrophic breakage only, such as continents
+turning to spaghetti, collapsed hypsometry or lost continental crust. The four-seed test
+fails only on a hard metric scoring 0. Warnings and soft failures are printed so they can
+guide tuning; they do not fail the test.
+
+### Earth reference on the same mesh
+
+For hypsometry, landmasses, distance to coast, coastline and relief, the reference is
+**computed in-process**: the ETOPO1 fixture (`tests/fixtures/earth_etopo1_0p5deg.i16`) is
+sampled onto the world's own mesh (`scorecard::earth_on_mesh`), and the same code
+(`scorecard::Shape::of`) runs on both. Stencil and resolution biases therefore cancel. This
+matters most for perimeter-type metrics (coastline dimension, shoreline development, shelf
+width). The `earth_scores_itself` test checks that ETOPO on the Standard mesh passes every
+metric it can be scored on, with aggregate ≥ 0.95. It also checks the mesh values against
+the literature: land 29.1 %, mean ocean depth 3689 m, median distance to the coast
+463 km (445 km on the 0.5° grid), and a largest-landmass share of 0.54.
+
+Rivers, lakes, climate, people and crust have no ETOPO-derived value, so they use cited
+literature values (below).
+
+## Metrics
+
+| Group | Metric (`id`) | Earth reference | Good band | Fail edge | Hard |
+|---|---|---|---|---|---|
+| Hypsometry | Land fraction (`land_pct`) | 29.1 % (ETOPO1 on mesh; 29.0 % on grid) | ±4 pts | ±12 pts | ✓ |
+| | Mean land elevation (`mean_land_m`) | 790 m | ×/÷ 1.5 | ×/÷ 3.5 | |
+| | Mean ocean depth (`mean_ocean_depth_m`) | 3689 m (3682 m, Charette & Smith 2010) | ×/÷ 1.12 | ×/÷ 1.6 | ✓ |
+| | Land ≥ 1 / 2 / 3 km (`land_above_*km_pct`) | 25.5 / 10.4 / 4.85 % | ×/÷ 1.6 | ×/÷ 4 | |
+| | W₁ distance, land hypsometric CDF (`w1_land_m`) | 0 | ≤ 150 m | ≥ 600 m | |
+| | W₁ distance, ocean depth CDF (`w1_ocean_m`) | 0 | ≤ 250 m | ≥ 1000 m | |
+| | Shelf share of surface, 0 to −200 m (`shelf_pct`) | 4.31 % | ×/÷ 1.6 | ×/÷ 4 | |
+| | Mean shelf width = shelf area / coastline (`shelf_width_km`) | 58 km (on mesh) | ×/÷ 1.6 | ×/÷ 4 | |
+| Continents | Largest landmass share (`largest_share`) | 0.54 | 0.30–0.80 | 0.12 / 1.01 | ✓ |
+| | Top-3 share (`top3_share`) | 0.90 | ≥ 0.70 | ≤ 0.45 | |
+| | Landmasses ≥ 10⁴ km² (`n_landmasses`) | 43 on mesh (43 on grid) | ÷3 … ×2 | ÷9 … ×5 | |
+| | Korčák slope 10⁴–10⁶ km² (`korcak`) | −0.45 on mesh (−0.49 grid) | −0.75 … −0.30 | −1.1 / −0.12 | |
+| | Median distance to coast (`coast_median_km`) | 463 km on mesh (445 km grid) | ≥ 0.74 × ref | ≤ 0.4 × ref | ✓ |
+| | 90th pct distance to coast (`coast_p90_km`) | 1338 km on mesh (1218 km grid) | ≥ 0.74 × ref | ≤ 0.37 × ref | ✓ |
+| | Land > 500 km from coast (`interior_pct`) | 47.3 % | ×/÷ 1.5 | ×/÷ 3 | |
+| | Coastline box-counting dimension (`coast_dim`) | 1.30 on mesh | ±0.08 | ±0.25 | |
+| | Shoreline development (`shore_dev`) | 8.75 on mesh | ×/÷ 1.5 | ×/÷ 3 | |
+| Relief | Mean land elevation 0–150 / 150–500 / > 500 km from coast (`elev_coast_*`) | 333 / 735 / 1018 m | ×/÷ 1.6 | ×/÷ 4 | |
+| | Land with neighbour relief > 1 km (`relief_1km_pct`) | 5.36 % | ×/÷ 1.8 | ×/÷ 5 | |
+| Rivers & lakes | Hack exponent h, L ∝ Aʰ (`hack`) | 0.57 | 0.50–0.65 | 0.4 / 0.8 | |
+| | Horton bifurcation ratio (`horton_rb`) | 3–5 | 3–5 | 2 / 7 | |
+| | Main-stem sinuosity, basins ≥ 10⁵ km² (`sinuosity`) | coarse-mesh target | 1.15–2.2 | 1.0 / 3.5 | |
+| | Lake share of land (`lake_pct`) | 1.8 % | 0.5–3 % | 0.1 / 8 % | |
+| | Endorheic share of land (`endorheic_pct`) | ≈ 20 % | 10–30 % | 2 / 50 % | |
+| | Largest basin share of land (`largest_basin_pct`) | ≈ 4.5 % (Amazon) | 2–10 % | 0.5 / 25 % | |
+| Climate | Köppen A–E shares, L1 distance (`koppen_l1`) | 0 | ≤ 20 pts | ≥ 55 pts | |
+| | Köppen A / B / C / D / E (`koppen_*_pct`, weight ¼) | 17.2 / 27.4 / 12.1 / 22.3 / 21.0 % (Peel 2007 renormalised with Antarctica as E) | ±8 pts | ±20 pts | |
+| | Desert BWh + BWk (`desert_bw_pct`) | ≈ 17 % | 12–22 % | 4 / 35 % | |
+| | Hyper-arid + arid, P/PET < 0.2 (`arid_pct`) | 17.2 % | 10–25 % | 3 / 40 % | |
+| | Drylands, P/PET < 0.65 (`dryland_pct`) | 41.3 % | 30–52 % | 15 / 70 % | |
+| | Ice-covered land (`ice_pct`) | ≈ 10 % | 3–20 % | – / 35 % | |
+| People & landforms | People on the densest 10 % of land (`pop_top10_pct`) | clumping target | 60–97 % | 30 % | |
+| | People within 100 km of the coast (`pop_coastal_pct`) | ≈ 40 % | 25–60 % | 10 / 85 % | |
+| | Labelled landforms (`landforms_labelled`) | project target 20–32 | 15–40 | 3 / 80 | |
+| Continent health (history mesh) | Continental crust share of surface at the end (`crust_pct`) | 41 % | 33–48 % | 20 / 62 % | ✓ |
+| | Continental-area trend, \|OLS slope\| / mean (`crust_drift`) | ≈ 0 | ≤ 5 %/Gyr | ≥ 25 %/Gyr | ✓ |
+| | Continental fragments ≥ 10⁵ km² (`crust_fragments`) | 14 blocks | 4–25 | 1 / 60 | |
+| | Largest continental block share (`crust_largest_share`) | – (a supercontinent is allowed) | 0.30–0.95 | 0.12 | |
+| | Crust median distance to oceanic crust, end (`crust_median_km`) | R1 gate | ≥ 300 km | ≤ 180 km | ✓ |
+| | Crust 90th pct distance, end (`crust_p90_km`) | R1 gate | ≥ 800 km | ≤ 450 km | |
+| | Crust median distance, minimum over frames ≥ 100 Myr (`crust_min_median_km`) | R1 gate | ≥ 300 km | ≤ 150 km | |
+
+### Method notes
+
+- **Masks.** Land means elevation ≥ 0 **or a lake cell** (`scorecard::land_mask`). A lake
+  whose bed lies below sea level is inland water, not ocean, so it does not create a fake
+  coast or count toward ocean depth. Ocean is everything else. All shares are weighted by
+  Voronoi cell area.
+- **Earth on the mesh.** The 0.5° ETOPO1 fixture is **bilinearly interpolated** at each
+  cell centre (longitude wraps, polar rows clamp). Nearest-cell sampling left 0.5° staircase
+  coasts on High/Ultra meshes, which are finer than the grid.
+- **Planet radius.** Distance thresholds are Earth values × r / R⊕ and area thresholds
+  × (r / R⊕)². This covers the 500 km interior and 0/150/500 km relief bands, the 100 km
+  coastal-population band, the 10⁴ km² landmass and 10⁵ km² fragment minimums, the Korčák
+  and Hack area bins, the 10⁵ km² sinuosity basin minimum, the R1 distance gates and the
+  literature distance fallbacks. The ETOPO reference is built at the world's radius, so
+  Earth's shape scaled to 2 R⊕ scores exactly like Earth (checked in `earth_scores_itself`).
+- **Without the DEM fixture.** Shape metrics fall back to cited values: the 0.5° grid
+  numbers from validation-stats.md, or the Standard-mesh value where connectivity matters
+  (largest / top-3 share, landmass count). Metrics whose only reference is ETOPO on the
+  mesh are reported **n/a** and drop out of the aggregate: W₁ land/ocean, shelf width,
+  coastline dimension, shoreline development, the relief profile and relief > 1 km. Before
+  this fix they scored NaN and were reported as FAIL, roughly halving the aggregate. The
+  source column then names the literature source instead of "ETOPO1 on mesh".
+- **Largest landmass.** This is a hard gate only against fragmentation (≤ 0.12). The upper
+  side ramps to 1.01, so a supercontinent holding almost all land warns but never fails
+  hard.
+- **Köppen reference.** Peel et al. (2007) give shares of land *excluding Antarctica*.
+  Generated worlds include all their polar land, so the reference is renormalised to all
+  land with Antarctica (≈ 14.0 × 10⁶ km², ice shelves included as in the ETOPO1 ice surface)
+  counted as 100 % E. A–D are scaled by 134.9 / 148.9 ≈ 0.906, and
+  E = (12.8 % · 134.9 + 14.0) / 148.9 ≈ 21.0 %. The resulting reference is
+  A 17.2 / B 27.4 / C 12.1 / D 22.3 / E 21.0 %. The MEA dryland shares and the NSIDC ice
+  share are used as published.
+- **Distance to coast.** A multi-source Dijkstra from every ocean cell over the Delaunay
+  adjacency, with great-circle edge lengths and ties broken by cell id.
+- **Landmasses.** Connected components of land cells over the Delaunay adjacency. The
+  Korčák slope is an OLS fit of log N(≥A) against log A at nine log-spaced areas between 10⁴
+  and 10⁶ km².
+- **Coastline.** Length is the sum of Voronoi edges (circumcentre arcs) between land and
+  ocean cells. The dimension is a box count of coastline-edge midpoints on an equal-angle
+  cube map with 4, 8, 16, 32 and 64 boxes per face edge (≈ 2500–156 km). Shoreline
+  development is coastline length divided by the circumference of a circle with the land
+  area (Hutchinson 1957).
+- **Rivers.** Drainage area and longest upstream flow path are accumulated along
+  `hydro.flow_to` in Kahn topological order.
+  - **Hack:** OLS of mean log L against mean log A in 0.25-decade bins over 10⁴–10⁷ km²,
+    using bins with at least 5 cells.
+  - **Horton:** stream segments per Strahler order (`hydro.order`), with
+    R_B = exp(−slope of ln N_k against k).
+  - **Mesh path inflation.** Flow paths step between neighbouring cells, so a perfectly
+    straight river on the mesh is still longer than its chord.
+    `scorecard::mesh_path_inflation` measures this factor as the median ratio of shortest
+    mesh path to great-circle distance, over node pairs 8–40 spacings apart from four
+    fixed sources. It is ≈ 1.05–1.1 on our meshes.
+    - Hack's exponent is a log–log slope, so a constant factor does not change it.
+    - Absolute path lengths (Hack's prefactor) are inflated by this factor.
+  - **Sinuosity:** true median (even counts average the two middle values), over mouths
+    with A ≥ 10⁵ km², of the longest-path length divided by the great-circle distance from
+    its source, then **divided by the mesh path inflation**. Only meandering beyond the cell
+    stencil counts. `RiverStats` also exposes the raw value and the factor.
+  - **Endorheic share:** land and lake area whose `hydro.basin` terminal cell (on land or
+    in a lake, including lake sinks below sea level) has no receiver.
+- **Continent health.** Up to 80 evenly spaced history frames on the Draft history mesh.
+  Continental crust is every crust type except oceanic, plus volcanic arcs at least 25 km
+  thick. Fragments are connected components. Distances run from oceanic crust, so they do
+  not depend on sea level. Drift is the OLS slope of crust area against time, relative to
+  its mean. Drift and the history minimum both skip the first 100 Myr
+  (`scorecard::SETTLE_MYR`), while the initial continents are still assembling.
+- **People.** "Densest 10 % of land" takes only the fraction of the threshold-crossing cell
+  that fits within 10 % of the land area.
+
+## Results (engine 0.13.1, Standard, default config, 400 Myr)
+
+Seeds `terraforge`, `alpha`, `kepler` and `beta`, run with `cargo run --release --example scorecard`.
+Building and scoring takes about 20–40 s per seed. All four pass every hard gate (35 / 32 / 34 / 38
+of 49 metrics pass; 1 / 1 / 4 / 1 soft failures). In the
+table, ⚠ marks a warning and ✗ marks a soft failure.
+
+| Metric | Earth | Good band | `terraforge` | `alpha` | `kepler` | `beta` |
+|---|---|---|---|---|---|---|
+| Land fraction (hard) | 29.1% (ETOPO1 on mesh) | 25.1–33.1% | 30.3% | 30.0% | 29.5% | 30.0% |
+| Mean land elevation | 790 m (ETOPO1 on mesh) | 527–1185 m | 726 m | 681 m | 733 m | 657 m |
+| Mean ocean depth (hard) | 3689 m (ETOPO1 on mesh) | 3294–4131 m | 4893 m ⚠ | 5080 m ⚠ | 4784 m ⚠ | 4990 m ⚠ |
+| Land ≥ 1 km | 25.5% (ETOPO1 on mesh) | 15.9–40.8% | 20.8% | 17.2% | 20.3% | 17.2% |
+| Land ≥ 2 km | 10.4% (ETOPO1 on mesh) | 6.50–16.6% | 6.68% | 6.13% ⚠ | 9.55% | 7.06% |
+| Land ≥ 3 km | 4.85% (ETOPO1 on mesh) | 3.03–7.76% | 2.27% ⚠ | 2.60% ⚠ | 4.19% | 3.03% |
+| W₁ land hypsometry vs Earth | 0.00 m (ETOPO1 on mesh) | ≤ 150 m | 149 m | 160 m ⚠ | 64.4 m | 140 m |
+| W₁ ocean hypsometry vs Earth | 0.00 m (ETOPO1 on mesh) | ≤ 250 m | 1205 m ✗ | 1390 m ✗ | 1095 m ✗ | 1301 m ✗ |
+| Shelf (0 to −200 m) share of surface | 4.31% (ETOPO1 on mesh) | 2.70–6.90% | 2.33% ⚠ | 2.54% ⚠ | 2.00% ⚠ | 2.73% |
+| Mean shelf width (shelf area / coastline) | 58.2 km (ETOPO1 on mesh) | 36.4–93.2 km | 37.1 km | 38.9 km | 29.8 km ⚠ | 46.9 km |
+| Largest landmass share of land (hard) | 0.54 (ETOPO1 on mesh) | 0.30–0.80 | 0.81 ⚠ | 0.48 | 0.25 ⚠ | 0.49 |
+| Top-3 landmass share of land | 0.90 (ETOPO1 on mesh) | 0.70–1.01 | 0.99 | 0.96 | 0.66 ⚠ | 0.99 |
+| Landmasses ≥ 10⁴ km² | 43.0 (ETOPO1 on mesh) | 14.3–86.0 | 22.0 | 22.0 | 30.0 | 31.0 |
+| Korčák slope (10⁴–10⁶ km²) | -0.45 (ETOPO1 on mesh) | -0.75–-0.30 | -0.34 | -0.27 ⚠ | -0.34 | -0.48 |
+| Median distance to coast (hard) | 463 km (ETOPO1 on mesh) | 343–926 km | 610 km | 628 km | 535 km | 684 km |
+| 90th pct distance to coast (hard) | 1338 km (ETOPO1 on mesh) | 990–2676 km | 1798 km | 2037 km | 1479 km | 1960 km |
+| Land > 500 km from coast | 47.3% (ETOPO1 on mesh) | 31.5–70.9% | 56.7% | 57.6% | 52.5% | 59.9% |
+| Coastline box-counting dimension | 1.30 (ETOPO1 on mesh) | 1.22–1.38 | 1.23 | 1.23 | 1.19 ⚠ | 1.22 ⚠ |
+| Shoreline development (coast / circle of land area) | 8.75 (ETOPO1 on mesh) | 5.83–13.1 | 7.27 | 7.60 | 7.89 | 6.77 |
+| Mean land elevation 0–150 km from coast | 333 m (ETOPO1 on mesh) | 208–532 m | 387 m | 441 m | 434 m | 411 m |
+| Mean land elevation 150–500 km from coast | 735 m (ETOPO1 on mesh) | 460–1177 m | 969 m | 964 m | 982 m | 898 m |
+| Mean land elevation > 500 km from coast | 1018 m (ETOPO1 on mesh) | 636–1629 m | 696 m | 613 m ⚠ | 682 m | 611 m ⚠ |
+| Land with neighbour relief > 1 km | 5.36% (ETOPO1 on mesh) | 2.98–9.64% | 11.4% ⚠ | 10.7% ⚠ | 14.2% ⚠ | 10.4% ⚠ |
+| Hack's law exponent h (L ∝ Aʰ) | 0.57 (Hack 1957; Dodds & Rothman 2000) | 0.50–0.65 | 0.57 | 0.60 | 0.60 | 0.60 |
+| Horton bifurcation ratio R_B | 4.00 (Horton 1945; Tarboton 1996) | 3.00–5.00 | 4.93 | 5.44 ⚠ | 5.05 ⚠ | 5.08 ⚠ |
+| Main-stem sinuosity ÷ mesh path inflation (basins ≥ 10⁵ km², median) | – (Schumm 1963; coarse-mesh target) | 1.15–2.20 | 1.23 | 1.26 | 1.22 | 1.28 |
+| Lake share of land | 1.80% (HydroLAKES, Messager 2016) | 0.50–3.00% | 2.02% | 2.00% | 1.16% | 1.46% |
+| Endorheic share of land | 20.0% (Wang et al. 2018) | 10.0–30.0% | 6.27% ⚠ | 15.0% | 13.3% | 16.2% |
+| Largest drainage basin share of land | 4.50% (Amazon ≈ 6.1 M km²) | 2.00–10.0% | 9.69% | 5.25% | 7.59% | 7.13% |
+| Köppen A–E shares, L1 distance | 0.00 pts (Peel 2007 + Antarctica as E) | ≤ 20.0 pts | 22.3 pts ⚠ | 38.3 pts ⚠ | 53.4 pts ⚠ | 10.1 pts |
+| Köppen A (tropical) | 17.2% (Peel 2007 + Antarctica as E) | 9.20–25.2% | 19.9% | 15.7% | 23.4% | 19.4% |
+| Köppen B (arid) | 27.4% (Peel 2007 + Antarctica as E) | 19.4–35.4% | 19.0% ⚠ | 18.8% ⚠ | 24.3% | 28.0% |
+| Köppen C (temperate) | 12.1% (Peel 2007 + Antarctica as E) | 4.10–20.1% | 12.4% | 17.0% | 8.67% | 11.4% |
+| Köppen D (continental) | 22.3% (Peel 2007 + Antarctica as E) | 14.3–30.3% | 19.5% | 36.6% ⚠ | 2.17% ✗ | 24.6% |
+| Köppen E (polar) | 21.0% (Peel 2007 + Antarctica as E) | 13.0–29.0% | 29.2% ⚠ | 12.0% ⚠ | 41.5% ✗ | 16.6% |
+| Desert (BWh + BWk) share of land | 17.0% (Peel 2007; SPEC §6.9) | 12.0–22.0% | 9.87% ⚠ | 7.46% ⚠ | 15.4% | 11.8% ⚠ |
+| Hyper-arid + arid land (P/PET < 0.2) | 17.2% (MEA 2005) | 10.0–25.0% | 7.64% ⚠ | 9.58% ⚠ | 12.9% | 9.65% ⚠ |
+| Drylands (P/PET < 0.65) | 41.3% (MEA 2005) | 30.0–52.0% | 24.0% ⚠ | 34.8% | 26.2% ⚠ | 35.3% |
+| Ice-covered land | 10.0% (NSIDC) | 3.00–20.0% | 28.2% ⚠ | 10.7% | 40.7% ✗ | 15.5% |
+| People on the densest 10 % of land | – (clumping target, cf. Small & Cohen 2004) | 60.0–97.0% | 88.5% | 92.8% | 86.6% | 86.8% |
+| People within 100 km of the coast | 40.0% (UN Atlas of the Oceans) | 25.0–60.0% | 27.8% | 11.5% ⚠ | 35.6% | 13.6% ⚠ |
+| Labelled landforms | – (project target 20–32) | 15.0–40.0 | 30.0 | 30.0 | 30.0 | 30.0 |
+| Continental crust share of surface (end) (hard) | 41.0% (Cogley 1984) | 33.0–48.0% | 35.0% | 35.1% | 35.2% | 35.0% |
+| Continental area trend (abs. OLS slope) (hard) | 0.00 %/Gyr (validation-stats §2) | ≤ 5.00 %/Gyr | 0.27 %/Gyr | 0.20 %/Gyr | 2.17 %/Gyr | 0.57 %/Gyr |
+| Continental fragments ≥ 10⁵ km² × (r/R⊕)² (end) | 14.0 (Cogley 1984) | 4.00–25.0 | 5.00 | 8.00 | 7.00 | 3.00 ⚠ |
+| Largest continental block share (end) | – (cf. land 0.54) | 0.30–0.95 | 0.79 | 0.94 | 0.25 ⚠ | 0.99 ⚠ |
+| Crust median distance to ocean crust (end) (hard) | – (R1 gate ≥ 300 km × r/R⊕) | ≥ 300 km | 767 km | 841 km | 704 km | 883 km |
+| Crust 90th pct distance to ocean crust (end) | – (R1 gate ≥ 800 km × r/R⊕) | ≥ 800 km | 2013 km | 2367 km | 1675 km | 2163 km |
+| Crust median distance, minimum over history (≥ 100 Myr) | – (R1 gate ≥ 300 km × r/R⊕) | ≥ 300 km | 740 km | 788 km | 694 km | 879 km |
+| **Aggregate** | | | **0.884** | **0.856** | **0.789** | **0.894** |
+
+**What the scorecard says today (400 Myr):**
+- **Oceans are too deep.** Mean depth is 4.8–5.1 km against Earth's 3.69 km, and the W₁
+  distance of the ocean hypsometry fails on every seed (1.1–1.4 km). Shelves cover about
+  half of Earth's share (2.0–2.7 % against 4.3 %). R8 (GDH1 depth–age and eustasy) and R16
+  (one shelf-break depth) target this.
+- **High land is a little scarce, and too rugged.** Land above 3 km is 2.3–4.2 % against
+  4.85 %, and the continental interiors (> 500 km from the coast) are lower than Earth's
+  (610–700 m against 1018 m, partly because ETOPO includes the Antarctic ice surface). Land
+  with more than 1 km of neighbour relief is 10–14 % against 5.4 % (bilinear ETOPO on the
+  mesh), so `relief_1km_pct` warns on all four seeds.
+- **Continents are compact.** Median distance to the coast is 535–684 km against Earth's
+  463 km on the same mesh. Coastlines are slightly too smooth: box dimension 1.19–1.23
+  against 1.30.
+- **River networks look right.** Hack's exponent is 0.57–0.60 and main-stem sinuosity
+  (divided by the mesh path inflation) is 1.22–1.28. The Horton R_B sits just above 5
+  (4.9–5.4). Endorheic share is low on `terraforge` (6 %).
+- **Climate is seed-dependent.** Against the reference renormalised with Antarctica, the
+  Köppen L1 distance is 22 / 38 / 53 / 10 pts. Polar-heavy seeds (`kepler`, `terraforge`)
+  have too much E and ice (29–42 % E, 28–41 % ice) and too little D (`kepler` 2 %, a soft
+  failure). Deserts and arid land run low (BW 7.5–15 % against ≈ 17 %).
+- **Continent health is fine at 400 Myr.** Crust is 35 % of the surface (Cogley: 41 %),
+  the area trend after the first 100 Myr is ≤ 2.2 %/Gyr, and the crust median distance to
+  the margin is 700–880 km.
+
+**Long history (2000 Myr, `terraforge` and `alpha`).** Aggregate 0.774 / 0.757, and the
+hard gates still pass. Continental-crust area stays at 35.1 % (drift ≤ 0.04 %/Gyr), and the
+crust median distance falls only to 621 / 497 km (history minimum 558 / 475 km). The *land*
+mask thins more: median distance to the coast falls to 503 / 363 km and the 90th
+percentile to 1294 / 1090 km. The clearest long-run regression is in **hypsometry**:
+
+| Metric | terraforge 2000 Myr | alpha 2000 Myr | Earth |
+|---|---|---|---|
+| Mean land elevation | 1202 m | 1259 m | 790 m |
+| Land ≥ 1 km | 47 % | 48 % | 26 % |
+| Mean elevation 150–500 km from the coast | 1570 m | 1673 m | 735 m |
+| Land with neighbour relief > 1 km | 23 % | 28 % | 5.4 % |
+| Mean ocean depth | 5391 m | 5331 m | 3689 m |
+
+## Limits and next steps
+
+- Default worlds run 400 Myr of history. The spaghetti regression appears beyond 1000 Myr;
+  pass `duration_myr` (example) or `SCORECARD_MYR` (test) to score long histories.
+- Seafloor age (M12–M13), plate-size exponent (M14) and the structure-function roughness
+  exponent (M15) from validation-stats.md are not implemented yet. Natural follow-ups are
+  the R1 per-operator area ledger and the R10 seafloor-age diagnostics.
+- People and landform bands are project targets, not Earth measurements.
+- Ice, Köppen, drylands and the hypsometry percentiles depend on configuration (orbit, CO₂,
+  ocean fraction). The bands assume Earth-like defaults.
+
+## References
+
+- Amante, C., Eakins, B. W. (2009). ETOPO1 1 Arc-Minute Global Relief Model. NOAA Tech. Memo. NESDIS NGDC-24.
+- Charette, M. A., Smith, W. H. F. (2010). The volume of Earth's ocean. *Oceanography* 23(2), 112–114.
+- Cogley, J. G. (1984). Continental margins and the extent and number of the continents. *Rev. Geophys.* 22(2), 101–122. https://doi.org/10.1029/RG022i002p00101
+- Dodds, P. S., Rothman, D. H. (2000). Scaling, universality, and geomorphology. *Annu. Rev. Earth Planet. Sci.* 28, 571–610; see also arXiv:cond-mat/9808244.
+- Hack, J. T. (1957). Studies of longitudinal stream profiles in Virginia and Maryland. USGS Prof. Paper 294-B.
+- Horton, R. E. (1945). Erosional development of streams and their drainage basins. *GSA Bull.* 56, 275–370.
+- Hutchinson, G. E. (1957). *A Treatise on Limnology*, vol. 1 (shoreline development index).
+- Korčák, J. (1938); see Imre, A. R. (2015), *Arab. J. Geosci.*, for the modern form of the Korčák law.
+- Mandelbrot, B. (1967). How long is the coast of Britain? *Science* 156, 636–638.
+- Messager, M. L. et al. (2016). Estimating the volume and age of water stored in global lakes. *Nat. Commun.* 7, 13603. https://doi.org/10.1038/ncomms13603
+- Millennium Ecosystem Assessment (2005). Ch. 22, Dryland Systems.
+- NSIDC, Ice sheet quick facts (glaciated land ≈ 10 %).
+- Peel, M. C., Finlayson, B. L., McMahon, T. A. (2007). Updated world map of the Köppen–Geiger climate classification. *HESS* 11, 1633–1644. https://doi.org/10.5194/hess-11-1633-2007
+- Schumm, S. A. (1963). Sinuosity of alluvial rivers on the Great Plains. *GSA Bull.* 74, 1089–1100.
+- Small, C., Cohen, J. E. (2004). Continental physiography, climate, and the global distribution of human population. *Current Anthropology* 45(2), 269–277.
+- Strahler, A. N. (1957). Quantitative analysis of watershed geomorphology. *Trans. AGU* 38, 913–920.
+- Tarboton, D. G. (1996). Fractal river networks, Horton's laws and Tokunaga cyclicity. *J. Hydrol.* 187, 105–117.
+- UN Atlas of the Oceans: ≈ 40 % of people live within 100 km of the coast.
+- Wang, J. et al. (2018). Recent global decline in endorheic basin water storages. *Nat. Geosci.* 11, 926–932 (endorheic basins ≈ 20 % of land).

@@ -1,36 +1,78 @@
 name: Release
 
-# Push a tag like v0.2.0 (matching the version in tauri.conf.json / Cargo.toml) to build the
-# Windows installer, sign it if signing secrets exist, and publish a GitHub Release with the
-# updater manifest (latest.json) that installed apps poll.
+# Push a tag like v0.2.0 (matching the version in tauri.conf.json and Cargo.toml) to run the
+# CI checks, build the Windows installer, sign it if signing secrets exist, and publish a
+# GitHub Release with the updater manifest (latest.json) that installed apps poll.
+#
+# Secret hygiene (HOST-04): the updater signing key can push an update to every installed
+# copy, so it is only ever in the environment of the one step that runs `tauri signer sign`
+# (a Rust binary). The UI (npm/Vite and its plugins) is built in an earlier step with no
+# secrets, and the bundler runs with `beforeBuildCommand` disabled so no npm code runs while
+# the code-signing secrets are present. Recommended: create a GitHub Environment named
+# `release` with required reviewers and store the signing secrets there.
 on:
   push:
     tags: ["v*"]
-  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  # Same checks as CI (clippy, tests, typecheck, wasm parity) before anything is built.
+  checks:
+    uses: ./.github/workflows/ci.yml
+    with:
+      release: true
+
   windows:
+    needs: checks
     runs-on: windows-latest
+    environment: release
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Tag matches the app version
+        shell: bash
+        run: |
+          want="${TAG#v}"
+          conf=$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")
+          cargo=$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version *= *"\(.*\)"/\1/p}' Cargo.toml)
+          echo "tag=$want tauri.conf.json=$conf Cargo.toml=$cargo"
+          if [ "$want" != "$conf" ] || [ "$want" != "$cargo" ]; then
+            echo "::error::tag $TAG does not match tauri.conf.json ($conf) / Cargo.toml ($cargo)"
+            exit 1
+          fi
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           cache: pnpm
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      # 1. UI build: all npm code runs here, with no secrets in the environment.
       - run: pnpm install --frozen-lockfile
-      - uses: tauri-apps/tauri-action@v0
+      - run: pnpm --filter @terraforge/ui build
+
+      # The Tauri CLI used by the secret-bearing steps is the Rust crate, not the npm package.
+      - name: Install tauri-cli (cargo)
+        run: cargo install tauri-cli --version "^2" --locked
+
+      # 2. Bundle: Rust + the NSIS bundler only (beforeBuildCommand disabled, UI prebuilt).
+      #    Windows code signing (scripts/sign-windows.ps1 via bundle.windows.signCommand) needs
+      #    the Azure/certificate secrets; unsigned when they are absent. Updater artifacts are
+      #    signed separately below, so the updater key is not present here.
+      - name: Build installer
+        working-directory: apps/desktop
+        shell: bash
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Updater signature key (generated with `pnpm tauri signer generate`).
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          # Optional code signing (scripts/sign-windows.ps1); unsigned when absent.
           WINDOWS_CERT_THUMBPRINT: ${{ secrets.WINDOWS_CERT_THUMBPRINT }}
           AZURE_TRUSTED_SIGNING_ENDPOINT: ${{ secrets.AZURE_TRUSTED_SIGNING_ENDPOINT }}
           AZURE_TRUSTED_SIGNING_ACCOUNT: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT }}
@@ -38,12 +80,63 @@ jobs:
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
           AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-        with:
-          projectPath: apps/desktop
-          args: --config src-tauri/tauri.release.conf.json
-          tagName: ${{ github.ref_name }}
-          releaseName: Terracana World Builder ${{ github.ref_name }}
-          releaseBody: See the commit history for changes.
-          releaseDraft: false
-          prerelease: false
-          includeUpdaterJson: true
+        run: >
+          cargo tauri build
+          --config src-tauri/tauri.release.conf.json
+          --config '{"build":{"beforeBuildCommand":""},"bundle":{"createUpdaterArtifacts":false}}'
+
+      - name: Locate installer
+        id: bundle
+        shell: bash
+        run: |
+          exe=$(ls target/release/bundle/nsis/*-setup.exe | head -n1)
+          test -f "$exe"
+          echo "exe=$exe" >> "$GITHUB_OUTPUT"
+          echo "name=$(basename "$exe")" >> "$GITHUB_OUTPUT"
+
+      # 3. Updater signature: the only step that sees the updater key.
+      - name: Sign updater artifact
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "::error::TAURI_SIGNING_PRIVATE_KEY is not set; installed apps would reject this update"
+            exit 1
+          fi
+          cargo tauri signer sign "${{ steps.bundle.outputs.exe }}"
+          test -f "${{ steps.bundle.outputs.exe }}.sig"
+
+      # 4. Updater manifest + GitHub release (first-party gh CLI, no third-party action).
+      - name: Write latest.json
+        shell: bash
+        env:
+          EXE_NAME: ${{ steps.bundle.outputs.name }}
+          SIG_FILE: ${{ steps.bundle.outputs.exe }}.sig
+        run: |
+          node -e '
+            const fs = require("fs");
+            const { TAG, EXE_NAME, SIG_FILE, GITHUB_REPOSITORY } = process.env;
+            const url = `https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${encodeURIComponent(EXE_NAME)}`;
+            const manifest = {
+              version: TAG.replace(/^v/, ""),
+              notes: "See the commit history for changes.",
+              pub_date: new Date().toISOString(),
+              platforms: { "windows-x86_64": { signature: fs.readFileSync(SIG_FILE, "utf8").trim(), url } },
+            };
+            fs.writeFileSync("latest.json", JSON.stringify(manifest, null, 2));
+          '
+          cat latest.json
+
+      - name: Publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$TAG" \
+            --title "Terracana World Builder $TAG" \
+            --notes "See the commit history for changes." \
+            "${{ steps.bundle.outputs.exe }}" \
+            "${{ steps.bundle.outputs.exe }}.sig" \
+            latest.json

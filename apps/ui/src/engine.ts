@@ -60,6 +60,7 @@ export async function initEngine(): Promise<void> {
       const { WasmEngine } = await import("@terraforge/engine-api/wasm");
       if (await WasmEngine.available()) {
         const e = new WasmEngine();
+        e.onRestart = (message) => void import("./features/timeline/actions").then((m) => m.handleEngineRestart(message));
         WasmEngine.registerProtocol(addProtocol, e);
         await install(e, "wasm");
         return;

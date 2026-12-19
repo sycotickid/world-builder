@@ -98,7 +98,7 @@ impl History {
     pub fn new(config: &WorldConfig) -> Self {
         let mesh = Arc::new(history_mesh(config));
         let root = Key::from_seed(&config.seed);
-        let state = init::initial_state(config, &mesh, root.derive("tectonics-init"));
+        let mut state = init::initial_state(config, &mesh, root.derive("tectonics-init"));
         let mut b = Branch {
             id: 0,
             name: "main".into(),
@@ -107,7 +107,7 @@ impl History {
             key: root.derive("tectonics"),
             config: config.clone(),
             frames: Vec::new(),
-            checkpoints: vec![state.clone()],
+            checkpoints: vec![checkpoint(&mut state)],
             head: state,
         };
         let f = make_frame(&mesh, &b.head, &b.config);
@@ -150,7 +150,8 @@ impl History {
                 b.frames.push(f);
             }
             if crossed(ci) {
-                b.checkpoints.push(b.head.clone());
+                b.checkpoints.push(checkpoint(&mut b.head));
+                thin_checkpoints(&mut b.checkpoints);
             }
             ctx.report("tectonics", (now - start) / span);
         }
@@ -160,7 +161,7 @@ impl History {
     /// Creates a new branch starting at `t_myr` on `from`, with its own config (e.g. a
     /// patched mantle heat). Returns the new branch id.
     pub fn fork(&mut self, from: u32, t_myr: f64, config: WorldConfig, name: String) -> u32 {
-        let state = self.state_at(from, t_myr);
+        let mut state = self.state_at(from, t_myr);
         let parent = self.branch(from).expect("unknown branch");
         let fork_index = self
             .branches
@@ -179,7 +180,7 @@ impl History {
             key,
             config,
             frames: Vec::new(),
-            checkpoints: vec![state.clone()],
+            checkpoints: vec![checkpoint(&mut state)],
             head: state,
         };
         let f = make_frame(&self.mesh, &b.head, &b.config);
@@ -205,6 +206,15 @@ impl History {
             .find(|c| c.time_myr <= t + 1e-9)
             .unwrap_or(&b.checkpoints[0]);
         let mut st = cp.clone();
+        // Checkpoints leave the event log out (copying it every 25 Myr grew quadratically);
+        // the branch head holds every event up to its time.
+        st.events = b
+            .head
+            .events
+            .iter()
+            .filter(|e| e.time_myr <= cp.time_myr + 1e-9)
+            .cloned()
+            .collect();
         let params = SimParams::from_config(&b.config);
         while st.time_myr + 1e-9 < t {
             st.step(&self.mesh, &params, b.key);
@@ -376,6 +386,32 @@ impl History {
         w.geology = Some(geology);
         w
     }
+}
+
+/// Most checkpoints a branch keeps. Beyond it the older half is thinned to every other
+/// one (a 4 Gyr run keeps ≈ 64 states instead of 160; resuming re-simulates a little
+/// further). Results do not depend on which checkpoints exist.
+const MAX_CHECKPOINTS: usize = 64;
+
+/// A checkpoint of `st` without its event log (the branch head keeps the log).
+fn checkpoint(st: &mut SimState) -> SimState {
+    let events = std::mem::take(&mut st.events);
+    let cp = st.clone();
+    st.events = events;
+    cp
+}
+
+fn thin_checkpoints(cps: &mut Vec<SimState>) {
+    if cps.len() <= MAX_CHECKPOINTS {
+        return;
+    }
+    let keep_from = cps.len() - MAX_CHECKPOINTS / 4;
+    let mut i = 0;
+    cps.retain(|_| {
+        let k = i == 0 || i % 2 == 0 || i >= keep_from;
+        i += 1;
+        k
+    });
 }
 
 /// Sea-level-referenced elevation of a sim state on its mesh.

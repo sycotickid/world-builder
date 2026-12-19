@@ -56,6 +56,10 @@ fn project(z: u8, x: u32, y: u32, ll: [f64; 2]) -> (i64, i64) {
 pub fn encode_lines(layer: &str, z: u8, x: u32, y: u32, feats: &[LineFeature]) -> Vec<u8> {
     let mut keys: Vec<&str> = Vec::new();
     let mut values: Vec<Value> = Vec::new();
+    // Value interning by (tag, bits): a linear search was O(F²) on low-zoom river tiles
+    // with mostly-unique discharges (HOST-39). Insertion order (and so the bytes) is kept.
+    let mut value_index: std::collections::HashMap<(u8, u64), usize> =
+        std::collections::HashMap::new();
     let mut lay = Vec::new();
     key(&mut lay, 15, 0);
     varint(&mut lay, 2);
@@ -90,7 +94,13 @@ pub fn encode_lines(layer: &str, z: u8, x: u32, y: u32, feats: &[LineFeature]) -
                 keys.push(k);
                 keys.len() - 1
             });
-            let vi = values.iter().position(|x| x == v).unwrap_or_else(|| {
+            let vk = match v {
+                Value::Int(i) => (0u8, *i as u64),
+                // -0.0 == 0.0 as before (PartialEq semantics).
+                Value::Float(f) => (1, if *f == 0.0 { 0 } else { f.to_bits() }),
+                Value::Bool(b) => (2, u64::from(*b)),
+            };
+            let vi = *value_index.entry(vk).or_insert_with(|| {
                 values.push(v.clone());
                 values.len() - 1
             });

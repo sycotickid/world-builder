@@ -17,7 +17,8 @@ use crate::progress::{Ctx, StageResult};
 use crate::world::World;
 
 pub use climate_input::{
-    ClimateStats, climate_for, fallback_climate, pet_thornthwaite, stats as climate_stats,
+    ClimateStats, climate_for, fallback_climate, pet_thornthwaite, pet_thornthwaite_f64,
+    stats as climate_stats,
 };
 pub use koppen::{KOPPEN_COUNT, KOPPEN_OCEAN, koppen_code, koppen_color};
 pub use satellite::{

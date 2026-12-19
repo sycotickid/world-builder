@@ -23,6 +23,15 @@ pub fn handle(state: &AppState, request: &Request<Vec<u8>>) -> Response<Vec<u8>>
     }
 }
 
+/// 500 response (a render panicked).
+pub fn error(msg: &str) -> Response<Vec<u8>> {
+    response(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "text/plain",
+        msg.as_bytes().to_vec(),
+    )
+}
+
 fn response(status: StatusCode, content_type: &str, body: Vec<u8>) -> Response<Vec<u8>> {
     Response::builder()
         .status(status)

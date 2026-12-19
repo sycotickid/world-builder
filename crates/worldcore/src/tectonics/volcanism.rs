@@ -276,7 +276,12 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams, arc_rate: &[f32
                 // Thick lithosphere: less melt, ponding and crustal melting → rhyolite.
                 let lid = CONT_LID * (1.0 - 0.5 * math::smoothstep(35.0, 50.0, thick));
                 let sil = 0.2 + 0.65 * math::smoothstep(30.0, 42.0, thick);
-                s.add(c, (PLUME_RATE * lid * w) as f32, sil as f32, Source::Hotspot);
+                s.add(
+                    c,
+                    (PLUME_RATE * lid * w) as f32,
+                    sil as f32,
+                    Source::Hotspot,
+                );
             } else {
                 s.add(c, (PLUME_RATE * w) as f32, 0.03, Source::Hotspot);
                 let up = st.thick[c] + (UNDERPLATE * w * dt) as f32;
@@ -349,8 +354,14 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams, arc_rate: &[f32
         let mut pile_add = add;
         if layered && is_cont(st.crust[c]) {
             let col = &st.strata[c];
-            let have = if col.top() == Lith::Basalt { col.top_m() } else { 0.0 };
-            let lava = (s.flood[c] * dtf).min((BASALT_MAX - have).max(0.0)).min(add);
+            let have = if col.top() == Lith::Basalt {
+                col.top_m()
+            } else {
+                0.0
+            };
+            let lava = (s.flood[c] * dtf)
+                .min((BASALT_MAX - have).max(0.0))
+                .min(add);
             to_strata[c] = lava;
             pile_add -= lava;
         }
@@ -471,9 +482,8 @@ mod tests {
             assert!(v.silicic >= 0.0 && v.silicic <= v.pile + 1e-3);
             assert!(v.flux >= 0.0 && (0.0..=1.0).contains(&v.flux_silicic));
         }
-        let has = |s: Source| {
-            (0..n).any(|i| st.volc[i].source == s as u8 && st.volc[i].pile > 100.0)
-        };
+        let has =
+            |s: Source| (0..n).any(|i| st.volc[i].source == s as u8 && st.volc[i].pile > 100.0);
         assert!(has(Source::Arc), "no arc volcanism");
         assert!(has(Source::Hotspot), "no plume volcanism");
         // Plume tracks are age-progressive: parcels near an active plume erupted recently,
@@ -497,7 +507,10 @@ mod tests {
                 far = (far.0 + s, far.1 + 1.0);
             }
         }
-        assert!(near.1 > 0.0 && far.1 > 0.0, "no plume track ({near:?}, {far:?})");
+        assert!(
+            near.1 > 0.0 && far.1 > 0.0,
+            "no plume track ({near:?}, {far:?})"
+        );
         assert!(
             near.0 / near.1 + 5.0 < far.0 / far.1 && 1.5 * near.0 / near.1 < far.0 / far.1,
             "track not age-progressive: near {:.1} Myr, far {:.1} Myr",

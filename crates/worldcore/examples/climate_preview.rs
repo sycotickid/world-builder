@@ -221,7 +221,7 @@ fn main() {
     let t = Instant::now();
     world.climate = Some(worldcore::climate::simulate(&world, &ctx).unwrap());
     eprintln!("climate #2 {:.2?}", t.elapsed());
-    worldcore::hydro::simulate(&mut world, &ctx).unwrap();
+    worldcore::hydro::route(&mut world, &ctx).unwrap();
     world.epoch = Some(worldcore::epoch::simulate(&world, &ctx).unwrap());
     let t = Instant::now();
     world.life = Some(biome::classify(&world, &ctx).unwrap());
@@ -340,7 +340,14 @@ fn seed_qa(world: &World) {
         (math::atan2(s, co) / math::TAU * 12.0).rem_euclid(12.0) + 1.0
     };
     // Polar land by latitude band: annual and warmest-month T, precipitation, ice share.
-    for (lo, hi) in [(-90.0, -80.0), (-80.0, -70.0), (-70.0, -60.0), (60.0, 70.0), (70.0, 80.0), (80.0, 90.0)] {
+    for (lo, hi) in [
+        (-90.0, -80.0),
+        (-80.0, -70.0),
+        (-70.0, -60.0),
+        (60.0, 70.0),
+        (70.0, 80.0),
+        (80.0, 90.0),
+    ] {
         let (mut a, mut t, mut tx, mut p, mut ice) = (0.0, 0.0, 0.0, 0.0, 0.0);
         for c in 0..n {
             let (lat, _) = math::to_lat_lon(mesh.points[c]);

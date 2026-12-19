@@ -9,6 +9,7 @@
 pub mod biome;
 pub mod climate;
 pub mod config;
+pub mod consts;
 pub mod detail;
 pub mod detail_rivers;
 pub mod detail_view;
@@ -31,6 +32,8 @@ pub mod progress;
 pub mod project;
 pub mod render;
 pub mod rng;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod scorecard;
 pub mod sealevel;
 pub mod tectonics;
 pub mod terrain;
@@ -39,4 +42,4 @@ pub mod vector;
 pub mod world;
 
 /// Bumped whenever an algorithm change alters generated output (SPEC §4.5).
-pub const ENGINE_VERSION: &str = "0.13.1";
+pub const ENGINE_VERSION: &str = "0.14.1";

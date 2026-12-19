@@ -101,8 +101,8 @@ fn heuristic_temp(lat: f32, elev: f32) -> f32 {
 
 fn heuristic_precip(lat: f32, coast_km: f32) -> f32 {
     let a = f64::from(lat.abs());
-    let p = 2200.0 * math::exp(-(a / 10.0).powi(2))
-        + 1000.0 * math::exp(-((a - 50.0) / 14.0).powi(2))
+    let p = 2200.0 * math::exp(-math::sq(a / 10.0))
+        + 1000.0 * math::exp(-math::sq((a - 50.0) / 14.0))
         + 250.0;
     let interior = 0.4 + 0.6 * math::exp(-f64::from(coast_km) / 1500.0);
     (p * interior) as f32
@@ -358,10 +358,10 @@ impl Env {
                 };
                 let f_coast = 1.0 + 0.35 * coast_access;
                 let f_rug = math::exp(-f64::from(relief[c]) / 900.0) as f32
-                    / (1.0 + ((e - 2000.0).max(0.0) / 1200.0).powi(2));
+                    / (1.0 + math::sq((e - 2000.0).max(0.0) / 1200.0));
                 let t = temp[c];
                 let w = if t > 16.0 { 10.0 } else { 12.0 };
-                let mut f_temp = math::exp(-f64::from((t - 16.0) / w).powi(2)) as f32;
+                let mut f_temp = math::exp(-math::sq(f64::from((t - 16.0) / w))) as f32;
                 if coldest[c] < -25.0 {
                     f_temp *= 0.5;
                 }
@@ -383,7 +383,7 @@ impl Env {
                     2.75 * K_MAX * agri * agri.sqrt() * f_coast * f_o2 * (1.0 + 2.5 * alluvial[c]);
                 if let Some(ep) = &world.epoch {
                     if ep.ice.len() == n {
-                        k *= (1.0 - ep.ice[c]).max(0.0).powi(2);
+                        k *= math::sq((1.0 - ep.ice[c]).max(0.0));
                     }
                     if ep.permafrost.len() == n && ep.permafrost[c] == 1 {
                         k *= 0.25;

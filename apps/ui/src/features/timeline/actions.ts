@@ -4,8 +4,10 @@ import { engine } from "../../engine";
 import { errorText } from "../../lib/errors";
 import { attempt, runJob } from "../../lib/jobs";
 import { layerDef } from "../../lib/layers";
+import { clearVectors } from "../../lib/vectorCache";
 import { store, type WorldKind } from "../../store";
 import { useChronicle } from "../chronicle/state";
+import { discardPendingSave } from "../labels/actions";
 
 /** Phase F stages that can be re-run from, in order. */
 export const PHASE_F_STAGES: StageId[] = ["terrain", "climate", "hydrology", "epoch", "landforms", "biomes", "population"];
@@ -201,10 +203,41 @@ export async function previewPlates(): Promise<void> {
   showExclusive(w, "preview");
 }
 
+/**
+ * Frees the engine memory of the project being replaced (UI-04 / HOST-02): its history, frames,
+ * finished worlds and caches. Fire-and-forget; engines without `closeProject` keep it.
+ */
+function releaseReplacedProject(next: ProjectInfo): void {
+  const prev = store().project;
+  if (!prev || prev.id === next.id) return;
+  // Summaries and vectors of the replaced project's worlds are never shown again.
+  for (const k of [...frameCache.keys()]) if (k.startsWith(`${prev.id}:`)) frameCache.delete(k);
+  worldCache.clear();
+  clearVectors();
+  if (engine.closeProject) void engine.closeProject(prev.id).catch(() => {});
+}
+
+/**
+ * The engine crashed and was replaced (web worker): every project and world it held is gone and
+ * the new instance reuses their ids, so all cached ids are dropped and the workspace is cleared.
+ */
+export function handleEngineRestart(message: string): void {
+  frameCache.clear();
+  worldCache.clear();
+  clearVectors();
+  discardPendingSave();
+  resetWorkspace();
+  store().setProject(null);
+  store().setTimeline(null);
+  store().setScrub(0);
+  store().pushToast("error", message);
+}
+
 export async function createAndRun(): Promise<void> {
   const { config, projectName } = store();
   const project = await runJob("other", "Create project", () => engine.createProject(config, projectName));
   if (!project) return;
+  releaseReplacedProject(project);
   const main = project.branches.find((b) => b.parent === null) ?? project.branches[0];
   resetWorkspace();
   store().setProject(project);
@@ -290,7 +323,13 @@ export async function openFinished(worldId: string, branchId: number, timeMyr: n
   // Opening wins over any frame still loading, including while this one is rebuilt or looked up.
   invalidateFrames();
   const gen = viewGen;
-  if (pending && !worldCache.has(worldId)) {
+  // The engine unloads least-recently-used finished worlds (listed as pending again), so a world
+  // seen before is checked for residency and rebuilt when the engine no longer holds it.
+  const resident = pending && !worldCache.has(worldId) ? null : await engine.worldSummary(worldId).catch(() => null);
+  if (gen !== viewGen) return;
+  if (resident) worldCache.set(worldId, resident);
+  else worldCache.delete(worldId);
+  if (!resident) {
     const project = store().project;
     if (!project) return;
     const rebuilt = await runJob("finish", `Rebuild finished world @ ${timeMyr} Myr`, (onP) => engine.finishWorld(project.id, branchId, timeMyr, null, onP));
@@ -317,6 +356,7 @@ export async function openFinished(worldId: string, branchId: number, timeMyr: n
 
 /** Adopts a project from the library or a recipe. */
 export async function adoptProject(p: ProjectInfo): Promise<void> {
+  releaseReplacedProject(p);
   resetWorkspace();
   store().setProject(p);
   store().replaceConfig(p.config);

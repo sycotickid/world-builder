@@ -37,13 +37,15 @@ impl<W: Write> PngSink<'_, W> {
 
 /// Writes a PNG whose rows are produced incrementally by `f`.
 pub fn png_stream<W: Write, R>(
-    w: W,
+    mut w: W,
     width: u32,
     height: u32,
     kind: PngKind,
-    f: impl FnOnce(&mut PngSink<'_, W>) -> Result<R>,
+    f: impl FnOnce(&mut PngSink<'_, &mut W>) -> Result<R>,
 ) -> Result<R> {
-    let mut enc = png::Encoder::new(w, width, height);
+    // The encoder writes through `&mut w` so the underlying writer can be flushed (and
+    // its errors reported) once the image is complete (HOST-11).
+    let mut enc = png::Encoder::new(&mut w, width, height);
     let (ct, bd) = match kind {
         PngKind::Rgba8 => (png::ColorType::Rgba, png::BitDepth::Eight),
         PngKind::Rgb8 => (png::ColorType::Rgb, png::BitDepth::Eight),
@@ -63,6 +65,7 @@ pub fn png_stream<W: Write, R>(
         r
     };
     writer.finish()?;
+    w.flush()?;
     Ok(r)
 }
 
@@ -71,4 +74,34 @@ pub fn encode(width: u32, height: u32, kind: PngKind, data: &[u8]) -> Result<Vec
     let mut out = Vec::new();
     png_stream(&mut out, width, height, kind, |s| s.write_rows(data))?;
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Accepts writes but fails when flushed, like a buffered file on a full disk.
+    struct FailOnFlush(Vec<u8>);
+
+    impl Write for FailOnFlush {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::Error::other("disk full"))
+        }
+    }
+
+    /// The final flush of a streamed PNG is part of the export: its error is returned
+    /// instead of being swallowed when the writer is dropped (HOST-11).
+    #[test]
+    fn png_stream_propagates_flush_errors() {
+        let rows = vec![0u8; 4 * 4 * 4];
+        let r = png_stream(FailOnFlush(Vec::new()), 4, 4, PngKind::Rgba8, |s| {
+            s.write_rows(&rows)
+        });
+        assert!(r.is_err(), "flush error was swallowed");
+        assert!(encode(4, 4, PngKind::Rgba8, &rows).is_ok());
+    }
 }

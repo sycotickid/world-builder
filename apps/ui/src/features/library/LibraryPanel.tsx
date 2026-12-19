@@ -6,6 +6,7 @@ import { engine } from "../../engine";
 import { attempt, runJob } from "../../lib/jobs";
 import { useStore } from "../../store";
 import { adoptProject, openFinished } from "../timeline/actions";
+import { saveCurrentProject } from "./actions";
 
 export function LibraryPanel() {
   const project = useStore((s) => s.project);
@@ -25,17 +26,12 @@ export function LibraryPanel() {
   }, [refresh]);
 
   const open = async (path: string) => {
-    const p = await runJob("other", "Open project", () => engine.openProject(path));
+    const p = await runJob("other", "Open project", (onP) => engine.openProject(path, onP));
     if (p) await adoptProject(p);
   };
 
   const save = async () => {
-    if (!project) return;
-    const s = await attempt("Save project", () => engine.saveProject(project.id));
-    if (s) {
-      pushToast("success", `Saved ${s.name}`);
-      await refresh();
-    }
+    if (await saveCurrentProject()) await refresh();
   };
 
   const remove = async (item: SavedProject) => {
@@ -70,7 +66,7 @@ export function LibraryPanel() {
 
   const fromRecipe = async () => {
     setRecipeOpen(false);
-    const p = await runJob("history", "Rebuild from recipe", () => engine.projectFromRecipe(recipe.trim()));
+    const p = await runJob("history", "Rebuild from recipe", (onP) => engine.projectFromRecipe(recipe.trim(), onP));
     if (p) await adoptProject(p);
   };
 

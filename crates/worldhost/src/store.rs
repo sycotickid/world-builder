@@ -120,10 +120,16 @@ pub fn decode_recipe(s: &str) -> Result<ProjectFile, String> {
         .trim()
         .strip_prefix(RECIPE_PREFIX)
         .ok_or("not a Terracana recipe (expected TF1. prefix)")?;
+    if body.len() > crate::validate::MAX_FILE_BYTES / 3 * 4 + 4 {
+        return Err("recipe is too large".into());
+    }
     let json = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(body)
         .map_err(|e| format!("bad recipe encoding: {e}"))?;
-    serde_json::from_slice(&json).map_err(|e| format!("bad recipe: {e}"))
+    let file: ProjectFile =
+        serde_json::from_slice(&json).map_err(|e| format!("bad recipe: {e}"))?;
+    crate::validate::project_file(&file)?;
+    Ok(file)
 }
 
 /// File-name-safe stem.

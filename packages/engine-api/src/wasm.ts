@@ -73,6 +73,11 @@ interface LibraryRecord {
 const DB_NAME = "terraforge";
 const STORE = "projects";
 const MAX_TILES_IN_FLIGHT = 2;
+/** Interaction hints are sent at most this often while the user pans or zooms. */
+const INTERACTION_HINT_MS = 100;
+/** More crashes than this within `CRASH_WINDOW_MS` stop the restarts (a worker that cannot start). */
+const MAX_RESTARTS = 3;
+const CRASH_WINDOW_MS = 60_000;
 
 /** Directory holding the WASM bundle, relative to the page. */
 export function wasmBase(): string {
@@ -82,9 +87,21 @@ export function wasmBase(): string {
 
 let shared: WasmEngine | null = null;
 
+/**
+ * Errors that mean the WASM instance trapped (a Rust panic aborts with `unreachable`): its
+ * locks and borrows stay taken, so the worker must be replaced (HOST-14).
+ */
+const TRAP = /unreachable|RuntimeError|memory access out of bounds|already (mutably )?borrowed|recursive use|engine worker error/i;
+
 export class WasmEngine implements EngineAPI {
-  private readonly worker: Worker;
-  private readonly ready: Promise<EngineInfo>;
+  private worker!: Worker;
+  private ready!: Promise<EngineInfo>;
+  private readonly base: string;
+  /**
+   * Called after the engine was restarted (or stopped) following a crash, with the user-facing
+   * message: all projects and worlds are gone.
+   */
+  onRestart: ((message: string) => void) | null = null;
   private readonly pending = new Map<number, Pending>();
   private nextId = 1;
   private readonly cancelFlag: Int32Array | null;
@@ -97,6 +114,8 @@ export class WasmEngine implements EngineAPI {
   private uploadCounter = 0;
   private tileQueue: { path: string; abort: AbortController; resolve: (d: ArrayBuffer) => void; reject: (e: Error) => void }[] = [];
   private tilesInFlight = 0;
+  private lastInteractionHint = -Infinity;
+  private readonly restarts: number[] = [];
 
   /**
    * True when the WASM bundle is deployed next to the page (checked with a HEAD request; a
@@ -123,30 +142,79 @@ export class WasmEngine implements EngineAPI {
   }
 
   constructor(base = wasmBase()) {
-    this.worker = new Worker(new URL("./wasm-worker.ts", import.meta.url), { type: "module", name: "terraforge-engine" });
+    this.base = base;
     const isolated = typeof SharedArrayBuffer !== "undefined" && (globalThis as { crossOriginIsolated?: boolean }).crossOriginIsolated === true;
     this.cancelFlag = isolated ? new Int32Array(new SharedArrayBuffer(4)) : null;
+    this.spawn();
+  }
+
+  /** Starts a fresh worker + WASM instance. */
+  private spawn(): void {
+    const worker = new Worker(new URL("./wasm-worker.ts", import.meta.url), { type: "module", name: "terraforge-engine" });
+    this.worker = worker;
     this.ready = new Promise<EngineInfo>((resolve, reject) => {
       this.pending.set(0, { resolve: (v) => resolve(JSON.parse(v as string) as EngineInfo), reject });
     });
-    this.worker.onmessage = (e: MessageEvent) => this.onMessage(e.data);
-    this.worker.onerror = (e: ErrorEvent) => {
-      const err = new Error(`engine worker error: ${e.message}`);
-      for (const p of this.pending.values()) p.reject(err);
-      this.pending.clear();
+    // A failed start must not surface as an unhandled rejection; callers await `ready`.
+    this.ready.catch(() => {});
+    worker.onmessage = (e: MessageEvent) => {
+      if (worker === this.worker) this.onMessage(e.data);
     };
-    this.worker.postMessage({
+    worker.onerror = (e: ErrorEvent) => {
+      if (worker === this.worker) this.restart(`engine worker error: ${e.message}`);
+    };
+    worker.postMessage({
       type: "init",
-      glueUrl: `${base}worldwasm.js`,
-      wasmUrl: `${base}worldwasm_bg.wasm`,
+      glueUrl: `${this.base}worldwasm.js`,
+      wasmUrl: `${this.base}worldwasm_bg.wasm`,
       cancel: this.cancelFlag ?? undefined,
     });
+  }
+
+  /**
+   * Replaces a crashed worker (HOST-14): every pending call (tiles included) is rejected, a new
+   * engine is started and `onRestart` is told, so the UI can ask the user to reopen the project
+   * (the old instance's projects and worlds are lost).
+   */
+  private restart(reason: string): void {
+    const now = performance.now();
+    while (this.restarts.length && now - this.restarts[0]! > CRASH_WINDOW_MS) this.restarts.shift();
+    this.restarts.push(now);
+    const giveUp = this.restarts.length > MAX_RESTARTS;
+    const err = giveUp
+      ? new Error(`The engine crashed repeatedly and was stopped (${reason}). Reload the page to continue.`)
+      : new Error(`The engine crashed and was restarted (${reason}). Reopen your project to continue.`);
+    const pending = [...this.pending.values()];
+    this.pending.clear();
+    for (const t of this.tileQueue) t.reject(err);
+    this.tileQueue = [];
+    this.currentJob = null;
+    // The new instance numbers projects and worlds from 1 again: library records and uploads
+    // keyed by the old ids would be overwritten by unrelated projects.
+    this.savedAs.clear();
+    this.uploads.clear();
+    this.worker.terminate();
+    if (giveUp) {
+      this.ready = Promise.reject(err);
+      this.ready.catch(() => {});
+    } else {
+      this.spawn();
+    }
+    for (const p of pending) p.reject(err);
+    console.error(err.message);
+    this.onRestart?.(err.message);
   }
 
   private onMessage(msg: { type: string; id?: number; value?: unknown; message?: string; event?: string; info?: string }): void {
     if (msg.type === "ready") {
       this.pending.get(0)?.resolve(msg.info);
       this.pending.delete(0);
+      return;
+    }
+    if (msg.type === "crashed") {
+      const message = msg.message ?? "engine error";
+      if (TRAP.test(message)) this.restart(message);
+      else console.warn(message);
       return;
     }
     const p = this.pending.get(msg.id ?? -1);
@@ -158,8 +226,20 @@ export class WasmEngine implements EngineAPI {
       return;
     }
     this.pending.delete(msg.id ?? -1);
-    if (msg.type === "result") p.resolve(msg.value);
-    else p.reject(new Error(msg.message ?? "engine error"));
+    // The job is over: a later cancel must not target it (HOST-30).
+    this.currentJob = null;
+    if (msg.type === "result") {
+      p.resolve(msg.value);
+      return;
+    }
+    const message = msg.message ?? "engine error";
+    if (TRAP.test(message)) {
+      // Put this call's own error first, then replace the trapped instance.
+      p.reject(new Error(message));
+      this.restart(message);
+      return;
+    }
+    p.reject(new Error(message));
   }
 
   private async call<T>(fn: string, args: unknown[], onProgress?: (e: ProgressEvent) => void): Promise<T> {
@@ -167,7 +247,13 @@ export class WasmEngine implements EngineAPI {
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
       this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, onProgress });
-      this.worker.postMessage({ type: "call", id, fn, args });
+      if (onProgress) {
+        // A job: reset the cancel flag here, before posting, so a cancel issued while the
+        // call is queued is not wiped by the worker (HOST-30).
+        if (this.cancelFlag) Atomics.store(this.cancelFlag, 0, 0);
+        this.currentJob = null;
+      }
+      this.worker.postMessage({ type: "call", id, fn, args, progress: onProgress !== undefined });
     });
   }
 
@@ -217,6 +303,12 @@ export class WasmEngine implements EngineAPI {
   async detailClear(): Promise<void> {
     await this.call("detail_clear", []);
   }
+  noteInteraction(): void {
+    const now = performance.now();
+    if (now - this.lastInteractionHint < INTERACTION_HINT_MS) return;
+    this.lastInteractionHint = now;
+    this.worker.postMessage({ type: "interaction" });
+  }
 
   // ---- engine -----------------------------------------------------------------------------
 
@@ -261,6 +353,13 @@ export class WasmEngine implements EngineAPI {
   }
   worldSummary(worldId: string): Promise<WorldSummary> {
     return this.json("world_summary", [worldId]);
+  }
+  async releaseWorld(worldId: string): Promise<void> {
+    await this.call("release_world", [worldId]);
+  }
+  async closeProject(projectId: string): Promise<void> {
+    await this.call("close_project", [projectId]);
+    this.savedAs.delete(projectId);
   }
   async cancel(jobId: string): Promise<void> {
     if (this.cancelFlag && (this.currentJob === null || this.currentJob === jobId)) Atomics.store(this.cancelFlag, 0, 1);
@@ -345,7 +444,7 @@ export class WasmEngine implements EngineAPI {
     return toSaved(rec);
   }
 
-  async openProject(path: string): Promise<ProjectInfo> {
+  async openProject(path: string, onProgress?: (e: ProgressEvent) => void): Promise<ProjectInfo> {
     let file: string | undefined;
     let recordId: string | null = null;
     if (path.startsWith("upload:")) {
@@ -356,7 +455,7 @@ export class WasmEngine implements EngineAPI {
       file = (await idb<LibraryRecord | undefined>("readonly", (s) => s.get(recordId!)))?.file;
     }
     if (!file) throw new Error(`project not found: ${path}`);
-    const info = await this.json<ProjectInfo>("load_project", [file]);
+    const info = await this.json<ProjectInfo>("load_project", [file], onProgress ?? (() => {}));
     if (recordId) this.savedAs.set(info.id, recordId);
     return info;
   }
@@ -370,8 +469,8 @@ export class WasmEngine implements EngineAPI {
   recipe(projectId: string): Promise<string> {
     return this.call("recipe", [projectId]);
   }
-  projectFromRecipe(recipe: string): Promise<ProjectInfo> {
-    return this.json("project_from_recipe", [recipe]);
+  projectFromRecipe(recipe: string, onProgress?: (e: ProgressEvent) => void): Promise<ProjectInfo> {
+    return this.json("project_from_recipe", [recipe], onProgress ?? (() => {}));
   }
 
   /** Stops the worker (tests). */

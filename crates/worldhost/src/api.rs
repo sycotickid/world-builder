@@ -15,6 +15,7 @@ use worldcore::world::World;
 
 use crate::state::{AppState, EMPTY_ANNOTATIONS, Project, StoredFinished, WorldMeta};
 use crate::store::{self, FinishedRef, ProjectFile};
+use crate::sync::{MutexExt, RwLockExt};
 
 pub type R<T> = Result<T, String>;
 
@@ -39,6 +40,8 @@ pub struct ProgressEvent {
     pub job_id: String,
     pub stage: String,
     pub fraction: f64,
+    /// Absent (not `null`) when the stage has no simulated time (engine-api: optional).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time_myr: Option<f64>,
 }
 
@@ -165,8 +168,7 @@ pub fn project_info(state: &AppState, p: &Project) -> ProjectInfo {
         .collect();
     finished.extend(
         p.stored_finished
-            .lock()
-            .expect("lock")
+            .lck()
             .iter()
             .map(|s| (s.world_id.clone(), s.branch, s.time_myr, true)),
     );
@@ -194,7 +196,7 @@ pub fn project_info(state: &AppState, p: &Project) -> ProjectInfo {
     branches.sort_by_key(|b| b.id);
     ProjectInfo {
         id: p.id.clone(),
-        name: p.name.read().expect("lock").clone(),
+        name: p.name.rd().clone(),
         config: p.config.clone(),
         branches,
     }
@@ -206,7 +208,33 @@ fn cancelled<E: std::fmt::Display>(e: E) -> String {
 
 /// Lazily replays a reopened project's branch before it is read (SPEC §6.3).
 pub fn ensure_branch(p: &Project, branch: u32) -> R<()> {
-    p.ensure(branch, &Ctx::silent()).map_err(cancelled)
+    p.ensure(branch, &Ctx::silent()).map_err(cancelled)?;
+    known_branch(p, branch)
+}
+
+/// Errors for a branch id the history does not have (a stale id from the UI or a project
+/// file): the core's branch accessors panic on unknown ids (audit L7).
+fn known_branch(p: &Project, branch: u32) -> R<()> {
+    if p.history.rd().branch(branch).is_some() {
+        Ok(())
+    } else {
+        Err("unknown branch".into())
+    }
+}
+
+/// Like [`ensure_branch`], inside a job: reports a `replay` stage (fraction of the saved
+/// span replayed) and honours the job's cancel flag (HOST-18).
+pub fn ensure_branch_job(p: &Project, branch: u32, rep: Report, flag: &AtomicBool) -> R<()> {
+    if p.replay.is_done(branch) {
+        return Ok(());
+    }
+    let report = |stage: &str, f: f64| {
+        if stage == "replay" {
+            rep("replay", f, None);
+        }
+    };
+    p.ensure(branch, &Ctx::new(&report, flag))
+        .map_err(cancelled)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -214,6 +242,8 @@ pub fn ensure_branch(p: &Project, branch: u32) -> R<()> {
 
 /// Instant Draft plate preview (no project). `millis` is left at 0 for the host to fill.
 pub fn preview_plates(state: &AppState, config: &WorldConfig) -> R<WorldSummary> {
+    crate::validate::config(config)?;
+    let config = &config.sanitized();
     let h = History::new(config);
     let w = h.frame_world(0, 0.0).ok_or("no frame")?;
     let meta = WorldMeta {
@@ -229,9 +259,29 @@ pub fn preview_plates(state: &AppState, config: &WorldConfig) -> R<WorldSummary>
 }
 
 pub fn create_project(state: &AppState, config: WorldConfig, name: String) -> ProjectInfo {
+    let config = config.sanitized();
     let h = History::new(&config);
     let p = state.add_project(name, config, h);
     project_info(state, &p)
+}
+
+/// [`create_project`] for configs from the UI or other untrusted sources: rejects
+/// out-of-bounds values instead of simulating them (HOST-03).
+pub fn try_create_project(state: &AppState, config: WorldConfig, name: String) -> R<ProjectInfo> {
+    crate::validate::config(&config)?;
+    Ok(create_project(state, config, name))
+}
+
+/// Closes a project, freeing its history, worlds and caches (HOST-02). Unknown ids are
+/// ignored (closing twice is harmless).
+pub fn close_project(state: &AppState, project_id: &str) {
+    state.close_project(project_id);
+}
+
+/// Releases a world: frames and previews are dropped, finished worlds unloaded but kept
+/// listed as pending (rebuilt by `finish_world` when reopened) (HOST-02).
+pub fn release_world(state: &AppState, world_id: &str) {
+    state.release_world(world_id);
 }
 
 pub fn get_project(state: &AppState, project_id: &str) -> R<ProjectInfo> {
@@ -249,15 +299,12 @@ pub fn run_branch(
     flag: &AtomicBool,
     between_chunks: &dyn Fn(),
 ) -> R<()> {
-    {
-        let noop = |_: &str, _: f64| {};
-        p.ensure(branch, &Ctx::new(&noop, flag))
-            .map_err(cancelled)?;
-    }
+    ensure_branch_job(p, branch, rep, flag)?;
+    known_branch(p, branch)?;
+    let until = until.min(crate::validate::MAX_END_MYR);
     let start = p
         .history
-        .read()
-        .expect("lock")
+        .rd()
         .branch(branch)
         .ok_or_else(|| format!("unknown branch {branch}"))?
         .end_myr();
@@ -268,7 +315,7 @@ pub fn run_branch(
         let next = (t + 25.0).min(until);
         let noop = |_: &str, _: f64| {};
         let ctx = Ctx::new(&noop, flag);
-        let mut h = p.history.write().expect("lock");
+        let mut h = p.history.wr();
         h.run(branch, next, &ctx).map_err(cancelled)?;
         let now = h.branch(branch).map_or(next, |b| b.end_myr());
         drop(h);
@@ -297,12 +344,11 @@ pub fn continue_target(p: &Project, branch_id: u32, add_myr: f64) -> R<f64> {
     ensure_branch(p, branch_id)?;
     let end = p
         .history
-        .read()
-        .expect("lock")
+        .rd()
         .branch(branch_id)
         .ok_or("unknown branch")?
         .end_myr();
-    Ok(end + add_myr.clamp(1.0, 10_000.0))
+    Ok((end + add_myr.clamp(1.0, 10_000.0)).min(crate::validate::MAX_END_MYR))
 }
 
 pub fn fork_branch(
@@ -313,12 +359,14 @@ pub fn fork_branch(
     config: WorldConfig,
     name: String,
 ) -> R<ProjectInfo> {
+    let config = config.sanitized();
     let p = state.project(project_id)?;
     // New branch ids follow the saved ones, and the fork needs the parent's state.
     p.ensure_created(&Ctx::silent()).map_err(cancelled)?;
     ensure_branch(&p, from_branch)?;
     {
-        let mut h = p.history.write().expect("lock");
+        crate::validate::config(&config)?;
+        let mut h = p.history.wr();
         let end = h.branch(from_branch).ok_or("unknown branch")?.end_myr();
         h.fork(from_branch, t_myr.clamp(0.0, end), config, name);
     }
@@ -328,7 +376,7 @@ pub fn fork_branch(
 pub fn get_timeline(state: &AppState, project_id: &str, branch_id: u32) -> R<Timeline> {
     let p = state.project(project_id)?;
     ensure_branch(&p, branch_id)?;
-    let h = p.history.read().expect("lock");
+    let h = p.history.rd();
     let b = h.branch(branch_id).ok_or("unknown branch")?;
     Ok(Timeline {
         branch_id,
@@ -353,8 +401,7 @@ pub fn frame_world(
     ensure_branch(&p, branch_id)?;
     let w = p
         .history
-        .read()
-        .expect("lock")
+        .rd()
         .frame_world(branch_id, t_myr)
         .ok_or("no frame at that time")?;
     let meta = WorldMeta {
@@ -378,17 +425,12 @@ pub fn finish(
     rep: Report,
     flag: &AtomicBool,
 ) -> R<World> {
-    {
-        let noop = |_: &str, _: f64| {};
-        p.ensure(branch, &Ctx::new(&noop, flag))
-            .map_err(cancelled)?;
-    }
+    crate::validate::config(config)?;
+    ensure_branch_job(p, branch, rep, flag)?;
+    known_branch(p, branch)?;
+    let config = &config.sanitized();
     rep("terrain", 0.0, Some(t));
-    let mut w = p
-        .history
-        .read()
-        .expect("lock")
-        .finish_terrain(branch, t, config);
+    let mut w = p.history.rd().finish_terrain(branch, t, config);
     rep("terrain", 1.0, Some(t));
     let report = |stage: &str, f: f64| rep(stage, f, Some(t));
     let ctx = Ctx::new(&report, flag);
@@ -410,20 +452,27 @@ pub fn finish_world(
     // A finished world listed in the reopened project file is rebuilt under its listed id,
     // with the config it was finished with.
     let stored = if config.is_none() {
-        let list = p.stored_finished.lock().expect("lock");
+        let list = p.stored_finished.lck();
         list.iter()
             .find(|s| s.branch == branch_id && (s.time_myr - t_myr).abs() < 1e-6)
             .cloned()
     } else {
         None
     };
-    ensure_branch(&p, branch_id)?;
+    let _rebuild = match &stored {
+        Some(s) => Some(
+            state
+                .start_rebuild(&s.world_id)
+                .ok_or("this world is already being rebuilt")?,
+        ),
+        None => None,
+    };
+    ensure_branch_job(&p, branch_id, rep, flag)?;
     let cfg = match config.or_else(|| stored.as_ref().and_then(|s| s.config.clone())) {
         Some(c) => c,
         None => p
             .history
-            .read()
-            .expect("lock")
+            .rd()
             .branch(branch_id)
             .ok_or("unknown branch")?
             .config
@@ -437,16 +486,14 @@ pub fn finish_world(
         finished: true,
     };
     let sum = summary(String::new(), &w, 0);
+    // Finished worlds are pure functions of (branch, time, config): older ones may be
+    // unloaded and rebuilt on demand under the same id (HOST-02).
     let id = match stored {
         Some(s) => {
-            p.stored_finished
-                .lock()
-                .expect("lock")
-                .retain(|x| x.world_id != s.world_id);
-            state.insert_world_as(s.world_id.clone(), w, meta);
-            s.world_id
+            p.stored_finished.lck().retain(|x| x.world_id != s.world_id);
+            state.insert_exact(Some(s.world_id), w, meta)
         }
-        None => state.insert_world(w, meta),
+        None => state.insert_exact(None, w, meta),
     };
     Ok(WorldSummary { id, ..sum })
 }
@@ -460,6 +507,8 @@ pub fn rerun_from(
     rep: Report,
     flag: &AtomicBool,
 ) -> R<WorldSummary> {
+    crate::validate::config(&config)?;
+    let config = config.sanitized();
     let meta = state.meta(world_id).ok_or("unknown world")?;
     let old = state.get(world_id).ok_or("unknown world")?;
     let w = if stage == Stage::Terrain {
@@ -475,13 +524,17 @@ pub fn rerun_from(
         w
     };
     let sum = summary(String::new(), &w, 0);
-    let id = state.insert_world(
-        w,
-        WorldMeta {
-            finished: true,
-            ..meta
-        },
-    );
+    let meta = WorldMeta {
+        finished: true,
+        ..meta
+    };
+    // A Terrain re-run is a plain Phase F with the patched config (exactly rebuildable);
+    // later-stage re-runs keep earlier stages from the old world, so they stay resident.
+    let id = if stage == Stage::Terrain {
+        state.insert_exact(None, w, meta)
+    } else {
+        state.insert_world(w, meta)
+    };
     Ok(WorldSummary { id, ..sum })
 }
 
@@ -556,22 +609,16 @@ pub fn save_chronicle_edits(state: &AppState, world_id: &str, json: &str) -> R<(
 pub fn get_annotations(state: &AppState, world_id: &str) -> R<String> {
     let meta = state.meta(world_id).ok_or("unknown world")?;
     Ok(match meta.project {
-        Some(pid) => state
-            .project(&pid)?
-            .annotations
-            .lock()
-            .expect("lock")
-            .clone(),
+        Some(pid) => state.project(&pid)?.annotations.lck().clone(),
         None => EMPTY_ANNOTATIONS.into(),
     })
 }
 
 pub fn save_annotations(state: &AppState, world_id: &str, json: String) -> R<()> {
-    serde_json::from_str::<serde_json::Value>(&json)
-        .map_err(|e| format!("invalid GeoJSON: {e}"))?;
+    crate::validate::annotations(&json)?;
     let meta = state.meta(world_id).ok_or("unknown world")?;
     let pid = meta.project.ok_or("annotations need a project world")?;
-    *state.project(&pid)?.annotations.lock().expect("lock") = json;
+    *state.project(&pid)?.annotations.lck() = json;
     Ok(())
 }
 
@@ -603,7 +650,7 @@ pub fn project_file(s: &AppState, p: &Project) -> ProjectFile {
         .finished_worlds(&p.id)
         .into_iter()
         .map(|(id, branch, time_myr)| {
-            let cfg = s.get(&id).map(|w| w.config.clone());
+            let cfg = s.world_config(&id);
             (
                 world_seq(&id),
                 FinishedRef {
@@ -614,7 +661,7 @@ pub fn project_file(s: &AppState, p: &Project) -> ProjectFile {
             )
         })
         .collect();
-    refs.extend(p.stored_finished.lock().expect("lock").iter().map(|x| {
+    refs.extend(p.stored_finished.lck().iter().map(|x| {
         (
             world_seq(&x.world_id),
             FinishedRef {
@@ -635,7 +682,7 @@ pub fn project_file(s: &AppState, p: &Project) -> ProjectFile {
         // Main branch not replayed yet (reopened, untouched): keep the saved thumbnail.
         p.replay.thumbnail.clone()
     } else {
-        let h = p.history.read().expect("lock");
+        let h = p.history.rd();
         last_finished
             .or_else(|| {
                 h.frame_world(0, h.branch(0).map_or(0.0, |b| b.end_myr()))
@@ -657,13 +704,13 @@ pub fn project_file(s: &AppState, p: &Project) -> ProjectFile {
     ProjectFile {
         format: 1,
         engine_version: worldcore::ENGINE_VERSION.into(),
-        name: p.name.read().expect("lock").clone(),
+        name: p.name.rd().clone(),
         config: p.config.clone(),
         branches,
         finished,
-        annotations: serde_json::from_str(&p.annotations.lock().expect("lock")).ok(),
+        annotations: serde_json::from_str(&p.annotations.lck()).ok(),
         thumbnail,
-        chronicle: p.chronicle_edits.lock().expect("lock").clone(),
+        chronicle: p.chronicle_edits.lck().clone(),
     }
 }
 
@@ -676,13 +723,16 @@ fn world_seq(id: &str) -> u64 {
 /// lazily on first access (`Project::ensure`) and finished worlds are listed as pending,
 /// re-finished on first open (`finish_world`) under the id reserved here (SPEC §6.3).
 pub fn load(state: &AppState, file: ProjectFile) -> R<Arc<Project>> {
+    crate::validate::project_file(&file)?;
+    let mut file = file;
+    file.config = file.config.sanitized();
     let h = History::new(&file.config);
     let replay = crate::state::Replay::new(file.branches, file.thumbnail);
     let p = state.add_project_with(file.name, file.config, h, replay);
     if let Some(a) = file.annotations {
-        *p.annotations.lock().expect("lock") = a.to_string();
+        *p.annotations.lck() = a.to_string();
     }
-    *p.chronicle_edits.lock().expect("lock") = file.chronicle;
+    *p.chronicle_edits.lck() = file.chronicle;
     let stored = file
         .finished
         .into_iter()
@@ -690,24 +740,35 @@ pub fn load(state: &AppState, file: ProjectFile) -> R<Arc<Project>> {
             world_id: state.reserve_world_id(),
             branch: f.branch,
             time_myr: f.time_myr,
-            config: f.config,
+            config: f.config.map(|c| c.sanitized()),
         })
         .collect();
-    *p.stored_finished.lock().expect("lock") = stored;
+    *p.stored_finished.lck() = stored;
     Ok(p)
 }
 
 /// Opens a saved project for the UI: registers it (`load`) and replays only its main
 /// branch, which the UI shows first. Other branches replay when first opened.
 pub fn open(state: &AppState, file: ProjectFile) -> R<ProjectInfo> {
+    let never = AtomicBool::new(false);
+    open_job(state, file, &|_, _, _| {}, &never)
+}
+
+/// [`open`] as a job: the main-branch replay reports `replay` progress and can be
+/// cancelled, in which case the half-opened project is closed again (HOST-18).
+pub fn open_job(
+    state: &AppState,
+    file: ProjectFile,
+    rep: Report,
+    flag: &AtomicBool,
+) -> R<ProjectInfo> {
     let p = load(state, file)?;
-    let main = p
-        .replay
-        .ops
-        .iter()
-        .find(|o| o.parent.is_none())
-        .map_or(0, |o| o.id);
-    ensure_branch(&p, main)?;
+    rep("replay", 0.0, None);
+    if let Err(e) = ensure_branch_job(&p, 0, rep, flag) {
+        state.close_project(&p.id);
+        return Err(e);
+    }
+    rep("replay", 1.0, None);
     Ok(project_info(state, &p))
 }
 
@@ -719,6 +780,17 @@ pub fn recipe(state: &AppState, project_id: &str) -> R<String> {
 pub fn project_from_recipe(state: &AppState, recipe: &str) -> R<ProjectInfo> {
     let file = store::decode_recipe(recipe)?;
     open(state, file)
+}
+
+/// [`project_from_recipe`] as a cancellable job with replay progress.
+pub fn project_from_recipe_job(
+    state: &AppState,
+    recipe: &str,
+    rep: Report,
+    flag: &AtomicBool,
+) -> R<ProjectInfo> {
+    let file = store::decode_recipe(recipe)?;
+    open_job(state, file, rep, flag)
 }
 
 /// ISO-8601 UTC timestamp for seconds since the Unix epoch.
@@ -895,5 +967,159 @@ mod reopen_tests {
         for id in [0, 1] {
             assert_eq!(h1.branch(id).unwrap().head, h2.branch(id).unwrap().head);
         }
+    }
+}
+
+#[cfg(test)]
+mod memory_tests {
+    use super::*;
+    use crate::state::MAX_RESIDENT_FINISHED;
+    use worldcore::hashing::Fingerprint;
+
+    fn world_hash(w: &World) -> String {
+        let mut f = Fingerprint::default();
+        f.f64s(&[w.time_myr]).f32s(&w.elevation);
+        if let Some(c) = &w.climate {
+            let t: Vec<f32> = c.temp.iter().flatten().copied().collect();
+            f.f32s(&t);
+        }
+        f.bytes(serde_json::to_string(&w.config).unwrap().as_bytes());
+        f.hex()
+    }
+
+    fn draft() -> WorldConfig {
+        WorldConfig {
+            quality: worldcore::config::Quality::Draft,
+            ..Default::default()
+        }
+    }
+
+    /// Finished worlds beyond the resident cap are unloaded (least recently used first),
+    /// listed as pending, and rebuilt bit-identically under the same id; releasing a world
+    /// explicitly does the same, and closing the project frees everything (HOST-02).
+    #[test]
+    fn evicted_and_released_worlds_rebuild_identically() {
+        let state = AppState::default();
+        let info = create_project(&state, draft(), "T".into());
+        let pid = info.id.clone();
+        let p = state.project(&pid).unwrap();
+        let rep = |_: &str, _: f64, _: Option<f64>| {};
+        let never = AtomicBool::new(false);
+        run_branch(&p, 0, 30.0, &rep, &never, &|| {}).unwrap();
+        let n = MAX_RESIDENT_FINISHED + 1;
+        let mut ids = Vec::new();
+        let mut hashes = Vec::new();
+        for k in 0..n {
+            let t = 10.0 + 4.0 * k as f64;
+            let s = finish_world(&state, &pid, 0, t, None, &rep, &never).unwrap();
+            hashes.push(world_hash(&state.get(&s.id).unwrap()));
+            ids.push((s.id, t));
+        }
+        // The oldest was unloaded when the last one was registered.
+        let (first, t0) = ids[0].clone();
+        assert!(state.get(&first).is_none(), "LRU world still resident");
+        let listed = project_info(&state, &p);
+        let w0 = listed.branches[0]
+            .worlds
+            .iter()
+            .find(|w| w.world_id == first)
+            .expect("evicted world still listed");
+        assert!(w0.pending);
+        assert_eq!(listed.branches[0].worlds.len(), n);
+        // Saving keeps every finished world.
+        assert_eq!(project_file(&state, &p).finished.len(), n);
+        // Rebuild on demand: same id, identical world.
+        let again = finish_world(&state, &pid, 0, t0, None, &rep, &never).unwrap();
+        assert_eq!(again.id, first);
+        assert_eq!(world_hash(&state.get(&first).unwrap()), hashes[0]);
+
+        // Explicit release of a finished world: unloaded, pending, rebuilt identically.
+        let (last, tl) = ids[n - 1].clone();
+        release_world(&state, &last);
+        assert!(state.get(&last).is_none());
+        let s = finish_world(&state, &pid, 0, tl, None, &rep, &never).unwrap();
+        assert_eq!(s.id, last);
+        assert_eq!(world_hash(&state.get(&last).unwrap()), hashes[n - 1]);
+
+        // Frames are dropped on release.
+        let f = frame_world(&state, &pid, 0, 20.0).unwrap();
+        release_world(&state, &f.id);
+        assert!(state.get(&f.id).is_none());
+
+        // Previews are pruned to a couple.
+        for _ in 0..5 {
+            preview_plates(&state, &draft()).unwrap();
+        }
+        close_project(&state, &pid);
+        assert!(state.project(&pid).is_err());
+        assert_eq!(state.world_count(), crate::state::MAX_PREVIEWS);
+    }
+
+    /// Malformed project files and recipes are rejected with an error — no panic, and the
+    /// host keeps working afterwards (HOST-03).
+    #[test]
+    fn invalid_projects_and_recipes_are_rejected() {
+        let state = AppState::default();
+        let info = create_project(&state, draft(), "T".into());
+        let p = state.project(&info.id).unwrap();
+        let rep = |_: &str, _: f64, _: Option<f64>| {};
+        let never = AtomicBool::new(false);
+        run_branch(&p, 0, 20.0, &rep, &never, &|| {}).unwrap();
+        let good = project_file(&state, &p);
+
+        let mut bad_parent = good.clone();
+        let mut fork = bad_parent.branches[0].clone();
+        fork.id = 1;
+        fork.parent = Some(5);
+        bad_parent.branches.push(fork);
+        let mut huge_plates = good.clone();
+        huge_plates.config.tectonics.oceanic_plate_count = Some(u32::MAX);
+        let mut endless = good.clone();
+        endless.branches[0].end_myr = 1e9;
+        for f in [bad_parent, huge_plates, endless] {
+            assert!(open(&state, f.clone()).is_err());
+            let recipe = store::encode_recipe(&f);
+            assert!(project_from_recipe(&state, &recipe).is_err());
+        }
+        assert!(project_from_recipe(&state, "TF1.!!!").is_err());
+        assert!(crate::validate::parse_project(b"{\"format\":1}").is_err());
+        // Untouched: the good file still opens and its history is readable.
+        let opened = open(&state, good).unwrap();
+        get_timeline(&state, &opened.id, 0).unwrap();
+        assert!(
+            try_create_project(
+                &state,
+                {
+                    let mut c = draft();
+                    c.timeline.step_myr = 0.0;
+                    c
+                },
+                "bad".into()
+            )
+            .is_err()
+        );
+    }
+
+    /// A cancelled open replays nothing further and leaves no half-open project.
+    #[test]
+    fn cancelled_open_closes_the_project() {
+        let state = AppState::default();
+        let info = create_project(&state, draft(), "T".into());
+        let p = state.project(&info.id).unwrap();
+        let rep = |_: &str, _: f64, _: Option<f64>| {};
+        let never = AtomicBool::new(false);
+        run_branch(&p, 0, 60.0, &rep, &never, &|| {}).unwrap();
+        let file = project_file(&state, &p);
+        let cancelled = AtomicBool::new(true);
+        let fresh = AppState::default();
+        assert!(open_job(&fresh, file.clone(), &rep, &cancelled).is_err());
+        assert_eq!(fresh.world_count(), 0);
+        let seen = std::sync::Mutex::new(Vec::new());
+        let track =
+            |st: &str, f: f64, _: Option<f64>| seen.lock().unwrap().push((st.to_string(), f));
+        let ok = open_job(&fresh, file, &track, &never).unwrap();
+        assert!(fresh.project(&ok.id).is_ok());
+        let seen = seen.into_inner().unwrap();
+        assert!(seen.iter().any(|(s, f)| s == "replay" && *f >= 1.0));
     }
 }

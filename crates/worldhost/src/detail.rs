@@ -34,6 +34,7 @@ use worldcore::world::World;
 
 use crate::mvt::{LineFeature, Value};
 use crate::patchcache::{self, PatchStore};
+use crate::sync::{MutexExt, RwLockExt};
 
 /// Finest level served on map tiles (web stops at 1 km: ~30 MB of solver scratch per patch).
 pub const MAX_LEVEL: usize = if cfg!(target_arch = "wasm32") { 1 } else { 2 };
@@ -54,7 +55,7 @@ pub struct DetailStatus {
     pub version: u64,
     /// Patches queued or being solved.
     pub pending: usize,
-    /// Patches cached, and their size in bytes.
+    /// Patches cached, and bytes held (patches plus per-world coarse fields).
     pub patches: usize,
     pub bytes: usize,
     /// Patches solved so far, and the wall time (ms) of the last solved batch (desktop).
@@ -75,6 +76,38 @@ struct WorldDetail {
     coarse: OnceLock<Arc<CoarseRivers>>,
     /// Persistent-cache identity of the world (`patchcache::world_key`).
     key: OnceLock<u64>,
+    /// Last use (global tick), for dropping whole idle worlds above the cap.
+    used: AtomicU64,
+}
+
+impl WorldDetail {
+    /// Bytes of solved patches.
+    fn patch_bytes(&self) -> usize {
+        let c = self.cache.rd();
+        c.sets
+            .iter()
+            .flat_map(|s| s.values())
+            .map(Patch::bytes)
+            .sum()
+    }
+
+    /// Bytes of the per-world coarse fields (`Coarse`, `CoarseRivers`), which live as long
+    /// as the world's detail state and count towards the cap (HOST-02).
+    fn coarse_bytes(&self) -> usize {
+        let c = self.cache.rd();
+        let coarse = c.coarse.as_ref().map_or(0, |c| {
+            c.area_m2.len() * 8
+                + c.relief.len() * std::mem::size_of::<worldcore::detail::ReliefInputs>()
+                + c.sinks.len() * 4
+        });
+        let rivers = self.coarse.get().map_or(0, |r| {
+            r.lines
+                .iter()
+                .map(|l| l.pts.len() * std::mem::size_of::<Vec3>() + 64)
+                .sum::<usize>()
+        });
+        coarse + rivers
+    }
 }
 
 struct Job {
@@ -103,7 +136,11 @@ struct Queue {
     active: Option<Active>,
     /// Patches of the active plan still to solve.
     active_left: usize,
+    /// Desktop: the background solver thread is running (the web has none).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     worker: bool,
+    /// Bumped by `clear_queue`, so a job popped before a clear is not started (HOST-24).
+    generation: u64,
 }
 
 struct Shared {
@@ -169,20 +206,57 @@ impl DetailService {
     }
 
     fn world_detail(&self, id: &str, world: &Arc<World>) -> Arc<WorldDetail> {
-        let mut m = self.shared.worlds.lock().expect("lock");
-        m.entry(id.to_string())
-            .or_insert_with(|| {
-                let cache = CascadeCache::for_world(world, &self.shared.cascade);
-                Arc::new(WorldDetail {
-                    cache: RwLock::new(cache),
-                    stamps: Mutex::default(),
-                    world: Arc::downgrade(world),
-                    baked: false.into(),
-                    coarse: OnceLock::new(),
-                    key: OnceLock::new(),
-                })
-            })
-            .clone()
+        let same = |wd: &WorldDetail| std::ptr::eq(wd.world.as_ptr(), Arc::as_ptr(world));
+        if let Some(wd) = self
+            .shared
+            .worlds
+            .lck()
+            .get(id)
+            .filter(|wd| same(wd))
+            .cloned()
+        {
+            wd.used.store(self.tick(), Ordering::Relaxed);
+            return wd;
+        }
+        // The whole-mesh coarse fields are built without the global lock (HOST-25), so
+        // other worlds' tiles keep rendering; racing builders agree and the first wins.
+        let cache = CascadeCache::for_world(world, &self.shared.cascade);
+        let fresh = Arc::new(WorldDetail {
+            cache: RwLock::new(cache),
+            stamps: Mutex::default(),
+            world: Arc::downgrade(world),
+            baked: false.into(),
+            coarse: OnceLock::new(),
+            key: OnceLock::new(),
+            used: AtomicU64::new(0),
+        });
+        let mut m = self.shared.worlds.lck();
+        let wd = match m.get(id) {
+            Some(wd) if same(wd) => wd.clone(),
+            // New, or a stale entry of an earlier world under this id.
+            _ => {
+                m.insert(id.to_string(), fresh.clone());
+                fresh
+            }
+        };
+        drop(m);
+        wd.used.store(self.tick(), Ordering::Relaxed);
+        wd
+    }
+
+    /// Drops a world's detail state (patches, coarse fields) and its queued work.
+    pub fn release_world(&self, id: &str) {
+        let removed = self.shared.worlds.lck().remove(id);
+        let mut q = self.shared.queue.lck();
+        q.jobs.retain(|j| j.world_id != id);
+        q.bake.retain(|j| j.world_id != id);
+        q.queued.retain(|(w, _, _)| w != id);
+        if q.active.as_ref().is_some_and(|a| a.job.world_id == id) {
+            q.active = None;
+            q.active_left = 0;
+        }
+        drop(q);
+        drop(removed);
     }
 
     fn tick(&self) -> u64 {
@@ -192,11 +266,11 @@ impl DetailService {
     /// Sets (or removes) the persistent patch cache. Solved patches are written to it and
     /// read back instead of solving (see [`crate::patchcache`]).
     pub fn set_store(&self, store: Option<Arc<dyn PatchStore>>) {
-        *self.shared.store.write().expect("lock") = store;
+        *self.shared.store.wr() = store;
     }
 
     fn store(&self) -> Option<Arc<dyn PatchStore>> {
-        self.shared.store.read().expect("lock").clone()
+        self.shared.store.rd().clone()
     }
 
     fn world_key(wd: &WorldDetail, world: &World, cascade: &Cascade) -> u64 {
@@ -225,7 +299,7 @@ impl DetailService {
         let Some(store) = self.store() else { return };
         let prm = &self.shared.cascade.levels[job.level];
         let ids: Vec<PatchId> = {
-            let c = wd.cache.read().expect("lock");
+            let c = wd.cache.rd();
             patches_at(world, prm, &job.points)
                 .into_iter()
                 .filter(|id| !c.sets[job.level].contains_key(id))
@@ -246,8 +320,8 @@ impl DetailService {
             .loaded
             .fetch_add(got.len() as u64, Ordering::Relaxed);
         let now = self.tick();
-        let mut c = wd.cache.write().expect("lock");
-        let mut st = wd.stamps.lock().expect("lock");
+        let mut c = wd.cache.wr();
+        let mut st = wd.stamps.lck();
         for p in got {
             st.insert((job.level, p.id), now);
             c.sets[job.level].insert(p.id, p);
@@ -296,7 +370,7 @@ impl DetailService {
                 let prm = &self.shared.cascade.levels[level];
                 let amin = worldcore::detail_rivers::min_area_km2(zr, prm.res_km);
                 let (feats, missing) = {
-                    let cache = wd.cache.read().expect("lock");
+                    let cache = wd.cache.rd();
                     tile_rivers(
                         world,
                         Some((prm, &cache.sets[level], amin)),
@@ -350,7 +424,7 @@ impl DetailService {
         let wd = self.world_detail(world_id, world);
         let prm = &self.shared.cascade.levels[level];
         let (rgba, missing) = {
-            let cache = wd.cache.read().expect("lock");
+            let cache = wd.cache.rd();
             let src = PatchSource::new(prm, cache.sets.get(level));
             let rgba = render::render_tile_with(world, layer, z, x, y, size, Some(&src));
             (rgba, src.take_missing())
@@ -359,7 +433,7 @@ impl DetailService {
         let now = self.tick();
         {
             let grid = tile_grid(z, x, y, 5);
-            let mut st = wd.stamps.lock().expect("lock");
+            let mut st = wd.stamps.lck();
             for (lvl, prm) in self
                 .shared
                 .cascade
@@ -388,7 +462,7 @@ impl DetailService {
         level: usize,
         missing: BTreeMap<PatchId, Vec3>,
     ) {
-        let mut q = self.shared.queue.lock().expect("lock");
+        let mut q = self.shared.queue.lck();
         let mut ids = Vec::new();
         let mut points = Vec::new();
         for (id, p) in missing {
@@ -436,7 +510,7 @@ impl DetailService {
         if points.is_empty() {
             return;
         }
-        let mut q = self.shared.queue.lock().expect("lock");
+        let mut q = self.shared.queue.lck();
         q.bake.push(Job {
             world_id: world_id.to_string(),
             world: Arc::downgrade(world),
@@ -469,12 +543,21 @@ impl DetailService {
                 loop {
                     let Some(s) = shared.upgrade() else { return };
                     let svc = DetailService { shared: s };
-                    let did = match &pool {
+                    // A panicking solve must not kill the worker (HOST-05): drop the job
+                    // and keep serving the queue.
+                    let did = match crate::sync::catch("detail worker", || match &pool {
                         Some(p) => p.install(|| svc.step_batch(usize::MAX)),
                         None => svc.step_batch(usize::MAX),
+                    }) {
+                        Ok(did) => did,
+                        Err(e) => {
+                            eprintln!("{e}");
+                            svc.drop_active();
+                            true
+                        }
                     };
                     if !did {
-                        let q = svc.shared.queue.lock().expect("lock");
+                        let q = svc.shared.queue.lck();
                         if q.jobs.is_empty() && q.bake.is_empty() && q.active.is_none() {
                             // Wake on new work; re-check periodically so a dropped
                             // service lets the thread exit.
@@ -504,10 +587,10 @@ impl DetailService {
     }
 
     fn step_batch_with(&self, max: usize, prefetch: bool) -> bool {
-        let _solving = self.shared.solving.lock().expect("lock");
+        let _solving = self.shared.solving.lck();
         // Pick the work under the queue lock; solve without it.
         let (wd, world, level, ids) = {
-            let mut q = self.shared.queue.lock().expect("lock");
+            let mut q = self.shared.queue.lck();
             loop {
                 if q.active.is_none() {
                     let next = q
@@ -523,11 +606,17 @@ impl DetailService {
                     };
                     let wd = self.world_detail(&job.world_id, &world);
                     // Disk reads without the queue lock (tile requests keep enqueueing).
+                    let generation = q.generation;
                     drop(q);
                     self.preload(&wd, &world, &job);
-                    q = self.shared.queue.lock().expect("lock");
+                    q = self.shared.queue.lck();
+                    if q.generation != generation {
+                        // Cleared meanwhile (detail turned off): drop the job.
+                        Self::finish(&mut q, &job);
+                        continue;
+                    }
                     let plan = {
-                        let c = wd.cache.read().expect("lock");
+                        let c = wd.cache.rd();
                         plan_cascade(&world, &self.shared.cascade, job.level, &job.points, &c)
                     };
                     q.active_left = plan.iter().map(Vec::len).sum();
@@ -563,7 +652,7 @@ impl DetailService {
             .as_ref()
             .map(|_| Self::world_key(&wd, &world, &self.shared.cascade));
         let solved: Vec<Patch> = {
-            let c = wd.cache.read().expect("lock");
+            let c = wd.cache.rd();
             let cascade = &self.shared.cascade;
             let prm = &cascade.levels[level];
             let grid = CubeGrid::new(world.radius_km(), prm.res_km);
@@ -593,8 +682,8 @@ impl DetailService {
         let n = solved.len();
         let now = self.tick();
         {
-            let mut c = wd.cache.write().expect("lock");
-            let mut st = wd.stamps.lock().expect("lock");
+            let mut c = wd.cache.wr();
+            let mut st = wd.stamps.lck();
             for p in solved {
                 st.insert((level, p.id), now);
                 c.sets[level].insert(p.id, p);
@@ -606,7 +695,7 @@ impl DetailService {
             .solved
             .fetch_add(n as u64 - read, Ordering::Relaxed);
         {
-            let mut q = self.shared.queue.lock().expect("lock");
+            let mut q = self.shared.queue.lck();
             q.active_left = q.active_left.saturating_sub(ids.len());
         }
         if n > 0 {
@@ -614,6 +703,16 @@ impl DetailService {
         }
         self.evict();
         true
+    }
+
+    /// Abandons the job in progress (after a panic in its solve).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    fn drop_active(&self) {
+        let mut q = self.shared.queue.lck();
+        if let Some(a) = q.active.take() {
+            Self::finish(&mut q, &a.job);
+        }
+        q.active_left = 0;
     }
 
     fn finish(q: &mut Queue, job: &Job) {
@@ -627,40 +726,35 @@ impl DetailService {
     /// (never patches of the job in progress, which its next level may need).
     fn evict(&self) {
         let worlds: Vec<(String, Arc<WorldDetail>)> = {
-            let mut m = self.shared.worlds.lock().expect("lock");
+            let mut m = self.shared.worlds.lck();
             m.retain(|_, wd| wd.world.strong_count() > 0);
             m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
         };
-        let size = |wd: &WorldDetail| -> usize {
-            let c = wd.cache.read().expect("lock");
-            c.sets
-                .iter()
-                .flat_map(|s| s.values())
-                .map(Patch::bytes)
-                .sum()
-        };
-        let mut total: usize = worlds.iter().map(|(_, wd)| size(wd)).sum();
+        let mut total: usize = worlds
+            .iter()
+            .map(|(_, wd)| wd.patch_bytes() + wd.coarse_bytes())
+            .sum();
         if total <= CAP_BYTES {
             return;
         }
         let busy = {
-            let q = self.shared.queue.lock().expect("lock");
+            let q = self.shared.queue.lck();
             q.active.as_ref().map(|a| a.job.world_id.clone())
         };
         let mut cands: Vec<(u64, usize, usize, PatchId)> = Vec::new();
         for (k, (id, wd)) in worlds.iter().enumerate() {
             if busy.as_deref() == Some(id.as_str()) {
                 // Keep the active world's coarser levels; its finest may still go.
-                let st = wd.stamps.lock().expect("lock");
-                let c = wd.cache.read().expect("lock");
+                let c = wd.cache.rd();
+                let st = wd.stamps.lck();
                 let finest = c.sets.len() - 1;
                 for &pid in c.sets[finest].keys() {
                     cands.push((st.get(&(finest, pid)).copied().unwrap_or(0), k, finest, pid));
                 }
                 continue;
             }
-            let st = wd.stamps.lock().expect("lock");
-            let c = wd.cache.read().expect("lock");
+            let c = wd.cache.rd();
+            let st = wd.stamps.lck();
             for (lvl, set) in c.sets.iter().enumerate() {
                 for &pid in set.keys() {
                     cands.push((st.get(&(lvl, pid)).copied().unwrap_or(0), k, lvl, pid));
@@ -674,30 +768,44 @@ impl DetailService {
                 break;
             }
             let wd = &worlds[k].1;
-            if let Some(p) = wd.cache.write().expect("lock").sets[lvl].remove(&pid) {
+            let removed = wd.cache.wr().sets[lvl].remove(&pid);
+            if let Some(p) = removed {
                 total = total.saturating_sub(p.bytes());
-                wd.stamps.lock().expect("lock").remove(&(lvl, pid));
+                wd.stamps.lck().remove(&(lvl, pid));
+            }
+        }
+        if total <= CAP_BYTES {
+            return;
+        }
+        // Still over: the coarse fields of idle worlds go too (rebuilt on their next deep
+        // tile), least recently used first.
+        let mut idle: Vec<(u64, &String, &Arc<WorldDetail>)> = worlds
+            .iter()
+            .filter(|(id, _)| busy.as_deref() != Some(id.as_str()))
+            .map(|(id, wd)| (wd.used.load(Ordering::Relaxed), id, wd))
+            .collect();
+        idle.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(b.1)));
+        let mut m = self.shared.worlds.lck();
+        for (_, id, wd) in idle {
+            if total <= CAP_BYTES {
+                break;
+            }
+            if m.get(id).is_some_and(|cur| Arc::ptr_eq(cur, wd)) {
+                m.remove(id);
+                total = total.saturating_sub(wd.patch_bytes() + wd.coarse_bytes());
             }
         }
     }
 
     pub fn status(&self) -> DetailStatus {
         let (patches, bytes) = {
-            let m = self.shared.worlds.lock().expect("lock");
+            let m = self.shared.worlds.lck();
             m.values().fold((0, 0), |(n, b), wd| {
-                let c = wd.cache.read().expect("lock");
-                (
-                    n + c.patches(),
-                    b + c
-                        .sets
-                        .iter()
-                        .flat_map(|s| s.values())
-                        .map(Patch::bytes)
-                        .sum::<usize>(),
-                )
+                let patches = wd.cache.rd().patches();
+                (n + patches, b + wd.patch_bytes() + wd.coarse_bytes())
             })
         };
-        let q = self.shared.queue.lock().expect("lock");
+        let q = self.shared.queue.lck();
         let pending = q.queued.len().max(q.active_left) + q.bake.len();
         DetailStatus {
             version: self.shared.version.load(Ordering::Relaxed),
@@ -713,12 +821,13 @@ impl DetailService {
 
     /// Drops queued work (e.g. when the user turns detail off). Cached patches stay.
     pub fn clear_queue(&self) {
-        let mut q = self.shared.queue.lock().expect("lock");
+        let mut q = self.shared.queue.lck();
         q.jobs.clear();
         q.bake.clear();
         let active = q.active.take();
         q.queued.clear();
         q.active_left = 0;
+        q.generation += 1;
         drop(active);
     }
 
@@ -759,8 +868,8 @@ mod tests {
     }
 
     fn patches(svc: &DetailService, id: &str) -> Vec<Patch> {
-        let wd = svc.shared.worlds.lock().expect("lock")[id].clone();
-        let c = wd.cache.read().expect("lock");
+        let wd = svc.shared.worlds.lck()[id].clone();
+        let c = wd.cache.rd();
         c.sets.iter().flat_map(|s| s.values().cloned()).collect()
     }
 

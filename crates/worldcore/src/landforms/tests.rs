@@ -21,7 +21,7 @@ fn to_epoch(cfg: &WorldConfig) -> World {
     w.climate = Some(crate::climate::simulate(&w, &ctx).unwrap());
     crate::hydro::simulate(&mut w, &ctx).unwrap();
     w.climate = Some(crate::climate::simulate(&w, &ctx).unwrap());
-    crate::hydro::simulate(&mut w, &ctx).unwrap();
+    crate::hydro::route(&mut w, &ctx).unwrap();
     w.epoch = Some(crate::epoch::simulate(&w, &ctx).unwrap());
     w
 }
@@ -183,6 +183,20 @@ fn capped_and_local() {
                 || coast(c)
         })
         .collect();
+    // Outwash trains: meltwater carries its load up to 8 cells down the flow paths that
+    // leave a former ice margin, channelled or not.
+    for c in (0..n).filter(|&c| ep.ice_lgm[c] >= 0.5) {
+        for &j in w.mesh.neighbors(c) {
+            let mut cur = j as usize;
+            for _ in 0..8 {
+                dom[cur] = true;
+                match h0.flow_to[cur] {
+                    crate::hydro::NO_FLOW => break,
+                    r => cur = r as usize,
+                }
+            }
+        }
+    }
     for _ in 0..2 {
         dom = (0..n)
             .map(|c| dom[c] || w.mesh.neighbors(c).iter().any(|&j| dom[j as usize]))
@@ -343,8 +357,7 @@ fn calderas_emerge_from_magma_fields() {
                 && w.hydro.as_ref().unwrap().lake[c] == 0
                 && w.hydro.as_ref().unwrap().order[c] == 0
                 && w.epoch.as_ref().unwrap().ice[c] < 0.5
-                && w
-                    .mesh
+                && w.mesh
                     .neighbors(c)
                     .iter()
                     .all(|&j| w.elevation[j as usize] > 100.0)
@@ -369,7 +382,11 @@ fn calderas_emerge_from_magma_fields() {
     assert_eq!(cal.len(), 1, "one caldera from one magma system");
     assert_eq!(cal[0].name_hint_cell as usize, site);
     // ≈ 1600 km³ per cycle: a Yellowstone-sized caldera (≈ 40 km across).
-    assert!((30.0..60.0).contains(&cal[0].length_km), "{}", cal[0].length_km);
+    assert!(
+        (30.0..60.0).contains(&cal[0].length_km),
+        "{}",
+        cal[0].length_km
+    );
     assert!(w.elevation[site] < base().elevation[site]);
     validate_hydro(&w).expect("hydrology valid after collapse");
 }

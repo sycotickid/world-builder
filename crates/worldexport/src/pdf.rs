@@ -1068,8 +1068,8 @@ impl PdfDoc {
             );
             if p.fonts.iter().any(|&u| u) {
                 d.push_str(" /Font <<");
-                for fi in 0..3 {
-                    if let (true, Some(n)) = (p.fonts[fi], font_obj[fi]) {
+                for (fi, (&used, &obj)) in p.fonts.iter().zip(font_obj.iter()).enumerate() {
+                    if let (true, Some(n)) = (used, obj) {
                         let _ = write!(d, " /F{fi} {n} 0 R");
                     }
                 }
