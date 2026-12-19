@@ -13,10 +13,17 @@
 //!    positive-degree-day melt (degree-day factor 7 mm w.e. K⁻¹ day⁻¹ with a 4 K
 //!    within-month spread), at the ice-surface temperature: lapse-rate cooling of the raised
 //!    surface plus the absorbed sunlight the ice reflects in months when bare ground would
-//!    be snow free.
+//!    be snow free. A small cap feels only part of that albedo cooling (air off the bare
+//!    land upwind); a large sheet feels all of it (its own katabatic outflow). Snowfall
+//!    falls with the Clausius–Clapeyron rate of the surface cooling (≈ 7 % K⁻¹, Frieler et
+//!    al. 2015), so a high interior is a polar desert.
 //! 4. **Equilibrium.** A sheet whose integrated balance is negative loses its ablating
-//!    margin; one in surplus advances into land that gains mass as a thin margin. Repeat,
-//!    recomputing thickness, until the extent stops changing.
+//!    margin; recompute thickness and repeat until the extent stops changing. With ice-age
+//!    cycles the glacial sheet must first survive the interglacial optimum (summer
+//!    insolation peak, ≈ +1–2 K at high latitudes, Kaufman et al. 2004): the Laurentide
+//!    and Fennoscandian sheets did not, Greenland did. Present-day accumulation areas are
+//!    then added and the extent re-settled without advancing. Without ice-age cycles a
+//!    sheet in surplus advances into land that gains mass as a thin margin.
 //!
 //! Small mountain glaciers are left to the epoch stage; the sheets found here feed back on
 //! the climate (albedo and surface height) and set the recent epoch's present-day ice.
@@ -38,11 +45,19 @@ const PDD_SIGMA: f64 = 4.0;
 /// to snow-free bare ground: about half the albedo contrast (0.75 vs 0.15) reaches the
 /// planetary albedo, damped by ≈ 15 W m⁻² K⁻¹ of local radiative and transport response.
 const ALBEDO_COOLING: f64 = 0.5 * 0.6 / 15.0;
+/// Distance (m) over which air crossing onto an ice sheet takes up its albedo cooling:
+/// a few metres per second of boundary-layer wind over a day of radiative adjustment.
+const ALBEDO_FETCH_M: f64 = 400e3;
 /// Glacial maximum: global cooling (K, scaled by polar amplification) and dryness.
 const LGM_COOLING: f64 = 6.0;
 const LGM_PRECIP: f64 = 0.7;
 /// Summers warmer than this (°C, bare ground at the glacial maximum) stop the glacial sheet.
 const LGM_ABLATION_T: f64 = 10.0;
+/// Interglacial optimum: global warming (K, scaled by polar amplification) of the summer
+/// insolation peak against today.
+const OPTIMUM_WARMING: f64 = 1.0;
+/// Clausius–Clapeyron rate (per K) of snowfall against surface cooling.
+const CC_RATE: f64 = 0.07;
 /// Iteration cap for the equilibrium search.
 const MAX_ITER: usize = 48;
 
@@ -77,19 +92,36 @@ fn pdd(t: f64) -> f64 {
 const DAYS: f64 = 365.25 / 12.0;
 
 impl IceInput<'_> {
-    /// Annual surface mass balance (mm w.e.) of an ice surface raised by `rise` metres,
-    /// with an extra uniform temperature offset `dt` and precipitation factor `pf`.
-    fn balance(&self, c: usize, rise: f64, dt: f64, pf: f64) -> f64 {
+    /// Annual surface mass balance (mm w.e.) of ice `h` metres thick, on a sheet that feels
+    /// the share `albedo` of the full ice-albedo cooling, with an extra uniform temperature
+    /// offset `dt` and precipitation factor `pf`.
+    fn balance(&self, c: usize, h: f64, albedo: f64, dt: f64, pf: f64) -> f64 {
+        let rise = self.rise(h);
         let mut b = 0.0;
+        // Elevation desertification: the raised surface sits in colder air that holds less
+        // vapour, so snowfall falls with the Clausius–Clapeyron rate of the cooling.
+        let pf = pf * math::exp(-CC_RATE * self.lapse * rise);
         for m in 0..12 {
             let bare = self.t_surf[c][m] + dt;
             // Bare ground is snow covered (and as bright as ice) below about −5 °C.
             let snow_free = smoothstep(-5.0, 1.0, bare);
-            let t = bare - self.lapse * rise - ALBEDO_COOLING * self.insolation[c][m] * snow_free;
+            let t = bare
+                - self.lapse * rise
+                - albedo * ALBEDO_COOLING * self.insolation[c][m] * snow_free;
             let snow = smoothstep(2.5, -0.5, t);
             b += pf * self.precip[c][m] * snow - DDF * DAYS * pdd(t);
         }
         b
+    }
+
+    /// Share of the full ice-albedo cooling felt on a sheet whose thickest point is `h_max`.
+    /// Wind blowing onto a small ice cap keeps the temperature of the bare land upwind and
+    /// adjusts to the bright surface only over `ALBEDO_FETCH_M`; a large sheet makes its
+    /// own cold air, which drains to every margin as katabatic flow. The sheet's radius
+    /// follows from the Nye profile, `d = H²/(2·h₀)`.
+    fn albedo_share(&self, h_max: f64) -> f64 {
+        let h0 = NYE_H0 / self.gravity_rel.max(0.1);
+        1.0 - math::exp(-h_max * h_max / (2.0 * h0) / ALBEDO_FETCH_M)
     }
 
     fn rise(&self, h: f64) -> f64 {
@@ -130,36 +162,68 @@ impl IceInput<'_> {
             .collect()
     }
 
+    /// Interglacial-optimum warming (K) of a cell: the global offset scaled by the same
+    /// polar amplification as the glacial cooling.
+    fn optimum_warming(&self, c: usize) -> f64 {
+        OPTIMUM_WARMING * (0.5 + 1.5 * self.mesh.points[c][2].abs())
+    }
+
     /// Equilibrium ice-sheet thickness (m) per cell.
+    ///
+    /// With ice-age cycles the glacial sheet first retreats to what survives the warmest
+    /// part of the interglacial (summer insolation peak): sheets that melt then do not come
+    /// back within the ≈ 10 kyr since. Present-day accumulation areas (cells that gain mass
+    /// as bare ground) are then added, and the extent settles under today's climate without
+    /// advancing. Without ice-age cycles the sheets grow from today's accumulation areas.
+    pub fn equilibrium(&self) -> Vec<f32> {
+        let n = self.mesh.len();
+        let mut ice = self.start();
+        if self.ice_ages {
+            ice = self.settle(ice, true, false);
+            for c in 0..n {
+                if self.land[c] && self.balance(c, 0.0, 0.0, 0.0, 1.0) >= 0.0 {
+                    ice[c] = true;
+                }
+            }
+            ice = self.settle(ice, false, false);
+        } else {
+            ice = self.settle(ice, false, true);
+        }
+        if ice.iter().any(|&i| i) {
+            self.thickness(&ice).into_iter().map(|v| v as f32).collect()
+        } else {
+            vec![0.0; n]
+        }
+    }
+
+    /// Settles an extent against its surface mass balance, at today's climate or at the
+    /// interglacial optimum (`optimum`).
     ///
     /// A sheet survives while its *integrated* surface mass balance is non-negative: the
     /// interior's accumulation flows out to feed an ablation zone at the margin (Greenland).
     /// A sheet with a net loss retreats, dropping its ablating margin ring by ring until the
-    /// balance closes; a sheet in surplus advances into neighbouring land that would gain
-    /// mass as a thin margin.
-    pub fn equilibrium(&self) -> Vec<f32> {
+    /// balance closes; with `advance`, a sheet in surplus advances into neighbouring land
+    /// that would gain mass as a thin margin.
+    fn settle(&self, mut ice: Vec<bool>, optimum: bool, advance: bool) -> Vec<bool> {
         let mesh = self.mesh;
         let n = mesh.len();
         let margin_h = math::sqrt(2.0 * NYE_H0 * 0.5 * mesh.spacing * self.radius_km * 1e3);
-        let mut ice = self.start();
+        let dt = |c: usize| {
+            if optimum {
+                self.optimum_warming(c)
+            } else {
+                0.0
+            }
+        };
         let mut prev: Vec<bool> = Vec::new();
-        let mut h = vec![0.0; n];
         for _ in 0..MAX_ITER {
-            h = self.thickness(&ice);
-            let b: Vec<f64> = (0..n)
-                .map(|c| {
-                    if ice[c] {
-                        self.balance(c, self.rise(h[c]), 0.0, 1.0)
-                    } else {
-                        0.0
-                    }
-                })
-                .collect();
+            let h = self.thickness(&ice);
             let mut next = ice.clone();
             // Connected sheets, in cell order.
             let mut comp = vec![u32::MAX; n];
             let mut members: Vec<usize> = Vec::new();
             let mut stack: Vec<usize> = Vec::new();
+            let mut b: Vec<f64> = Vec::new();
             for seed in 0..n {
                 if !ice[seed] || comp[seed] != u32::MAX {
                     continue;
@@ -178,8 +242,22 @@ impl IceInput<'_> {
                     }
                 }
                 members.sort_unstable();
-                let mut total: f64 = members.iter().map(|&c| mesh.area[c] * b[c]).sum();
+                let share = self.albedo_share(members.iter().map(|&c| h[c]).fold(0.0, f64::max));
+                b.clear();
+                b.extend(
+                    members
+                        .iter()
+                        .map(|&c| self.balance(c, h[c], share, dt(c), 1.0)),
+                );
+                let mut total: f64 = members
+                    .iter()
+                    .zip(&b)
+                    .map(|(&c, &bc)| mesh.area[c] * bc)
+                    .sum();
                 if total >= 0.0 {
+                    if !advance {
+                        continue;
+                    }
                     // Advance: thin new margin cells that gain mass.
                     for &c in &members {
                         for &nb in mesh.neighbors(c) {
@@ -187,7 +265,7 @@ impl IceInput<'_> {
                             if self.land[nb]
                                 && !ice[nb]
                                 && !next[nb]
-                                && self.balance(nb, self.rise(margin_h), 0.0, 1.0) >= 0.0
+                                && self.balance(nb, margin_h, share, dt(nb), 1.0) >= 0.0
                             {
                                 next[nb] = true;
                             }
@@ -198,21 +276,20 @@ impl IceInput<'_> {
                 // Retreat: drop ablating margin rings (at the current thickness) until the
                 // sheet's balance closes or no ablating margin is left.
                 loop {
-                    let ring: Vec<usize> = members
-                        .iter()
-                        .copied()
-                        .filter(|&c| {
+                    let ring: Vec<usize> = (0..members.len())
+                        .filter(|&i| {
+                            let c = members[i];
                             next[c]
-                                && b[c] < 0.0
+                                && b[i] < 0.0
                                 && mesh.neighbors(c).iter().any(|&nb| !next[nb as usize])
                         })
                         .collect();
                     if ring.is_empty() {
                         break;
                     }
-                    for &c in &ring {
-                        next[c] = false;
-                        total -= mesh.area[c] * b[c];
+                    for &i in &ring {
+                        next[members[i]] = false;
+                        total -= mesh.area[members[i]] * b[i];
                     }
                     if total >= 0.0 {
                         break;
@@ -224,10 +301,7 @@ impl IceInput<'_> {
             }
             prev = std::mem::replace(&mut ice, next);
         }
-        if ice.iter().any(|&i| i) {
-            h = self.thickness(&ice);
-        }
-        h.into_iter().map(|v| v as f32).collect()
+        ice
     }
 
     /// Starting extent: glacial maximum (with ice ages) or bare-ground accumulation areas.
@@ -236,7 +310,7 @@ impl IceInput<'_> {
         let n = mesh.len();
         if !self.ice_ages {
             return (0..n)
-                .map(|c| self.land[c] && self.balance(c, 0.0, 0.0, 1.0) >= 0.0)
+                .map(|c| self.land[c] && self.balance(c, 0.0, 1.0, 0.0, 1.0) >= 0.0)
                 .collect();
         }
         // Glacial cooling with polar amplification (as the recent-epoch stage).
@@ -248,7 +322,9 @@ impl IceInput<'_> {
         let mut ice = vec![false; n];
         let mut stack: Vec<usize> = (0..n)
             .filter(|&c| {
-                self.land[c] && summer_ok(c) && self.balance(c, 0.0, cool(c), LGM_PRECIP) >= 0.0
+                self.land[c]
+                    && summer_ok(c)
+                    && self.balance(c, 0.0, 1.0, cool(c), LGM_PRECIP) >= 0.0
             })
             .collect();
         for &c in &stack {
@@ -276,6 +352,17 @@ mod tests {
         assert!(pdd(-20.0) < 1e-3);
         assert!((pdd(20.0) - 20.0).abs() < 1e-2);
         assert!((pdd(0.0) - PDD_SIGMA / math::sqrt(math::TAU)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn albedo_share_small_cap_versus_sheet() {
+        // A cap 50 km across feels little of the albedo cooling, a 1000 km sheet nearly all.
+        let share = |d_m: f64| {
+            let h = math::sqrt(2.0 * NYE_H0 * d_m);
+            1.0 - math::exp(-h * h / (2.0 * NYE_H0) / ALBEDO_FETCH_M)
+        };
+        assert!(share(25e3) < 0.1, "{}", share(25e3));
+        assert!(share(1000e3) > 0.9, "{}", share(1000e3));
     }
 
     #[test]

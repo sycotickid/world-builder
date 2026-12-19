@@ -490,6 +490,36 @@ fn run() -> Metrics {
             }
         }
     }
+    // Where the polar classes sit: ET and EF share of all land per 10° band outside
+    // Antarctica, and how much of the ET land stands above 1500 m (alpine tundra).
+    {
+        let mut line = String::from("polar classes by band (% of all land, ET/EF/ET>1.5km):");
+        for lo in (-60..90).step_by(10).rev() {
+            let (mut et, mut ef, mut alpine) = (0.0, 0.0, 0.0);
+            for c in 0..n {
+                let (lat, _) = math::to_lat_lon(mesh.points[c]);
+                if lat < f64::from(lo) || lat >= f64::from(lo + 10) {
+                    continue;
+                }
+                let a = mesh.area[c];
+                match life.koppen[c] {
+                    koppen::ET => {
+                        et += a;
+                        if world.elevation[c] > 1500.0 {
+                            alpine += a;
+                        }
+                    }
+                    koppen::EF => ef += a,
+                    _ => {}
+                }
+            }
+            if et + ef > 0.0 {
+                let pct = |x: f64| 100.0 * x / land;
+                line += &format!(" {lo}: {:.2}/{:.2}/{:.2}", pct(et), pct(ef), pct(alpine));
+            }
+        }
+        println!("{line}");
+    }
     let share = |v: &[f64], tot: f64, f: &dyn Fn(&str) -> bool| -> f64 {
         (0..koppen::KOPPEN_COUNT)
             .filter(|&k| f(koppen::koppen_code(k as u8)))

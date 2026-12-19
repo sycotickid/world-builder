@@ -129,21 +129,18 @@ fn rotate2(v: [f64; 2], ang: f64) -> [f64; 2] {
     [v[0] * c - v[1] * s, v[0] * s + v[1] * c]
 }
 
-pub fn simulate(inp: &OceanInput) -> OceanState {
-    let geo = inp.geo;
+/// Ocean cells in basins big enough for a gyre, and the latitude rows (1° steps from the
+/// south pole) that are ocean all the way around: circumpolar channels, which carry a
+/// wind-driven zonal current instead of a gyre (no eastern boundary to close one). Also
+/// returns the number of big basins.
+fn basins_and_channels(geo: &Geo, ocean: &[bool]) -> (Vec<bool>, [bool; 181], usize) {
     let mesh = geo.mesh;
     let n = geo.len();
-    let r_m = inp.radius_m;
-    let ocean = inp.ocean;
-
-    // Basins; tiny ones are excluded from the gyre solve.
     let (comp, basins) = graph::components(mesh, |c| ocean[c]);
     let big: Vec<bool> = basins.iter().map(|b| b.len() >= MIN_BASIN_CELLS).collect();
     let in_big: Vec<bool> = (0..n)
         .map(|c| comp[c] != u32::MAX && big[comp[c] as usize])
         .collect();
-    // Circumpolar channels: latitude rows that are ocean all the way around. They carry a
-    // wind-driven zonal current instead of a gyre (no eastern boundary to close one).
     let mut open = [false; 181];
     let mut hint = 0u32;
     for (k, o) in open.iter_mut().enumerate() {
@@ -162,6 +159,28 @@ pub fn simulate(inp: &OceanInput) -> OceanState {
         }
         *o = all;
     }
+    (in_big, open, big.iter().filter(|&&b| b).count())
+}
+
+/// Whether each hemisphere (north, south) carries a meridional overturning: a circumpolar
+/// channel blocks it, because with no zonal boundary there is no geostrophic return flow
+/// and the circumpolar current isolates the polar ocean (Drake Passage).
+pub fn overturning(geo: &Geo, ocean: &[bool]) -> [bool; 2] {
+    let (_, open, _) = basins_and_channels(geo, ocean);
+    [
+        !open[91..].iter().any(|&o| o),
+        !open[..90].iter().any(|&o| o),
+    ]
+}
+
+pub fn simulate(inp: &OceanInput) -> OceanState {
+    let geo = inp.geo;
+    let mesh = geo.mesh;
+    let n = geo.len();
+    let r_m = inp.radius_m;
+    let ocean = inp.ocean;
+
+    let (in_big, open, big_basins) = basins_and_channels(geo, ocean);
     let row = |c: usize| ((geo.lat[c].to_degrees() + 90.0).round() as usize).min(180);
     let channel = |c: usize| {
         let k = row(c);
@@ -174,6 +193,24 @@ pub fn simulate(inp: &OceanInput) -> OceanState {
     let moc_south = !open[..90].iter().any(|&o| o);
     let moc_north = !open[91..].iter().any(|&o| o);
 
+    // Subpolar seas that open to the polar ocean (ocean poleward of 45° connected to 75°):
+    // the overturning's warm limb continues through them to sink in the polar sea (Nordic
+    // Seas); elsewhere it turns back in a closed subpolar gyre near 60°.
+    let polar_link: Vec<bool> = {
+        let hi = |c: usize| ocean[c] && geo.lat[c].to_degrees().abs() >= 45.0;
+        let (pc, pb) = graph::components(mesh, hi);
+        let reach: Vec<f64> = pb
+            .iter()
+            .map(|b| {
+                b.iter()
+                    .map(|&c| geo.lat[c as usize].to_degrees().abs())
+                    .fold(0.0, f64::max)
+            })
+            .collect();
+        (0..n)
+            .map(|c| pc[c] != u32::MAX && reach[pc[c] as usize] >= 75.0)
+            .collect()
+    };
     // Annual-mean wind stress and wind.
     let mut tau = vec![[0.0; 2]; n];
     let mut wmean = vec![[0.0; 2]; n];
@@ -308,7 +345,14 @@ pub fn simulate(inp: &OceanInput) -> OceanState {
             let la = lat.abs();
             let open_hemi = if lat >= 0.0 { moc_north } else { moc_south };
             let moc = if open_hemi && in_big[c] {
-                lat.signum() * MOC_SPEED * smoothstep(15.0, 35.0, la) * smoothstep(62.0, 45.0, la)
+                lat.signum()
+                    * MOC_SPEED
+                    * smoothstep(15.0, 35.0, la)
+                    * if polar_link[c] {
+                        smoothstep(80.0, 65.0, la)
+                    } else {
+                        smoothstep(62.0, 45.0, la)
+                    }
             } else {
                 0.0
             };
@@ -368,8 +412,10 @@ pub fn simulate(inp: &OceanInput) -> OceanState {
                 let a = (sst[c] - inp.t_annual[c]).clamp(-SST_MAX, SST_MAX);
                 // Warm water carried into a near-freezing polar sea sinks beneath its cold,
                 // fresh surface layer (halocline) instead of melting the sea ice from above.
+                // Judged at the temperature the inflow itself sets: water warm enough to
+                // keep the sea open stays at the surface (Atlantic water in the Nordic Seas).
                 if a > 0.0 {
-                    a * smoothstep(POLAR_CAP_T.0, POLAR_CAP_T.1, inp.t_annual[c])
+                    a * smoothstep(POLAR_CAP_T.0, POLAR_CAP_T.1, inp.t_annual[c] + a)
                 } else {
                     a
                 }
@@ -385,7 +431,7 @@ pub fn simulate(inp: &OceanInput) -> OceanState {
         sst_anomaly: sst,
         upwelling,
         psi,
-        basins: basins.iter().filter(|b| b.len() >= MIN_BASIN_CELLS).count(),
+        basins: big_basins,
         sor_iterations: iters,
     }
 }

@@ -4,7 +4,7 @@
 
 use super::atmosphere::{Radiative, sat_vapour_hpa};
 use super::circulation::{self, belt_x};
-use super::ebm::{diffusivity_factor, planetary_albedo, surface_albedo};
+use super::ebm::{diffusivity_factor, overturning_factor, planetary_albedo, surface_albedo};
 use super::solar::InsolationTable;
 use crate::config::WorldConfig;
 use crate::graph;
@@ -36,9 +36,19 @@ pub fn zonal_ebm(
 ) -> [f64; NB] {
     let dphi = (180.0 / NB as f64).to_radians();
     let lat = |j: usize| (-90.0 + (j as f64 + 0.5) * 180.0 / NB as f64).to_radians();
+    // A hemisphere overturns unless some band of it below 80° is ocean all the way round
+    // (a circumpolar channel), as in the full model.
+    let channel = |south: bool| {
+        (0..NB).any(|j| {
+            let la = lat(j).to_degrees();
+            (la < 0.0) == south && la.abs() <= 80.0 && land[j] < 1e-6
+        })
+    };
+    let overturning = [!channel(false), !channel(true)];
     let edge_cos = |j: usize| {
         let la = -90.0 + j as f64 * 180.0 / NB as f64;
-        math::cos(la.to_radians()) * diffusivity_factor(la, hadley_deg)
+        math::cos(la.to_radians())
+            * (diffusivity_factor(la, hadley_deg) + overturning_factor(la, hadley_deg, overturning))
     };
     let mut t = [0.0; NB];
     let mut alb = [0.0; NB];

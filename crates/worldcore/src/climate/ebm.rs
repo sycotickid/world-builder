@@ -534,8 +534,28 @@ pub fn diffusivity_factor(lat_deg: f64, hadley_deg: f64) -> f64 {
     1.0 + TROPICAL_BOOST * (1.0 - smoothstep(0.6 * hadley_deg, 1.1 * hadley_deg, lat_deg.abs()))
 }
 
-/// Per-slot diffusion coefficients `D·f(lat_mid)·ℓ/d` (symmetric in i, j).
-pub fn edge_diffusivity(geo: &Geo, d: f64, hadley_deg: f64) -> Vec<f64> {
+/// Share of the extratropical diffusivity added in a hemisphere whose ocean overturns: the
+/// overturning's net poleward heat transport (about a fifth of the total at 30–60°N,
+/// Trenberth & Caron 2001), which a circumpolar channel shuts off (Toggweiler & Bjornsson
+/// 2000).
+pub const OVERTURNING_BOOST: f64 = 0.15;
+
+/// Extra diffusivity factor of the overturning ocean at a latitude, between the Hadley
+/// edge and the subpolar seas where its warm limb sinks.
+pub fn overturning_factor(lat_deg: f64, hadley_deg: f64, overturning: [bool; 2]) -> f64 {
+    let la = lat_deg.abs();
+    if overturning[usize::from(lat_deg < 0.0)] {
+        OVERTURNING_BOOST
+            * smoothstep(1.1 * hadley_deg, 1.6 * hadley_deg, la)
+            * smoothstep(80.0, 60.0, la)
+    } else {
+        0.0
+    }
+}
+
+/// Per-slot diffusion coefficients `D·f(lat_mid)·ℓ/d` (symmetric in i, j). `overturning`
+/// tells which hemispheres (north, south) carry an ocean overturning.
+pub fn edge_diffusivity(geo: &Geo, d: f64, hadley_deg: f64, overturning: [bool; 2]) -> Vec<f64> {
     let mesh = geo.mesh;
     let mut out = vec![0.0; geo.kw.len()];
     for c in 0..geo.len() {
@@ -543,7 +563,10 @@ pub fn edge_diffusivity(geo: &Geo, d: f64, hadley_deg: f64) -> Vec<f64> {
             let j = mesh.nbr[k] as usize;
             let mid = math::normalize(math::add(mesh.points[c], mesh.points[j]));
             let lat = math::asin(mid[2].clamp(-1.0, 1.0)).to_degrees();
-            out[k] = d * diffusivity_factor(lat, hadley_deg) * geo.kw[k];
+            out[k] = d
+                * (diffusivity_factor(lat, hadley_deg)
+                    + overturning_factor(lat, hadley_deg, overturning))
+                * geo.kw[k];
         }
     }
     out
