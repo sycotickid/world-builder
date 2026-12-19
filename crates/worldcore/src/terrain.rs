@@ -339,8 +339,9 @@ fn cell_terms(
     if !f.land_like[c] {
         let mut b = b0;
         let dt = d(&f.trench);
+        // Trench trough ≈ 60 km wide (Earth's trenches are 50–100 km across).
         if dt.is_finite() {
-            b -= 2600.0 * math::exp(-(dt / 110.0) * (dt / 110.0));
+            b -= 2600.0 * math::exp(-(dt / 60.0) * (dt / 60.0));
         }
         detail += noise::fbm(s.abyss, math::scale(p, r / 150.0), 4, 2.0, 0.5) * 260.0;
         return Parts {

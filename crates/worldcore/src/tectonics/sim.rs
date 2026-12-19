@@ -2244,13 +2244,7 @@ pub fn isostasy(crust: u8, thick: f32, age: f32, g_rel: f32) -> f32 {
     if is_cont(crust) {
         400.0 + (thick - CONT_THICKNESS) * lift
     } else {
-        let a = age.max(0.0);
-        let depth = if a <= 80.0 {
-            2600.0 + 345.0 * a.sqrt()
-        } else {
-            2600.0 + 345.0 * 80f32.sqrt() + (a - 80.0) * 4.0
-        };
-        -depth.min(6500.0) + (thick - OCEAN_THICKNESS).max(0.0) * lift
+        -ocean_depth_gdh1(age) + (thick - OCEAN_THICKNESS).max(0.0) * lift
     }
 }
 
@@ -2410,6 +2404,22 @@ fn rift_opening(
         .map(|cell| cell.1)
         .sum();
     (pole_at(pole), closing)
+}
+
+/// Depth of sediment-free oceanic basement below the ridge datum (m) for floor of
+/// `age_myr`: the GDH1 plate model of Stein & Stein (1992), fitted jointly to depth and
+/// heat flow. Half-space √t subsidence while the plate is young, then an exponential
+/// approach to 5651 m once the 95 km plate has cooled through, so old floor flattens
+/// instead of deepening forever.
+#[inline]
+pub fn ocean_depth_gdh1(age_myr: f32) -> f32 {
+    let t = f64::from(age_myr.max(0.0));
+    let d = if t < 20.0 {
+        2600.0 + 365.0 * math::sqrt(t)
+    } else {
+        5651.0 - 2473.0 * math::exp(-0.0278 * t)
+    };
+    d as f32
 }
 
 /// Unit tangent at `p` pointing toward `q`.

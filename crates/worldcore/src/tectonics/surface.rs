@@ -41,10 +41,24 @@ use super::{CrustType, OCEAN_THICKNESS, is_cont};
 
 /// Surface lift per metre of sediment at Earth gravity (light sediment over mantle).
 pub const SED_LIFT: f32 = 0.30;
+/// Surface lift per metre of sediment on oceanic crust, which lies under water: the
+/// column displaces water, not air, so it lifts the floor by (ρm − ρs)/(ρm − ρw) =
+/// (3300 − 2310)/(3300 − 1030) ≈ 0.44.
+pub const SED_LIFT_SUBMARINE: f32 = 0.44;
 /// Surface lift per metre of crustal rock at Earth gravity (matches `isostasy`).
 pub const ROCK_LIFT: f32 = 0.15;
-/// Depth of wave base: rivers fill the shelf up to this depth below sea level (m).
-const SHELF_DEPTH: f32 = 80.0;
+/// Depth of wave base: rivers fill the inner shelf up to this depth below sea level (m).
+const WAVE_BASE: f32 = crate::consts::WAVE_BASE_M as f32;
+/// Shelf break (m below sea level): the shelf progrades seaward at this depth once its
+/// inner part is filled to wave base.
+const SHELF_BREAK: f32 = crate::consts::SHELF_BREAK_M as f32;
+/// Pelagic rain on oceanic floor (m of sediment per Myr): red clay everywhere, plus
+/// carbonate ooze above the carbonate compensation depth (blended between `CCD_TOP` and
+/// `CCD_BOTTOM` m below sea level). Earth: clay ≈ 1 mm/kyr, ooze ≈ 10–50 m/Myr.
+const PELAGIC_CLAY: f64 = 1.0;
+const PELAGIC_OOZE: f64 = 9.0;
+const CCD_TOP: f64 = 4200.0;
+const CCD_BOTTOM: f64 = 4800.0;
 /// E-folding time of the recent-uplift memory (Myr).
 const RECENT_MYR: f64 = 20.0;
 /// Fluvial erodibility in physical units (1/Myr) at erodibility 1, for the n = 2 stream
@@ -234,10 +248,22 @@ fn mantle_topo(blobs: &[Blob], hotspots: &[Vec3], p: Vec3) -> f64 {
     v
 }
 
+/// Surface lift per metre of sediment on a parcel of crust type `crust` at relative
+/// gravity `g`: chosen by crust type (oceanic crust is submarine) rather than by sea level,
+/// because the equilibrium is computed before this step's sea level is solved.
+#[inline]
+pub fn sediment_lift(crust: u8, g: f32) -> f32 {
+    if is_cont(crust) {
+        SED_LIFT / g
+    } else {
+        SED_LIFT_SUBMARINE / g
+    }
+}
+
 /// Per-parcel local equilibrium surface (raw datum, m): crust and sediment isostasy.
 #[inline]
 fn local_eq(st: &SimState, c: usize, g: f32) -> f32 {
-    isostasy(st.crust[c], st.thick[c], st.age[c], g) + SED_LIFT / g * st.sed[c]
+    isostasy(st.crust[c], st.thick[c], st.age[c], g) + sediment_lift(st.crust[c], g) * st.sed[c]
 }
 
 /// Equilibrium surface of the current crust (raw datum, m): local isostasy, flexural
@@ -648,8 +674,9 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
         // (sediment first, then rock; each rebounds isostatically).
         let lower = ((WAVE * k * dt).min(0.5) * f64::from(h[c] - sl)) as f32;
         let sed_left = (st.sed[c] - removed[c]).max(0.0);
-        let from_sed = (lower / sed_lift).min(sed_left);
-        let rest = lower - from_sed * sed_lift;
+        let lift = sediment_lift(st.crust[c], g);
+        let from_sed = (lower / lift).min(sed_left);
+        let rest = lower - from_sed * lift;
         // A volcanic island is cut down through its pile (guyots) before its basement.
         let pile = st.volc.get(c).map_or(0.0, |v| v.pile);
         let from_pile = (rest / VOLC_LIFT).min(pile);
@@ -696,8 +723,8 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
         }
     }
 
-    // Marine deposition: fill the shelf to wave base, spreading along it, then build the
-    // slope and rise beyond the shelf edge.
+    // Marine deposition: fill the inner shelf to wave base, prograde the shelf seaward at
+    // the shelf-break depth, then build the slope and rise beyond the shelf edge.
     let mut hm = h.clone();
     for (o, &inflow) in sea_in.iter().enumerate() {
         let mut vol = inflow;
@@ -709,18 +736,20 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
         for hop in 0..16 {
             visited[hop] = c as u32;
             let a = mesh.area[c];
-            let room = (sl - SHELF_DEPTH - hm[c]).max(0.0);
-            let cap = f64::from(room / sed_lift) * a;
+            let lift = sediment_lift(st.crust[c], g);
+            let fill_depth = if hop == 0 { WAVE_BASE } else { SHELF_BREAK };
+            let room = (sl - fill_depth - hm[c]).max(0.0);
+            let cap = f64::from(room / lift) * a;
             let take = vol.min(cap);
             let d = (take / a) as f32;
             dep[c] += d;
-            hm[c] += d * sed_lift;
+            hm[c] += d * lift;
             vol -= take;
             if vol <= 1e-12 {
                 break;
             }
-            // Next: the shallowest neighbouring sea cell still below wave base, else the
-            // deepest neighbour (over the shelf edge).
+            // Next: the shallowest neighbouring sea cell still below the shelf break, else
+            // the deepest neighbour (over the shelf edge).
             let mut best_shelf: Option<(f32, usize)> = None;
             let mut best_deep: Option<(f32, usize)> = None;
             for &j in mesh.neighbors(c) {
@@ -728,7 +757,7 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
                 if hm[j] >= sl || visited.contains(&(j as u32)) {
                     continue;
                 }
-                let room = sl - SHELF_DEPTH - hm[j];
+                let room = sl - SHELF_BREAK - hm[j];
                 if room > 1.0 {
                     if best_shelf.is_none_or(|b| room < b.0) {
                         best_shelf = Some((room, j));
@@ -746,7 +775,7 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
         if vol > 0.0 {
             let d = (vol / mesh.area[c]) as f32;
             dep[c] += d;
-            hm[c] += d * sed_lift;
+            hm[c] += d * sediment_lift(st.crust[c], g);
         }
     }
 
@@ -774,6 +803,12 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
         .enumerate()
         .map(|(c, (((((sed, volc), thick), exhum), hc), col))| {
             let land = *hc >= sl;
+            let lift = sediment_lift(crust[c], g);
+            let (clay, ooze) = if land || is_cont(crust[c]) {
+                (0.0, 0.0)
+            } else {
+                pelagic(sl - hm[c], dt)
+            };
             let (carb, basalt, diss) = if is_cont(crust[c]) {
                 strata_sources(
                     col,
@@ -790,7 +825,7 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
                 (0.0, 0.0, 0.0)
             };
             let r = removed[c] + diss;
-            let d = dep[c] + carb + basalt;
+            let d = dep[c] + carb + basalt + clay + ooze;
             let sed0 = *sed;
             let mut dz = 0.0f32;
             let mut ex = [r.max(0.0), 0.0, 0.0, d.max(0.0), 0.0];
@@ -804,11 +839,11 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
                 ex[2] = from_sed;
                 *thick = (*thick - from_rock / 1000.0).max(OCEAN_THICKNESS);
                 *exhum += from_rock;
-                dz -= from_sed * sed_lift + from_pile * VOLC_LIFT + from_rock * rock_lift;
+                dz -= from_sed * lift + from_pile * VOLC_LIFT + from_rock * rock_lift;
             }
             if d > 0.0 {
                 *sed += d;
-                dz += d * sed_lift;
+                dz += d * lift;
             }
             if is_cont(crust[c]) {
                 let x = lithify_deep_cover(sed, thick, burial);
@@ -836,6 +871,8 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
                 } else {
                     col.deposit(Lith::Shale, clastic);
                 }
+                col.deposit(Lith::Shale, clay);
+                col.deposit(Lith::Carbonate, ooze);
                 col.deposit(Lith::Carbonate, carb);
                 col.deposit(Lith::Basalt, basalt);
                 col.fit(*sed);
@@ -896,6 +933,16 @@ pub fn fluvial_k(spacing: f64, radius_km: f64) -> f64 {
 pub fn diffusion_k(spacing: f64, radius_km: f64) -> f32 {
     let dx = spacing * radius_km * 1000.0;
     (KAPPA_M2_PER_YR * 1.0e6 / (dx * dx)) as f32
+}
+
+/// Pelagic sediment (clay, carbonate ooze) settling this step on oceanic floor `depth`
+/// m below sea level: ooze only above the carbonate compensation depth.
+fn pelagic(depth: f32, dt: f64) -> (f32, f32) {
+    let above_ccd = math::smoothstep(CCD_BOTTOM, CCD_TOP, f64::from(depth));
+    (
+        (PELAGIC_CLAY * dt) as f32,
+        (PELAGIC_OOZE * above_ccd * dt) as f32,
+    )
 }
 
 /// Precipitation proxy below which land deposits are dry-climate facies.
@@ -962,6 +1009,55 @@ mod tests {
             quality: Quality::Draft,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn gdh1_depth_age_curve() {
+        use super::super::sim::ocean_depth_gdh1;
+        assert!((ocean_depth_gdh1(0.0) - 2600.0).abs() < 1e-3);
+        let before = ocean_depth_gdh1(19.999);
+        let after = ocean_depth_gdh1(20.0);
+        assert!((before - after).abs() < 5.0, "{before} vs {after}");
+        let mut last = 0.0;
+        for t in 0..400 {
+            let d = ocean_depth_gdh1(t as f32);
+            assert!(d >= last, "not monotonic at {t} Myr");
+            last = d;
+        }
+        assert!((ocean_depth_gdh1(1000.0) - 5651.0).abs() < 1.0);
+        // Old floor flattens: 180 Myr floor is within 20 m of the asymptote.
+        assert!(5651.0 - ocean_depth_gdh1(180.0) < 20.0);
+        let oceanic = CrustType::Oceanic as u8;
+        assert_eq!(
+            isostasy(oceanic, OCEAN_THICKNESS, 100.0, 1.0),
+            -ocean_depth_gdh1(100.0)
+        );
+    }
+
+    #[test]
+    fn sediment_lift_by_crust_type() {
+        let ocean = sediment_lift(CrustType::Oceanic as u8, 1.0);
+        let cont = sediment_lift(CrustType::Continental as u8, 1.0);
+        assert!((ocean - 0.44).abs() < 1e-6);
+        assert!((cont - 0.30).abs() < 1e-6);
+        assert!((sediment_lift(CrustType::Oceanic as u8, 2.0) - 0.22).abs() < 1e-6);
+    }
+
+    #[test]
+    fn pelagic_rain_on_old_floor() {
+        use super::super::sim::ocean_depth_gdh1;
+        let mut sed = 0.0f32;
+        for t in 0..150 {
+            let depth = ocean_depth_gdh1(t as f32) - SED_LIFT_SUBMARINE * sed;
+            let (clay, ooze) = pelagic(depth, 1.0);
+            sed += clay + ooze;
+        }
+        assert!(
+            (200.0..=600.0).contains(&sed),
+            "150 Myr floor carries {sed} m"
+        );
+        // Below the compensation depth only clay settles.
+        assert_eq!(pelagic(5500.0, 1.0), (1.0, 0.0));
     }
 
     #[test]
