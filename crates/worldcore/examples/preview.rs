@@ -487,11 +487,18 @@ fn main() {
     };
     let layers = args.next().unwrap_or_else(|| "elevation".into());
     std::fs::create_dir_all(&out).unwrap();
-    let cfg = WorldConfig {
+    let mut cfg = WorldConfig {
         seed,
         quality,
         ..Default::default()
     };
+    // `PREVIEW_MYR=3000` runs a longer timeline.
+    if let Some(m) = std::env::var("PREVIEW_MYR")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        cfg.timeline.duration_myr = m;
+    }
     let ctx = Ctx::silent();
     let t = Instant::now();
     let mut h = History::new(&cfg);

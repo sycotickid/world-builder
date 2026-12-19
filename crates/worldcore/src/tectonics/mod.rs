@@ -6,6 +6,7 @@
 //! * [`upsample`]: maps a coarse history state onto a finer Phase F mesh.
 
 pub mod init;
+pub mod shape;
 pub mod sim;
 pub mod strata;
 pub mod surface;

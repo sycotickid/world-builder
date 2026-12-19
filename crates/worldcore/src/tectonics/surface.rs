@@ -4,7 +4,7 @@
 //! thickness plus a lighter sediment layer), depressed regionally beside thick loads
 //! (flexural foreland basins), and lifted or lowered by slowly drifting mantle swells and
 //! hotspot plumes (dynamic topography). Erosion and deposition move mass between parcels:
-//! * **Fluvial erosion:** stream-power law `E = K·A^m·S` (`m = 0.5`, `n = 1`), solved
+//! * **Fluvial erosion:** stream-power law `E = K·A^m·S^n` (`m = 0.5`, `n = 2`), solved
 //!   implicitly along a priority-flood drainage stack (Braun & Willett 2013), with `K` set by
 //!   rock erodibility and a latitude/continentality precipitation proxy.
 //! * **Hillslope diffusion** between land parcels.

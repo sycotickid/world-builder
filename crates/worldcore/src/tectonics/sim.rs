@@ -130,8 +130,20 @@ const RESAMPLE_EVERY: u32 = 5;
 /// spreading. Most thinning of ranges comes from erosion (`surface`); this was 85 Myr when
 /// it stood in for erosion too.
 const LOWER_CRUST_FLOW_MYR: f64 = 250.0;
+/// Relaxation time (Myr) of an orogen's thickened crust with no convergence within reach (8 cells):
+/// a belt whose collision or subduction has stopped collapses and is planed down within a
+/// few hundred Myr (old orogens such as the Appalachians or Urals keep only modest roots).
+/// With the 250 Myr flow alone, mean continental thickness crept from 36 to 46 km over
+/// 3 Gyr and long timelines ended with half the land above 1 km.
+const IDLE_BELT_FLOW_MYR: f64 = 80.0;
 /// Relaxation time (Myr) of an arc's thick crust once subduction beneath it has stopped.
 const RELIC_ARC_MYR: f64 = 45.0;
+/// Crust thicker than this (km) spreads under its own weight even while convergence goes
+/// on: the hot, weak lower crust of a doubled orogen flows out sideways (gravitational
+/// collapse, channel flow), so plateaus such as Tibet stall near 70 km.
+const COLLAPSE_KM: f32 = 65.0;
+/// Relaxation time (Myr) of crust above `COLLAPSE_KM`.
+const COLLAPSE_MYR: f64 = 20.0;
 /// Thickest continental crust (km): doubled crust under the greatest collisional
 /// plateaus (Tibet, ≈ 75–80 km).
 pub const MAX_THICKNESS: f32 = 80.0;
@@ -492,19 +504,45 @@ impl SimState {
                 };
                 match nf {
                     0 => {
-                        // Gap: ridge or rift.
+                        // Gap: ridge or rift. Continental crust is never created here: a
+                        // continent drifting off leaves ocean floor behind it (its trailing
+                        // crust would otherwise be copied into every gap and grow a ribbon
+                        // that heals back to full thickness), and only a continent torn
+                        // between two plates leaves a thinning rift.
                         let keep = st.plate[c];
                         let plate = if st.plates[keep as usize].alive {
                             keep
                         } else {
                             cands[0]
                         };
-                        let cont_nb = mesh
-                            .neighbors(c)
+                        let nbs = mesh.neighbors(c);
+                        let cont_nb = nbs
                             .iter()
                             .filter(|&&nb| is_cont(st.crust[nb as usize]))
                             .count();
-                        if is_cont(st.crust[c]) && cont_nb >= 3 && st.thick[c] * 0.8 > 20.0 {
+                        let torn = nbs.iter().any(|&nb| {
+                            st.plate[nb as usize] != plate && is_cont(st.crust[nb as usize])
+                        });
+                        if !torn && is_cont(st.crust[c]) && cont_nb + 1 >= nbs.len() {
+                            // Rounding hole inside one plate's continent: keep the crust.
+                            Cell {
+                                plate,
+                                crust: st.crust[c],
+                                age: st.age[c],
+                                thick: st.thick[c],
+                                uplift: st.uplift[c],
+                                surf: st.surf[c],
+                                sed: st.sed[c],
+                                exhum: st.exhum[c],
+                                upl: st.upl[c],
+                                collision: None,
+                                src: u32::MAX,
+                            }
+                        } else if torn
+                            && is_cont(st.crust[c])
+                            && cont_nb >= 3
+                            && st.thick[c] * 0.8 > 20.0
+                        {
                             Cell {
                                 plate,
                                 crust: CrustType::Rift as u8,
@@ -597,7 +635,7 @@ impl SimState {
             // The volcanic record rides with the reference crust (kept out of `Cell` to keep
             // the advection pass lean): a rift gap keeps its own, new ocean floor has none.
             self.volc[c] = match cell.src {
-                u32::MAX if cell.crust == CrustType::Rift as u8 => self.volc[c],
+                u32::MAX if is_cont(cell.crust) => self.volc[c],
                 u32::MAX => Volc::NONE,
                 s => self.reference.volc[s as usize],
             };
@@ -769,6 +807,8 @@ impl SimState {
         // margins → shelves; thick, stable interiors), orogens erode, oceanic crust subsides.
         let hops = coast_hops(mesh, &self.crust);
         let ek = (1.0 - math::exp(-dt / LOWER_CRUST_FLOW_MYR)) as f32;
+        let ek_idle = (1.0 - math::exp(-dt / IDLE_BELT_FLOW_MYR)) as f32;
+        let ec = (1.0 - math::exp(-dt / COLLAPSE_MYR)) as f32;
         let ef = (1.0 - math::exp(-dt / 18.0)) as f32;
         let er = (1.0 - math::exp(-dt / RELIC_ARC_MYR)) as f32;
         let esl = (1.0 - math::exp(-dt / 250.0)) as f32;
@@ -790,7 +830,8 @@ impl SimState {
                     }
                     CrustType::Orogen | CrustType::VolcanicArc => {
                         if th > tgt {
-                            th - (th - tgt) * ek
+                            let th = th - (th - COLLAPSE_KM).max(0.0) * ec;
+                            th - (th - tgt) * if hop[c] == u8::MAX { ek_idle } else { ek }
                         } else {
                             th + (tgt - th) * ef
                         }
@@ -863,7 +904,12 @@ impl SimState {
     /// Keeps continental crust coherent: removes one-cell spurs and tiny shards left by
     /// resampling, fills notches and holes (curvature smoothing at the cell scale), and
     /// regulates total continental area toward its initial fraction by accreting or
-    /// drowning passive-margin cells, so the land/ocean hypsometry stays bimodal.
+    /// drowning coastal cells, so the land/ocean hypsometry stays bimodal. A surplus (arc
+    /// growth adds crust) drowns the narrowest crust first: strips, spits and relic arc or
+    /// orogen ribbons, measured by the continental share of the two-ring neighbourhood.
+    /// Cratons and active margins never drown; broad coasts only slowly. (Drowning broad
+    /// coasts evenly while arcs kept adding ribbons replaced compact continents by belts
+    /// over ≈ 1 Gyr.)
     fn regularize(&mut self, mesh: &SphereMesh, params: &SimParams, key: Key) {
         let n = mesh.len();
         let total: f64 = mesh.area.iter().sum();
@@ -893,19 +939,45 @@ impl SimState {
                 let u = key.unit(c as u64, 41, 0);
                 let ct = st.crust[c];
                 if is_cont(ct) {
-                    if ct == CrustType::VolcanicArc as u8 || ct == CrustType::Rift as u8 {
+                    let arc = ct == CrustType::VolcanicArc as u8;
+                    if ct == CrustType::Rift as u8 || kc_any == nbs.len() {
                         return 0;
                     }
-                    // Surplus: passive-margin cells subside (fewest continental
-                    // neighbours first, so capes and spits go before straight coasts).
-                    let surplus = deficit < -0.002
-                        && ct != CrustType::Orogen as u8
-                        && kc_any < nbs.len()
-                        && u < rate * if kc_any <= 3 { 1.0 } else { 0.3 };
-                    if kc_any <= 1 || surplus {
+                    // One-cell spurs drown (island arcs excepted: they start as one cell).
+                    if kc_any <= 1 && !arc {
                         return 1;
                     }
-                    0
+                    if deficit >= -0.002
+                        || ct == CrustType::Craton as u8
+                        || st.boundary[c] != Boundary::None as u8
+                    {
+                        return 0;
+                    }
+                    // Surplus: coastal crust subsides, narrowest first (spits, strips and
+                    // relic island arcs before the coasts of broad continents).
+                    let (mut k2, mut r2) = (0usize, 0usize);
+                    for &a in nbs {
+                        for &b in mesh.neighbors(a as usize) {
+                            let b = b as usize;
+                            if b != c && !nbs.contains(&(b as u32)) {
+                                r2 += 1;
+                                k2 += usize::from(is_cont(st.crust[b]));
+                            }
+                        }
+                    }
+                    let f2 = (kc_any + k2) as f64 / (nbs.len() + r2).max(1) as f64;
+                    // Belts (orogens, arcs) go only as strips; their broad parts stay.
+                    let belt = arc || ct == CrustType::Orogen as u8;
+                    let w = if f2 < 0.45 {
+                        1.0
+                    } else if belt {
+                        0.0
+                    } else if f2 < 0.6 {
+                        0.35
+                    } else {
+                        0.1
+                    };
+                    u8::from(u < rate * w)
                 } else {
                     if same != nbs.len() || st.thick[c] > 12.0 {
                         return 0;
@@ -1120,14 +1192,30 @@ impl SimState {
             .retain(|k, _| k.0 as usize != gone && k.1 as usize != gone);
     }
 
+    /// Adds a plate, reusing the lowest dead plate id no cell still carries, so ids stay
+    /// small (`u16`) and per-plate loops do not grow over billions of years.
     fn new_plate(&mut self, w: Vec3, drive: Vec3, boost: Vec3) -> u16 {
-        self.plates.push(PlateState {
+        let ps = PlateState {
             w,
             alive: true,
             born_myr: self.time_myr,
             drive,
             boost,
-        });
+        };
+        let dead: Vec<bool> = self.plates.iter().map(|p| !p.alive).collect();
+        if dead.iter().any(|&d| d) {
+            let mut used = vec![false; self.plates.len()];
+            for &q in &self.plate {
+                used[q as usize] = true;
+            }
+            if let Some(id) = (0..self.plates.len()).find(|&i| dead[i] && !used[i]) {
+                self.plates[id] = ps;
+                let id16 = id as u16;
+                self.contact.retain(|k, _| k.0 != id16 && k.1 != id16);
+                return id16;
+            }
+        }
+        self.plates.push(ps);
         (self.plates.len() - 1) as u16
     }
 
@@ -1454,19 +1542,46 @@ impl SimState {
         stats: &PlateStats,
     ) -> bool {
         let pu = p as u64;
-        let c0 = math::normalize(stats.cont_c[p]);
-        let r_cont = math::sqrt(stats.cont_area[p] / math::PI);
+        let mut c0 = math::normalize(stats.cont_c[p]);
+        let mut r_cont = math::sqrt(stats.cont_area[p] / math::PI);
         let cells: Vec<usize> = (0..mesh.len())
             .filter(|&c| self.plate[c] as usize == p)
             .collect();
-        let cont_cells: Vec<usize> = cells
+        let mut cont_cells: Vec<usize> = cells
             .iter()
             .copied()
             .filter(|&c| is_cont(self.crust[c]))
             .collect();
+        // The rift splits the plate's largest continental block; other blocks on the plate
+        // go whole to one side.
+        let (_, comps) = graph::components(mesh, |c| {
+            self.plate[c] as usize == p && is_cont(self.crust[c])
+        });
+        let main_block = comps
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.len().cmp(&b.1.len()).then(b.0.cmp(&a.0)))
+            .map(|(i, _)| i as u32);
+        let mut in_block = Vec::new();
+        if let Some(mb) = main_block {
+            cont_cells = comps[mb as usize].iter().map(|&c| c as usize).collect();
+            cont_cells.sort_unstable();
+            let mut s = [0.0; 3];
+            let mut a = 0.0;
+            for &c in &cont_cells {
+                s = math::add(s, math::scale(mesh.points[c], mesh.area[c]));
+                a += mesh.area[c];
+            }
+            c0 = math::normalize(s);
+            r_cont = math::sqrt(a / math::PI);
+            in_block = vec![false; mesh.len()];
+            for &c in &cont_cells {
+                in_block[c] = true;
+            }
+        }
         let band = 1.5 * mesh.spacing;
-        let mut best: Option<(f64, Vec3, Vec3)> = None;
-        for j in 0..12u64 {
+        let mut best: Option<(f64, Vec3, Vec3, f64)> = None;
+        for j in 0..24u64 {
             let (e, nn) = math::tangent_basis(c0);
             let a = key.unit(pu, 50, j) * math::TAU;
             let axis = math::add(math::scale(e, math::cos(a)), math::scale(nn, math::sin(a)));
@@ -1478,7 +1593,7 @@ impl SimState {
                 math::scale(nn, math::sin(th)),
             );
             let m = math::normalize(math::cross(o, t));
-            let (mut sa, mut sb, mut cross_a, mut weak) = (0.0, 0.0, 0.0, 0.0);
+            let (mut sa, mut sb, mut cross_a, mut weak, mut crat) = (0.0, 0.0, 0.0, 0.0, 0.0);
             for &c in &cont_cells {
                 let s = math::dot(mesh.points[c], m);
                 let ar = mesh.area[c];
@@ -1490,6 +1605,9 @@ impl SimState {
                 if s.abs() < band {
                     cross_a += ar;
                     let ct = self.crust[c];
+                    if ct == CrustType::Craton as u8 {
+                        crat += ar;
+                    }
                     if ct == CrustType::Orogen as u8
                         || ct == CrustType::Rift as u8
                         || ct == CrustType::VolcanicArc as u8
@@ -1503,14 +1621,42 @@ impl SimState {
             if bal < 0.2 {
                 continue;
             }
-            let score = cross_a * (1.25 - bal) - 0.7 * weak;
+            if !in_block.is_empty() {
+                // Both halves must stay broad: reject cuts that leave a strip (most of a
+                // half's cells on its coast or on the rift).
+                let (mut edge, mut tot) = ([0usize; 2], [0usize; 2]);
+                for &c in &cont_cells {
+                    let sd = usize::from(math::dot(mesh.points[c], m) > 0.0);
+                    tot[sd] += 1;
+                    if mesh.neighbors(c).iter().any(|&nb| {
+                        let nb = nb as usize;
+                        !in_block[nb] || usize::from(math::dot(mesh.points[nb], m) > 0.0) != sd
+                    }) {
+                        edge[sd] += 1;
+                    }
+                }
+                if (0..2).any(|k| edge[k] * 100 > tot[k].max(1) * 40) {
+                    continue;
+                }
+            }
+            let k_crat = 4.0;
+            let score = cross_a * (1.25 - bal) - 0.7 * weak + k_crat * crat;
             if best.as_ref().is_none_or(|b| score < b.0) {
-                best = Some((score, o, m));
+                best = Some((score, o, m, crat));
             }
         }
-        let Some((_, o, m)) = best else {
+        let Some((_, o, m, crat)) = best else {
             return false;
         };
+        // Cratons resist rifting: no breakup through more than a sliver of craton.
+        let cell_a = 4.0 * math::PI / mesh.len() as f64;
+        // A supercontinent (≥ 6 % of the sphere) usually tears anyway, along its weakest
+        // line: insulated mantle beneath it drives breakup. Refusing half of these cuts kept
+        // supercontinents together too long, with wide shelves and low coastal plains.
+        let big = stats.cont_area[p] >= 2.0 * 0.03 * 4.0 * math::PI;
+        if crat > 3.0 * cell_a && (!big || key.unit(pu, 57, 0) > 0.85) {
+            return false;
+        }
         let nseed = key.derive("rift-noise").child(pu).0;
         let wobble = |q: Vec3| 0.05 * noise::fbm(nseed, math::scale(q, 2.5), 3, 2.0, 0.5);
         let s = cm_per_yr_to_rad_per_myr(2.0 + 3.0 * key.unit(pu, 23, 0), params.radius_km)
@@ -1520,6 +1666,7 @@ impl SimState {
         self.plates[p].born_myr = self.time_myr;
         let three = key.unit(pu, 53, 0) < 0.3;
         let mut arms_ok = false;
+        let mut new_id = p as u16;
         if three {
             // Triple junction: three arms ~120° apart from `o`, each sector drifts outward.
             let (e, nn) = math::tangent_basis(o);
@@ -1542,12 +1689,31 @@ impl SimState {
             let mut area = [0.0; 3];
             let sec: Vec<usize> = cells.iter().map(|&c| sector(mesh.points[c])).collect();
             for (i, &c) in cells.iter().enumerate() {
-                if is_cont(self.crust[c]) {
+                if is_cont(self.crust[c]) && (in_block.is_empty() || in_block[c]) {
                     area[sec[i]] += mesh.area[c];
                 }
             }
             let tot: f64 = area.iter().sum();
-            if area.iter().all(|&a| a > 0.12 * tot) {
+            let min_sec = if in_block.is_empty() { 0.12 } else { 0.2 };
+            // Arms through cratons: count craton cells on a sector boundary.
+            let crat_ok = {
+                let mut sec_of = vec![u8::MAX; mesh.len()];
+                for (i, &c) in cells.iter().enumerate() {
+                    sec_of[c] = sec[i] as u8;
+                }
+                let k = cells
+                    .iter()
+                    .filter(|&&c| {
+                        self.crust[c] == CrustType::Craton as u8
+                            && mesh.neighbors(c).iter().any(|&nb| {
+                                let s = sec_of[nb as usize];
+                                s != u8::MAX && s != sec_of[c]
+                            })
+                    })
+                    .count();
+                k <= 4
+            };
+            if crat_ok && area.iter().all(|&a| a > min_sec * tot) {
                 arms_ok = true;
                 let mut ids = [p as u16; 3];
                 for (k, id) in ids.iter_mut().enumerate() {
@@ -1562,6 +1728,7 @@ impl SimState {
                         self.plates[p].boost = math::add(self.plates[p].boost, boost);
                     } else {
                         *id = self.new_plate(math::add(w_old, boost), drive, boost);
+                        new_id = *id;
                     }
                 }
                 for (i, &c) in cells.iter().enumerate() {
@@ -1574,10 +1741,30 @@ impl SimState {
             self.plates[p].w = math::sub(w_old, r);
             self.plates[p].boost = math::sub(self.plates[p].boost, r);
             let id = self.new_plate(math::add(w_old, r), drive, r);
+            new_id = id;
             for &c in &cells {
                 let q = mesh.points[c];
                 if math::dot(q, m) + wobble(q) > 0.0 {
                     self.plate[c] = id;
+                }
+            }
+        }
+        // Other continental blocks of the plate stay whole, with the plate most of them
+        // fell on.
+        for (i, comp) in comps.iter().enumerate() {
+            if Some(i as u32) == main_block {
+                continue;
+            }
+            let mut tally: BTreeMap<u16, f64> = BTreeMap::new();
+            for &c in comp {
+                *tally.entry(self.plate[c as usize]).or_insert(0.0) += mesh.area[c as usize];
+            }
+            if let Some((&q, _)) = tally
+                .iter()
+                .max_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(a.0)))
+            {
+                for &c in comp {
+                    self.plate[c as usize] = q;
                 }
             }
         }
@@ -1587,7 +1774,7 @@ impl SimState {
             kind: EventKind::Rift,
             lat,
             lon,
-            plates: (p as u16, (self.plates.len() - 1) as u16),
+            plates: (p as u16, new_id),
         });
         true
     }
@@ -1611,7 +1798,6 @@ impl SimState {
         );
         let m = math::normalize(math::cross(c0, t));
         let nseed = key.derive("rift-noise").child(pu).0;
-        let new_id = self.plates.len() as u16;
         let mut moved = Vec::new();
         for c in 0..mesh.len() {
             if self.plate[c] as usize != p {
@@ -1621,6 +1807,30 @@ impl SimState {
             if math::dot(q, m) + 0.08 * noise::fbm(nseed, math::scale(q, 2.5), 3, 2.0, 0.5) > 0.0 {
                 moved.push(c);
             }
+        }
+        {
+            // Continental blocks on the plate go whole to the side holding most of them.
+            let mut side = vec![false; mesh.len()];
+            for &c in &moved {
+                side[c] = true;
+            }
+            let (_, comps) = graph::components(mesh, |c| {
+                self.plate[c] as usize == p && is_cont(self.crust[c])
+            });
+            for comp in comps {
+                let (mut a_in, mut a_all) = (0.0, 0.0);
+                for &c in &comp {
+                    a_all += mesh.area[c as usize];
+                    if side[c as usize] {
+                        a_in += mesh.area[c as usize];
+                    }
+                }
+                let to = a_in * 2.0 >= a_all;
+                for &c in &comp {
+                    side[c as usize] = to;
+                }
+            }
+            moved = (0..mesh.len()).filter(|&c| side[c]).collect();
         }
         if moved.is_empty() {
             return false;
@@ -1634,7 +1844,6 @@ impl SimState {
         self.plates[p].boost = math::sub(self.plates[p].boost, r);
         self.plates[p].born_myr = self.time_myr;
         let id = self.new_plate(math::add(w_old, r), drive, r);
-        debug_assert_eq!(id, new_id);
         for c in moved {
             self.plate[c] = id;
         }

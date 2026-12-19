@@ -183,6 +183,20 @@ fn capped_and_local() {
                 || coast(c)
         })
         .collect();
+    // Outwash trains: meltwater carries its load up to 8 cells down the flow paths that
+    // leave a former ice margin, channelled or not.
+    for c in (0..n).filter(|&c| ep.ice_lgm[c] >= 0.5) {
+        for &j in w.mesh.neighbors(c) {
+            let mut cur = j as usize;
+            for _ in 0..8 {
+                dom[cur] = true;
+                match h0.flow_to[cur] {
+                    crate::hydro::NO_FLOW => break,
+                    r => cur = r as usize,
+                }
+            }
+        }
+    }
     for _ in 0..2 {
         dom = (0..n)
             .map(|c| dom[c] || w.mesh.neighbors(c).iter().any(|&j| dom[j as usize]))
