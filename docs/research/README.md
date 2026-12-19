@@ -1,6 +1,8 @@
 # Research: making Terracana's generation more consistent, reliable and realistic
 
-Status: research only (Dec 2026). Nothing here is implemented yet. Each entry below is a
+Status: research only (Dec 2026). Nothing here is implemented yet. Implementation-ready design
+notes and the priority order for the next batch (R8+R16, R9, R10, R11, R18, R19, R20, R21) are in
+[next-batch.md](next-batch.md). Each entry below is a
 candidate feature, ranked by value to the simulation divided by effort. Full findings,
 equations, parameter values and references are in the topic files:
 
