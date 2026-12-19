@@ -84,23 +84,41 @@ pub struct Lake {
 
 /// Runs erosion, lakes and flow routing. Modifies `world.elevation` and sets `world.hydro`.
 pub fn simulate(world: &mut World, ctx: &Ctx) -> StageResult<()> {
+    run(world, ctx, true)
+}
+
+/// The final hydrology pass after the climate re-pass (SPEC §6.7.6): water balance,
+/// lakes, outlet breaching and flow routing on the already eroded surface, without a
+/// second landscape-evolution run. Keeps the sediment of the previous pass.
+pub fn route(world: &mut World, ctx: &Ctx) -> StageResult<()> {
+    run(world, ctx, false)
+}
+
+fn run(world: &mut World, ctx: &Ctx, erode: bool) -> StageResult<()> {
     ctx.report("hydrology", 0.0);
     let mesh = world.mesh.clone();
     let radius_m = world.radius_km() * 1000.0;
     let nd = flow::neighbor_dists(&mesh, radius_m);
     let ref_elev = world.elevation.clone();
-    let mut h: Vec<f64> = ref_elev.iter().map(|&e| f64::from(e)).collect();
+    let n = mesh.len();
 
-    // Water balance on the initial surface drives erosion.
-    let water0 = water::balance(world, &h, &ref_elev);
-    ctx.check()?;
-    ctx.report("hydrology", 0.05);
-
-    let sediment = erosion::run(world, &mut h, &water0, &nd, ctx)?;
-    ctx.check()?;
-
-    world.elevation = h.iter().map(|&e| e as f32).collect();
-    world.elevation_changed();
+    let sediment: Vec<f32> = if erode {
+        let mut h: Vec<f64> = ref_elev.iter().map(|&e| f64::from(e)).collect();
+        // Water balance on the initial surface drives erosion.
+        let water0 = water::balance(world, &h, &ref_elev);
+        ctx.check()?;
+        ctx.report("hydrology", 0.05);
+        let sediment = erosion::run(world, &mut h, &water0, &nd, ctx)?;
+        ctx.check()?;
+        world.elevation = h.iter().map(|&e| e as f32).collect();
+        world.elevation_changed();
+        sediment.iter().map(|&s| s as f32).collect()
+    } else {
+        match world.hydro.take() {
+            Some(prev) if prev.sediment.len() == n => prev.sediment,
+            _ => vec![0.0; n],
+        }
+    };
     // Snap to the stored f32 surface so routing sees exactly what consumers see.
     let mut h: Vec<f64> = world.elevation.iter().map(|&e| f64::from(e)).collect();
 
@@ -125,7 +143,6 @@ pub fn simulate(world: &mut World, ctx: &Ctx) -> StageResult<()> {
     ctx.check()?;
     ctx.report("hydrology", 0.95);
 
-    let n = mesh.len();
     let up = flow::upstream_order(&routed.flow_to);
     let is_ocean = |c: usize| h[c] < 0.0;
     let discharge = flow::accumulate(&up, &routed.flow_to, &routed.local_m3s, &is_ocean);
@@ -145,7 +162,7 @@ pub fn simulate(world: &mut World, ctx: &Ctx) -> StageResult<()> {
         lake: routed.lake,
         lake_level: routed.lake_level,
         lakes: routed.lakes,
-        sediment: sediment.iter().map(|&s| s as f32).collect(),
+        sediment,
         basin,
         runoff_mm: water.runoff_mm,
     });
