@@ -31,6 +31,10 @@ pub struct ShapeMetrics {
     pub depth: f64,
     /// Share of continental area at least 5 cells (≈ 550 km on the Draft mesh) inland.
     pub deep_frac: f64,
+    /// Area-weighted mean depth of each fragment relative to an equal-area disk's
+    /// (≈ 1 for round continents on the lattice, ≈ 0.3 for long strips), independent of
+    /// how many fragments there are.
+    pub fatness: f64,
 }
 
 /// Shape statistics of the cells where `cont` holds.
@@ -146,6 +150,23 @@ pub fn shape_metrics_by(mesh: &SphereMesh, cont: impl Fn(usize) -> bool) -> Shap
     }
     m.depth = dsum / cont_area;
     m.deep_frac = deep / cont_area;
+    // Fatness: each fragment's mean depth against an equal-area disk's (radius / 3).
+    let (mut fat_w, mut fat_a) = (0.0, 0.0);
+    for comp in &comps {
+        let a: f64 = comp.iter().map(|&c| mesh.area[c as usize]).sum();
+        if a / cont_area < 0.005 {
+            continue;
+        }
+        let dm: f64 = comp
+            .iter()
+            .map(|&c| f64::from(d[c as usize]) * mesh.area[c as usize])
+            .sum::<f64>()
+            / a;
+        let r_cells = math::sqrt(a / math::PI) / mesh.spacing;
+        fat_w += dm / (r_cells / 3.0).max(1.0) * a;
+        fat_a += a;
+    }
+    m.fatness = if fat_a > 0.0 { fat_w / fat_a } else { 0.0 };
     m.thin_frac = thin as f64 / k.max(1) as f64;
     m
 }

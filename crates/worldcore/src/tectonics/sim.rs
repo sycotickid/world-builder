@@ -131,6 +131,12 @@ const RESAMPLE_EVERY: u32 = 5;
 /// spreading. Most thinning of ranges comes from erosion (`surface`); this was 85 Myr when
 /// it stood in for erosion too.
 const LOWER_CRUST_FLOW_MYR: f64 = 250.0;
+/// Relaxation time (Myr) of an orogen's thickened crust with no convergence within reach (8 cells):
+/// a belt whose collision or subduction has stopped collapses and is planed down within a
+/// few hundred Myr (old orogens such as the Appalachians or Urals keep only modest roots).
+/// With the 250 Myr flow alone, mean continental thickness crept from 36 to 46 km over
+/// 3 Gyr and long timelines ended with half the land above 1 km.
+const IDLE_BELT_FLOW_MYR: f64 = 80.0;
 /// Relaxation time (Myr) of an arc's thick crust once subduction beneath it has stopped.
 const RELIC_ARC_MYR: f64 = 45.0;
 /// Thickest continental crust (km): doubled crust under the greatest collisional
@@ -792,6 +798,7 @@ impl SimState {
         // margins → shelves; thick, stable interiors), orogens erode, oceanic crust subsides.
         let hops = coast_hops(mesh, &self.crust);
         let ek = (1.0 - math::exp(-dt / LOWER_CRUST_FLOW_MYR)) as f32;
+        let ek_idle = (1.0 - math::exp(-dt / IDLE_BELT_FLOW_MYR)) as f32;
         let ef = (1.0 - math::exp(-dt / 18.0)) as f32;
         let er = (1.0 - math::exp(-dt / RELIC_ARC_MYR)) as f32;
         let esl = (1.0 - math::exp(-dt / 250.0)) as f32;
@@ -813,7 +820,7 @@ impl SimState {
                     }
                     CrustType::Orogen | CrustType::VolcanicArc => {
                         if th > tgt {
-                            th - (th - tgt) * ek
+                            th - (th - tgt) * if hop[c] == u8::MAX { ek_idle } else { ek }
                         } else {
                             th + (tgt - th) * ef
                         }
@@ -1174,14 +1181,30 @@ impl SimState {
             .retain(|k, _| k.0 as usize != gone && k.1 as usize != gone);
     }
 
+    /// Adds a plate, reusing the lowest dead plate id no cell still carries, so ids stay
+    /// small (`u16`) and per-plate loops do not grow over billions of years.
     fn new_plate(&mut self, w: Vec3, drive: Vec3, boost: Vec3) -> u16 {
-        self.plates.push(PlateState {
+        let ps = PlateState {
             w,
             alive: true,
             born_myr: self.time_myr,
             drive,
             boost,
-        });
+        };
+        let dead: Vec<bool> = self.plates.iter().map(|p| !p.alive).collect();
+        if dead.iter().any(|&d| d) {
+            let mut used = vec![false; self.plates.len()];
+            for &q in &self.plate {
+                used[q as usize] = true;
+            }
+            if let Some(id) = (0..self.plates.len()).find(|&i| dead[i] && !used[i]) {
+                self.plates[id] = ps;
+                let id16 = id as u16;
+                self.contact.retain(|k, _| k.0 != id16 && k.1 != id16);
+                return id16;
+            }
+        }
+        self.plates.push(ps);
         (self.plates.len() - 1) as u16
     }
 
@@ -1629,6 +1652,7 @@ impl SimState {
         self.plates[p].born_myr = self.time_myr;
         let three = key.unit(pu, 53, 0) < 0.3;
         let mut arms_ok = false;
+        let mut new_id = p as u16;
         if three {
             // Triple junction: three arms ~120° apart from `o`, each sector drifts outward.
             let (e, nn) = math::tangent_basis(o);
@@ -1690,6 +1714,7 @@ impl SimState {
                         self.plates[p].boost = math::add(self.plates[p].boost, boost);
                     } else {
                         *id = self.new_plate(math::add(w_old, boost), drive, boost);
+                        new_id = *id;
                     }
                 }
                 for (i, &c) in cells.iter().enumerate() {
@@ -1702,6 +1727,7 @@ impl SimState {
             self.plates[p].w = math::sub(w_old, r);
             self.plates[p].boost = math::sub(self.plates[p].boost, r);
             let id = self.new_plate(math::add(w_old, r), drive, r);
+            new_id = id;
             for &c in &cells {
                 let q = mesh.points[c];
                 if math::dot(q, m) + wobble(q) > 0.0 {
@@ -1734,7 +1760,7 @@ impl SimState {
             kind: EventKind::Rift,
             lat,
             lon,
-            plates: (p as u16, (self.plates.len() - 1) as u16),
+            plates: (p as u16, new_id),
         });
         true
     }
@@ -1758,7 +1784,6 @@ impl SimState {
         );
         let m = math::normalize(math::cross(c0, t));
         let nseed = key.derive("rift-noise").child(pu).0;
-        let new_id = self.plates.len() as u16;
         let mut moved = Vec::new();
         for c in 0..mesh.len() {
             if self.plate[c] as usize != p {
@@ -1804,7 +1829,6 @@ impl SimState {
         self.plates[p].boost = math::sub(self.plates[p].boost, r);
         self.plates[p].born_myr = self.time_myr;
         let id = self.new_plate(math::add(w_old, r), drive, r);
-        debug_assert_eq!(id, new_id);
         for c in moved {
             self.plate[c] = id;
         }

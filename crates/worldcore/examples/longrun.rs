@@ -58,7 +58,7 @@ fn main() {
         let f = h.frames(0).last().map(|f| f.elevation.clone()).unwrap();
         let l = shape::shape_metrics_by(&h.mesh, |c| f[c] >= 0);
         println!(
-            "{:>6.0} {:>5.3} {:>5.3} {:>4} {:>4} {:>5.2} {:>5.3} {:>5.3} {:>5.3} | {:>5.3} {:>4} {:>5.3} {:>5.3} | {:>3} depth {:.2} deep {:.3} ldepth {:.2} ldeep {:.3}",
+            "{:>6.0} {:>5.3} {:>5.3} {:>4} {:>4} {:>5.2} {:>5.3} {:>5.3} {:>5.3} | {:>5.3} {:>4} {:>5.3} {:>5.3} | {:>3} depth {:.2} deep {:.3} ldepth {:.2} ldeep {:.3} fat {:.3} lfat {:.3}",
             st.time_myr,
             s.cont_frac,
             l.cont_frac,
@@ -76,7 +76,9 @@ fn main() {
             s.depth,
             s.deep_frac,
             l.depth,
-            l.deep_frac
+            l.deep_frac,
+            s.fatness,
+            l.fatness
         );
         {
             // Continental components straddling plates: area off the majority plate.
@@ -99,6 +101,62 @@ fn main() {
                 .map(|c| h.mesh.area[c])
                 .sum();
             println!("   dbg straddle {:.3}", strad / ca.max(1e-12));
+            {
+                // Continental crust column statistics.
+                let (mut a, mut th, mut t40, mut oro, mut sf, mut sd, mut bl, mut ex) =
+                    (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+                for c in 0..h.mesh.len() {
+                    if !worldcore::tectonics::is_cont(st.crust[c]) {
+                        continue;
+                    }
+                    let w = h.mesh.area[c];
+                    a += w;
+                    th += f64::from(st.thick[c]) * w;
+                    if st.thick[c] > 40.0 {
+                        t40 += w;
+                    }
+                    if st.crust[c] == 2 || st.crust[c] == 3 {
+                        oro += w;
+                    }
+                    sf += f64::from(st.surf[c] - st.sea_level) * w;
+                    sd += f64::from(st.sed[c]) * w;
+                    bl += f64::from(st.blanket.get(c).copied().unwrap_or(0.0)) * w;
+                    ex += f64::from(st.exhum[c]) * w;
+                }
+                println!(
+                    "   geo thick {:.2} gt40 {:.3} belt {:.3} surf {:.0} sed {:.0} blanket {:.3} exhum {:.0} sl {:.0}",
+                    th / a,
+                    t40 / a,
+                    oro / a,
+                    sf / a,
+                    sd / a,
+                    bl / a,
+                    ex / a,
+                    st.sea_level
+                );
+            }
+            // Hypsometry of the frame (history mesh).
+            let (mut la, mut le, mut hi, mut oa, mut od) = (0.0, 0.0, 0.0, 0.0, 0.0);
+            for c in 0..h.mesh.len() {
+                let a = h.mesh.area[c];
+                let e = f64::from(f[c]);
+                if e >= 0.0 {
+                    la += a;
+                    le += e * a;
+                    if e >= 1000.0 {
+                        hi += a;
+                    }
+                } else {
+                    oa += a;
+                    od += e * a;
+                }
+            }
+            println!(
+                "   hyp land_mean {:.0} ge1km {:.3} ocean_mean {:.0}",
+                le / la.max(1e-12),
+                hi / la.max(1e-12),
+                od / oa.max(1e-12)
+            );
         }
         if pngs.iter().any(|&p| (p - st.time_myr).abs() < 1e-6) {
             if let Some(w) = h.frame_world(0, st.time_myr) {
