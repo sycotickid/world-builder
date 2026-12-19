@@ -37,6 +37,16 @@ fn esc(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
+/// Writes standard base64 of `data` to `out` in bounded chunks (HOST-13: a poster's
+/// raster is not held a second time as one large string).
+pub fn write_base64<W: Write>(data: &[u8], mut out: W) -> std::io::Result<()> {
+    const CHUNK: usize = 3 * 16 * 1024;
+    for part in data.chunks(CHUNK) {
+        out.write_all(base64(part).as_bytes())?;
+    }
+    Ok(())
+}
+
 /// Standard base64 (RFC 4648) with padding.
 pub fn base64(data: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -644,16 +654,19 @@ pub fn write_poster_svg<W: Write>(
             );
         }
     }
-    let _ = writeln!(
+    let _ = write!(
         s,
-        r##"<image x="{}" y="{}" width="{}" height="{}" preserveAspectRatio="none" href="data:image/png;base64,{}"/>"##,
+        r##"<image x="{}" y="{}" width="{}" height="{}" preserveAspectRatio="none" href="data:image/png;base64,"##,
         n2(frame.x),
         n2(frame.y),
         n2(mw),
         n2(mh),
-        base64(&png)
     );
+    out.write_all(s.as_bytes())?;
+    s.clear();
+    write_base64(&png, &mut out)?;
     drop(png);
+    let _ = writeln!(s, r##""/>"##);
 
     let _ = writeln!(
         s,
@@ -948,4 +961,31 @@ pub fn write_poster_svg<W: Write>(
     out.flush()?;
     progress(1.0);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn streamed_base64_matches_whole_encoding() {
+        for n in [
+            0,
+            1,
+            2,
+            3,
+            4,
+            3 * 16 * 1024 - 1,
+            3 * 16 * 1024,
+            3 * 16 * 1024 + 2,
+            200_001,
+        ] {
+            let data: Vec<u8> = (0..n).map(|i| (i * 7 + i / 255) as u8).collect();
+            let mut out = Vec::new();
+            write_base64(&data, &mut out).unwrap();
+            assert_eq!(out, base64(&data).into_bytes(), "length {n}");
+        }
+        assert_eq!(base64(b"Man"), "TWFu");
+        assert_eq!(base64(b"Ma"), "TWE=");
+    }
 }

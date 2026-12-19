@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { calls, queue_detail } from "../test/fakeGlue";
 
 const posted: { type: string; id?: number; value?: unknown }[] = [];
+const shared = new Int32Array(new SharedArrayBuffer(8));
 let deliver: (data: unknown) => Promise<void>;
 const originalPostMessage = self.postMessage;
 
@@ -13,7 +14,7 @@ beforeAll(async () => {
   await import("../../../../packages/engine-api/src/wasm-worker");
   const handler = self.onmessage as unknown as (event: { data: unknown }) => Promise<void>;
   deliver = (data) => handler({ data });
-  await deliver({ type: "init", glueUrl: "/src/test/fakeGlue.ts", wasmUrl: "unused" });
+  await deliver({ type: "init", glueUrl: "/src/test/fakeGlue.ts", wasmUrl: "unused", cancel: shared });
 });
 afterAll(() => {
   self.postMessage = originalPostMessage;
@@ -44,5 +45,14 @@ describe("engine worker detail scheduling", () => {
     await sleep(400);
     step.mockRestore();
     expect(posted.some((m) => m.type === "crashed")).toBe(true);
+  });
+
+  it("counts received messages off the shared waiting slot that interrupts detail solves", async () => {
+    Atomics.store(shared, 1, 2);
+    await deliver({ type: "call", id: 3, fn: "ping", args: [] });
+    expect(Atomics.load(shared, 1)).toBe(1);
+    await deliver({ type: "interaction" });
+    expect(Atomics.load(shared, 1)).toBe(0);
+    expect(Atomics.load(shared, 0)).toBe(0);
   });
 });

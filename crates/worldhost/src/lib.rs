@@ -9,6 +9,7 @@ pub mod api;
 pub mod chronicle;
 pub mod detail;
 pub mod export;
+pub mod grants;
 pub mod mvt;
 pub mod patchcache;
 pub mod stagevec;

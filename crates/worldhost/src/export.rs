@@ -63,6 +63,8 @@ pub fn is_history_kind(kind: &str) -> bool {
 /// result is copied again into the download (HOST-13). Disk exports stream and are not
 /// limited.
 pub const MAX_MEMORY_PIXELS: u64 = 64 << 20;
+/// Total frame pixels of an in-memory history animation.
+pub const MAX_MEMORY_ANIMATION_PIXELS: u64 = 16 * MAX_MEMORY_PIXELS;
 
 /// Overlay layers the host adds on top of `worldexport`'s own (SPEC §8): GeoJSON gets
 /// every one, SVG posters the line layers (plates, routes, regions).
@@ -515,13 +517,18 @@ fn check_memory_budget(kind: &ExportKind) -> Result<(), String> {
         _ => 0,
     };
     if pixels > MAX_MEMORY_PIXELS {
-        return Err(format!(
-            "{:.0} megapixels is too large for a browser export (limit {} MP); use the desktop app or a smaller size",
-            pixels as f64 / 1e6,
-            MAX_MEMORY_PIXELS >> 20
-        ));
+        return Err(too_large_for_memory(pixels));
     }
     Ok(())
+}
+
+fn too_large_for_memory(pixels: u64) -> String {
+    format!(
+        "{:.0} megapixels is too large for a browser export (limit {} MP per image, {} MP per animation); use the desktop app or a smaller size",
+        pixels as f64 / 1e6,
+        MAX_MEMORY_PIXELS >> 20,
+        MAX_MEMORY_ANIMATION_PIXELS >> 20
+    )
 }
 
 fn display(out: &Output, rel: &str) -> String {
@@ -579,6 +586,10 @@ fn run_history(
             let p = state.project(&pid)?;
             let branch = req.branch_id.unwrap_or(meta.branch);
             crate::api::ensure_branch(&p, branch)?;
+            let frame_pixels = u64::from(wd) * u64::from(ht);
+            if memory && frame_pixels > MAX_MEMORY_PIXELS {
+                return Err(too_large_for_memory(frame_pixels));
+            }
             if req.kind == "historyFrame" {
                 let t = req.from_myr.unwrap_or(meta.time_myr);
                 let w = p.history.rd().frame_world(branch, t).ok_or("no frame")?;
@@ -597,6 +608,10 @@ fn run_history(
                         && t <= req.to_myr.unwrap_or(f64::MAX) + 1e-9
                 })
                 .collect();
+            let total = frame_pixels.saturating_mul(frames.len() as u64);
+            if memory && total > MAX_MEMORY_ANIMATION_PIXELS {
+                return Err(too_large_for_memory(total));
+            }
             let mut files = Vec::new();
             for (i, &t) in frames.iter().enumerate() {
                 if cancel.load(Ordering::Relaxed) {
@@ -655,6 +670,35 @@ mod tests {
         let (r, dir) = translate(&req("splatMaps", "out/splats", serde_json::json!({}))).unwrap();
         assert_eq!(dir, PathBuf::from("out/splats"));
         assert_eq!(r.name.as_deref(), Some("splats"));
+    }
+
+    /// In-memory history frames and animations respect the pixel budget instead of
+    /// exhausting the wasm heap; disk exports are not limited.
+    #[test]
+    fn memory_history_exports_are_bounded() {
+        let state = AppState::default();
+        let cfg = worldcore::config::WorldConfig {
+            quality: worldcore::config::Quality::Draft,
+            ..Default::default()
+        };
+        let info = crate::api::create_project(&state, cfg, "T".into());
+        let p = state.project(&info.id).unwrap();
+        let never = AtomicBool::new(false);
+        let rep3 = |_: &str, _: f64, _: Option<f64>| {};
+        crate::api::run_branch(&p, 0, 20.0, &rep3, &never, &|| {}).unwrap();
+        let w = crate::api::finish_world(&state, &info.id, 0, 20.0, None, &rep3, &never).unwrap();
+        let rep = |_: f64, _: Option<f64>| {};
+        for kind in ["historyFrame", "historyAnimation"] {
+            let big = req(
+                kind,
+                "f.png",
+                serde_json::json!({ "width": 16384, "height": 8192 }),
+            );
+            let e = run(&state, &w.id, &big, true, &rep).expect_err("refused");
+            assert!(e.contains("megapixels"), "{kind}: {e}");
+        }
+        let small = req("historyFrame", "f.png", serde_json::json!({}));
+        assert!(run(&state, &w.id, &small, true, &rep).is_ok());
     }
 
     /// Posters honour the labels / settlements / graticule overlays and the hillshade option.

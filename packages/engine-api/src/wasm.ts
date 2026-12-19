@@ -144,7 +144,7 @@ export class WasmEngine implements EngineAPI {
   constructor(base = wasmBase()) {
     this.base = base;
     const isolated = typeof SharedArrayBuffer !== "undefined" && (globalThis as { crossOriginIsolated?: boolean }).crossOriginIsolated === true;
-    this.cancelFlag = isolated ? new Int32Array(new SharedArrayBuffer(4)) : null;
+    this.cancelFlag = isolated ? new Int32Array(new SharedArrayBuffer(8)) : null;
     this.spawn();
   }
 
@@ -152,6 +152,8 @@ export class WasmEngine implements EngineAPI {
   private spawn(): void {
     const worker = new Worker(new URL("./wasm-worker.ts", import.meta.url), { type: "module", name: "terraforge-engine" });
     this.worker = worker;
+    // Messages posted to a crashed worker are never received: start the count afresh.
+    if (this.cancelFlag) Atomics.store(this.cancelFlag, 1, 0);
     this.ready = new Promise<EngineInfo>((resolve, reject) => {
       this.pending.set(0, { resolve: (v) => resolve(JSON.parse(v as string) as EngineInfo), reject });
     });
@@ -253,8 +255,14 @@ export class WasmEngine implements EngineAPI {
         if (this.cancelFlag) Atomics.store(this.cancelFlag, 0, 0);
         this.currentJob = null;
       }
-      this.worker.postMessage({ type: "call", id, fn, args, progress: onProgress !== undefined });
+      this.post({ type: "call", id, fn, args, progress: onProgress !== undefined });
     });
+  }
+
+  /** Posts a call or hint; the waiting count interrupts a detail solve in the worker (UI2-11). */
+  private post(message: { type: "call" | "interaction"; [key: string]: unknown }): void {
+    if (this.cancelFlag) Atomics.add(this.cancelFlag, 1, 1);
+    this.worker.postMessage(message);
   }
 
   private async json<T>(fn: string, args: unknown[], onProgress?: (e: ProgressEvent) => void): Promise<T> {
@@ -307,7 +315,7 @@ export class WasmEngine implements EngineAPI {
     const now = performance.now();
     if (now - this.lastInteractionHint < INTERACTION_HINT_MS) return;
     this.lastInteractionHint = now;
-    this.worker.postMessage({ type: "interaction" });
+    this.post({ type: "interaction" });
   }
 
   // ---- engine -----------------------------------------------------------------------------

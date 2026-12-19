@@ -17,47 +17,14 @@ fn max_tile_renders() -> usize {
     std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 8))
 }
 
-/// Counting semaphore bounding concurrent tile renders.
-#[derive(Default)]
-struct TileGate {
-    busy: std::sync::Mutex<usize>,
-    free: std::sync::Condvar,
-}
-
-impl TileGate {
-    fn run<T>(&self, f: impl FnOnce() -> T) -> T {
-        use worldhost::sync::MutexExt;
-        let max = max_tile_renders();
-        {
-            let mut b = self.busy.lck();
-            while *b >= max {
-                b = self
-                    .free
-                    .wait(b)
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-            }
-            *b += 1;
-        }
-        struct Release<'a>(&'a TileGate);
-        impl Drop for Release<'_> {
-            fn drop(&mut self) {
-                use worldhost::sync::MutexExt;
-                *self.0.busy.lck() -= 1;
-                self.0.free.notify_one();
-            }
-        }
-        let _release = Release(self);
-        f()
-    }
-}
-
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .manage(AppState::default())
-        .manage(TileGate::default())
+        .manage(worldhost::grants::PathGrants::default())
+        .manage(worldhost::sync::LifoGate::new(max_tile_renders()))
         .setup(|app| {
             // Per-launch id base: world ids (part of tile URLs served with immutable
             // caching) never repeat across launches (HOST-07).
@@ -83,7 +50,7 @@ pub fn run() {
             // Tile generation is CPU work: keep it off the IPC/main thread.
             tauri::async_runtime::spawn_blocking(move || {
                 let state = app.state::<AppState>();
-                let gate = app.state::<TileGate>();
+                let gate = app.state::<worldhost::sync::LifoGate>();
                 // Always answer, even if rendering panics (HOST-05): a dropped responder
                 // leaves the request hanging in the webview.
                 let response =
@@ -124,6 +91,9 @@ pub fn run() {
             commands::save_project,
             commands::open_project,
             commands::delete_project,
+            commands::pick_save_path,
+            commands::pick_open_path,
+            commands::pick_directory,
             commands::recipe,
             commands::project_from_recipe,
         ])

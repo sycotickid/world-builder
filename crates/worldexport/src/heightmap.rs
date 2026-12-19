@@ -65,23 +65,87 @@ fn adjust(h: f32, opts: &HeightOptions) -> f32 {
     }
 }
 
-/// Min/max height of a raster (one sampling pass).
-pub fn height_range(world: &World, spec: &RasterSpec, opts: &HeightOptions) -> Result<(f32, f32)> {
-    let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
-    raster::sample_heights(world, spec, |_, rows| {
+/// Normalised 16-bit rasters up to this many pixels are sampled once and held in memory
+/// (4 bytes a pixel) between the range pass and the encoding pass (HOST-20); larger ones
+/// are sampled twice.
+pub const SPOOL_MAX_PIXELS: u64 = 16 << 20;
+
+/// Running min/max of adjusted finite heights.
+struct Range(f32, f32);
+
+impl Range {
+    fn new() -> Self {
+        Self(f32::INFINITY, f32::NEG_INFINITY)
+    }
+
+    fn add(&mut self, rows: &[f32], opts: &HeightOptions) {
         for &h in rows {
             if h.is_finite() {
                 let h = adjust(h, opts);
-                lo = lo.min(h);
-                hi = hi.max(h);
+                self.0 = self.0.min(h);
+                self.1 = self.1.max(h);
             }
         }
+    }
+
+    fn finish(self) -> (f32, f32) {
+        if self.0 > self.1 {
+            (0.0, 0.0)
+        } else {
+            (self.0, self.1)
+        }
+    }
+}
+
+/// Min/max height of a raster (one sampling pass).
+pub fn height_range(world: &World, spec: &RasterSpec, opts: &HeightOptions) -> Result<(f32, f32)> {
+    let mut range = Range::new();
+    raster::sample_heights(world, spec, |_, rows| {
+        range.add(rows, opts);
         Ok(())
     })?;
-    if lo > hi {
-        (lo, hi) = (0.0, 0.0);
+    Ok(range.finish())
+}
+
+fn normalized_encoding((lo, hi): (f32, f32)) -> HeightEncoding {
+    let span = f64::from(hi - lo).max(1e-6);
+    HeightEncoding {
+        min_m: f64::from(lo),
+        max_m: f64::from(hi),
+        offset: -f64::from(lo),
+        scale: 65535.0 / span,
     }
-    Ok((lo, hi))
+}
+
+/// Resolves the encoding and streams the raster's rows (`sink(encoding, y0, rows)`).
+/// Normalised encodings of rasters up to [`SPOOL_MAX_PIXELS`] sample the world once; the
+/// rows and the encoding are the same as with two passes.
+fn encoded_rows(
+    world: &World,
+    spec: &RasterSpec,
+    opts: &HeightOptions,
+    mut sink: impl FnMut(&HeightEncoding, u32, &[f32]) -> Result<()>,
+) -> Result<HeightEncoding> {
+    let pixels = u64::from(spec.width) * u64::from(spec.height);
+    if opts.scale != HeightScale::Normalized || pixels > SPOOL_MAX_PIXELS {
+        let enc = encoding(world, spec, opts)?;
+        raster::sample_heights(world, spec, |y0, rows| sink(&enc, y0, rows))?;
+        return Ok(enc);
+    }
+    let mut range = Range::new();
+    let mut spool: Vec<f32> = Vec::with_capacity(pixels as usize);
+    let mut chunks: Vec<(u32, usize, usize)> = Vec::new();
+    raster::sample_heights(world, spec, |y0, rows| {
+        range.add(rows, opts);
+        chunks.push((y0, spool.len(), rows.len()));
+        spool.extend_from_slice(rows);
+        Ok(())
+    })?;
+    let enc = normalized_encoding(range.finish());
+    for (y0, start, len) in chunks {
+        sink(&enc, y0, &spool[start..start + len])?;
+    }
+    Ok(enc)
 }
 
 /// Resolves the encoding, sampling a range pass for [`HeightScale::Normalized`].
@@ -93,16 +157,7 @@ pub fn encoding(world: &World, spec: &RasterSpec, opts: &HeightOptions) -> Resul
             offset,
             scale,
         },
-        HeightScale::Normalized => {
-            let (lo, hi) = height_range(world, spec, opts)?;
-            let span = f64::from(hi - lo).max(1e-6);
-            HeightEncoding {
-                min_m: f64::from(lo),
-                max_m: f64::from(hi),
-                offset: -f64::from(lo),
-                scale: 65535.0 / span,
-            }
-        }
+        HeightScale::Normalized => normalized_encoding(height_range(world, spec, opts)?),
     })
 }
 
@@ -114,9 +169,9 @@ pub fn write_png16<W: Write>(
     out: W,
     progress: Progress,
 ) -> Result<HeightEncoding> {
-    let enc = encoding(world, spec, opts)?;
-    png_stream(out, spec.width, spec.height, PngKind::Gray16, |png| {
-        raster::sample_heights(world, spec, |y0, rows| {
+    spec.validate()?;
+    let enc = png_stream(out, spec.width, spec.height, PngKind::Gray16, |png| {
+        encoded_rows(world, spec, opts, |enc, y0, rows| {
             let v: Vec<u16> = rows.iter().map(|&h| enc.encode(adjust(h, opts))).collect();
             png.write_rows_u16(&v)?;
             progress(f64::from(y0) / f64::from(spec.height));
@@ -135,8 +190,7 @@ pub fn write_r16<W: Write>(
     mut out: W,
     progress: Progress,
 ) -> Result<HeightEncoding> {
-    let enc = encoding(world, spec, opts)?;
-    raster::sample_heights(world, spec, |y0, rows| {
+    let enc = encoded_rows(world, spec, opts, |enc, y0, rows| {
         let mut buf = Vec::with_capacity(rows.len() * 2);
         for &h in rows {
             buf.extend_from_slice(&enc.encode(adjust(h, opts)).to_le_bytes());

@@ -50,7 +50,7 @@ Done:
 - **HOST-17:** vectors are sent over IPC as raw bytes, stagevec coordinates are rounded to 1e-5°, and regions are built in parallel.
 - **Lows also fixed:** HOST-23, HOST-24, HOST-27, HOST-28, HOST-29, HOST-30, HOST-31, HOST-32, HOST-33, HOST-34, HOST-35 (release CSP without the dev `ws:`), HOST-36, HOST-37, HOST-39.
 
-Left (not done):
+Left (not done; round 3 on `feature/host-audit-3` fixed HOST-13, -16, -20, -21, -35 and -40. See `docs/audit/host-audit-3.md`, which also lists what is still open):
 - HOST-20: normalized heightmaps still sample twice. The spool approach was not done.
 - HOST-26: the detail version is still per-world, with no dirty rectangles.
 - HOST-38: no incremental timeline yet.

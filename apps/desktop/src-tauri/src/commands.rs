@@ -14,6 +14,7 @@ use worldhost::api::{
     Timeline, WorldSummary,
 };
 use worldhost::export::UiExportRequest;
+use worldhost::grants::PathGrants;
 use worldhost::state::AppState;
 use worldhost::store::{self, ProjectFile};
 use worldhost::sync::MutexExt;
@@ -412,6 +413,7 @@ pub async fn export_world(
 ) -> R<ExportResult> {
     blocking(move || {
         let start = Instant::now();
+        app.state::<PathGrants>().check(&req.out_path)?;
         let s = app.state::<AppState>();
         let (files, _) = job(&s, on_progress, |rep, flag| {
             worldhost::export::run_cancellable(
@@ -522,6 +524,11 @@ pub async fn open_project(
     on_progress: Channel<ProgressEvent>,
 ) -> R<ProjectInfo> {
     blocking(move || {
+        if !app.state::<PathGrants>().is_granted(Path::new(&path)) && !in_library(&app, &path) {
+            return Err(format!(
+                "{path} was not chosen in a file dialog or the project library"
+            ));
+        }
         let len = std::fs::metadata(&path)
             .map_err(|e| format!("{path}: {e}"))?
             .len();
@@ -536,6 +543,75 @@ pub async fn open_project(
         })?;
         *s.project(&info.id)?.path.lck() = Some(PathBuf::from(path));
         Ok(info)
+    })
+    .await
+}
+
+/// A project file directly inside the library folder (as listed by `list_projects`).
+fn in_library(app: &AppHandle, path: &str) -> bool {
+    let (Ok(dir), Ok(p)) = (
+        projects_dir(app).and_then(|d| d.canonicalize().map_err(|e| e.to_string())),
+        PathBuf::from(path).canonicalize(),
+    ) else {
+        return false;
+    };
+    p.parent() == Some(dir.as_path()) && store::is_project_file(&p)
+}
+
+// ---------------------------------------------------------------------------------------
+// dialogs (HOST-35): opened by the host, which remembers what the user chose
+
+#[derive(serde::Deserialize)]
+pub struct DialogFilter {
+    name: String,
+    extensions: Vec<String>,
+}
+
+fn with_filters(
+    mut dialog: tauri_plugin_dialog::FileDialogBuilder<tauri::Wry>,
+    filters: &[DialogFilter],
+) -> tauri_plugin_dialog::FileDialogBuilder<tauri::Wry> {
+    for f in filters {
+        let extensions: Vec<&str> = f.extensions.iter().map(String::as_str).collect();
+        dialog = dialog.add_filter(&f.name, &extensions);
+    }
+    dialog
+}
+
+fn granted(app: &AppHandle, picked: Option<tauri_plugin_dialog::FilePath>) -> Option<String> {
+    let path = picked?.into_path().ok()?;
+    Some(app.state::<PathGrants>().grant(path))
+}
+
+#[tauri::command]
+pub async fn pick_save_path(
+    app: AppHandle,
+    default_name: String,
+    filters: Vec<DialogFilter>,
+) -> R<Option<String>> {
+    blocking(move || {
+        use tauri_plugin_dialog::DialogExt;
+        let dialog = with_filters(app.dialog().file().set_file_name(default_name), &filters);
+        Ok(granted(&app, dialog.blocking_save_file()))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn pick_open_path(app: AppHandle, filters: Vec<DialogFilter>) -> R<Option<String>> {
+    blocking(move || {
+        use tauri_plugin_dialog::DialogExt;
+        let dialog = with_filters(app.dialog().file(), &filters);
+        Ok(granted(&app, dialog.blocking_pick_file()))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn pick_directory(app: AppHandle) -> R<Option<String>> {
+    blocking(move || {
+        use tauri_plugin_dialog::DialogExt;
+        Ok(granted(&app, app.dialog().file().blocking_pick_folder()))
     })
     .await
 }

@@ -4,6 +4,8 @@
  *
  * Protocol (see `wasm.ts`):
  *   → { type: "init", glueUrl, wasmUrl, cancel?: Int32Array }
+ *     (cancel[0]: cancel the running job; cancel[1]: messages posted and not yet received, which
+ *     interrupt a detail solve — the page adds 1 per message, the worker subtracts 1 on receipt)
  *   ← { type: "ready", info } | { type: "error", id: 0, message }
  *   → { type: "call", id, fn, args, progress?: boolean }
  *   ← { type: "progress", id, event } (JSON ProgressEvent string)
@@ -29,6 +31,12 @@ interface WorkerScope {
 
 const scope = self as unknown as WorkerScope;
 let glue: Glue | null = null;
+let shared: Int32Array | null = null;
+
+/** Counts a received message off the shared "messages waiting" slot (see the protocol above). */
+function received(): void {
+  if (shared && shared.length > 1) Atomics.sub(shared, 1, 1);
+}
 
 /** Functions that take a trailing progress callback (jobs). */
 const JOBS = new Set([
@@ -46,8 +54,9 @@ let quietUntil = 0;
 /** Detail steps wait until calls have been quiet this long (tiles stream in while panning). */
 const DETAIL_QUIET_MS = 150;
 /**
- * After a map interaction hint, detail steps wait this long: a patch solve cannot be interrupted,
- * so one must not start while the user is still dragging (the page sends hints every ~100 ms).
+ * After a map interaction hint, detail steps wait this long, so a solve that would be interrupted
+ * by the next tile request does not start while the user is still dragging (the page sends hints
+ * every ~100 ms). Without cross-origin isolation a solve cannot be interrupted at all.
  */
 const INTERACTION_QUIET_MS = 400;
 
@@ -107,13 +116,17 @@ scope.onmessage = async (e: MessageEvent) => {
     try {
       glue = (await import(/* @vite-ignore */ msg.glueUrl)) as Glue;
       await glue.default({ module_or_path: msg.wasmUrl });
-      if (msg.cancel) glue.set_cancel_buffer(msg.cancel);
+      if (msg.cancel) {
+        shared = msg.cancel;
+        glue.set_cancel_buffer(msg.cancel);
+      }
       scope.postMessage({ type: "ready", info: glue.engine_info() });
     } catch (err) {
       scope.postMessage({ type: "error", id: 0, message: `WASM engine failed to load: ${message(err)}` });
     }
     return;
   }
+  received();
   if (msg.type === "interaction") {
     postpone(INTERACTION_QUIET_MS);
     return;
