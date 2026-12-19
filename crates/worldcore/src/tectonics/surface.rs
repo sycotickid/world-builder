@@ -36,6 +36,7 @@ use crate::rng::Key;
 
 use super::sim::{SimParams, SimState, coast_hops, isostasy};
 use super::strata::{Column, Lith};
+use super::volcanism::{self, Volc};
 use super::{CrustType, OCEAN_THICKNESS, is_cont};
 
 /// Surface lift per metre of sediment at Earth gravity (light sediment over mantle).
@@ -134,6 +135,27 @@ pub fn erodibility_layered(crust: u8, age: f32, sed: f32, exhum: f32, cover_k: f
     base + (cover_k - base) * cover
 }
 
+/// Erodibility of a parcel including its volcanic pile: basalt flows and shields are
+/// harder than the average volcanic arc (0.42), poorly welded tuff and ash much softer
+/// (0.85). Sediment cover still blends on top.
+/// The layered cover (erodibility `cover_k`, see [`erodibility_layered`]) still blends
+/// on top.
+pub fn erodibility_volc(crust: u8, age: f32, sed: f32, exhum: f32, cover_k: f32, v: &Volc) -> f32 {
+    let rock = erodibility(crust, age, 0.0, exhum);
+    let pile = math::smoothstep(0.0, 800.0, f64::from(v.pile)) as f32;
+    let volc = 0.42 + 0.43 * volcanism::silicic_share(v);
+    let base = rock + (volc - rock) * pile;
+    let cover = math::smoothstep(0.0, 1500.0, f64::from(sed)) as f32;
+    base + (cover_k - base) * cover
+}
+
+/// Erodibility of parcel `c` of a simulation state (volcanic pile and layered cover).
+pub fn erodibility_of(st: &SimState, c: usize) -> f32 {
+    let v = st.volc.get(c).copied().unwrap_or(Volc::NONE);
+    let cover_k = st.strata.get(c).map_or(1.0, Column::cover_k);
+    erodibility_volc(st.crust[c], st.age[c], st.sed[c], st.exhum[c], cover_k, &v)
+}
+
 /// `max(0, 1 − x²)²`: a cheap compact bell for blob-shaped fields (`x2` = x²).
 #[inline]
 fn bell(x2: f64) -> f64 {
@@ -220,27 +242,38 @@ pub fn equilibrium(st: &SimState, mesh: &SphereMesh, g: f32, t: f64) -> Vec<f32>
             }
         })
         .collect();
-    let mut s = load.clone();
+    // Volcanic piles are loads too (`volcanism`): smoothed together with the topographic
+    // load, they stand inside their own flexural deflection.
+    let pile = |c: usize| st.volc.get(c).map_or(0.0, |v| v.pile);
+    let mut s: Vec<[f32; 2]> = (0..n).map(|c| [load[c], pile(c)]).collect();
     for _ in 0..4 {
         s = (0..n)
             .into_par_iter()
             .map(|c| {
                 let nb = mesh.neighbors(c);
-                let m: f32 = nb.iter().map(|&j| s[j as usize]).sum::<f32>() / nb.len() as f32;
-                0.4 * s[c] + 0.6 * m
+                let mut m = [0.0f32; 2];
+                for &j in nb {
+                    let v = s[j as usize];
+                    m[0] += v[0];
+                    m[1] += v[1];
+                }
+                let k = 0.6 / nb.len() as f32;
+                [0.4 * s[c][0] + k * m[0], 0.4 * s[c][1] + k * m[1]]
             })
             .collect();
     }
     let bl = blobs(st.dyn_seed, t);
+    let hot = volcanism::active_hotspots(st, t);
     let gk = 1.0 / f64::from(g);
     (0..n)
         .into_par_iter()
         .map(|c| {
             let flex = if is_cont(st.crust[c]) {
-                -FLEX * (s[c] - load[c]).max(0.0)
+                -FLEX * (s[c][0] - load[c]).max(0.0)
             } else {
                 0.0
-            };
+            } + pile(c)
+                - VOLC_COMP * s[c][1];
             // Convex in the insulation: the swell is a broad dome peaking over the
             // deepest interior rather than a uniform lift.
             let blanket = st
@@ -249,10 +282,17 @@ pub fn equilibrium(st: &SimState, mesh: &SphereMesh, g: f32, t: f64) -> Vec<f32>
                 .map_or(0.0, |&b| BLANKET_M * f64::from(b) * f64::from(b));
             local[c]
                 + flex
-                + ((mantle_topo(&bl, &st.hotspots, mesh.points[c]) + blanket) * gk) as f32
+                + ((mantle_topo(&bl, &hot, mesh.points[c]) + blanket) * gk) as f32
         })
         .collect()
 }
+
+/// Share of a volcanic load compensated by lithospheric flexure (1 − ρ_load/ρ_mantle):
+/// the deflection spreads over a few hundred km, so a narrow edifice stands nearly its
+/// full height inside a flexural moat while a broad plateau is compensated Airy-like.
+const VOLC_COMP: f32 = 0.85;
+/// Surface lowering per metre of volcanic pile eroded (local share of the load).
+const VOLC_LIFT: f32 = 0.8;
 
 /// Sets up the surface of a fresh state and the ocean water volume it conserves.
 pub fn init(st: &mut SimState, mesh: &SphereMesh, g_rel: f64, ocean_fraction: f64) {
@@ -260,6 +300,9 @@ pub fn init(st: &mut SimState, mesh: &SphereMesh, g_rel: f64, ocean_fraction: f6
     st.sed = vec![0.0; n];
     st.exhum = vec![0.0; n];
     st.upl = vec![0.0; n];
+    if st.volc.len() != n {
+        st.volc = vec![Volc::NONE; n];
+    }
     st.blanket = Vec::new();
     update_blanket(st, mesh, 0.0);
     // Old continental interiors start with a thin veneer of platform strata.
@@ -491,15 +534,7 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
     if st.strata.len() != n {
         st.strata = st.sed.iter().map(|&s| Column::of(Lith::Shale, s)).collect();
     }
-    let erod = |st: &SimState, c: usize| {
-        f64::from(erodibility_layered(
-            st.crust[c],
-            st.age[c],
-            st.sed[c],
-            st.exhum[c],
-            st.strata[c].cover_k(),
-        ))
-    };
+    let erod = |st: &SimState, c: usize| f64::from(erodibility_of(st, c));
 
     // Discharge (cell-area equivalents) accumulated downstream.
     let wet: Vec<f64> = (0..n)
@@ -601,8 +636,12 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
         let lower = ((WAVE * k * dt).min(0.5) * f64::from(h[c] - sl)) as f32;
         let sed_left = (st.sed[c] - removed[c]).max(0.0);
         let from_sed = (lower / sed_lift).min(sed_left);
-        let from_rock = (lower - from_sed * sed_lift) / (ROCK_LIFT / g);
-        let cut = from_sed + from_rock;
+        let rest = lower - from_sed * sed_lift;
+        // A volcanic island is cut down through its pile (guyots) before its basement.
+        let pile = st.volc.get(c).map_or(0.0, |v| v.pile);
+        let from_pile = (rest / VOLC_LIFT).min(pile);
+        let from_rock = (rest - from_pile * VOLC_LIFT) / (ROCK_LIFT / g);
+        let cut = from_sed + from_pile + from_rock;
         if cut > 0.0 {
             removed[c] += cut;
             sea_in[s] += f64::from(cut) * mesh.area[c];
@@ -704,21 +743,27 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
     // seas, erupts flood basalt over plumes and dissolves exposed carbonate (removed in
     // solution, not routed as sediment).
     let rock_lift = ROCK_LIFT / g;
-    let (crust, hotspots) = (&st.crust, &st.hotspots);
+    if st.volc.len() != n {
+        st.volc = vec![Volc::NONE; n];
+    }
+    // Continental basalt erupted this step (`volcanism`) is laid down as a strata unit.
+    let basalt_in = std::mem::take(&mut st.basalt_pending);
+    let crust = &st.crust;
     st.sed
         .par_iter_mut()
+        .zip(st.volc.par_iter_mut())
         .zip(st.thick.par_iter_mut())
         .zip(st.exhum.par_iter_mut())
         .zip(h.par_iter_mut())
         .zip(st.strata.par_iter_mut())
         .enumerate()
-        .for_each(|(c, ((((sed, thick), exhum), hc), col))| {
+        .for_each(|(c, (((((sed, volc), thick), exhum), hc), col))| {
             let land = *hc >= sl;
             let (carb, basalt, diss) = if is_cont(crust[c]) {
                 strata_sources(
                     col,
                     mesh.points[c],
-                    hotspots,
+                    basalt_in.get(c).copied().unwrap_or(0.0),
                     land,
                     sl - hm[c],
                     dep[c],
@@ -736,10 +781,12 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
             if r > 0.0 {
                 let from_sed = r.min(*sed);
                 *sed -= from_sed;
-                let from_rock = r - from_sed;
+                // Then the volcanic pile, then the crust beneath.
+                let from_pile = volcanism::erode(volc, r - from_sed);
+                let from_rock = r - from_sed - from_pile;
                 *thick = (*thick - from_rock / 1000.0).max(OCEAN_THICKNESS);
                 *exhum += from_rock;
-                dz -= from_sed * sed_lift + from_rock * rock_lift;
+                dz -= from_sed * sed_lift + from_pile * VOLC_LIFT + from_rock * rock_lift;
             }
             if d > 0.0 {
                 *sed += d;
@@ -788,23 +835,22 @@ const ARID: f64 = 0.45;
 const CARB_RATE: f64 = 30.0;
 const CARB_TOP: f32 = 15.0;
 const CARB_DEEP: f32 = 250.0;
-/// Flood basalt over a plume under continental crust (m per Myr at the plume centre),
-/// within this angular radius, up to this pile thickness (m).
-const BASALT_RATE: f64 = 40.0;
-const BASALT_R: f64 = 0.06;
-const BASALT_MAX: f32 = 1500.0;
+/// Thickest flood-basalt unit (m) laid in the strata; further continental basalt piles
+/// up as volcanic edifice (`volcanism`).
+pub(super) const BASALT_MAX: f32 = 1500.0;
 /// Chemical denudation of exposed carbonate (m per Myr per unit of the precipitation
 /// proxy, ≈ 60–80 m/Myr in the wet tropics, ≈ 10 m/Myr in dry interiors).
 const DISSOLVE: f64 = 45.0;
 
-/// Carbonate production, flood basalt and carbonate dissolution (m) this step on a
+/// Carbonate production, flood basalt (`basalt_in`, from `volcanism`) and carbonate
+/// dissolution (m) this step on a
 /// continental parcel at `p` (`depth` below sea level after this step's marine
 /// deposition; `mud` = clastic deposit this step).
 #[allow(clippy::too_many_arguments)]
 fn strata_sources(
     col: &Column,
     p: Vec3,
-    hotspots: &[Vec3],
+    basalt_in: f32,
     land: bool,
     depth: f32,
     mud: f32,
@@ -822,17 +868,8 @@ fn strata_sources(
         let room = f64::from((depth - CARB_TOP) / sed_lift);
         carb = (CARB_RATE * warm * (1.0 - smother) * dt).min(room).max(0.0) as f32;
     }
-    // Continental flood basalts above mantle plumes.
-    let mut basalt = 0.0;
-    if !(col.top() == Lith::Basalt && col.top_m() >= BASALT_MAX) {
-        for &hs in hotspots {
-            let d2 = 2.0 * (1.0 - math::dot(p, hs));
-            const R2: f64 = BASALT_R * BASALT_R;
-            if d2 < R2 {
-                basalt += (BASALT_RATE * bell(d2 / R2) * dt) as f32;
-            }
-        }
-    }
+    // Continental basalt erupted this step (plume tracks, traps, rifts: `volcanism`).
+    let basalt = basalt_in;
     // Exposed carbonate dissolves with rain and warmth (soil CO₂).
     let mut diss = 0.0;
     if land && col.top() == Lith::Carbonate {

@@ -109,8 +109,6 @@ struct Fields {
     land_like: Vec<bool>,
     /// From subducting-plate cells through oceanic crust: trenches.
     trench: Vec<f32>,
-    /// From ocean–continent subduction, through anything: active arcs.
-    active: Vec<f32>,
     /// From rift crust: fault blocks.
     rift: Vec<f32>,
 }
@@ -134,19 +132,12 @@ fn fields(mesh: &SphereMesh, g: &crate::tectonics::Geology, r: f64) -> Fields {
     let cont = |c: usize| land_like[c];
     let to_km =
         |v: Vec<f32>| -> Vec<f32> { v.into_iter().map(|d| (f64::from(d) * r) as f32).collect() };
-    let conv = Boundary::Convergent as u8;
     let sub = Boundary::Subduction as u8;
     let trench = to_km(distance_field(
         mesh,
         (0..n).filter(|&c| g.boundary[c] == sub),
         |c| !cont(c),
         250.0 / r,
-    ));
-    let active = to_km(distance_field(
-        mesh,
-        (0..n).filter(|&c| g.boundary[c] == sub || (g.boundary[c] == conv && !cont(c))),
-        |_| true,
-        900.0 / r,
     ));
     let rift = to_km(distance_field(
         mesh,
@@ -157,7 +148,6 @@ fn fields(mesh: &SphereMesh, g: &crate::tectonics::Geology, r: f64) -> Fields {
     Fields {
         land_like,
         trench,
-        active,
         rift,
     }
 }
@@ -340,14 +330,8 @@ fn cell_terms(
     let sl = f64::from(slope[c]);
     let mut detail = 0.0f64;
 
-    // Hotspot volcanoes (the swell itself is part of the simulated surface).
-    for &h in &g.hotspots {
-        let dh = math::angle(p, h) * r;
-        if dh < 300.0 {
-            let y = dh / 90.0;
-            detail += math::exp(-y * y) * 2200.0 * gk;
-        }
-    }
+    // Volcanoes from the simulated magmatism (the piles themselves are in the broad form).
+    detail += volcano_detail(c, p, g, s, r);
 
     if !f.land_like[c] {
         let mut b = b0;
@@ -356,12 +340,6 @@ fn cell_terms(
             b -= 2600.0 * math::exp(-(dt / 110.0) * (dt / 110.0));
         }
         detail += noise::fbm(s.abyss, math::scale(p, r / 150.0), 4, 2.0, 0.5) * 260.0;
-        let thick = g.thickness[c];
-        if thick > 12.0 {
-            // Hotspot / island-arc volcanoes on oceanic crust.
-            let w = noise::worley3(s.volcanic, math::scale(p, r / 120.0), 0.9);
-            detail += (1.0 - w.f1 * 2.0).max(0.0) * f64::from(thick - 12.0) * 140.0;
-        }
         return Parts {
             broad: b as f32,
             detail: detail as f32,
@@ -442,15 +420,6 @@ fn cell_terms(
         detail += plateau * 420.0 * gk * stepped;
     }
 
-    // Volcanic arcs: only where subduction is still active.
-    let da = d(&f.active);
-    if crust == CrustType::VolcanicArc as u8 && da.is_finite() {
-        let active = 1.0 - smoothstep(350.0, 900.0, da);
-        let w = noise::worley3(s.volcanic, math::scale(p, r / 120.0), 0.9);
-        let cone = (1.0 - w.f1 * 2.2).max(0.0);
-        detail += cone * cone * 1800.0 * gk * active;
-    }
-
     // Rift floors: tilted fault blocks (the graben itself is in the simulated surface).
     if d(&f.rift).is_finite() && crust == CrustType::Rift as u8 {
         let blocks = noise::worley3(s.rift, math::scale(p, r / 120.0), 1.0);
@@ -469,6 +438,47 @@ fn cell_terms(
     }
 }
 
+/// Sub-cell volcanic edifices from the history's magmatism fields (m): steep
+/// stratovolcano cones on silicic and intermediate piles (arcs), broad shields and
+/// seamounts on basaltic ones (plumes). Edifices on land stand while active and are worn
+/// away within ≈ 25 Myr of the last eruption (the pile itself, already in the broad form,
+/// remains as a plateau); submarine edifices and guyots persist at half height.
+fn volcano_detail(
+    c: usize,
+    p: crate::math::Vec3,
+    g: &crate::tectonics::Geology,
+    s: &Seeds,
+    r: f64,
+) -> f64 {
+    use crate::math::{self, smoothstep};
+    if !g.has_volcanism(g.crust.len()) {
+        return 0.0;
+    }
+    let pile = f64::from(g.volcanic_m[c]);
+    if pile < 30.0 {
+        return 0.0;
+    }
+    let fresh = 1.0 - smoothstep(2.0, 25.0, f64::from(g.eruption_age_myr[c]));
+    let keep = if crate::tectonics::is_cont(g.crust[c]) {
+        fresh
+    } else {
+        0.5 + 0.5 * fresh
+    };
+    if keep <= 0.0 {
+        return 0.0;
+    }
+    let sil = f64::from(g.volcanic_silicic[c]);
+    let w = noise::worley3(s.volcanic, math::scale(p, r / 120.0), 0.9);
+    if sil < 0.3 {
+        // Shield or seamount: broad, gently convex.
+        let shape = (1.0 - w.f1 * 1.6).max(0.0);
+        shape * shape.sqrt() * pile.min(6000.0) * 0.45 * keep
+    } else {
+        let cone = (1.0 - w.f1 * 2.2).max(0.0);
+        cone * cone * 1800.0 * smoothstep(100.0, 800.0, pile) * keep
+    }
+}
+
 /// Largest stray islet (cells) drowned unless volcanic, and largest enclosed sea filled.
 const MAX_STRAY_ISLET: usize = 3;
 const MAX_STRAY_SEA: usize = 24;
@@ -480,6 +490,8 @@ fn tidy_coasts(mesh: &SphereMesh, g: &crate::tectonics::Geology, elev: &mut [f32
     let volcanic = |c: usize| {
         g.crust[c] == CrustType::VolcanicArc as u8
             || (!is_cont(g.crust[c]) && g.thickness[c] > 12.0)
+            || (g.volcanic_m.get(c).is_some_and(|&v| v > 300.0)
+                && g.eruption_age_myr.get(c).is_some_and(|&t| t < 10.0))
     };
     let (_, islands) = crate::graph::components(mesh, |c| elev[c] >= 0.0);
     for cells in islands.iter().filter(|cs| cs.len() <= MAX_STRAY_ISLET) {

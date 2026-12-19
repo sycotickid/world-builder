@@ -25,6 +25,7 @@ use crate::mesh::SphereMesh;
 use crate::noise;
 use crate::rng::Key;
 
+use super::volcanism::{self, Volc};
 use super::{
     Boundary, CONT_THICKNESS, CrustType, OCEAN_THICKNESS, PlateState, cm_per_yr_to_rad_per_myr,
     is_cont, rad_per_myr_to_cm_per_yr,
@@ -104,6 +105,11 @@ pub struct SimState {
     /// Stratigraphy of the sediment cover (`strata`), one column per cell; its total
     /// tracks `sed`.
     pub strata: Vec<super::strata::Column>,
+    /// Volcanic pile and magmatic activity per parcel (`volcanism`).
+    pub volc: Vec<Volc>,
+    /// Continental flood basalt erupted this step (m), laid into `strata` by the surface
+    /// pass of the same step.
+    pub basalt_pending: Vec<f32>,
 }
 
 /// Per-plate area totals (steradians) and area-weighted centroid sums.
@@ -142,6 +148,7 @@ pub struct CrustRef {
     pub exhum: Vec<f32>,
     pub upl: Vec<f32>,
     pub strata: Vec<super::strata::Column>,
+    pub volc: Vec<Volc>,
 }
 
 /// Rotation matrix about unit `axis` by `ang` radians.
@@ -387,6 +394,7 @@ impl SimState {
             exhum: self.exhum.clone(),
             upl: self.upl.clone(),
             strata: self.strata.clone(),
+            volc: self.volc.clone(),
         };
         self.rot = vec![IDENTITY; self.plates.len()];
         self.src = (0..self.plate.len() as u32).collect();
@@ -415,6 +423,7 @@ impl SimState {
             if let (Some(&col), Some(r)) = (self.strata.get(c), self.reference.strata.get_mut(s)) {
                 *r = col;
             }
+            self.reference.volc[s] = self.volc[c];
         }
     }
 
@@ -585,6 +594,13 @@ impl SimState {
                     self.strata[c] = Default::default();
                 }
             }
+            // The volcanic record rides with the reference crust (kept out of `Cell` to keep
+            // the advection pass lean): a rift gap keeps its own, new ocean floor has none.
+            self.volc[c] = match cell.src {
+                u32::MAX if cell.crust == CrustType::Rift as u8 => self.volc[c],
+                u32::MAX => Volc::NONE,
+                s => self.reference.volc[s as usize],
+            };
             self.src[c] = cell.src;
             if let Some((a, b)) = cell.collision {
                 *self.contact.entry((a.min(b), a.max(b))).or_insert(0.0) += mesh.area[c];
@@ -651,9 +667,22 @@ impl SimState {
             frontier = next;
         }
         let mh = params.mantle_heat as f32;
+        // Arc eruption rate (m/Myr): flux melting above the slab at ≈ 100 km depth.
+        let mut arc_rate = vec![0f32; n];
         for c in 0..n {
             if hop[c] == u8::MAX {
                 continue;
+            }
+            if !collide[c] && hop[c] <= 4 {
+                let h = hop[c] as usize;
+                let w = if is_cont(self.crust[c]) {
+                    [0.0, 0.0, 1.0, 0.6, 0.1][h] * (1.0 - flat[c])
+                } else {
+                    [0.0, 0.3, 0.7, 0.2, 0.0][h]
+                };
+                // Slow or oblique convergence barely melts the mantle wedge.
+                let fast = math::smoothstep(1.0, 4.0, f64::from(rate[c])) as f32;
+                arc_rate[c] = volcanism::ARC_RATE * w * fast * (rate[c] / 5.0).min(2.0) * mh;
             }
             let r = rate[c] / 5.0;
             let ct = CrustType::from_u8(self.crust[c]);
@@ -721,9 +750,11 @@ impl SimState {
             }
         }
 
-        // Hotspots: thicken crust above plumes (islands / seamount chains, flood basalts).
-        for h in &self.hotspots {
-            let c = mesh.nearest(*h, None) as usize;
+        // Plumes thicken the crust right above them: intrusions under a continent, and on
+        // the ocean floor a thick igneous root (Iceland, Hawaii ≈ 20–30 km) that stays with
+        // the plate. Eruptions and the broader underplating are in `volcanism`.
+        for h in volcanism::active_hotspots(self, self.time_myr + dt) {
+            let c = mesh.nearest(h, None) as usize;
             let target = if is_cont(self.crust[c]) {
                 self.thick[c] + 0.05 * dt as f32
             } else {
@@ -731,6 +762,8 @@ impl SimState {
             };
             self.thick[c] = self.thick[c].max(target).min(MAX_THICKNESS);
         }
+        // Magmatism: arcs, plumes and rifts build volcanic piles on the parcels.
+        volcanism::step(self, mesh, params, &arc_rate);
 
         // Continental crust relaxes toward a passive-margin profile (thinned, stretched
         // margins → shelves; thick, stable interiors), orogens erode, oceanic crust subsides.

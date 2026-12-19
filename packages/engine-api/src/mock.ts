@@ -1198,6 +1198,7 @@ export class MockEngine implements EngineAPI {
       crust: land || pl.id < w.continentalPlates ? "continental" : "oceanic",
       crustAgeMyr: land ? 1200 + (rh % 1800) : Math.round(pl.margin * 1500),
       boundary: pl.margin < 0.01 ? ["convergent", "divergent", "transform"][rh % 3]! : null,
+      volcanic: null,
       temperature: temps,
       precipitation: precs,
       windAnnual: climate ? { speed: 3 + (rh % 70) / 10, bearingDeg: Math.abs(lat) < 30 ? 250 : 80 } : null,

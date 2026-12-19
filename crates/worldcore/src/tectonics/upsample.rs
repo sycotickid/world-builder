@@ -70,9 +70,11 @@ pub fn upsample(coarse: &SphereMesh, st: &SimState, fine: &SphereMesh, radius_km
         upl: f32,
         exhum: f32,
         strata: super::strata::Column,
+        volc: Option<(f32, f32, f32, f32, f32, u8)>,
     }
     // Surface-evolution fields (absent on states that predate them).
     let has_surface = st.surf.len() == coarse.len();
+    let has_volc = st.volc.len() == coarse.len();
     let relief: Vec<f32> = if has_surface {
         st.surf.iter().map(|&h| h - st.sea_level).collect()
     } else {
@@ -80,16 +82,7 @@ pub fn upsample(coarse: &SphereMesh, st: &SimState, fine: &SphereMesh, radius_km
     };
     let erod: Vec<f32> = if has_surface {
         (0..coarse.len())
-            .map(|c| {
-                let k = st.strata.get(c).map_or(1.0, |s| s.cover_k());
-                super::surface::erodibility_layered(
-                    st.crust[c],
-                    st.age[c],
-                    st.sed[c],
-                    st.exhum[c],
-                    k,
-                )
-            })
+            .map(|c| super::surface::erodibility_of(st, c))
             .collect()
     } else {
         Vec::new()
@@ -97,6 +90,18 @@ pub fn upsample(coarse: &SphereMesh, st: &SimState, fine: &SphereMesh, radius_km
     // Stratigraphy: the top unit and what lies beneath it come from the nearest parcel
     // (categorical, like crust type).
     let has_strata = st.strata.len() == coarse.len();
+    // Volcanic fields: pile, its silicic share, recent flux and its silicic share.
+    let vf = |f: fn(&super::volcanism::Volc) -> f32| -> Vec<f32> {
+        if has_volc {
+            st.volc.iter().map(f).collect()
+        } else {
+            Vec::new()
+        }
+    };
+    let v_pile = vf(|v| v.pile);
+    let v_sil = vf(|v| v.silicic);
+    let v_flux = vf(|v| v.flux);
+    let v_fsil = vf(|v| v.flux * v.flux_silicic);
     let out: Vec<Out> = fine
         .points
         .par_iter()
@@ -156,6 +161,26 @@ pub fn upsample(coarse: &SphereMesh, st: &SimState, fine: &SphereMesh, radius_km
                 } else {
                     Default::default()
                 },
+                // Piles and fluxes interpolate; the eruption clock and source come from
+                // the nearest parcel (the most recent activity nearby).
+                volc: has_volc.then(|| {
+                    let v = &st.volc[near];
+                    let since = (0..3)
+                        .map(|k| st.volc[t[k] as usize].since)
+                        .fold(v.since, f32::min);
+                    (
+                        lerp(&v_pile),
+                        lerp(&v_sil),
+                        lerp(&v_flux),
+                        lerp(&v_fsil),
+                        since,
+                        // Source of the largest pile among the enclosing parcels.
+                        (0..3)
+                            .map(|k| &st.volc[t[k] as usize])
+                            .fold(v, |a, b| if b.pile > a.pile { b } else { a })
+                            .source,
+                    )
+                }),
             }
         })
         .collect();
@@ -175,7 +200,7 @@ pub fn upsample(coarse: &SphereMesh, st: &SimState, fine: &SphereMesh, radius_km
 
     let mut g = Geology {
         plates,
-        hotspots: st.hotspots.clone(),
+        hotspots: super::volcanism::active_hotspots(st, st.time_myr),
         ..Default::default()
     };
     for o in out {
@@ -199,6 +224,22 @@ pub fn upsample(coarse: &SphereMesh, st: &SimState, fine: &SphereMesh, radius_km
             g.lith_top_m.push(s.top_m());
             g.weak_below_m.push(s.weak_below());
             g.karst_myr.push(s.exposed_myr);
+        }
+        if let Some((pile, sil, flux, fsil, since, src)) = o.volc {
+            g.volcanic_m.push(pile);
+            g.volcanic_silicic.push(if pile > 1.0 {
+                (sil / pile).clamp(0.0, 1.0)
+            } else {
+                0.0
+            });
+            g.magma_flux.push(flux);
+            g.magma_silicic.push(if flux > 1e-3 {
+                (fsil / flux).clamp(0.0, 1.0)
+            } else {
+                0.0
+            });
+            g.eruption_age_myr.push(since);
+            g.volcanic_source.push(src);
         }
     }
     // Mark continental plates.

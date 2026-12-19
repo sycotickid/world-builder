@@ -10,6 +10,7 @@ pub mod sim;
 pub mod strata;
 pub mod surface;
 pub mod upsample;
+pub mod volcanism;
 
 use crate::math::{self, Vec3};
 
@@ -140,6 +141,34 @@ pub struct Geology {
     pub weak_below_m: Vec<f32>,
     /// Time the uppermost carbonate has been exposed to rain (Myr; 0 if not carbonate).
     pub karst_myr: Vec<f32>,
+    // Magmatism over the history (SPEC §6.2 step 6, `volcanism`). Empty when unavailable.
+    /// Volcanic pile left on the crust (m): edifices, flows, ignimbrite sheets, after erosion.
+    pub volcanic_m: Vec<f32>,
+    /// Silicic share of the pile (0 basalt … 1 rhyolite / tuff).
+    pub volcanic_silicic: Vec<f32>,
+    /// Recent eruption rate (m/Myr, ≈ 4 Myr memory).
+    pub magma_flux: Vec<f32>,
+    /// Silicic share of the recent eruption rate (0…1).
+    pub magma_silicic: Vec<f32>,
+    /// Time since the parcel last erupted (Myr; `volcanism::NEVER_MYR` = never).
+    pub eruption_age_myr: Vec<f32>,
+    /// Source that built most of the pile (`volcanism::Source as u8`).
+    pub volcanic_source: Vec<u8>,
+}
+
+impl Geology {
+    /// Whether the magmatism fields are present for a mesh of `n` cells.
+    pub fn has_volcanism(&self, n: usize) -> bool {
+        self.volcanic_m.len() == n
+    }
+
+    /// Volcanic rock class at `c` (0 none, 1 basalt, 2 andesite, 3 rhyolite / tuff).
+    pub fn volcanic_rock(&self, c: usize) -> u8 {
+        match (self.volcanic_m.get(c), self.volcanic_silicic.get(c)) {
+            (Some(&p), Some(&s)) => volcanism::rock_class(p, s),
+            _ => 0,
+        }
+    }
 }
 
 /// Converts cm/yr at the surface to angular rad/Myr for a planet radius in km.
