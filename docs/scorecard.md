@@ -272,6 +272,60 @@ percentile to 1294 / 1090 km. The clearest long-run regression is in **hypsometr
 | Land with neighbour relief > 1 km | 23 % | 28 % | 5.4 % |
 | Mean ocean depth | 5391 m | 5331 m | 3689 m |
 
+## Results: R8 + R16 (engine 0.15.8, Standard, default config)
+
+Each cell: **baseline (0.14.1) → commit 2 (physics, old eustasy) → head (+ eustasy mode A)**.
+Diagnostics come from commit 1, so the baseline is scored with the same code.
+
+### 400 Myr, four seeds
+
+| Metric | terraforge | alpha | kepler | beta |
+|---|---|---|---|---|
+| `mean_ocean_depth_m` (Earth 3689) | 4907 → **4768** → 4991 | 4856 → **4649** → 4937 | 4753 → **4625** → 4911 | 4796 → **4635** → 4736 |
+| `w1_ocean_m` (≤ 250 good, ≥ 1000 fail) | 1218 F → 1081 F → 1303 F | 1165 F → **958 w** → 1247 F | 1064 F → **936 w** → 1222 F | 1106 F → **945 w** → 1047 F |
+| `shelf_pct` (Earth 4.31 %) | 2.43 → **2.57** → 2.25 | 2.40 → **2.97 pass** → 2.53 | 1.84 → **2.17** → 1.77 | 2.29 → **2.48** → 2.19 |
+| `shelf_width_km` (Earth 58) | 39.8 → 43.8 → 42.5 | 40.4 → 50.6 → 42.6 | 36.6 → 42.4 → 40.1 | 33.0 → 37.8 → 32.5 |
+| `shelf_width_passive_km` (88) | 60.2 → 56.5 → 57.8 | 55.4 → 64.5 → 52.4 | 47.7 → 59.1 → 56.4 | 45.4 → 49.4 → 42.6 |
+| `shelf_width_active_km` (31) | 23.8 → 23.4 → 25.1 | 21.6 → 23.8 → 23.3 | 12.4 → 14.7 → 14.2 | 16.8 → 17.6 → 16.7 |
+| `ocean_on_cont_pct` (17 %) | 7.5 → 7.0 → 7.0 | 7.5 → 7.9 → 7.7 | 8.2 → 8.1 → 8.2 | 7.9 → 8.1 → 8.2 |
+| `ocean_depth_oceanic_m` | 5252 → 5088 → 5321 | 5198 → 5002 → 5297 | 5117 → 4977 → 5285 | 5148 → 4988 → 5098 |
+| `ocean_depth_cont_m` | 638 → 542 → 588 | 630 → 538 → 614 | 678 → 655 → 732 | 669 → 614 → 700 |
+| `seafloor_age_mean_myr` / p99 | 33/244 → 42/260 → 52/265 | 42/318 → 44/318 → 54/342 | 31/252 → 32/220 → 31/149 | 42/246 → 43/238 → 38/247 |
+| `ocean_sed_mean_m` | 130 → 283 → 237 | 116 → 253 → 236 | 98 → 206 → 128 | 174 → 312 → 211 |
+| `land_pct` (hard) | 30.0 → 30.2 → 30.2 | 29.9 → 29.7 → 29.8 | 29.4 → 29.5 → 29.4 | 29.4 → 29.6 → 29.2 |
+| `mean_land_m` | 686 → 677 → 669 | 723 → 721 → 665 | 577 → 578 → 614 | 728 → 659 → 700 |
+| `w1_land_m` | 130 → 189 → 175 | 96 → 95 → 146 | 220 → 215 → 189 | 68 → 132 → 108 |
+| `sea_level_range_m` / max | 127/68 → 133/76 → 273/238 | 128/75 → 105/74 → 321/296 | 78/78 → 46/47 → 238/258 | 121/74 → 127/71 → 151/166 |
+| aggregate | 0.848 → 0.776 → 0.843 | 0.914 → 0.913 → 0.915 | 0.823 → 0.824 → 0.861 | 0.890 → 0.912 → 0.887 |
+
+terraforge's aggregate drop at commit 2 is the climate group (desert BW 5.6 → 3.9 %, a continent
+position change), not the ocean metrics. No hard failures in any run.
+
+### 2000 Myr, terraforge
+
+| Metric | baseline → commit 2 → head |
+|---|---|
+| `mean_ocean_depth_m` | 5263 → 5237 → **5081** |
+| `w1_ocean_m` | 1575 → 1549 → **1393** (all fail) |
+| `shelf_pct` | 2.55 → 2.63 → **2.81 pass** |
+| `shelf_width_km` / passive | 29.0/38.4 → 35.1/60.6 → 38.2/50.3 |
+| `mean_land_m` (Earth 790) | 968 → 897 → **809** |
+| `w1_land_m` | 200 → 139 → 134 |
+| `ocean_depth_oceanic_m` | 5649 → 5594 → 5451 |
+| `sea_level_range_m` / max | 156/78 → 129/73 → 360/238 (bound 300 not reached) |
+| aggregate | 0.772 → 0.828 → 0.817 |
+
+### Measured depth budget (history head, terraforge, 400 Myr, head state)
+The history's sea level stands **≈ 1030 m above the ridge datum** (raw), so ridge crests sit
+≈ 3.6 km below sea level instead of Earth's 2.6 km. Over oceanic crust: GDH1 basement 4327 m,
+sediment lift −112 m, plateaus −78 m, swells +51 m, sea-level offset +1026 m → 5112 m. The offset
+grows from +214 m at 2 Myr to ≈ +1000 m by 250 Myr while mean continental thickness grows from
+35.4 to 37.8 km: the area-pinned sea level follows the rising continental columns. That term,
+not the depth–age curve, keeps the ocean ≈ 1 km too deep, and it also drowns the margins
+(mean depth over continental crust ≈ 600 m, only a third of it in the 0–200 m shelf band).
+R18 (crust regrowth and sediment lift on continents) and R9 (+260 m mean swell on continents)
+own that term.
+
 ## Limits and next steps
 
 - Default worlds run 400 Myr of history. The spaghetti regression appears beyond 1000 Myr;
