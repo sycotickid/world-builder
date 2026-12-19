@@ -38,3 +38,11 @@ Higher tiers need richer population output; a tier above the population tier wou
 6. **Keep language drift**: older eras use older name forms (Extreme).
 
 Status: approved for implementation.
+
+## Civilizations are user-replaceable (clarification, 2026-12-19)
+Cultures/civilizations are not a *content* focus because the user will mostly replace them with their own. They are therefore first-class, replaceable entities:
+- Stable id per civilization; it is the grouping key for regional chapters and the history book.
+- Rename a civilization and supply its own name list or naming style; names attributed to it (settlements, routes, eras) regenerate from those names deterministically. Stored as project overrides; simulation output never changes.
+- Free-text description/notes per civilization, quoted by the prose and the book.
+- Merge two generated civilizations (split is a nice-to-have).
+- The (renamed) name is used everywhere: prose, PDF book, map labels, inspector, exports.
