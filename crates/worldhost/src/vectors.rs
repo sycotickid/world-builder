@@ -20,10 +20,31 @@ fn lines(ls: Vec<Polyline>, props: Value) -> Vec<Feature> {
         .collect()
 }
 
+/// Graticule spacing accepted by `graticule:<step>` (degrees).
+pub const GRATICULE_STEP: (f64, f64) = (1.0, 90.0);
+
+/// Parses a `graticule:<step>` argument (default 30°). Steps outside 1–90° or non-numeric
+/// are rejected: a step ≤ 0 used to loop forever (HOST-12).
+pub fn graticule_step(arg: Option<&str>) -> Result<f64, String> {
+    let Some(a) = arg else { return Ok(30.0) };
+    let step: f64 = a
+        .trim()
+        .parse()
+        .map_err(|_| format!("bad graticule step `{a}`"))?;
+    let (lo, hi) = GRATICULE_STEP;
+    if !(step.is_finite() && (lo..=hi).contains(&step)) {
+        return Err(format!("graticule step must be {lo}–{hi}°, got {a}"));
+    }
+    Ok(step)
+}
+
 fn graticule(step: f64) -> Vec<Feature> {
+    let step = step.clamp(GRATICULE_STEP.0, GRATICULE_STEP.1);
     let mut out = Vec::new();
-    let mut lon = -180.0;
-    while lon <= 180.0 {
+    // Integer counters: the loops always end, whatever the step.
+    let n_lon = (360.0 / step + 1e-9).floor() as i32;
+    for k in 0..=n_lon {
+        let lon = -180.0 + step * f64::from(k);
         let pts = (0..=36)
             .map(|i| [-90.0 + 5.0 * f64::from(i), lon])
             .collect();
@@ -31,10 +52,10 @@ fn graticule(step: f64) -> Vec<Feature> {
             Geometry::LineString(pts),
             json!({"kind": "meridian", "value": lon}),
         ));
-        lon += step;
     }
-    let mut lat = -90.0 + step;
-    while lat < 90.0 {
+    let n_lat = (180.0 / step - 1e-9).ceil() as i32;
+    for k in 1..n_lat {
+        let lat = -90.0 + step * f64::from(k);
         let pts = (0..=72)
             .map(|i| [lat, -180.0 + 5.0 * f64::from(i)])
             .collect();
@@ -42,7 +63,6 @@ fn graticule(step: f64) -> Vec<Feature> {
             Geometry::LineString(pts),
             json!({"kind": if lat.abs() < 1e-9 { "equator" } else { "parallel" }, "value": lat}),
         ));
-        lat += step;
     }
     out
 }
@@ -172,7 +192,7 @@ pub fn vectors_named(
         .split_once(':')
         .map_or((kind, None), |(a, b)| (a, Some(b)));
     let f = match name {
-        "graticule" => graticule(arg.and_then(|a| a.parse().ok()).unwrap_or(30.0)),
+        "graticule" => graticule(graticule_step(arg)?),
         "coastline" => lines(
             features::coastlines(world, &style),
             json!({"kind": "coastline"}),
@@ -210,4 +230,22 @@ pub fn vectors_named(
         other => return Err(format!("unknown vector kind `{other}`")),
     };
     Ok(collection(f))
+}
+
+#[cfg(test)]
+mod graticule_tests {
+    use super::*;
+
+    #[test]
+    fn graticule_steps_are_validated() {
+        assert_eq!(graticule_step(None).unwrap(), 30.0);
+        assert_eq!(graticule_step(Some("15")).unwrap(), 15.0);
+        for bad in ["0", "-5", "0.0001", "NaN", "inf", "91", "x"] {
+            assert!(graticule_step(Some(bad)).is_err(), "{bad} accepted");
+        }
+        // 30°: 13 meridians (-180…180) and 5 parallels (-60…60).
+        let g = graticule(30.0);
+        assert_eq!(g.len(), 13 + 5);
+        assert_eq!(graticule(1.0).len(), 361 + 179);
+    }
 }

@@ -38,7 +38,8 @@ pub fn world_key(world: &World, probe_prm: &DetailParams) -> u64 {
     let mut f = Fingerprint::default();
     f.bytes(worldcore::ENGINE_VERSION.as_bytes());
     f.bytes(&FORMAT.to_le_bytes());
-    f.bytes(format!("{:?}", world.config).as_bytes());
+    // Serialized config (stable, field-order deterministic), not Debug output (HOST-28).
+    f.bytes(&serde_json::to_vec(&world.config).unwrap_or_default());
     f.f64s(&[world.time_myr, world.mesh.spacing]);
     f.bytes(&(world.mesh.len() as u64).to_le_bytes());
     f.f32s(&world.elevation);
@@ -246,6 +247,26 @@ mod dir {
             (e.len(), e.iter().map(|x| x.1).sum())
         }
 
+        /// Deletes `.tmp` files left by a crash between write and rename (HOST-27).
+        fn remove_stale_tmp(&self) {
+            let Ok(rd) = std::fs::read_dir(&self.dir) else {
+                return;
+            };
+            let now = SystemTime::now();
+            for e in rd.filter_map(Result::ok) {
+                let path = e.path();
+                let old = e
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| now.duration_since(t).ok())
+                    .is_some_and(|d| d.as_secs() > 60);
+                if old && path.extension().is_some_and(|x| x == "tmp") {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+        }
+
         fn entries(&self) -> Vec<(SystemTime, u64, PathBuf)> {
             let Ok(rd) = std::fs::read_dir(&self.dir) else {
                 return Vec::new();
@@ -264,6 +285,7 @@ mod dir {
             let Ok(_g) = self.prune.try_lock() else {
                 return;
             };
+            self.remove_stale_tmp();
             let mut e = self.entries();
             let mut total: u64 = e.iter().map(|x| x.1).sum();
             if total <= self.cap_bytes {

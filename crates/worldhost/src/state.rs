@@ -11,6 +11,7 @@ use worldcore::progress::{Ctx, StageResult};
 use worldcore::world::World;
 
 use crate::store::BranchOp;
+use crate::sync::{MutexExt, RwLockExt};
 use worldcore::population::chronicle::{Chronicle, ChronicleEdits};
 
 /// A finished world listed in a reopened project file, not yet rebuilt. Finished worlds are
@@ -107,13 +108,15 @@ impl Project {
     /// Runs `branch` to at least `t` in chunks (no-op when already there).
     fn run_to(&self, branch: u32, t: f64, ctx: &Ctx) -> StageResult<()> {
         loop {
-            let mut h = self.history.write().expect("lock");
+            let mut h = self.history.wr();
             let end = h.branch(branch).map_or(t, |b| b.end_myr());
             if end + 1e-9 >= t {
                 return Ok(());
             }
             h.run(branch, (end + REPLAY_CHUNK_MYR).min(t), ctx)?;
             let now = h.branch(branch).map_or(t, |b| b.end_myr());
+            drop(h);
+            ctx.report("replay", if t > 0.0 { (now / t).min(1.0) } else { 1.0 });
             if now <= end + 1e-12 {
                 return Ok(());
             }
@@ -126,12 +129,10 @@ impl Project {
             let op = &self.replay.ops[*created];
             if let Some(parent) = op.parent {
                 self.run_to(parent, op.fork_myr, ctx)?;
-                let id = self.history.write().expect("lock").fork(
-                    parent,
-                    op.fork_myr,
-                    op.config.clone(),
-                    op.name.clone(),
-                );
+                let id =
+                    self.history
+                        .wr()
+                        .fork(parent, op.fork_myr, op.config.clone(), op.name.clone());
                 if id != op.id {
                     // Ids are sequential; a mismatch means a corrupted file.
                     eprintln!("branch id {} replayed as {id}", op.id);
@@ -151,7 +152,7 @@ impl Project {
         if self.replay.done[i].load(Ordering::Acquire) {
             return Ok(());
         }
-        let mut created = self.replay.created.lock().expect("lock");
+        let mut created = self.replay.created.lck();
         if self.replay.done[i].load(Ordering::Acquire) {
             return Ok(());
         }
@@ -167,14 +168,14 @@ impl Project {
         if n == 0 {
             return Ok(());
         }
-        let mut created = self.replay.created.lock().expect("lock");
+        let mut created = self.replay.created.lck();
         self.create_upto(&mut created, n - 1, ctx)
     }
 
     /// Branch operations as they will be saved: replayed branches from the history, pending
     /// ones from the file (so saving an untouched project round-trips exactly).
     pub fn branch_ops(&self) -> Vec<BranchOp> {
-        let h = self.history.read().expect("lock");
+        let h = self.history.rd();
         let mut v = crate::store::branch_ops(&h);
         drop(h);
         for op in &mut v {
@@ -192,23 +193,65 @@ impl Project {
     }
 }
 
+/// See [`AppState::start_rebuild`].
+pub struct RebuildGuard<'a>(&'a AppState, String);
+
+impl Drop for RebuildGuard<'_> {
+    fn drop(&mut self) {
+        self.0.rebuilding.lck().remove(&self.1);
+    }
+}
+
 pub const EMPTY_ANNOTATIONS: &str = r#"{"type":"FeatureCollection","features":[]}"#;
+
+/// Finished worlds kept in memory; older ones that can be rebuilt bit-identically are
+/// demoted to [`StoredFinished`] (listed as pending, re-finished on open) (HOST-02).
+pub const MAX_RESIDENT_FINISHED: usize = if cfg!(target_arch = "wasm32") { 2 } else { 4 };
+/// History frame worlds kept per project, and preview worlds kept in total.
+pub const MAX_FRAMES_PER_PROJECT: usize = 8;
+pub const MAX_PREVIEWS: usize = 2;
+
+struct Entry {
+    world: Arc<World>,
+    meta: WorldMeta,
+    /// Last access (`AppState::clock`), for LRU eviction of finished worlds.
+    used: AtomicU64,
+    /// Re-finishing (`finish_world` with its config) reproduces this world exactly, so it
+    /// may be evicted and rebuilt on demand.
+    exact: bool,
+}
 
 #[derive(Default)]
 pub struct AppState {
-    worlds: RwLock<HashMap<String, (Arc<World>, WorldMeta)>>,
+    worlds: RwLock<HashMap<String, Entry>>,
     projects: RwLock<HashMap<String, Arc<Project>>>,
     jobs: Mutex<HashMap<String, Arc<AtomicBool>>>,
     next: AtomicU64,
+    clock: AtomicU64,
     /// Detail-erosion patches for deep-zoom tiles (background solver + cache).
     pub detail: crate::detail::DetailService,
     /// Generated chronicles by world id (pure functions of the world and its history).
     pub chronicles: Mutex<HashMap<String, Arc<Chronicle>>>,
+    /// Pending finished worlds being rebuilt right now (HOST-37).
+    rebuilding: Mutex<std::collections::HashSet<String>>,
 }
 
 impl AppState {
     fn id(&self, prefix: &str) -> String {
         format!("{prefix}{}", self.next.fetch_add(1, Ordering::Relaxed) + 1)
+    }
+
+    /// Starts id numbering at `base` (the desktop passes a per-launch value so world ids,
+    /// and with them tile URLs served with immutable caching, never repeat across launches).
+    pub fn set_id_base(&self, base: u64) {
+        self.next.fetch_max(base, Ordering::Relaxed);
+    }
+
+    fn touch(&self, e: &Entry) {
+        e.used.store(
+            self.clock.fetch_add(1, Ordering::Relaxed) + 1,
+            Ordering::Relaxed,
+        );
     }
 
     /// Reserves a world id (for finished worlds restored lazily from a project file).
@@ -224,57 +267,224 @@ impl AppState {
 
     /// Registers a world under a (reserved) id.
     pub fn insert_world_as(&self, id: String, world: World, meta: WorldMeta) {
-        self.worlds
-            .write()
-            .expect("lock")
-            .insert(id, (Arc::new(world), meta));
+        self.insert_entry(id, world, meta, false);
     }
 
-    /// Frame worlds are cheap and numerous: keep only the latest few per project.
+    /// Registers a finished world that `finish_world` can rebuild exactly, then demotes the
+    /// least recently used such worlds above [`MAX_RESIDENT_FINISHED`].
+    pub fn insert_exact(&self, id: Option<String>, world: World, meta: WorldMeta) -> String {
+        let id = id.unwrap_or_else(|| self.id("w"));
+        self.insert_entry(id.clone(), world, meta, true);
+        self.evict_finished(MAX_RESIDENT_FINISHED, &id);
+        id
+    }
+
+    fn insert_entry(&self, id: String, world: World, meta: WorldMeta, exact: bool) {
+        let e = Entry {
+            world: Arc::new(world),
+            meta,
+            used: AtomicU64::new(0),
+            exact,
+        };
+        self.touch(&e);
+        // Drop whatever was cached for a previous world under this id (re-finish).
+        self.forget(&id);
+        self.worlds.wr().insert(id, e);
+    }
+
+    /// Drops per-world caches (chronicle, detail patches) of a world id.
+    fn forget(&self, id: &str) {
+        self.chronicles.lck().remove(id);
+        self.detail.release_world(id);
+    }
+
+    /// Frame and preview worlds are cheap and numerous: keep only the latest few per
+    /// project (and a couple of previews).
     pub fn prune_frames(&self, keep: &str) {
-        let mut w = self.worlds.write().expect("lock");
-        let mut frames: Vec<(u64, String)> = w
-            .iter()
-            .filter(|(_, (_, m))| !m.finished && m.project.is_some())
-            .filter_map(|(k, _)| k[1..].parse::<u64>().ok().map(|n| (n, k.clone())))
-            .collect();
-        frames.sort();
-        let excess = frames.len().saturating_sub(8);
-        for (_, k) in frames.into_iter().take(excess) {
-            if k != keep {
-                w.remove(&k);
+        let mut removed = Vec::new();
+        {
+            let mut w = self.worlds.wr();
+            let mut groups: HashMap<Option<String>, Vec<(u64, String)>> = HashMap::new();
+            for (k, e) in w.iter() {
+                if e.meta.finished {
+                    continue;
+                }
+                if let Some(n) = k.get(1..).and_then(|n| n.parse::<u64>().ok()) {
+                    groups
+                        .entry(e.meta.project.clone())
+                        .or_default()
+                        .push((n, k.clone()));
+                }
             }
+            for (project, mut frames) in groups {
+                let cap = if project.is_some() {
+                    MAX_FRAMES_PER_PROJECT
+                } else {
+                    MAX_PREVIEWS
+                };
+                frames.sort();
+                let excess = frames.len().saturating_sub(cap);
+                for (_, k) in frames.into_iter().take(excess) {
+                    if k != keep {
+                        w.remove(&k);
+                        removed.push(k);
+                    }
+                }
+            }
+        }
+        for k in removed {
+            self.forget(&k);
         }
     }
 
+    /// Demotes least-recently-used exact finished worlds above `cap` to pending
+    /// [`StoredFinished`] entries of their project (never `keep`). Returns the demoted ids.
+    pub fn evict_finished(&self, cap: usize, keep: &str) -> Vec<String> {
+        let mut cands: Vec<(u64, String)> = {
+            let w = self.worlds.rd();
+            let total = w.values().filter(|e| e.meta.finished).count();
+            if total <= cap {
+                return Vec::new();
+            }
+            // `finish_world` finds a pending world by (branch, time): a world sharing both
+            // with another finished world of its project stays resident, so the rebuild is
+            // never ambiguous.
+            let key = |p: &str, b: u32, t: f64| (p.to_string(), b, t.to_bits());
+            let mut seen: HashMap<(String, u32, u64), usize> = HashMap::new();
+            for e in w.values().filter(|e| e.meta.finished) {
+                if let Some(p) = &e.meta.project {
+                    *seen
+                        .entry(key(p, e.meta.branch, e.meta.time_myr))
+                        .or_default() += 1;
+                }
+            }
+            let projects: Vec<Arc<Project>> = self.projects.rd().values().cloned().collect();
+            for p in &projects {
+                for s in p.stored_finished.lck().iter() {
+                    *seen.entry(key(&p.id, s.branch, s.time_myr)).or_default() += 1;
+                }
+            }
+            let unique = |e: &Entry| {
+                e.meta
+                    .project
+                    .as_deref()
+                    .is_some_and(|p| seen.get(&key(p, e.meta.branch, e.meta.time_myr)) == Some(&1))
+            };
+            let mut c: Vec<(u64, String)> = w
+                .iter()
+                .filter(|(k, e)| e.exact && e.meta.finished && unique(e) && k.as_str() != keep)
+                .map(|(k, e)| (e.used.load(Ordering::Relaxed), k.clone()))
+                .collect();
+            c.sort();
+            c.truncate(total - cap);
+            c
+        };
+        cands.retain(|(_, id)| self.demote(id));
+        cands.into_iter().map(|(_, id)| id).collect()
+    }
+
+    /// Unloads a finished project world, keeping it listed as pending (rebuilt on open).
+    fn demote(&self, id: &str) -> bool {
+        let Some(e) = self.worlds.wr().remove(id) else {
+            return false;
+        };
+        if let Some(p) = e
+            .meta
+            .project
+            .as_deref()
+            .and_then(|pid| self.project(pid).ok())
+        {
+            let mut list = p.stored_finished.lck();
+            if !list.iter().any(|s| s.world_id == id) {
+                list.push(StoredFinished {
+                    world_id: id.to_string(),
+                    branch: e.meta.branch,
+                    time_myr: e.meta.time_myr,
+                    config: Some(e.world.config.clone()),
+                });
+            }
+        }
+        self.forget(id);
+        true
+    }
+
+    /// Releases a world (HOST-02). Frames and previews are dropped; finished project worlds
+    /// are unloaded but stay listed as pending (re-finished on open, like worlds of a
+    /// reopened project file). Unknown ids are ignored.
+    pub fn release_world(&self, id: &str) {
+        let finished = match self.worlds.rd().get(id) {
+            Some(e) => e.meta.finished && e.meta.project.is_some(),
+            None => return,
+        };
+        if finished {
+            self.demote(id);
+        } else {
+            self.worlds.wr().remove(id);
+            self.forget(id);
+        }
+    }
+
+    /// Closes a project: drops it with all its worlds, chronicles and detail caches.
+    pub fn close_project(&self, project_id: &str) {
+        self.projects.wr().remove(project_id);
+        let ids: Vec<String> = {
+            let mut w = self.worlds.wr();
+            let ids: Vec<String> = w
+                .iter()
+                .filter(|(_, e)| e.meta.project.as_deref() == Some(project_id))
+                .map(|(k, _)| k.clone())
+                .collect();
+            for k in &ids {
+                w.remove(k);
+            }
+            ids
+        };
+        for k in ids {
+            self.forget(&k);
+        }
+    }
+
+    /// Number of registered (in-memory) worlds.
+    pub fn world_count(&self) -> usize {
+        self.worlds.rd().len()
+    }
+
     pub fn get(&self, id: &str) -> Option<Arc<World>> {
-        self.worlds
-            .read()
-            .expect("lock")
-            .get(id)
-            .map(|(w, _)| w.clone())
+        let w = self.worlds.rd();
+        let e = w.get(id)?;
+        self.touch(e);
+        Some(e.world.clone())
     }
 
     pub fn meta(&self, id: &str) -> Option<WorldMeta> {
-        self.worlds
-            .read()
-            .expect("lock")
-            .get(id)
-            .map(|(_, m)| m.clone())
+        self.worlds.rd().get(id).map(|e| e.meta.clone())
     }
 
     /// Finished worlds of a project: (world id, branch, time).
     pub fn finished_worlds(&self, project: &str) -> Vec<(String, u32, f64)> {
         let mut v: Vec<(String, u32, f64)> = self
             .worlds
-            .read()
-            .expect("lock")
+            .rd()
             .iter()
-            .filter(|(_, (_, m))| m.finished && m.project.as_deref() == Some(project))
-            .map(|(k, (_, m))| (k.clone(), m.branch, m.time_myr))
+            .filter(|(_, e)| e.meta.finished && e.meta.project.as_deref() == Some(project))
+            .map(|(k, e)| (k.clone(), e.meta.branch, e.meta.time_myr))
             .collect();
         v.sort_by(|a, b| a.0.cmp(&b.0));
         v
+    }
+
+    /// Marks a pending world as being rebuilt; `None` when another call already is (a
+    /// double click must not run Phase F twice). The guard unmarks it when dropped.
+    pub fn start_rebuild(&self, id: &str) -> Option<RebuildGuard<'_>> {
+        self.rebuilding
+            .lck()
+            .insert(id.to_string())
+            .then(|| RebuildGuard(self, id.to_string()))
+    }
+
+    /// Config of a registered world (does not count as a use for LRU eviction).
+    pub fn world_config(&self, id: &str) -> Option<WorldConfig> {
+        self.worlds.rd().get(id).map(|e| e.world.config.clone())
     }
 
     pub fn add_project(&self, name: String, config: WorldConfig, history: History) -> Arc<Project> {
@@ -301,14 +511,13 @@ impl AppState {
             stored_finished: Mutex::new(Vec::new()),
             chronicle_edits: Mutex::new(Default::default()),
         });
-        self.projects.write().expect("lock").insert(id, p.clone());
+        self.projects.wr().insert(id, p.clone());
         p
     }
 
     pub fn project(&self, id: &str) -> Result<Arc<Project>, String> {
         self.projects
-            .read()
-            .expect("lock")
+            .rd()
             .get(id)
             .cloned()
             .ok_or_else(|| format!("unknown project {id}"))
@@ -317,19 +526,16 @@ impl AppState {
     pub fn new_job(&self) -> (String, Arc<AtomicBool>) {
         let id = self.id("j");
         let flag = Arc::new(AtomicBool::new(false));
-        self.jobs
-            .lock()
-            .expect("lock")
-            .insert(id.clone(), flag.clone());
+        self.jobs.lck().insert(id.clone(), flag.clone());
         (id, flag)
     }
 
     pub fn end_job(&self, id: &str) {
-        self.jobs.lock().expect("lock").remove(id);
+        self.jobs.lck().remove(id);
     }
 
     pub fn cancel(&self, id: &str) {
-        if let Some(f) = self.jobs.lock().expect("lock").get(id) {
+        if let Some(f) = self.jobs.lck().get(id) {
             f.store(true, Ordering::Relaxed);
         }
     }

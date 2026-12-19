@@ -1,5 +1,6 @@
 //! Vector kinds and helpers backed by the climate and population stages.
 
+use rayon::prelude::*;
 use serde_json::{Value, json};
 use worldcore::population::chronicle::NameOverrides;
 use worldcore::population::{People, Settlement, SettlementTier};
@@ -9,8 +10,14 @@ fn fc(features: Vec<Value>) -> String {
     json!({"type": "FeatureCollection", "features": features}).to_string()
 }
 
+/// Coordinates are rounded to 1e-5° (≈ 1 m): f32 sources printed at full f64 precision
+/// tripled the payload (HOST-17).
+fn r5(v: f64) -> f64 {
+    (v * 1e5).round() / 1e5
+}
+
 fn point(lat: f64, lon: f64, props: Value) -> Value {
-    json!({"type": "Feature", "geometry": {"type": "Point", "coordinates": [lon, lat]}, "properties": props})
+    json!({"type": "Feature", "geometry": {"type": "Point", "coordinates": [r5(lon), r5(lat)]}, "properties": props})
 }
 
 /// Splits a [lat, lon] path at antimeridian jumps into GeoJSON line parts.
@@ -23,7 +30,10 @@ fn line_parts(path: impl Iterator<Item = [f64; 2]>) -> Vec<Vec<[f64; 2]>> {
         {
             parts.push(Vec::new());
         }
-        parts.last_mut().expect("non-empty").push([lon, lat]);
+        parts
+            .last_mut()
+            .expect("non-empty")
+            .push([r5(lon), r5(lat)]);
         prev = Some(lon);
     }
     parts.retain(|p| p.len() >= 2);
@@ -220,8 +230,9 @@ pub fn vectors_named(
             else {
                 return Ok(None);
             };
-            let mut f = Vec::new();
-            for r in &p.regions {
+            // Regions in parallel (order-preserving collect), one indicator field each.
+            let per: Vec<Vec<Value>> = p.regions.par_iter().map(|r| {
+                let mut f = Vec::new();
                 let ind: Vec<f32> = p
                     .region
                     .iter()
@@ -233,7 +244,7 @@ pub fn vectors_named(
                         .iter()
                         .map(|ring| {
                             let mut v: Vec<[f64; 2]> =
-                                ring.points.iter().map(|q| [q[1], q[0]]).collect();
+                                ring.points.iter().map(|q| [r5(q[1]), r5(q[0])]).collect();
                             if let Some(&first) = v.first() {
                                 v.push(first);
                             }
@@ -243,8 +254,9 @@ pub fn vectors_named(
                     f.push(json!({"type": "Feature", "geometry": {"type": "Polygon", "coordinates": coords},
                         "properties": {"id": r.id, "key": format!("r:{}", r.id), "name": names.region(p, r.id), "population": r.population, "colorIndex": r.id % 12}}));
                 }
-            }
-            f
+                f
+            }).collect();
+            per.into_iter().flatten().collect()
         }
         "labels" => {
             let regions = world

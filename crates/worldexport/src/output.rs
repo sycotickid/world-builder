@@ -2,6 +2,11 @@
 //! in-memory file set (web/WASM, where there is no file system).
 //!
 //! Files are addressed by relative names using `/` separators.
+//!
+//! Disk files are written atomically (HOST-10): bytes go to `{name}.part`, which is synced
+//! and renamed over the target only when the writer finished cleanly — its last operation
+//! was a successful `flush` (every exporter flushes when done). A failed, cancelled or
+//! panicking export removes the partial file instead of leaving one that looks valid.
 
 use std::fs::File;
 use std::io::{self, BufWriter, Cursor, Seek, SeekFrom, Write};
@@ -11,6 +16,46 @@ use std::sync::{Arc, Mutex};
 use crate::Result;
 
 type Files = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
+
+thread_local! {
+    /// Cancel flag of the export running on this thread (see [`with_cancel`]).
+    static CANCEL: std::cell::RefCell<Option<Arc<std::sync::atomic::AtomicBool>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Message of the I/O error returned by writes after cancellation.
+pub const CANCELLED: &str = "export cancelled";
+
+/// Runs `f` (an export) so that once `flag` is set, every write to an [`OutFile`] or
+/// [`Output::write`] on this thread fails with [`CANCELLED`] (HOST-09). Exports write as
+/// they go (raster rows in chunks), so a cancel takes effect within one chunk, and the
+/// partial file is removed (atomic disk files).
+pub fn with_cancel<T>(flag: &Arc<std::sync::atomic::AtomicBool>, f: impl FnOnce() -> T) -> T {
+    let prev = CANCEL.with(|c| c.borrow_mut().replace(flag.clone()));
+    struct Restore(Option<Arc<std::sync::atomic::AtomicBool>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let prev = self.0.take();
+            CANCEL.with(|c| *c.borrow_mut() = prev);
+        }
+    }
+    let _restore = Restore(prev);
+    f()
+}
+
+/// Fails once the current thread's export was cancelled.
+pub fn check_cancel() -> io::Result<()> {
+    let cancelled = CANCEL.with(|c| {
+        c.borrow()
+            .as_ref()
+            .is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed))
+    });
+    if cancelled {
+        Err(io::Error::new(io::ErrorKind::Interrupted, CANCELLED))
+    } else {
+        Ok(())
+    }
+}
 
 /// Where exported files go.
 #[derive(Clone, Debug)]
@@ -55,13 +100,11 @@ impl Output {
 
     /// Writes a whole file at once.
     pub fn write(&self, rel: &str, bytes: &[u8]) -> Result<()> {
+        check_cancel()?;
         match self {
             Output::Disk(_) => {
                 let path = self.path(rel);
-                if let Some(d) = path.parent() {
-                    std::fs::create_dir_all(d)?;
-                }
-                std::fs::write(path, bytes)?;
+                write_atomic(&path, bytes)?;
             }
             Output::Memory(files) => store(files, rel.to_string(), bytes.to_vec()),
         }
@@ -77,11 +120,92 @@ impl Output {
     }
 }
 
-fn create_disk(path: &Path) -> Result<BufWriter<File>> {
-    if let Some(dir) = path.parent() {
+/// Temporary sibling of `path` used while it is written.
+fn part_path(path: &Path) -> PathBuf {
+    let mut name = path
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_default();
+    name.push(".part");
+    path.with_file_name(name)
+}
+
+/// Writes `bytes` to `path` atomically: temp file, `fsync`, rename (HOST-10). On error
+/// the temp file is removed and `path` is left untouched.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if let Some(d) = path.parent()
+        && !d.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(d)?;
+    }
+    let tmp = part_path(path);
+    let r = (|| {
+        {
+            let mut f = File::create(&tmp)?;
+            f.write_all(bytes)?;
+            f.sync_all()?;
+        }
+        std::fs::rename(&tmp, path)
+    })();
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r
+}
+
+fn create_disk(path: &Path) -> Result<DiskFile> {
+    if let Some(dir) = path.parent()
+        && !dir.as_os_str().is_empty()
+    {
         std::fs::create_dir_all(dir)?;
     }
-    Ok(BufWriter::with_capacity(1 << 20, File::create(path)?))
+    let tmp = part_path(path);
+    let w = BufWriter::with_capacity(1 << 20, File::create(&tmp)?);
+    Ok(DiskFile {
+        w: Some(w),
+        tmp,
+        path: path.to_path_buf(),
+        clean: false,
+    })
+}
+
+/// A disk file being written to its `.part` sibling (see the module docs).
+pub struct DiskFile {
+    w: Option<BufWriter<File>>,
+    tmp: PathBuf,
+    path: PathBuf,
+    /// The last operation was a successful flush (nothing written or failed since).
+    clean: bool,
+}
+
+impl DiskFile {
+    fn w(&mut self) -> &mut BufWriter<File> {
+        self.w.as_mut().expect("open until dropped")
+    }
+    fn track<T>(&mut self, r: io::Result<T>) -> io::Result<T> {
+        self.clean = false;
+        r
+    }
+}
+
+impl Drop for DiskFile {
+    fn drop(&mut self) {
+        let Some(w) = self.w.take() else { return };
+        let commit = self.clean && !std::thread::panicking();
+        let synced = commit
+            && match w.into_inner() {
+                Ok(f) => f.sync_all().is_ok(),
+                Err(_) => false,
+            };
+        if synced {
+            if let Err(e) = std::fs::rename(&self.tmp, &self.path) {
+                eprintln!("export: cannot move {} into place: {e}", self.tmp.display());
+                let _ = std::fs::remove_file(&self.tmp);
+            }
+        } else {
+            let _ = std::fs::remove_file(&self.tmp);
+        }
+    }
 }
 
 fn store(files: &Files, name: String, bytes: Vec<u8>) {
@@ -108,26 +232,44 @@ impl Drop for MemFile {
 
 /// A writable, seekable output file.
 pub enum OutFile {
-    Disk(BufWriter<File>),
+    Disk(DiskFile),
     Memory(MemFile),
 }
 
 impl Write for OutFile {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        check_cancel()?;
         match self {
-            OutFile::Disk(w) => w.write(buf),
+            OutFile::Disk(d) => {
+                let r = d.w().write(buf);
+                d.track(r)
+            }
             OutFile::Memory(m) => m.buf.write(buf),
         }
     }
     fn write_all(&mut self, buf: &[u8]) -> io::Result<()> {
+        check_cancel()?;
         match self {
-            OutFile::Disk(w) => w.write_all(buf),
+            OutFile::Disk(d) => {
+                let r = d.w().write_all(buf);
+                d.track(r)
+            }
             OutFile::Memory(m) => m.buf.write_all(buf),
         }
     }
     fn flush(&mut self) -> io::Result<()> {
+        if let Err(e) = check_cancel() {
+            if let OutFile::Disk(d) = self {
+                d.clean = false;
+            }
+            return Err(e);
+        }
         match self {
-            OutFile::Disk(w) => w.flush(),
+            OutFile::Disk(d) => {
+                let r = d.w().flush();
+                d.clean = r.is_ok();
+                r
+            }
             OutFile::Memory(_) => Ok(()),
         }
     }
@@ -136,7 +278,10 @@ impl Write for OutFile {
 impl Seek for OutFile {
     fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
         match self {
-            OutFile::Disk(w) => w.seek(pos),
+            OutFile::Disk(d) => {
+                let r = d.w().seek(pos);
+                d.track(r)
+            }
             OutFile::Memory(m) => m.buf.seek(pos),
         }
     }
@@ -159,6 +304,66 @@ mod tests {
         assert_eq!(files.len(), 2);
         assert_eq!(files[0], ("a/b.txt".to_string(), b"hello".to_vec()));
         assert_eq!(files[1].1, b"[]");
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("terracana-out-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    /// Disk files appear only once written completely; failed writes leave no file (and
+    /// do not replace an existing one).
+    #[test]
+    fn disk_files_are_atomic() {
+        let dir = temp_dir("atomic");
+        let out = Output::disk(&dir);
+        {
+            let mut f = out.create("ok.txt").unwrap();
+            f.write_all(b"hello").unwrap();
+            assert!(
+                !dir.join("ok.txt").exists(),
+                "visible before it was finished"
+            );
+            f.flush().unwrap();
+        }
+        assert_eq!(std::fs::read(dir.join("ok.txt")).unwrap(), b"hello");
+        {
+            // Abandoned mid-write (error path): the old file survives, no .part remains.
+            let mut f = out.create("ok.txt").unwrap();
+            f.write_all(b"partial").unwrap();
+        }
+        assert_eq!(std::fs::read(dir.join("ok.txt")).unwrap(), b"hello");
+        out.write("whole.json", b"{}").unwrap();
+        assert_eq!(std::fs::read(dir.join("whole.json")).unwrap(), b"{}");
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".part"))
+            .collect();
+        assert!(leftovers.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cancelled_exports_stop_writing() {
+        let dir = temp_dir("cancel");
+        let out = Output::disk(&dir);
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let r = with_cancel(&flag, || -> io::Result<()> {
+            let mut f = out
+                .create("big.bin")
+                .map_err(|e| io::Error::other(e.to_string()))?;
+            f.write_all(b"chunk 1")?;
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+            f.write_all(b"chunk 2")?;
+            f.flush()
+        });
+        assert_eq!(r.unwrap_err().to_string(), CANCELLED);
+        assert!(!dir.join("big.bin").exists());
+        // Outside the scope writes work again.
+        out.write("after.txt", b"x").unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

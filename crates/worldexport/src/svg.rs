@@ -286,6 +286,25 @@ pub struct PosterOptions {
     /// The user's chronicle renames (settlements, regions), applied to labels.
     #[serde(skip)]
     pub names: worldcore::population::chronicle::NameOverrides,
+    /// Extra line overlays supplied by the host (plate boundaries, routes, region
+    /// outlines), drawn above contours and below lakes, rivers and coastlines.
+    #[serde(skip)]
+    pub overlays: Vec<Overlay>,
+}
+
+/// A named set of lines drawn on a poster.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Overlay {
+    /// SVG element id (letters, digits, `-`).
+    pub id: String,
+    /// CSS colour.
+    pub stroke: String,
+    /// Line width relative to the poster's base line width.
+    pub width: f64,
+    pub opacity: f64,
+    /// SVG `stroke-dasharray` in base line widths (empty = solid).
+    pub dash: Vec<f64>,
+    pub lines: Vec<Polyline>,
 }
 
 impl Default for PosterOptions {
@@ -310,6 +329,7 @@ impl Default for PosterOptions {
             scale_bar: true,
             line_style: LineStyle::default(),
             names: Default::default(),
+            overlays: Vec::new(),
         }
     }
 }
@@ -658,6 +678,29 @@ pub fn write_poster_svg<W: Write>(
             r##"<path id="contours" stroke="#3b2f2f" stroke-opacity="0.35" stroke-width="{}" d="{}"/>"##,
             n2(lw * 0.6),
             path_d(frame.project(&lines))
+        );
+    }
+    for o in &opts.overlays {
+        if o.lines.is_empty() {
+            continue;
+        }
+        let id: String =
+            o.id.chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+                .collect();
+        let dash = if o.dash.is_empty() {
+            String::new()
+        } else {
+            let d: Vec<String> = o.dash.iter().map(|x| n2(x * lw)).collect();
+            format!(r#" stroke-dasharray="{}""#, d.join(" "))
+        };
+        let _ = writeln!(
+            s,
+            r##"<path id="{id}" stroke="{}" stroke-opacity="{}" stroke-width="{}"{dash} d="{}"/>"##,
+            esc(&o.stroke),
+            n2(o.opacity.clamp(0.0, 1.0)),
+            n2(lw * o.width.max(0.0)),
+            path_d(frame.project(&o.lines))
         );
     }
     if opts.lakes {

@@ -104,7 +104,7 @@ impl Job {
     fn send(&self, stage: &str, fraction: f64, time_myr: Option<f64>) {
         self.poll();
         {
-            let mut l = self.last.lock().expect("lock");
+            let mut l = worldhost::sync::MutexExt::lck(&self.last);
             let now = now_ms();
             if l.0 == stage && fraction < 1.0 && now - l.1 < 50.0 {
                 return;
@@ -173,7 +173,20 @@ pub fn preview_plates(config: &str) -> Result<String, JsError> {
 #[wasm_bindgen]
 pub fn create_project(config: &str, name: String) -> Result<String, JsError> {
     let cfg: WorldConfig = parse(config, "config")?;
-    ok_json(Ok(with_state(|s| api::create_project(s, cfg, name))))
+    ok_json(with_state(|s| api::try_create_project(s, cfg, name)))
+}
+
+/// Frees a project's history, worlds and caches (HOST-02).
+#[wasm_bindgen]
+pub fn close_project(project_id: &str) {
+    with_state(|s| api::close_project(s, project_id));
+}
+
+/// Releases a world: frames/previews dropped, finished worlds unloaded (kept listed as
+/// pending, rebuilt when reopened) (HOST-02).
+#[wasm_bindgen]
+pub fn release_world(world_id: &str) {
+    with_state(|s| api::release_world(s, world_id));
 }
 
 #[wasm_bindgen]
@@ -410,8 +423,10 @@ pub fn export_world(
     let req: UiExportRequest = parse(req, "export request")?;
     let job = Job::start(progress);
     let rep = |f: f64, t: Option<f64>| job.send("export", f, t);
-    let (names, out) =
-        with_state(|s| worldhost::export::run(s, world_id, &req, true, &rep)).map_err(err)?;
+    let (names, out) = with_state(|s| {
+        worldhost::export::run_cancellable(s, world_id, &req, true, &rep, &job.flag)
+    })
+    .map_err(err)?;
     let mut files = out.take_files();
     // Keep the order the exporter reported.
     files.sort_by_key(|(n, _)| names.iter().position(|x| x == n).unwrap_or(usize::MAX));
@@ -459,11 +474,14 @@ pub fn project_file(project_id: &str) -> Result<String, JsError> {
     }))
 }
 
-/// Opens a saved project (`ProjectFile` JSON), replaying its history.
+/// Opens a saved project (`ProjectFile` JSON): validated first (HOST-03), then its main
+/// branch is replayed as a cancellable job with `replay` progress (HOST-18).
 #[wasm_bindgen]
-pub fn load_project(file: &str) -> Result<String, JsError> {
-    let file: worldhost::store::ProjectFile = parse(file, "Terracana project")?;
-    ok_json(with_state(|s| api::open(s, file)))
+pub fn load_project(file: &str, progress: Option<Function>) -> Result<String, JsError> {
+    let file = worldhost::validate::parse_project(file.as_bytes()).map_err(err)?;
+    let job = Job::start(progress);
+    let rep = |st: &str, f: f64, t: Option<f64>| job.send(st, f, t);
+    ok_json(with_state(|s| api::open_job(s, file, &rep, &job.flag)))
 }
 
 #[wasm_bindgen]
@@ -472,8 +490,12 @@ pub fn recipe(project_id: &str) -> Result<String, JsError> {
 }
 
 #[wasm_bindgen]
-pub fn project_from_recipe(recipe: &str) -> Result<String, JsError> {
-    ok_json(with_state(|s| api::project_from_recipe(s, recipe)))
+pub fn project_from_recipe(recipe: &str, progress: Option<Function>) -> Result<String, JsError> {
+    let job = Job::start(progress);
+    let rep = |st: &str, f: f64, t: Option<f64>| job.send(st, f, t);
+    ok_json(with_state(|s| {
+        api::project_from_recipe_job(s, recipe, &rep, &job.flag)
+    }))
 }
 
 // ---------------------------------------------------------------------------------------

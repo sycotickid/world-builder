@@ -395,6 +395,15 @@ export interface EngineAPI {
   cancel(jobId: string): Promise<void>;
   /** Summary of an already-registered (e.g. finished) world, so the UI can reopen worlds listed in `BranchInfo.worlds`. */
   worldSummary(worldId: string): Promise<WorldSummary>;
+  /**
+   * Optional: releases a world's memory. History frames and plate previews are dropped (their id
+   * stops working); finished worlds are unloaded but stay listed in `BranchInfo.worlds` as
+   * `pending` and are rebuilt (identically) by `finishWorld(project, branch, time, null)`.
+   * The engine also unloads least-recently-used finished worlds by itself (same rebuild path).
+   */
+  releaseWorld?(worldId: string): Promise<void>;
+  /** Optional: closes a project, freeing its history, worlds and caches (ids stop working). */
+  closeProject?(projectId: string): Promise<void>;
 
   inspect(worldId: string, lat: number, lon: number): Promise<CellInfo>;
   vectors(worldId: string, kind: VectorKind): Promise<GeoJSON.FeatureCollection>;
@@ -419,11 +428,15 @@ export interface EngineAPI {
   /** Project library (recipes + annotations; worlds are regenerated deterministically). */
   listProjects(): Promise<SavedProject[]>;
   saveProject(projectId: string): Promise<SavedProject>;
-  openProject(path: string): Promise<ProjectInfo>;
+  /**
+   * Opens a saved project. The file is validated first (malformed files are rejected); its main
+   * branch is then replayed, reporting `replay` progress (cancellable via `cancel(jobId)`).
+   */
+  openProject(path: string, onProgress?: (e: ProgressEvent) => void): Promise<ProjectInfo>;
   deleteProject(path: string): Promise<void>;
   /** Compact shareable recipe (config + seed + branch ops). */
   recipe(projectId: string): Promise<string>;
-  projectFromRecipe(recipe: string): Promise<ProjectInfo>;
+  projectFromRecipe(recipe: string, onProgress?: (e: ProgressEvent) => void): Promise<ProjectInfo>;
 
   /**
    * XYZ tile URL template for a MapLibre source. `worldId = "none"` = test pattern. With

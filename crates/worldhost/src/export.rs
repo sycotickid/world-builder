@@ -1,6 +1,8 @@
 //! Maps the UI's `ExportRequest` (packages/engine-api) onto `worldexport` requests.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Deserialize;
 use worldexport::Output;
@@ -12,7 +14,10 @@ use worldexport::request::{
 use worldexport::svg::{PosterOptions, StepMapOptions};
 use worldexport::tiles::TileOptions;
 
+pub use worldexport::output::write_atomic;
+
 use crate::state::AppState;
+use crate::sync::RwLockExt;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -54,10 +59,32 @@ pub fn is_history_kind(kind: &str) -> bool {
     )
 }
 
+/// Most pixels of one in-memory (web) raster export: the wasm heap is at most 4 GB and the
+/// result is copied again into the download (HOST-13). Disk exports stream and are not
+/// limited.
+pub const MAX_MEMORY_PIXELS: u64 = 64 << 20;
+
+/// Overlay layers the host adds on top of `worldexport`'s own (SPEC §8): GeoJSON gets
+/// every one, SVG posters the line layers (plates, routes, regions).
+pub const HOST_LAYERS: [&str; 6] = [
+    "plates",
+    "settlements",
+    "routes",
+    "regions",
+    "labels",
+    "graticule",
+];
+
 fn projection(r: &UiExportRequest) -> ProjectionDef {
+    projection_checked(r).unwrap_or(ProjectionDef::Equirectangular)
+}
+
+/// The requested projection; unknown names are an error (HOST-32). `cubeFaces` is the
+/// cube map's own layout and only valid for that kind.
+fn projection_checked(r: &UiExportRequest) -> Result<ProjectionDef, String> {
     let lat0 = r.center_lat.unwrap_or(0.0);
     let lon0 = r.center_lon.unwrap_or(0.0);
-    match r.projection.as_str() {
+    Ok(match r.projection.as_str() {
         "mercator" => ProjectionDef::Mercator,
         "robinson" => ProjectionDef::Robinson,
         "mollweide" => ProjectionDef::Mollweide,
@@ -67,8 +94,13 @@ fn projection(r: &UiExportRequest) -> ProjectionDef {
             lon0,
             max_angle_deg: r.radius_deg.unwrap_or(90.0).clamp(1.0, 180.0),
         },
-        _ => ProjectionDef::Equirectangular,
-    }
+        "equirectangular" | "" => ProjectionDef::Equirectangular,
+        "cubeFaces" if r.kind == "cubeMap" => ProjectionDef::Equirectangular,
+        "cubeFaces" => {
+            return Err("the cube-faces projection is only available for cube-map exports".into());
+        }
+        other => return Err(format!("unknown projection `{other}`")),
+    })
 }
 
 fn raster(r: &UiExportRequest) -> RasterDef {
@@ -121,6 +153,16 @@ fn split(out: &Path) -> (PathBuf, Option<String>) {
 
 /// Builds the `worldexport` request and output directory.
 pub fn translate(r: &UiExportRequest) -> Result<(ExportRequest, PathBuf), String> {
+    // Kinds that project a map (others ignore the projection field).
+    let projected = r.kind.starts_with("heightmap")
+        || r.kind.starts_with("stepMap")
+        || matches!(
+            r.kind.as_str(),
+            "colorMap" | "normalMap" | "splatMaps" | "poster" | "vectorSvg"
+        );
+    if projected {
+        projection_checked(r)?;
+    }
     let out = PathBuf::from(&r.out_path);
     let layer = r.layer.clone().unwrap_or_else(|| "satellite".into());
     let heightmap = |format| ExportKind::Heightmap {
@@ -186,7 +228,8 @@ pub fn translate(r: &UiExportRequest) -> Result<(ExportRequest, PathBuf), String
                     step: r.step_m.unwrap_or(500.0).max(1.0),
                     ..StepMapOptions::default()
                 },
-                png: true,
+                // "Step map SVG" writes only the SVG (HOST-33).
+                png: r.kind == "stepMapPng",
             },
             false,
         ),
@@ -276,14 +319,78 @@ pub fn run(
     memory: bool,
     rep: &(dyn Fn(f64, Option<f64>) + Sync),
 ) -> Result<(Vec<String>, Output), String> {
+    run_cancellable(
+        state,
+        world_id,
+        req,
+        memory,
+        rep,
+        &Arc::new(AtomicBool::new(false)),
+    )
+}
+
+/// [`run`] for a job: once `cancel` is set the export stops at its next write and returns
+/// `"cancelled"`; partial disk files are removed (HOST-09).
+pub fn run_cancellable(
+    state: &AppState,
+    world_id: &str,
+    req: &UiExportRequest,
+    memory: bool,
+    rep: &(dyn Fn(f64, Option<f64>) + Sync),
+    cancel: &Arc<AtomicBool>,
+) -> Result<(Vec<String>, Output), String> {
+    let r = worldexport::with_cancel(cancel, || {
+        run_inner(state, world_id, req, memory, rep, cancel)
+    });
+    match r {
+        Err(e) if cancel.load(Ordering::Relaxed) || e.contains(worldexport::output::CANCELLED) => {
+            Err("cancelled".into())
+        }
+        r => r,
+    }
+}
+
+fn run_inner(
+    state: &AppState,
+    world_id: &str,
+    req: &UiExportRequest,
+    memory: bool,
+    rep: &(dyn Fn(f64, Option<f64>) + Sync),
+    cancel: &AtomicBool,
+) -> Result<(Vec<String>, Output), String> {
     let s = |e: worldexport::Error| e.to_string();
     if is_history_kind(&req.kind) {
-        return run_history(state, world_id, req, memory, rep);
+        return run_history(state, world_id, req, memory, rep, cancel);
     }
     let w = state.get(world_id).ok_or("unknown world")?;
     let (mut er, dir) = translate(req)?;
+    if memory {
+        check_memory_budget(&er.kind)?;
+    }
+    let requested = |k: &str| {
+        req.vectors
+            .as_ref()
+            .is_some_and(|v| v.iter().any(|x| x == k))
+    };
     if let ExportKind::Poster { options, .. } = &mut er.kind {
         options.names = crate::chronicle::overrides(state, world_id);
+        for (kind, stroke, width, opacity, dash) in [
+            ("plates", "#b5179e", 1.0, 0.8, vec![]),
+            ("routes", "#7a4a1f", 0.7, 0.75, vec![3.0, 2.0]),
+            ("regions", "#5a3d7a", 0.8, 0.6, vec![6.0, 3.0]),
+        ] {
+            if requested(kind) {
+                let v = host_layer(state, world_id, &w, kind)?;
+                options.overlays.push(worldexport::svg::Overlay {
+                    id: kind.into(),
+                    stroke: stroke.into(),
+                    width,
+                    opacity,
+                    dash,
+                    lines: geojson_lines(&v),
+                });
+            }
+        }
     }
     let out = if memory {
         Output::memory()
@@ -292,9 +399,129 @@ pub fn run(
         Output::disk(dir)
     };
     let progress = |f: f64| rep(f, None);
-    let files = worldexport::run_export_to(&w, &er, &out, &progress).map_err(s)?;
+    let extra: Vec<&str> = HOST_LAYERS.into_iter().filter(|k| requested(k)).collect();
+    let files = match &er.kind {
+        ExportKind::GeoJson { layers, style } if !extra.is_empty() => {
+            let name = er.name.clone().unwrap_or_else(|| "features".into());
+            let rel = format!("{name}.geojson");
+            let base = worldexport::request::vector_features(&w, layers, style);
+            progress(0.5);
+            let mut more = Vec::new();
+            for kind in extra {
+                let v = host_layer(state, world_id, &w, kind)?;
+                if let Some(fs) = v.get("features").and_then(|f| f.as_array()) {
+                    for f in fs {
+                        let mut f = f.clone();
+                        if let Some(p) = f.get_mut("properties").and_then(|p| p.as_object_mut()) {
+                            p.insert("layer".into(), serde_json::Value::from(kind));
+                        }
+                        more.push(f);
+                    }
+                }
+            }
+            progress(0.9);
+            write_collection(&out, &rel, &base, &more).map_err(s)?;
+            progress(1.0);
+            vec![rel]
+        }
+        _ => worldexport::run_export_to(&w, &er, &out, &progress).map_err(s)?,
+    };
     let names = files.iter().map(|f| display(&out, f)).collect();
     Ok((names, out))
+}
+
+/// GeoJSON of a host vector layer (with chronicle renames).
+fn host_layer(
+    state: &AppState,
+    world_id: &str,
+    w: &worldcore::world::World,
+    kind: &str,
+) -> Result<serde_json::Value, String> {
+    let json =
+        crate::vectors::vectors_named(w, kind, &crate::chronicle::overrides(state, world_id))?;
+    serde_json::from_str(&json).map_err(|e| e.to_string())
+}
+
+/// Lines (and polygon rings) of a GeoJSON FeatureCollection as `[lat, lon]` polylines.
+fn geojson_lines(v: &serde_json::Value) -> Vec<worldcore::vector::Polyline> {
+    fn line(c: &serde_json::Value, closed: bool) -> Option<worldcore::vector::Polyline> {
+        let points: Vec<[f64; 2]> = c
+            .as_array()?
+            .iter()
+            .filter_map(|p| Some([p.get(1)?.as_f64()?, p.get(0)?.as_f64()?]))
+            .collect();
+        (points.len() >= 2).then_some(worldcore::vector::Polyline { points, closed })
+    }
+    let mut out = Vec::new();
+    let empty = Vec::new();
+    for f in v
+        .get("features")
+        .and_then(|f| f.as_array())
+        .unwrap_or(&empty)
+    {
+        let Some(g) = f.get("geometry") else { continue };
+        let c = &g["coordinates"];
+        let arr = |x: &serde_json::Value| x.as_array().cloned().unwrap_or_default();
+        match g.get("type").and_then(|t| t.as_str()) {
+            Some("LineString") => out.extend(line(c, false)),
+            Some("MultiLineString") => out.extend(arr(c).iter().filter_map(|l| line(l, false))),
+            Some("Polygon") => out.extend(arr(c).iter().filter_map(|r| line(r, true))),
+            Some("MultiPolygon") => out.extend(
+                arr(c)
+                    .iter()
+                    .flat_map(arr)
+                    .filter_map(|r| line(&r, true))
+                    .collect::<Vec<_>>(),
+            ),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Streams a FeatureCollection of `worldexport` features plus extra GeoJSON features.
+fn write_collection(
+    out: &Output,
+    rel: &str,
+    base: &[worldexport::geojson::Feature],
+    more: &[serde_json::Value],
+) -> worldexport::Result<()> {
+    use std::io::Write as _;
+    let mut w = out.create(rel)?;
+    w.write_all(b"{\"type\":\"FeatureCollection\",\"features\":[\n")?;
+    let all = base.iter().map(|f| f.to_json()).chain(more.iter().cloned());
+    for (i, f) in all.enumerate() {
+        if i > 0 {
+            w.write_all(b",\n")?;
+        }
+        serde_json::to_writer(&mut w, &f)?;
+    }
+    w.write_all(b"\n]}\n")?;
+    w.flush()?;
+    Ok(())
+}
+
+/// Rejects in-memory exports above [`MAX_MEMORY_PIXELS`] (HOST-13).
+fn check_memory_budget(kind: &ExportKind) -> Result<(), String> {
+    let px = |w: u32, h: u32| u64::from(w) * u64::from(h);
+    let pixels = match kind {
+        ExportKind::ColorMap { raster, .. }
+        | ExportKind::Heightmap { raster, .. }
+        | ExportKind::NormalMap { raster, .. }
+        | ExportKind::SplatMaps { raster }
+        | ExportKind::StepMap { raster, .. } => px(raster.width, raster.height),
+        ExportKind::CubeMap { size, .. } => px(*size, *size) * 6,
+        ExportKind::Poster { options, .. } => px(options.width, options.height),
+        _ => 0,
+    };
+    if pixels > MAX_MEMORY_PIXELS {
+        return Err(format!(
+            "{:.0} megapixels is too large for a browser export (limit {} MP); use the desktop app or a smaller size",
+            pixels as f64 / 1e6,
+            MAX_MEMORY_PIXELS >> 20
+        ));
+    }
+    Ok(())
 }
 
 fn display(out: &Output, rel: &str) -> String {
@@ -311,6 +538,7 @@ fn run_history(
     req: &UiExportRequest,
     memory: bool,
     rep: &(dyn Fn(f64, Option<f64>) + Sync),
+    cancel: &AtomicBool,
 ) -> Result<(Vec<String>, Output), String> {
     let meta = state.meta(world_id).ok_or("unknown world")?;
     let out_path = PathBuf::from(&req.out_path);
@@ -351,13 +579,16 @@ fn run_history(
             let p = state.project(&pid)?;
             let branch = req.branch_id.unwrap_or(meta.branch);
             crate::api::ensure_branch(&p, branch)?;
-            let h = p.history.read().expect("lock");
             if req.kind == "historyFrame" {
                 let t = req.from_myr.unwrap_or(meta.time_myr);
-                let w = h.frame_world(branch, t).ok_or("no frame")?;
+                let w = p.history.rd().frame_world(branch, t).ok_or("no frame")?;
                 return single(&crate::api::render_png(&w, &layer, wd, ht)?);
             }
-            let frames: Vec<f64> = h
+            // Frame times are snapshotted, then each frame is built under a short read
+            // lock: a long animation export no longer blocks runs and forks (HOST-09).
+            let frames: Vec<f64> = p
+                .history
+                .rd()
                 .frames(branch)
                 .iter()
                 .map(|f| f.time_myr)
@@ -368,7 +599,10 @@ fn run_history(
                 .collect();
             let mut files = Vec::new();
             for (i, &t) in frames.iter().enumerate() {
-                let w = h.frame_world(branch, t).ok_or("no frame")?;
+                if cancel.load(Ordering::Relaxed) {
+                    return Err("cancelled".into());
+                }
+                let w = p.history.rd().frame_world(branch, t).ok_or("no frame")?;
                 let rel = format!("frame_{i:04}_{:05.0}myr.png", t);
                 out.write(&rel, &crate::api::render_png(&w, &layer, wd, ht)?)
                     .map_err(err)?;
@@ -444,5 +678,53 @@ mod tests {
             panic!("not a poster");
         };
         assert!(!options.auto_labels && !options.settlements && !options.hillshade);
+    }
+
+    /// Host layers reach GeoJSON exports; bad projections and oversized web exports are
+    /// refused; the SVG step map writes only the SVG (HOST-08/13/32/33).
+    #[test]
+    fn host_layers_projections_and_budgets() {
+        let state = AppState::default();
+        let cfg = worldcore::config::WorldConfig {
+            quality: worldcore::config::Quality::Draft,
+            ..Default::default()
+        };
+        let id = state.insert_world(
+            worldcore::terrain::noise_world(&cfg),
+            crate::state::WorldMeta {
+                project: None,
+                branch: 0,
+                time_myr: 0.0,
+                finished: true,
+            },
+        );
+        let r = req(
+            "vectorGeoJson",
+            "out/v.geojson",
+            serde_json::json!({"vectors": ["coastline", "graticule"]}),
+        );
+        let (names, out) = run(&state, &id, &r, true, &|_, _| {}).unwrap();
+        assert_eq!(names, vec!["v.geojson".to_string()]);
+        let files = out.take_files();
+        let v: serde_json::Value = serde_json::from_slice(&files[0].1).unwrap();
+        let feats = v["features"].as_array().unwrap();
+        assert!(
+            feats
+                .iter()
+                .any(|f| f["properties"]["layer"] == "graticule")
+        );
+        let mut bad = req("colorMap", "out/c.png", serde_json::json!({}));
+        bad.projection = "cubeFaces".into();
+        assert!(translate(&bad).is_err());
+        bad.projection = "nonsense".into();
+        assert!(translate(&bad).is_err());
+        let big = req(
+            "colorMap",
+            "out/c.png",
+            serde_json::json!({"width": 16384, "height": 8192}),
+        );
+        assert!(run(&state, &id, &big, true, &|_, _| {}).is_err());
+        let (svg, _) = translate(&req("stepMapSvg", "out/s.svg", serde_json::json!({}))).unwrap();
+        assert!(matches!(svg.kind, ExportKind::StepMap { png: false, .. }));
     }
 }
