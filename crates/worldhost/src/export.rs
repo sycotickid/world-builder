@@ -133,6 +133,7 @@ pub fn translate(r: &UiExportRequest) -> Result<(ExportRequest, PathBuf), String
             clamp_sea_floor: !r.include_bathymetry.unwrap_or(true),
         },
     };
+    let has_vector = |k: &str| r.vectors.as_ref().is_some_and(|v| v.iter().any(|x| x == k));
     let poster = |layer: String| {
         let vl = vector_layers(r);
         ExportKind::Poster {
@@ -147,6 +148,14 @@ pub fn translate(r: &UiExportRequest) -> Result<(ExportRequest, PathBuf), String
                 rivers: vl.rivers,
                 lakes: vl.lakes,
                 contour_step: vl.contour_step,
+                auto_labels: has_vector("labels"),
+                settlements: has_vector("settlements"),
+                graticule_deg: if r.vectors.is_none() || has_vector("graticule") {
+                    30.0
+                } else {
+                    0.0
+                },
+                hillshade: r.hillshade.unwrap_or(false),
                 ..PosterOptions::default()
             },
         }
@@ -183,7 +192,19 @@ pub fn translate(r: &UiExportRequest) -> Result<(ExportRequest, PathBuf), String
             },
             false,
         ),
-        "splatMaps" => (ExportKind::SplatMaps { raster: raster(r) }, false),
+        // A set of files: written into a folder (named after the chosen file, if a file
+        // name with an extension was given).
+        "splatMaps" => {
+            let kind = ExportKind::SplatMaps { raster: raster(r) };
+            // `world.png` → folder `world/` holding `world-weights.png`, `world-water.png`.
+            let stem = out.file_stem().map(|s| s.to_string_lossy().into_owned());
+            let dir = if out.extension().is_some() {
+                out.with_extension("")
+            } else {
+                out
+            };
+            return Ok((ExportRequest { name: stem, kind }, dir));
+        }
         "cubeMap" => (
             ExportKind::CubeMap {
                 layer,
@@ -320,8 +341,9 @@ fn run_history(
         "historyFrame" | "historyAnimation" => {
             let pid = meta.project.ok_or("world has no project")?;
             let p = state.project(&pid)?;
-            let h = p.history.read().expect("lock");
             let branch = req.branch_id.unwrap_or(meta.branch);
+            crate::api::ensure_branch(&p, branch)?;
+            let h = p.history.read().expect("lock");
             if req.kind == "historyFrame" {
                 let t = req.from_myr.unwrap_or(meta.time_myr);
                 let w = h.frame_world(branch, t).ok_or("no frame")?;
@@ -365,4 +387,48 @@ pub fn zip_files(files: &[(String, Vec<u8>)]) -> Result<Vec<u8>, String> {
         zip.write_all(bytes).map_err(|e| e.to_string())?;
     }
     Ok(zip.finish().map_err(|e| e.to_string())?.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn req(kind: &str, out: &str, extra: serde_json::Value) -> UiExportRequest {
+        let mut v = serde_json::json!({
+            "kind": kind, "projection": "equirectangular", "width": 64, "height": 32, "outPath": out
+        });
+        if let (Some(o), Some(e)) = (v.as_object_mut(), extra.as_object()) {
+            o.extend(e.clone());
+        }
+        serde_json::from_value(v).unwrap()
+    }
+
+    /// Splat sets go into a folder named after the chosen file (or the chosen folder).
+    #[test]
+    fn splat_maps_write_into_a_folder() {
+        let (r, dir) = translate(&req("splatMaps", "out/world.png", serde_json::json!({}))).unwrap();
+        assert_eq!(dir, PathBuf::from("out/world"));
+        assert_eq!(r.name.as_deref(), Some("world"));
+        let (r, dir) = translate(&req("splatMaps", "out/splats", serde_json::json!({}))).unwrap();
+        assert_eq!(dir, PathBuf::from("out/splats"));
+        assert_eq!(r.name.as_deref(), Some("splats"));
+    }
+
+    /// Posters honour the labels / settlements / graticule overlays and the hillshade option.
+    #[test]
+    fn poster_honours_overlays_and_hillshade() {
+        let extra = serde_json::json!({"vectors": ["coastline", "labels", "settlements"], "hillshade": true});
+        let (r, _) = translate(&req("poster", "out/p.svg", extra)).unwrap();
+        let ExportKind::Poster { options, .. } = r.kind else {
+            panic!("not a poster");
+        };
+        assert!(options.auto_labels && options.settlements && options.hillshade);
+        assert!(options.coastlines && !options.rivers);
+        assert_eq!(options.graticule_deg, 0.0);
+        let (r, _) = translate(&req("poster", "out/p.svg", serde_json::json!({"vectors": []}))).unwrap();
+        let ExportKind::Poster { options, .. } = r.kind else {
+            panic!("not a poster");
+        };
+        assert!(!options.auto_labels && !options.settlements && !options.hillshade);
+    }
 }

@@ -374,10 +374,7 @@ pub fn run_export_to(
             let (layer, (spec, _)) = (parse_layer(layer)?, raster.spec_for(world)?);
             let p = file("png");
             if *hillshade {
-                // Coarse pixels flatten slopes: scale the z-factor with ground size per pixel.
-                let px_km =
-                    2.0 * worldcore::math::PI * world.radius_km() / f64::from(spec.width.max(1));
-                let z = (3.0 * worldcore::math::sqrt(px_km.max(1.0))).clamp(3.0, 30.0);
+                let z = maps::hillshade_exaggeration(world, &spec);
                 maps::write_shaded_color_png(world, layer, &spec, z, out.create(&p)?, progress)?;
             } else {
                 maps::write_color_png(world, layer, &spec, out.create(&p)?, progress)?;

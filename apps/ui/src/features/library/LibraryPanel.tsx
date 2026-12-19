@@ -5,7 +5,7 @@ import { Section } from "../../components/controls";
 import { engine } from "../../engine";
 import { attempt, runJob } from "../../lib/jobs";
 import { useStore } from "../../store";
-import { adoptProject } from "../timeline/actions";
+import { adoptProject, openFinished } from "../timeline/actions";
 
 export function LibraryPanel() {
   const project = useStore((s) => s.project);
@@ -87,6 +87,22 @@ export function LibraryPanel() {
               <strong>{project.name}</strong> · seed <code>{project.config.seed}</code> · {project.branches.length} branch(es) ·{" "}
               {project.branches.reduce((n, b) => n + b.worlds.length, 0)} finished world(s)
             </p>
+            {project.branches.some((b) => b.worlds.length > 0) && (
+              <ul className="finished-list">
+                {project.branches.flatMap((b) =>
+                  b.worlds.map((w) => (
+                    <li key={w.worldId}>
+                      <span>
+                        {b.name} @ {w.timeMyr} Myr{w.pending ? <span className="hint"> · saved, rebuilt on open</span> : null}
+                      </span>
+                      <button className="small" disabled={busy} onClick={() => void openFinished(w.worldId, b.id, w.timeMyr, w.pending)}>
+                        {w.pending ? "Rebuild" : "Open"}
+                      </button>
+                    </li>
+                  )),
+                )}
+              </ul>
+            )}
             <div className="row gap wrap">
               <button onClick={() => void save()} disabled={busy}>
                 Save

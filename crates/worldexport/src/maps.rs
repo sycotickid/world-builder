@@ -42,26 +42,10 @@ pub fn write_shaded_color_png<W: Write>(
     out: W,
     progress: Progress,
 ) -> Result<()> {
-    let w = spec.width as usize;
-    let l = [-0.5f64, 0.5, worldcore::math::sqrt(0.5)];
     png_stream(out, spec.width, spec.height, PngKind::Rgba8, |png| {
         raster::render_spec(world, layer, spec, |y0, rows| {
-            let n = (rows.len() / (w * 4)) as u32;
-            let (h, grad) = height_gradients(world, spec, y0, y0 + n);
             let mut shaded = rows.to_vec();
-            for (i, px) in shaded.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                if h[i].is_nan() || h[i] <= 0.0 || px[3] == 0 {
-                    continue;
-                }
-                // Image-down gradient is the negative of the northward one.
-                let dx = f64::from(grad[i][0]) * exaggeration;
-                let dn = -f64::from(grad[i][1]) * exaggeration;
-                let nl = worldcore::math::sqrt(dx * dx + dn * dn + 1.0);
-                let s = ((-dx * l[0] - dn * l[1] + l[2]) / nl / l[2]).clamp(0.45, 1.25);
-                for ch in px.iter_mut().take(3) {
-                    *ch = (f64::from(*ch) * s).round().clamp(0.0, 255.0) as u8;
-                }
-            }
+            shade_rows(world, spec, y0, &mut shaded, exaggeration);
             png.write_rows(&shaded)?;
             progress(f64::from(y0) / f64::from(spec.height));
             Ok(())
@@ -69,6 +53,35 @@ pub fn write_shaded_color_png<W: Write>(
     })?;
     progress(1.0);
     Ok(())
+}
+
+/// Hillshade z-factor for a raster: coarse pixels flatten slopes, so it grows with the
+/// ground size per pixel.
+pub fn hillshade_exaggeration(world: &World, spec: &RasterSpec) -> f64 {
+    let px_km = 2.0 * worldcore::math::PI * world.radius_km() / f64::from(spec.width.max(1));
+    (3.0 * worldcore::math::sqrt(px_km.max(1.0))).clamp(3.0, 30.0)
+}
+
+/// Multiplies land pixels of RGBA rows starting at raster row `y0` by a hillshade (light
+/// from the NW at 45°, vertical `exaggeration`).
+pub fn shade_rows(world: &World, spec: &RasterSpec, y0: u32, rows: &mut [u8], exaggeration: f64) {
+    let w = spec.width as usize;
+    let l = [-0.5f64, 0.5, worldcore::math::sqrt(0.5)];
+    let n = (rows.len() / (w * 4)) as u32;
+    let (h, grad) = height_gradients(world, spec, y0, y0 + n);
+    for (i, px) in rows.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        if h[i].is_nan() || h[i] <= 0.0 || px[3] == 0 {
+            continue;
+        }
+        // Image-down gradient is the negative of the northward one.
+        let dx = f64::from(grad[i][0]) * exaggeration;
+        let dn = -f64::from(grad[i][1]) * exaggeration;
+        let nl = worldcore::math::sqrt(dx * dx + dn * dn + 1.0);
+        let s = ((-dx * l[0] - dn * l[1] + l[2]) / nl / l[2]).clamp(0.45, 1.25);
+        for ch in px.iter_mut().take(3) {
+            *ch = (f64::from(*ch) * s).round().clamp(0.0, 255.0) as u8;
+        }
+    }
 }
 
 /// Heights and surface gradients (m/m, toward image right and image down) for rows

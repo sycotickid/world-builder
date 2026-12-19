@@ -396,6 +396,71 @@ fn terrarium(e: f32) -> [u8; 4] {
     [r as u8, g as u8, b as u8, 255]
 }
 
+/// Inverse of [`terrarium`].
+fn terrarium_decode(px: [u8; 4]) -> f64 {
+    f64::from(px[0]) * 256.0 + f64::from(px[1]) + f64::from(px[2]) / 256.0 - 32768.0
+}
+
+/// Tile rows poleward of this latitude blend toward the pole's mean pixel ([`pole_pixel`]).
+const POLE_BLEND_START_DEG: f64 = 80.5;
+/// … and are fully the pole pixel from here (the top row of a 64 px tile at z0 is centred at ≈ 84.8°).
+const POLE_BLEND_END_DEG: f64 = 84.5;
+
+/// The mean pixel of a polar cap (|lat| ≥ 85.05°, beyond Web Mercator), for colour layers
+/// as averaged RGBA, for DEM layers as the terrarium-encoded mean elevation.
+///
+/// MapLibre's globe closes the caps beyond the last tile row by stretching that row's
+/// pixels to the pole, which fans every column out radially. Blending the last rows into
+/// one uniform pixel per pole turns the fan into a clean cap of the polar mean (SPEC §7.4).
+/// A pure function of (world, layer, pole) on the plain sampler, so every zoom and the
+/// detail tiles agree.
+pub fn pole_pixel(world: &World, layer: Layer, north: bool) -> [u8; 4] {
+    let mut sampler = Sampler::new(world);
+    let dem = matches!(layer, Layer::Dem | Layer::DemBathy);
+    let (mut acc, mut n) = ([0.0f64; 4], 0.0);
+    for &lat in &[85.5, 87.0, 88.5, 89.7] {
+        for k in 0..48 {
+            let lon = -180.0 + (f64::from(k) + 0.5) * 7.5;
+            let lat = if north { lat } else { -lat };
+            let px = sampler.pixel(layer, math::from_lat_lon(lat, lon));
+            if dem {
+                acc[0] += terrarium_decode(px);
+            } else {
+                for (a, v) in acc.iter_mut().zip(px) {
+                    *a += f64::from(v);
+                }
+            }
+            n += 1.0;
+        }
+    }
+    if dem {
+        return terrarium((acc[0] / n) as f32);
+    }
+    acc.map(|a| (a / n).round().clamp(0.0, 255.0) as u8)
+}
+
+/// Blends a tile row at `lat` toward the pole pixel (no-op equatorward of the blend band).
+fn blend_pole_row(row: &mut [u8], lat: f64, layer: Layer, pole: [u8; 4]) {
+    let t = math::smoothstep(POLE_BLEND_START_DEG, POLE_BLEND_END_DEG, lat.abs());
+    if t <= 0.0 {
+        return;
+    }
+    if matches!(layer, Layer::Dem | Layer::DemBathy) {
+        let pe = terrarium_decode(pole);
+        for px in row.as_chunks_mut::<4>().0 {
+            let e = terrarium_decode(*px);
+            *px = terrarium((e + (pe - e) * t) as f32);
+        }
+    } else {
+        for px in row.as_chunks_mut::<4>().0 {
+            for (c, p) in px.iter_mut().zip(pole) {
+                let v = f64::from(*c);
+                *c = (v + (f64::from(p) - v) * t).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+}
+
 /// Renders an XYZ Web-Mercator tile as RGBA.
 pub fn render_tile(world: &World, layer: Layer, z: u8, x: u32, y: u32, size: u32) -> Vec<u8> {
     render_tile_with(world, layer, z, x, y, size, None)
@@ -412,6 +477,13 @@ pub fn render_tile_with(
     detail: Option<&dyn ElevationDetail>,
 ) -> Vec<u8> {
     let s = f64::from(size);
+    // Pole caps (see `pole_pixel`): only tiles reaching into the blend band pay for it.
+    let (north_edge, south_edge) = (
+        tile::tile_y_to_lat(f64::from(y), z),
+        tile::tile_y_to_lat(f64::from(y) + 1.0, z),
+    );
+    let north = (north_edge > POLE_BLEND_START_DEG).then(|| pole_pixel(world, layer, true));
+    let south = (south_edge < -POLE_BLEND_START_DEG).then(|| pole_pixel(world, layer, false));
     let rows: Vec<Vec<u8>> = (0..size)
         .into_par_iter()
         .map(|py| {
@@ -421,6 +493,9 @@ pub fn render_tile_with(
             for px in 0..size {
                 let lon = tile::tile_x_to_lon(f64::from(x) + (f64::from(px) + 0.5) / s, z);
                 row.extend_from_slice(&sampler.pixel(layer, math::from_lat_lon(lat, lon)));
+            }
+            if let Some(p) = if lat > 0.0 { north } else { south } {
+                blend_pole_row(&mut row, lat, layer, p);
             }
             row
         })
@@ -451,4 +526,47 @@ pub fn render_equirect_rows(
         })
         .collect();
     rows.concat()
+}
+
+#[cfg(test)]
+mod pole_tests {
+    use super::*;
+    use crate::config::{Quality, WorldConfig};
+
+    /// The last tile row toward each pole is one uniform pixel at every zoom, so MapLibre's
+    /// globe pole caps (that row stretched to the pole) render as a clean disc.
+    #[test]
+    fn edge_rows_are_uniform_pole_pixel() {
+        let cfg = WorldConfig {
+            quality: Quality::Draft,
+            ..Default::default()
+        };
+        let h = crate::history::History::new(&cfg);
+        let w = h.finish_terrain(0, 0.0, &cfg);
+        for layer in [Layer::Elevation, Layer::DemBathy, Layer::Plates] {
+            for z in 0..=3u8 {
+                let n = 1u32 << z;
+                for (y, north) in [(0, true), (n - 1, false)] {
+                    let pole = pole_pixel(&w, layer, north);
+                    for x in 0..n {
+                        let t = render_tile(&w, layer, z, x, y, 64);
+                        let row = if north { 0 } else { 63 };
+                        let r = &t[row * 64 * 4..(row + 1) * 64 * 4];
+                        for px in r.chunks(4) {
+                            assert_eq!(px, pole, "{layer:?} z{z} x{x} y{y}");
+                        }
+                    }
+                }
+            }
+        }
+        // Equatorial tiles are untouched by the blend.
+        let a = render_tile(&w, Layer::Elevation, 2, 1, 1, 32);
+        let mut s = Sampler::new(&w);
+        let lat = tile::tile_y_to_lat(1.0 + 0.5 / 32.0, 2);
+        let lon = tile::tile_x_to_lon(1.0 + 0.5 / 32.0, 2);
+        assert_eq!(
+            &a[..4],
+            s.pixel(Layer::Elevation, math::from_lat_lon(lat, lon))
+        );
+    }
 }

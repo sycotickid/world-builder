@@ -191,10 +191,16 @@ export function vectorLayers(id: VectorToggle, fonts: Fonts | null): SlottedLaye
               [">=", ["zoom"], 4.5],
             ],
             paint: {
+              // A zoom expression must be the top-level interpolate/step of a paint
+              // property (MapLibre rejects ["*", …, ["interpolate", …, ["zoom"], …]]).
               "circle-radius": [
-                "*",
+                "interpolate",
+                ["linear"],
+                ["zoom"],
+                1,
+                ["*", 0.6, ["match", ["to-number", ["get", "tier"], 4], 1, 6, 2, 4.5, 3, 3.2, 2.2]],
+                4,
                 ["match", ["to-number", ["get", "tier"], 4], 1, 6, 2, 4.5, 3, 3.2, 2.2],
-                ["interpolate", ["linear"], ["zoom"], 1, 0.6, 4, 1],
               ],
               "circle-color": ["match", ["to-number", ["get", "tier"], 4], 1, "#ffffff", 2, "#ffe8b0", "#ffd27a"],
               "circle-stroke-color": "#1b1b1b",

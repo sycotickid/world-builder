@@ -199,9 +199,10 @@ pub async fn fork_branch(
     .await
 }
 
+/// Async: the first read of a reopened project's branch replays it (lazy replay).
 #[tauri::command]
-pub fn get_timeline(state: State<'_, AppState>, project_id: String, branch_id: u32) -> R<Timeline> {
-    api::get_timeline(&state, &project_id, branch_id)
+pub async fn get_timeline(app: AppHandle, project_id: String, branch_id: u32) -> R<Timeline> {
+    blocking(move || api::get_timeline(&app.state::<AppState>(), &project_id, branch_id)).await
 }
 
 #[tauri::command]
@@ -458,9 +459,9 @@ pub async fn open_project(app: AppHandle, path: String) -> R<ProjectInfo> {
         let file: ProjectFile =
             serde_json::from_slice(&bytes).map_err(|e| format!("not a Terracana project: {e}"))?;
         let s = app.state::<AppState>();
-        let p = api::load(&s, file)?;
-        *p.path.lock().expect("lock") = Some(PathBuf::from(path));
-        Ok(api::project_info(&s, &p))
+        let info = api::open(&s, file)?;
+        *s.project(&info.id)?.path.lock().expect("lock") = Some(PathBuf::from(path));
+        Ok(info)
     })
     .await
 }

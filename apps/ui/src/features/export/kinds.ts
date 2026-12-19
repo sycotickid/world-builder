@@ -10,6 +10,8 @@ export interface KindMeta {
   opts: ExportOpt[];
   /** Layers offered when `layer` is an option. */
   layers?: string[];
+  /** Layer selected when switching to this kind (default: the first of `layers`). */
+  defaultLayer?: string;
   note?: string;
 }
 
@@ -28,13 +30,14 @@ export const KINDS: Record<ExportKind, KindMeta> = {
   normalMap: { label: "Normal map", group: "Maps", ext: "png", opts: [...MAP_OPTS, "detail"] },
   splatMaps: { label: "Splat / mask maps", group: "Maps", ext: null, opts: MAP_OPTS, note: "RGBA sets: biome weights, water, snow, rock." },
   cubeMap: { label: "Cube map (6 faces)", group: "Maps", ext: null, opts: ["layer", "resolution"], layers: COLOR_LAYERS },
-  poster: { label: "Poster (SVG)", group: "Maps", ext: "svg", opts: ["layer", ...MAP_OPTS, "vectors", "title", "hillshade"], layers: COLOR_LAYERS },
+  poster: { label: "Poster (SVG)", group: "Maps", ext: "svg", opts: ["layer", ...MAP_OPTS, "vectors", "title", "hillshade"], layers: COLOR_LAYERS, defaultLayer: "satellite" },
   vectorGeoJson: { label: "Vectors · GeoJSON", group: "Vectors & data", ext: "geojson", opts: ["vectors", "crop"] },
   vectorSvg: { label: "Vectors · SVG", group: "Vectors & data", ext: "svg", opts: ["vectors", ...MAP_OPTS] },
   dataCsv: {
     label: "Data fields · CSV",
     group: "Vectors & data",
     ext: "csv",
+    defaultLayer: "elevation",
     opts: ["layer"],
     layers: ["elevation", "temperature:annual", "precipitation:annual", "biome", "koppen", "npp", "soil", "aridity", "population", "plates", "crust-age"],
   },
@@ -74,6 +77,12 @@ export const RESOLUTIONS: { label: string; w: number; h: number }[] = [
 ];
 
 export const EXPORT_VECTORS = ["coastline", "rivers", "lakes", "contours:500", "plates", "settlements", "routes", "regions", "labels", "graticule"];
+
+/** Default draft values applied when switching to `kind` (options from a previous kind don't leak). */
+export function kindDefaults(kind: ExportKind): { layer?: string } {
+  const m = KINDS[kind];
+  return { layer: m.defaultLayer ?? m.layers?.[0] };
+}
 
 export function isCentered(p: ProjectionId): boolean {
   return p === "orthographic" || p === "azimuthalEquidistant";

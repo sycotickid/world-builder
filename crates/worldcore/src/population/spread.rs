@@ -36,8 +36,33 @@ use super::{
 
 /// Logistic growth rate (1/yr).
 pub const GROWTH_R: f64 = 0.02;
-/// Forager fraction of full agricultural capacity.
-pub const FORAGER_K: f32 = 0.04;
+/// Forager fraction of full (present-day) capacity K₀: hunter-gatherer densities of
+/// ≈ 0.01–0.1 people/km² …
+pub const FORAGER_K: f32 = 0.006;
+/// … capped at this density (people/km²) on the richest coasts and floodplains, below the
+/// settlement threshold (`settlements::OCCUPIED`): foragers found no settlements.
+pub const FORAGER_MAX_DENSITY: f32 = 0.5;
+/// Share of present-day capacity early farmers reach (Neolithic villages: ≈ 1–3 people/km²
+/// on good land); the rest comes with intensification over the last few kyr.
+pub const EARLY_FARM_K: f32 = 0.025;
+/// e-folding time (kyr) of agricultural intensification toward present-day capacity
+/// (irrigation, ploughs, trade, cities): ≈ 10 % of present at 2 kyr BP, 30 % at 1 kyr BP.
+const INTENSIFY_KYR: f64 = 0.8;
+/// Farming takes hold only where the climate is close to present (K modifier at least
+/// this): glacial and cold-snap climates stall the Neolithic transition.
+const FARM_CLIMATE_MIN: f32 = 0.93;
+/// Median onset of farming (years BP, Earth ≈ 11.5–7 kyr): regional centres scatter around
+/// it, earlier on rich land (more domesticates, higher NPP).
+const FARM_ONSET_YEARS: f32 = 9000.0;
+
+/// Technology-dependent carrying capacity (people/km², before climate and shocks) at
+/// `kyr_bp` for present-day capacity `k0` and farming share `f` (SPEC §6.10): foragers,
+/// then early farming, then intensification toward `k0` at the present.
+pub fn tech_capacity(k0: f32, f: f32, kyr_bp: f32) -> f32 {
+    let intensify = EARLY_FARM_K
+        + (1.0 - EARLY_FARM_K) * math::exp(-f64::from(kyr_bp.max(0.0)) / INTENSIFY_KYR) as f32;
+    (FORAGER_K * k0).min(FORAGER_MAX_DENSITY) + (1.0 - FORAGER_K) * k0 * f * intensify
+}
 /// Densities below this (people/km²) are cut to zero (stops lattice tail artefacts).
 const CUTOFF: f32 = 1e-4;
 /// Samples every century.
@@ -547,17 +572,23 @@ pub fn run(
     let e_growth = math::exp(GROWTH_R * dt as f64) as f32;
     let decay = math::exp(-(dt as f64) / 40.0) as f32;
 
-    // Agricultural transition: regional centres around 45 % of the run before present.
+    // Agricultural (Neolithic) transition: regional centres scattered around
+    // `FARM_ONSET_YEARS` BP, earlier on rich land; short runs farm in their second half.
     let fseed = key.derive("farming").0;
     let yf = years as f32;
+    let onset = FARM_ONSET_YEARS.min(yf * 0.6);
     let farm_center: Vec<f32> = land
         .iter()
         .map(|&c| {
             let p = math::scale(mesh.points[c as usize], 1.5);
-            yf * 0.45 + yf * 0.12 * noise::fbm(fseed, p, 3, 2.0, 0.5) as f32
+            let rich = (env.k0[c as usize] / super::capacity::K_MAX)
+                .clamp(0.0, 1.0)
+                .sqrt();
+            let jitter = 2400.0 * noise::fbm(fseed, p, 3, 2.0, 0.5) as f32 + 1200.0 * (rich - 0.4);
+            (onset + jitter * onset / FARM_ONSET_YEARS).clamp(onset * 0.3, (onset * 1.4).min(yf))
         })
         .collect();
-    let farm_w = yf * 0.05;
+    let farm_w = onset * 0.07;
     let area: Vec<f32> = land.iter().map(|&c| env.area_km2[c as usize]).collect();
     let k0: Vec<f32> = land.iter().map(|&c| env.k0[c as usize]).collect();
     let elev: Vec<f32> = land.iter().map(|&c| world.elevation[c as usize]).collect();
@@ -639,15 +670,20 @@ pub fn run(
             .map(|i| {
                 let c = land[i] as usize;
                 let km = history.k_modifier(c, kyr).max(0.0);
-                let f = math::smoothstep(
+                let raw = math::smoothstep(
                     f64::from(farm_center[i] + 2.0 * farm_w),
                     f64::from(farm_center[i] - 2.0 * farm_w),
                     f64::from(tf),
                 ) as f32;
-                let tech = FORAGER_K + (1.0 - FORAGER_K) * f;
+                // Farming never recedes, and advances only in a near-present climate.
+                let f = if km >= FARM_CLIMATE_MIN {
+                    raw.max(farm[i])
+                } else {
+                    farm[i]
+                };
                 let ln = elev[i] >= sl;
                 let k = if ln {
-                    k0[i] * km * tech * shock_mult[i]
+                    tech_capacity(k0[i], f, kyr) * km * shock_mult[i]
                 } else {
                     0.0
                 };

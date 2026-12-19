@@ -30,6 +30,8 @@ export interface WorldSummary {
   stages: string[];
   /** Population detail tier the world was simulated at (absent before the population stage). */
   populationDetail?: PopulationDetail;
+  /** Whether this world simulated historical eras (its own config; absent before population). */
+  populationEras?: boolean;
 }
 
 /** Streaming progress for long jobs. */
@@ -68,8 +70,12 @@ export interface BranchInfo {
   parent: number | null;
   forkMyr: number;
   endMyr: number;
-  /** Finished worlds attached to this branch. */
-  worlds: { worldId: string; timeMyr: number }[];
+  /**
+   * Finished worlds attached to this branch. `pending`: listed in a reopened project file but
+   * not rebuilt yet; `finishWorld(project, branch, timeMyr, null)` re-finishes it
+   * deterministically under the same `worldId`.
+   */
+  worlds: { worldId: string; timeMyr: number; pending?: boolean }[];
 }
 
 export interface ProjectInfo {

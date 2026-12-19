@@ -34,6 +34,10 @@ pub struct BranchOp {
 pub struct FinishedRef {
     pub branch: u32,
     pub time_myr: f64,
+    /// Phase F config the world was finished with (re-runs may patch it); absent in older
+    /// files, which re-finish with the branch config.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<WorldConfig>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

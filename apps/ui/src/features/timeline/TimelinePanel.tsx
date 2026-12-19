@@ -255,14 +255,16 @@ export function TimelinePanel() {
             {branch?.worlds.map((w) => (
               <g
                 key={w.worldId}
-                className={`pin ${world?.id === w.worldId ? "active" : ""}`}
+                className={`pin ${world?.id === w.worldId ? "active" : ""} ${w.pending ? "pending" : ""}`}
                 transform={`translate(${x(w.timeMyr)},${axisY - 9})`}
                 onPointerDown={(e) => {
                   e.stopPropagation();
-                  void openFinished(w.worldId, branchId, w.timeMyr);
+                  void openFinished(w.worldId, branchId, w.timeMyr, w.pending);
                 }}
               >
-                <title>Finished world @ {w.timeMyr} Myr</title>
+                <title>
+                  Finished world @ {w.timeMyr} Myr{w.pending ? " (saved; rebuilt when opened)" : ""}
+                </title>
                 <path d="M0,-6 L5,0 L0,6 L-5,0 Z" />
               </g>
             ))}
@@ -328,14 +330,14 @@ export function TimelinePanel() {
                     <path
                       key={w.worldId}
                       d={`M${x(w.timeMyr)},${y - 5} l4,5 l-4,5 l-4,-5 Z`}
-                      className={`pin ${worldKind === "finished" && worldRef?.branchId === b.id && world?.id === w.worldId ? "active" : ""}`}
+                      className={`pin ${worldKind === "finished" && worldRef?.branchId === b.id && world?.id === w.worldId ? "active" : ""} ${w.pending ? "pending" : ""}`}
                       onPointerDown={(e) => {
                         e.stopPropagation();
-                        void openFinished(w.worldId, b.id, w.timeMyr);
+                        void openFinished(w.worldId, b.id, w.timeMyr, w.pending);
                       }}
                     >
                       <title>
-                        {b.name}: finished world @ {w.timeMyr} Myr
+                        {b.name}: finished world @ {w.timeMyr} Myr{w.pending ? " (saved; rebuilt when opened)" : ""}
                       </title>
                     </path>
                   ))}

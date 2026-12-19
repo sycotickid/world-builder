@@ -448,10 +448,7 @@ pub fn project_file(project_id: &str) -> Result<String, JsError> {
 #[wasm_bindgen]
 pub fn load_project(file: &str) -> Result<String, JsError> {
     let file: worldhost::store::ProjectFile = parse(file, "Terracana project")?;
-    ok_json(with_state(|s| {
-        let p = api::load(s, file)?;
-        Ok(api::project_info(s, &p))
-    }))
+    ok_json(with_state(|s| api::open(s, file)))
 }
 
 #[wasm_bindgen]

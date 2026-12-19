@@ -1064,6 +1064,27 @@ table.kv td {
   fill: #fff;
 }
 
+/* Saved finished world not rebuilt yet (reopened project): rebuilt on click. */
+.timeline .pin.pending {
+  fill: #06d6a055;
+  stroke: #06d6a0;
+  stroke-dasharray: 2 1;
+}
+
+.finished-list {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+}
+
+.finished-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 0;
+}
+
 .timeline .lane {
   cursor: pointer;
 }

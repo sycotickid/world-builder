@@ -155,12 +155,13 @@ pub struct DensitySnapshot {
     pub density: Vec<u8>,
 }
 
-/// u8 → people/km² (0 = empty, 1..=255 spans 1e-3 .. 1e3 logarithmically).
+/// u8 → people/km² (0 = empty, 1..=255 spans 1e-3 .. 1e5 logarithmically, so dense urban
+/// cores do not saturate).
 pub fn dequantize(q: u8) -> f32 {
     if q == 0 {
         0.0
     } else {
-        math::pow(10.0, f64::from(q - 1) / 254.0 * 6.0 - 3.0) as f32
+        math::pow(10.0, f64::from(q - 1) / 254.0 * 8.0 - 3.0) as f32
     }
 }
 
@@ -168,7 +169,7 @@ pub fn quantize(d: f32) -> u8 {
     if d < 1e-3 {
         0
     } else {
-        let v = (math::log10(f64::from(d)) + 3.0) / 6.0 * 254.0;
+        let v = (math::log10(f64::from(d)) + 3.0) / 8.0 * 254.0;
         (1.0 + v.round()).clamp(1.0, 255.0) as u8
     }
 }
@@ -356,6 +357,53 @@ pub struct Naming {
     pub culture_changes: Vec<Vec<SoundChange>>,
     /// Culture per cell with full coverage (oceans and empty land take the nearest).
     pub cover: Vec<u16>,
+    /// Settlement names in use (unique world-wide), which feature names avoid.
+    pub settlement_names: std::collections::BTreeSet<String>,
+}
+
+/// Redraws tried before a settlement or feature name falls back to a qualified form.
+const NAME_REDRAWS: u64 = 24;
+
+/// Makes settlement names unique world-wide: living settlements keep their names largest
+/// first, then ruins; a taken name is redrawn from the same culture's language (and, as a
+/// last resort, qualified: "New Avos", "Upper Avos" …). Records the names in
+/// `Naming::settlement_names` so map features avoid them.
+fn unique_settlement_names(people: &mut People) {
+    const QUALIFIERS: [&str; 8] = [
+        "New", "Old", "Upper", "Lower", "East", "West", "North", "South",
+    ];
+    let mut order: Vec<usize> = (0..people.settlements.len()).collect();
+    order.sort_by_key(|&i| {
+        let s = &people.settlements[i];
+        (s.ruin, if s.ruin { s.id } else { s.rank }, s.id)
+    });
+    let mut used = std::collections::BTreeSet::new();
+    for i in order {
+        let (culture, cell, name) = {
+            let s = &people.settlements[i];
+            (s.culture, u64::from(s.cell), s.name.clone())
+        };
+        let mut pick = (!used.contains(&name)).then_some(name.clone());
+        for k in 1..=NAME_REDRAWS {
+            if pick.is_some() {
+                break;
+            }
+            let n = names::capitalize(&people.naming.stem(culture, cell ^ (k << 40)));
+            if !used.contains(&n) {
+                pick = Some(n);
+            }
+        }
+        let pick = pick.unwrap_or_else(|| {
+            QUALIFIERS
+                .iter()
+                .map(|q| format!("{q} {name}"))
+                .find(|n| !used.contains(n))
+                .unwrap_or_else(|| format!("{name} {}", people.settlements[i].id))
+        });
+        used.insert(pick.clone());
+        people.settlements[i].name = pick;
+    }
+    people.naming.settlement_names = used;
 }
 
 impl Naming {
@@ -432,11 +480,22 @@ impl People {
 
     /// Deterministic name for a map feature whose representative cell is `cell` (e.g. a
     /// river mouth, a range's highest cell, a sea's centre). The language is that of the
-    /// culture nearest to `cell`.
+    /// culture nearest to `cell`. Stems already used by a settlement are redrawn, so a
+    /// town and the gorge beside it don't share a name by accident.
     pub fn name_feature(&self, kind: FeatureKind, cell: usize) -> String {
         let c = self.naming.cover.get(cell).copied().unwrap_or(0);
-        let seed = kind.code() * 0x1_0000_0000 + cell as u64;
-        let stem = self.naming.stem(c, seed);
+        let base = kind.code() * 0x1_0000_0000 + cell as u64;
+        let mut stem = self.naming.stem(c, base);
+        for k in 1..=NAME_REDRAWS {
+            if !self
+                .naming
+                .settlement_names
+                .contains(&names::capitalize(&stem))
+            {
+                break;
+            }
+            stem = self.naming.stem(c, base ^ (k << 44));
+        }
         let name = names::capitalize(&stem);
         let land = || {
             let l = self
@@ -541,11 +600,13 @@ pub fn simulate(world: &World, history: &dyn ClimateHistory, ctx: &Ctx) -> Stage
             culture_lang: vec![0],
             culture_changes: vec![Vec::new()],
             cover: Vec::new(),
+            settlement_names: Default::default(),
         };
         for s in &mut people.settlements {
             s.name = names::capitalize(&people.naming.stem(0, u64::from(s.cell)));
         }
     }
+    unique_settlement_names(&mut people);
     if let Some(b) = &band_out {
         people.culture_events = b.events.clone();
         people.band_peak = b.band_peak;

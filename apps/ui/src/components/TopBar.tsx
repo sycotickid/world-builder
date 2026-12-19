@@ -16,7 +16,7 @@ export function TopBar() {
   const config = useStore((s) => s.config);
   const timelineOpen = useStore((s) => s.timelineOpen);
   const setDock = useStore((s) => s.setTimelineDock);
-  const hasChronicle = !!world && worldKind === "finished" && world.stages.includes("population") && config.population.eras;
+  const hasChronicle = !!world && worldKind === "finished" && world.stages.includes("population") && (world.populationEras ?? config.population.eras);
 
   return (
     <header className="topbar">

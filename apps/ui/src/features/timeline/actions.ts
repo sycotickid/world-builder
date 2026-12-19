@@ -198,8 +198,23 @@ export async function rerunFrom(stage: StageId): Promise<void> {
   store().showWorld(w, "finished", worldRef);
 }
 
-/** Opens a finished world listed on a branch. */
-export async function openFinished(worldId: string, branchId: number, timeMyr: number): Promise<void> {
+/**
+ * Opens a finished world listed on a branch. Worlds from a reopened project file are listed as
+ * `pending` and re-finished here (deterministic: identical to the saved world) under their id.
+ */
+export async function openFinished(worldId: string, branchId: number, timeMyr: number, pending = false): Promise<void> {
+  if (pending && !worldCache.has(worldId)) {
+    const project = store().project;
+    if (!project) return;
+    const rebuilt = await runJob("finish", `Rebuild finished world @ ${timeMyr} Myr`, (onP) => engine.finishWorld(project.id, branchId, timeMyr, null, onP));
+    if (!rebuilt) return;
+    worldCache.set(rebuilt.id, rebuilt);
+    await refreshProject();
+    if (rebuilt.id !== worldId) {
+      // Older hosts register a new id; open that one.
+      worldId = rebuilt.id;
+    }
+  }
   let w = worldCache.get(worldId) ?? null;
   if (!w && engine.worldSummary) w = await attempt("World", () => engine.worldSummary!(worldId));
   if (!w) {
@@ -218,7 +233,12 @@ export async function openFinished(worldId: string, branchId: number, timeMyr: n
     };
   }
   worldCache.set(worldId, w);
-  if (store().branchId !== branchId) switchBranch(branchId);
+  if (store().branchId !== branchId) {
+    // Not switchBranch: its deferred frame display would replace the finished world.
+    store().setBranch(branchId);
+    store().setTimeline(null);
+    await loadTimeline(branchId);
+  }
   store().setScrub(timeMyr);
   chooseExploreLayer(w);
   store().showWorld(w, "finished", { branchId, timeMyr });
