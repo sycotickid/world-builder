@@ -1,0 +1,983 @@
+//! Rivers-first detail (R14): the coarse network's trunk rivers as fixed, continuous channel
+//! paths with a realistic planform, laid down before the stream-power solve.
+//!
+//! **Axis.** Each trunk reach (coarse cell `c` → `flow_to[c]`, runoff-weighted area ≥
+//! [`TRUNK_AREA_M2`]) gets a *piece* per upstream trunk donor `u`: a quadratic Bézier on the
+//! sphere from the midpoint of `u→c` through the control point `c` to the midpoint of `c→d`
+//! (headwater reaches start at `c`). Pieces of one river meet at edge midpoints with equal
+//! tangents, and a tributary's last piece ends where the main stem's does, tangentially but
+//! with a short end handle (it pinches into the main stem instead of running beside it), so the
+//! network is a smooth tree that passes close to the coarse river cells. A low-frequency
+//! *valley wander* (wavelength ≈ 8 λ) is added along the normal so valleys do not inherit the
+//! 50 km mesh geometry.
+//!
+//! **Planform** (drawn lines only; the solver uses the axis). A sine-generated meander train
+//! (Langbein & Leopold 1966): direction angle `θ = ω sin ψ` along the channel, written in closed
+//! form with Bessel coefficients so a point is a pure function of `(piece, ψ)`. Per node:
+//! - width `W = 7.2 Q^0.5` m (Moody & Troutman 2002), discharge from runoff-weighted area;
+//! - axis wavelength `λ = 11 W` (Leopold & Wolman 1960: λ ≈ 10.9 W^1.01), jittered ±30 %;
+//! - sinuosity `1/J₀(ω)` from the valley slope relative to the Leopold & Wolman (1957)
+//!   meandering–braiding threshold `S_b = 0.013 Q^−0.44`: gentle reaches 1.5–2.3, steep ones
+//!   ≈ 1.05; braided reaches (slope ≥ S_b and a high erosion-rate proxy, i.e. sediment-rich)
+//!   get low sinuosity and extra threads around bars;
+//! - floodplain half-width from the meander-belt amplitude, wider in lowlands; inside it the
+//!   solver keeps slopes near zero, so the drawn meanders lie on the carved valley floor.
+//!
+//! Phases accumulate along the tree from each mouth (hashed by the mouth cell), so the
+//! planform is continuous through reaches, confluences, patches and tiles.
+//!
+//! **Profile.** A reference channel height along the axis: the plain sampler's elevation
+//! sampled every ~2 km, breached downstream (running minimum), lowered by a bankfull depth and
+//! given a minimum gradient. It gives the valley slope (sinuosity, braiding, floodplain
+//! gradient) and a strict downstream order of channel cells (no cycles where trunks meet).
+//! The solver does not pin heights to it: channel cells are a fixed *route* whose heights it
+//! integrates like any valley floor, so the carved trunk valley is always the lowest line.
+//!
+//! Everything is sequential and built once per world (`Coarse::new`).
+
+use crate::math::{self, Vec3};
+use crate::render::Sampler;
+use crate::rng::Key;
+use crate::world::World;
+
+/// Runoff-weighted area (m²) from which a coarse river is a trunk (≈ 635 m³/s).
+pub const TRUNK_AREA_M2: f64 = 5e10;
+/// m³/s per km² of runoff-weighted drainage area (one weighted km² ≈ 400 mm/yr).
+pub const Q_PER_KM2: f64 = 400.0 * 1e3 / 31_557_600.0;
+/// Bankfull width `W = WIDTH_COEF · Q^0.5` (m).
+pub const WIDTH_COEF: f64 = 7.2;
+/// Meander wavelength along the valley axis per channel width.
+pub const LAMBDA_PER_W: f64 = 11.0;
+/// Minimum channel gradient of the profile.
+const MIN_SLOPE: f64 = 2e-5;
+/// Profile sample spacing (m).
+const PROFILE_STEP_M: f64 = 2000.0;
+/// "No piece / node".
+pub const NONE: u32 = u32::MAX;
+/// Braid-thread phase rates and offsets (global constants: threads continue across pieces).
+const BRAID: [(f64, f64, f64); 2] = [(0.43, 0.7, 1.0), (0.31, 2.3, -1.0)];
+
+/// Per-node (coarse cell) planform parameters; a piece interpolates its two end nodes.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NodeParams {
+    pub cell: u32,
+    /// Runoff-weighted area (m²) and discharge (m³/s) of the reach leaving the node.
+    pub area: f64,
+    pub q: f64,
+    /// Bankfull width (m).
+    pub w: f64,
+    /// Meander wavelength along the axis (m).
+    pub lam: f64,
+    /// Sine-generated curve amplitude (rad) and its target sinuosity `1/J₀(ω)`.
+    pub omega: f64,
+    pub sinuosity: f64,
+    /// Braiding intensity 0…1.
+    pub braid: f64,
+    /// Valley slope from the profile, and its ratio to the braiding threshold.
+    pub slope: f64,
+    pub slope_ratio: f64,
+    /// Floodplain half-width (m).
+    pub flood: f64,
+    /// Valley wander wavelength and amplitude (m).
+    pub wlam: f64,
+    pub wamp: f64,
+}
+
+/// One Bézier piece of the trunk tree.
+#[derive(Clone, Debug)]
+pub struct Piece {
+    /// Coarse cell whose reach this piece belongs to, and the upstream donor cell (`NONE` for
+    /// a headwater piece).
+    pub cell: u32,
+    pub donor: u32,
+    /// Downstream piece (`NONE` at a mouth) and the main upstream piece (`NONE` at a head).
+    pub down: u32,
+    pub up: u32,
+    /// Node indices of the start and end parameters.
+    pub n0: u32,
+    pub n1: u32,
+    /// Cubic Bézier control points (unit vectors).
+    b: [Vec3; 4],
+    /// Arc-length fraction at `t = k/16`.
+    cum: [f64; 17],
+    pub len_m: f64,
+    /// Meander phase at the start and its increase over the piece (increases downstream).
+    pub psi0: f64,
+    pub dpsi: f64,
+    wpsi0: f64,
+    wdpsi: f64,
+    /// Cumulative meander / wander phase (from the start) at `s = k/64`: the local
+    /// wavelength follows the interpolated `λ`, so amplitude and wavelength stay in step.
+    psi_tab: Vec<f64>,
+    wpsi_tab: Vec<f64>,
+    /// A tributary's last piece (parameters switch to the main stem's near its end).
+    pub trib: bool,
+    /// Channel height (m) at uniform arc fractions.
+    prof: Vec<f32>,
+    pub centre: Vec3,
+    /// Angular radius of a cap holding the piece, its wander and floodplain.
+    pub radius: f64,
+}
+
+/// The trunk network of a world.
+#[derive(Clone, Debug, Default)]
+pub struct Trunks {
+    pub nodes: Vec<NodeParams>,
+    pub pieces: Vec<Piece>,
+    radius_m: f64,
+}
+
+/// Bessel function of the first kind `J_n(x)` (power series; `x ≤ 3`).
+pub fn bessel_j(n: u32, x: f64) -> f64 {
+    let h = 0.5 * x;
+    let mut fact_n = 1.0;
+    for k in 1..=n {
+        fact_n *= f64::from(k);
+    }
+    let mut term = math::pow(h, f64::from(n)) / fact_n;
+    let mut s = term;
+    for m in 1..20u32 {
+        term *= -h * h / (f64::from(m) * f64::from(m + n));
+        s += term;
+    }
+    s
+}
+
+/// `ω` of a sine-generated curve with sinuosity `s` (`1/J₀(ω) = s`).
+pub fn omega_for_sinuosity(s: f64) -> f64 {
+    let target = 1.0 / s.max(1.0);
+    let (mut lo, mut hi) = (0.0, 2.3);
+    for _ in 0..50 {
+        let mid = 0.5 * (lo + hi);
+        if bessel_j(0, mid) > target {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    0.5 * (lo + hi)
+}
+
+/// Closed-form sine-generated curve terms at phase `psi` for amplitude `omega`:
+/// `(J₀, p(ψ), gc(ψ))` with along-axis periodic shift `x = (λ/2π)(ψ + p/J₀)` and lateral
+/// offset `y = (λ/2π) gc/J₀`.
+fn sg_terms(omega: f64, psi: f64) -> (f64, f64, f64) {
+    let j: Vec<f64> = (0..8).map(|n| bessel_j(n, omega)).collect();
+    let mut p = 0.0;
+    for k in 1..4 {
+        p += j[2 * k] * math::sin(2.0 * k as f64 * psi) / k as f64;
+    }
+    let mut g = 0.0;
+    for k in 0..4 {
+        let o = (2 * k + 1) as f64;
+        g -= 2.0 * j[2 * k + 1] * math::cos(o * psi) / o;
+    }
+    (j[0].max(0.05), p, g)
+}
+
+/// Half-amplitude (m) of the meander belt for `(λ, ω)`.
+pub fn belt_half(lam: f64, omega: f64) -> f64 {
+    let (j0, _, g) = sg_terms(omega, 0.0);
+    lam / (2.0 * math::PI) * g.abs() / j0
+}
+
+fn slerp_mid(a: Vec3, b: Vec3) -> Vec3 {
+    math::normalize(math::add(a, b))
+}
+
+impl Trunks {
+    /// Builds the trunk network from the world's coarse river tree (`area_m2` is the
+    /// runoff-weighted upstream area per coarse cell, `erosion` the erosion-rate proxy m/Myr).
+    pub fn new(world: &World, area_m2: &[f64], erosion: &[f32]) -> Self {
+        let Some(hy) = world.hydro.as_ref() else {
+            return Self::default();
+        };
+        let n = world.mesh.len();
+        let r_m = world.radius_km() * 1000.0;
+        let pts = &world.mesh.points;
+        let key = Key::from_seed(&world.config.seed).derive("trunks");
+        let land = |c: usize| world.elevation[c] >= 0.0 && hy.lake[c] == 0;
+        let is_trunk = |c: usize| {
+            land(c) && hy.flow_to[c] != crate::hydro::NO_FLOW && area_m2[c] >= TRUNK_AREA_M2
+        };
+        // Nodes.
+        let mut node_of = vec![NONE; n];
+        let mut nodes: Vec<NodeParams> = Vec::new();
+        for c in 0..n {
+            if !is_trunk(c) {
+                continue;
+            }
+            node_of[c] = nodes.len() as u32;
+            let area = area_m2[c];
+            let q = area * 1e-6 * Q_PER_KM2;
+            let w = WIDTH_COEF * math::sqrt(q);
+            let jit = 0.7 + 0.6 * key.unit(c as u64, 1, 0);
+            let lam = LAMBDA_PER_W * w * jit;
+            let wlam =
+                (8.0 * lam).clamp(6_000.0, 40_000.0) * (0.8 + 0.4 * key.unit(c as u64, 2, 0));
+            nodes.push(NodeParams {
+                cell: c as u32,
+                area,
+                q,
+                w,
+                lam,
+                wlam,
+                wamp: 0.045 * wlam,
+                ..Default::default()
+            });
+        }
+        if nodes.is_empty() {
+            return Self::default();
+        }
+        // Trunk donors per node (sorted by area, largest first; ties by cell).
+        let mut donors: Vec<Vec<u32>> = vec![Vec::new(); nodes.len()];
+        for c in 0..n {
+            if node_of[c] == NONE {
+                continue;
+            }
+            let d = hy.flow_to[c] as usize;
+            if node_of[d] != NONE {
+                donors[node_of[d] as usize].push(c as u32);
+            }
+        }
+        for v in &mut donors {
+            v.sort_by(|&a, &b| {
+                area_m2[b as usize]
+                    .total_cmp(&area_m2[a as usize])
+                    .then(a.cmp(&b))
+            });
+        }
+        // Pieces.
+        let mut pieces: Vec<Piece> = Vec::new();
+        let mut first_piece = vec![NONE; nodes.len()];
+        for (ni, nd) in nodes.iter().enumerate() {
+            let c = nd.cell as usize;
+            let d = hy.flow_to[c] as usize;
+            let end = slerp_mid(pts[c], pts[d]);
+            first_piece[ni] = pieces.len() as u32;
+            let mk = |donor: u32, b: [Vec3; 4], n0: u32| Piece {
+                cell: c as u32,
+                donor,
+                down: NONE,
+                up: NONE,
+                n0,
+                n1: ni as u32,
+                b,
+                cum: [0.0; 17],
+                len_m: 0.0,
+                psi0: 0.0,
+                dpsi: 0.0,
+                wpsi0: 0.0,
+                wdpsi: 0.0,
+                psi_tab: Vec::new(),
+                wpsi_tab: Vec::new(),
+                trib: false,
+                prof: Vec::new(),
+                centre: pts[c],
+                radius: 0.0,
+            };
+            if donors[ni].is_empty() {
+                pieces.push(mk(
+                    NONE,
+                    quad(pts[c], slerp_mid(pts[c], end), end, 1.0),
+                    ni as u32,
+                ));
+            } else {
+                for (k, &u) in donors[ni].iter().enumerate() {
+                    let start = slerp_mid(pts[u as usize], pts[c]);
+                    // Tributaries keep the tangent at the confluence but with a short end
+                    // handle, so they pinch into the main stem instead of running beside it.
+                    let tail = if k == 0 { 1.0 } else { 0.3 };
+                    pieces.push(mk(u, quad(start, pts[c], end, tail), node_of[u as usize]));
+                }
+            }
+        }
+        // Links: down = the piece of the downstream node whose donor is this cell; up = the
+        // main (first) piece of the donor node.
+        for i in 0..pieces.len() {
+            let c = pieces[i].cell as usize;
+            let d = hy.flow_to[c] as usize;
+            if node_of[d] != NONE {
+                let dn = node_of[d] as usize;
+                let k = donors[dn]
+                    .iter()
+                    .position(|&u| u as usize == c)
+                    .expect("donor");
+                pieces[i].down = first_piece[dn] + k as u32;
+            }
+            if pieces[i].donor != NONE {
+                pieces[i].up = first_piece[node_of[pieces[i].donor as usize] as usize];
+                let ni = pieces[i].n1 as usize;
+                pieces[i].trib = donors[ni][0] != pieces[i].donor;
+            }
+        }
+        let mut t = Self {
+            nodes,
+            pieces,
+            radius_m: r_m,
+        };
+        for p in &mut t.pieces {
+            let mut prev = p.b[0];
+            let mut acc = 0.0;
+            p.cum[0] = 0.0;
+            for k in 1..=16 {
+                let q = bez(&p.b, k as f64 / 16.0);
+                acc += math::angle(prev, q);
+                p.cum[k] = acc;
+                prev = q;
+            }
+            p.len_m = (acc * r_m).max(1.0);
+            for v in &mut p.cum {
+                *v /= acc.max(1e-12);
+            }
+        }
+        // Topological order: upstream nodes have smaller area (area grows downstream).
+        let mut order: Vec<u32> = (0..t.pieces.len() as u32).collect();
+        order.sort_by(|&a, &b| {
+            let na = t.pieces[a as usize].n1 as usize;
+            let nb = t.pieces[b as usize].n1 as usize;
+            t.nodes[na]
+                .area
+                .total_cmp(&t.nodes[nb].area)
+                .then(a.cmp(&b))
+        });
+        // Wander phases (mouths first).
+        for &i in order.iter().rev() {
+            let i = i as usize;
+            let p = &t.pieces[i];
+            let tab = t.phase_table(i, |n| n.wlam);
+            let dw = tab[64];
+            let end = if p.down != NONE {
+                t.pieces[p.down as usize].wpsi0
+            } else {
+                2.0 * math::PI * key.unit(u64::from(p.cell), 3, 0)
+            };
+            let p = &mut t.pieces[i];
+            p.wdpsi = dw;
+            p.wpsi0 = end - dw;
+            p.wpsi_tab = tab;
+        }
+        // Profile: sampler elevation along the axis, breached downstream.
+        let mut sampler = Sampler::new(world);
+        for i in 0..t.pieces.len() {
+            let m = ((t.pieces[i].len_m / PROFILE_STEP_M).ceil() as usize).max(2);
+            let prof: Vec<f32> = (0..=m)
+                .map(|k| sampler.elevation(t.axis(i, k as f64 / m as f64)))
+                .collect();
+            t.pieces[i].prof = prof;
+        }
+        let nn = t.nodes.len();
+        let mut end_min = vec![f32::INFINITY; nn];
+        for &i in &order {
+            let i = i as usize;
+            let start = {
+                let p = &t.pieces[i];
+                if p.donor != NONE && p.n0 != p.n1 {
+                    end_min[p.n0 as usize]
+                } else {
+                    f32::INFINITY
+                }
+            };
+            let p = &mut t.pieces[i];
+            let mut h = start;
+            for v in &mut p.prof {
+                h = h.min(*v);
+                *v = h;
+            }
+            let last = *p.prof.last().expect("profile");
+            let n1 = p.n1 as usize;
+            end_min[n1] = end_min[n1].min(last);
+        }
+        // Bankfull depth (Leopold & Maddock: d ∝ Q^0.4), then a strictly falling profile that
+        // joins the downstream piece exactly.
+        for p in &mut t.pieces {
+            let q = t.nodes[p.n1 as usize].q;
+            let depth = (0.27 * math::pow(q.max(1.0), 0.39)) as f32;
+            p.prof.iter_mut().for_each(|v| *v -= depth);
+        }
+        for &i in order.iter().rev() {
+            let i = i as usize;
+            let down0 = {
+                let p = &t.pieces[i];
+                (p.down != NONE).then(|| t.pieces[p.down as usize].prof[0])
+            };
+            let p = &mut t.pieces[i];
+            let m = p.prof.len() - 1;
+            let ds = (p.len_m / m as f64 * MIN_SLOPE) as f32;
+            if let Some(v) = down0 {
+                p.prof[m] = v;
+            }
+            for k in (0..m).rev() {
+                p.prof[k] = p.prof[k].max(p.prof[k + 1] + ds);
+            }
+        }
+        // Per-node slope (main piece), sinuosity, braiding and floodplain.
+        for ni in 0..nn {
+            let p = &t.pieces[first_piece[ni] as usize];
+            let drop = f64::from(p.prof[0] - p.prof[p.prof.len() - 1]);
+            let slope = (drop / p.len_m).max(MIN_SLOPE);
+            let nd = &mut t.nodes[ni];
+            let c = nd.cell as usize;
+            let sb = 0.013 * math::pow(nd.q.max(1.0), -0.44);
+            let r = slope / sb;
+            let sed =
+                math::smoothstep(5.0, 30.0, f64::from(erosion.get(c).copied().unwrap_or(0.0)));
+            let braid = math::smoothstep(1.0, 2.5, r) * sed;
+            let jit = 0.75 + 0.5 * key.unit(c as u64, 4, 0);
+            // Wide rivers meander less (Frasson et al. 2019: narrower sinuosity spread).
+            let s = 1.0
+                + 1.2 * math::exp(-1.2 * r) * jit * (1.0 - 0.75 * braid) / (1.0 + nd.w / 2500.0);
+            let s = s.clamp(1.02, 2.6);
+            let omega = omega_for_sinuosity(s);
+            let lowland = 1.0 - math::smoothstep(0.3, 1.5, r);
+            let belt = (belt_half(nd.lam, omega) + 0.5 * nd.w).max(nd.w * (1.5 + 4.0 * braid));
+            nd.slope = slope;
+            nd.slope_ratio = r;
+            nd.braid = braid;
+            nd.sinuosity = s;
+            nd.omega = omega;
+            nd.flood = belt * (1.0 + 1.5 * lowland) + nd.w;
+        }
+        // Meander phases (mouths first) and bounding caps.
+        for &i in order.iter().rev() {
+            let i = i as usize;
+            let p = &t.pieces[i];
+            let (a, b) = (&t.nodes[p.n0 as usize], &t.nodes[p.n1 as usize]);
+            let tab = t.phase_table(i, |n| n.lam);
+            let d = tab[64];
+            let end = if p.down != NONE {
+                t.pieces[p.down as usize].psi0
+            } else {
+                2.0 * math::PI * key.unit(u64::from(p.cell), 5, 0)
+            };
+            let extra = (a.wamp.max(b.wamp) + a.flood.max(b.flood) + a.lam.max(b.lam)) / r_m;
+            let centre = math::normalize(math::add(
+                math::add(p.b[0], p.b[3]),
+                math::add(p.b[1], p.b[2]),
+            ));
+            let rad = (0..=16)
+                .map(|k| math::angle(centre, bez(&p.b, k as f64 / 16.0)))
+                .fold(0.0, f64::max);
+            let p = &mut t.pieces[i];
+            p.dpsi = d;
+            p.psi0 = end - d;
+            p.psi_tab = tab;
+            p.centre = centre;
+            p.radius = rad + extra;
+        }
+        t
+    }
+
+    /// Interpolation weight between the start and end node at arc fraction `s`: linear, but a
+    /// tributary's last piece keeps its own parameters until the last ~1.5 main-stem
+    /// wavelengths (where it merges into the main stem's planform).
+    fn weight(&self, i: usize, s: f64) -> f64 {
+        let s = s.clamp(0.0, 1.0);
+        let p = &self.pieces[i];
+        if !p.trib {
+            return s;
+        }
+        let b = &self.nodes[p.n1 as usize];
+        let bl = (1.5 * b.lam.max(b.wlam * 0.25) / p.len_m).min(1.0);
+        math::smoothstep(1.0 - bl, 1.0, s)
+    }
+
+    /// Phase gained from the start of piece `i` at `s = k/64` for wavelength `lam`.
+    fn phase_table(&self, i: usize, lam: impl Fn(&NodeParams) -> f64) -> Vec<f64> {
+        let len = self.pieces[i].len_m;
+        let rate = |s: f64| 2.0 * math::PI * len / lam(&self.params(i, s)).max(1.0);
+        let mut tab = vec![0.0; 65];
+        let mut prev = rate(0.0);
+        for k in 1..=64 {
+            let r = rate(k as f64 / 64.0);
+            tab[k] = tab[k - 1] + 0.5 * (prev + r) / 64.0;
+            prev = r;
+        }
+        tab
+    }
+
+    /// Meander phase at arc fraction `s` of piece `i`.
+    pub fn psi_at(&self, i: usize, s: f64) -> f64 {
+        let p = &self.pieces[i];
+        p.psi0 + tab_at(&p.psi_tab, s)
+    }
+
+    /// Planet radius (m).
+    pub fn radius_m(&self) -> f64 {
+        self.radius_m
+    }
+
+    fn t_of(&self, i: usize, s: f64) -> f64 {
+        let cum = &self.pieces[i].cum;
+        let s = s.clamp(0.0, 1.0);
+        let mut k = 0;
+        while k < 15 && cum[k + 1] < s {
+            k += 1;
+        }
+        let span = (cum[k + 1] - cum[k]).max(1e-12);
+        (k as f64 + ((s - cum[k]) / span).clamp(0.0, 1.0)) / 16.0
+    }
+
+    /// Interpolated node parameters at arc fraction `s` of piece `i`.
+    pub fn params(&self, i: usize, s: f64) -> NodeParams {
+        let p = &self.pieces[i];
+        let (a, b) = (&self.nodes[p.n0 as usize], &self.nodes[p.n1 as usize]);
+        let s = self.weight(i, s);
+        let l = |x: f64, y: f64| x + (y - x) * s;
+        NodeParams {
+            cell: p.cell,
+            area: l(a.area, b.area),
+            q: l(a.q, b.q),
+            w: l(a.w, b.w),
+            lam: l(a.lam, b.lam),
+            omega: l(a.omega, b.omega),
+            sinuosity: l(a.sinuosity, b.sinuosity),
+            braid: l(a.braid, b.braid),
+            slope: l(a.slope, b.slope),
+            slope_ratio: l(a.slope_ratio, b.slope_ratio),
+            flood: l(a.flood, b.flood),
+            wlam: l(a.wlam, b.wlam),
+            wamp: l(a.wamp, b.wamp),
+        }
+    }
+
+    /// Channel height (m) at arc fraction `s`.
+    pub fn height(&self, i: usize, s: f64) -> f64 {
+        let prof = &self.pieces[i].prof;
+        let m = prof.len() - 1;
+        let x = s.clamp(0.0, 1.0) * m as f64;
+        let k = (x.floor() as usize).min(m - 1);
+        let f = x - k as f64;
+        f64::from(prof[k]) * (1.0 - f) + f64::from(prof[k + 1]) * f
+    }
+
+    /// Valley axis (Bézier plus wander) at arc fraction `s ∈ [0, 1]` of piece `i`.
+    pub fn axis(&self, i: usize, s: f64) -> Vec3 {
+        let p = &self.pieces[i];
+        let s = s.clamp(0.0, 1.0);
+        let t = self.t_of(i, s);
+        let pos = bez(&p.b, t);
+        let d = bez_d(&p.b, t);
+        let nrm = math::normalize(math::cross(pos, d));
+        let (a, b) = (&self.nodes[p.n0 as usize], &self.nodes[p.n1 as usize]);
+        let wt = self.weight(i, s);
+        let amp = a.wamp + (b.wamp - a.wamp) * wt;
+        let off = amp * math::sin(p.wpsi0 + tab_at(&p.wpsi_tab, s)) / self.radius_m;
+        math::normalize(math::add(pos, math::scale(nrm, off)))
+    }
+
+    /// [`Self::axis`] continued past the piece ends into the downstream / main upstream piece.
+    fn axis_ext(&self, i: usize, s: f64) -> Vec3 {
+        let p = &self.pieces[i];
+        if s > 1.0 && p.down != NONE {
+            let d = p.down as usize;
+            return self.axis(d, (s - 1.0) * p.len_m / self.pieces[d].len_m);
+        }
+        if s < 0.0 && p.up != NONE {
+            let u = p.up as usize;
+            return self.axis(u, 1.0 + s * p.len_m / self.pieces[u].len_m);
+        }
+        self.axis(i, s)
+    }
+
+    /// Unit tangent (downstream) and left normal of the axis at `s`.
+    fn frame(&self, i: usize, s: f64) -> (Vec3, Vec3, Vec3) {
+        let e = (20.0 / self.pieces[i].len_m).min(0.01);
+        let a = self.axis_ext(i, s - e);
+        let b = self.axis_ext(i, s + e);
+        let c = self.axis_ext(i, s);
+        let tan = math::normalize(math::sub(b, a));
+        let nrm = math::normalize(math::cross(c, tan));
+        (c, tan, nrm)
+    }
+
+    /// Fade of the planform for a render pixel of `px_m` (1 = full meanders; 0 = axis only).
+    fn fade(lam: f64, px_m: f64) -> f64 {
+        if px_m <= 0.0 {
+            1.0
+        } else {
+            math::smoothstep(4.0, 10.0, lam / px_m)
+        }
+    }
+
+    /// Point of the main channel at meander phase `psi` of piece `i`, and the lateral offset
+    /// (m) used. `px_m` fades meanders below ~4–10 render pixels per wavelength.
+    pub fn planform(&self, i: usize, psi: f64, px_m: f64) -> Vec3 {
+        self.thread(i, psi, px_m, None).0
+    }
+
+    /// Main channel (`braid = None`) or braid thread `k`: point and whether the thread is open.
+    fn thread(&self, i: usize, psi: f64, px_m: f64, braid: Option<usize>) -> (Vec3, bool) {
+        let p = &self.pieces[i];
+        let s0 = tab_inv(&p.psi_tab, psi - p.psi0);
+        let prm = self.params(i, s0);
+        let f = Self::fade(prm.lam, px_m);
+        if f <= 0.0 {
+            return (self.axis(i, s0), braid.is_none());
+        }
+        let (j0, pp, g) = sg_terms(prm.omega, psi);
+        let k = prm.lam / (2.0 * math::PI) / j0 * f;
+        let dx = k * pp;
+        let mut y = k * g;
+        let mut open = true;
+        if let Some(b) = braid {
+            let (rate, off, side) = BRAID[b];
+            let sv = math::sin(psi * rate + off);
+            let bw = prm.braid * prm.w * (1.5 + 3.0 * prm.braid) * f;
+            open = sv > 0.0 && bw > 0.0;
+            y += side * bw * sv.max(0.0);
+        }
+        let s = s0 + dx / p.len_m;
+        let (c, _, nrm) = self.frame(i, s);
+        (
+            math::normalize(math::add(c, math::scale(nrm, y / self.radius_m))),
+            open,
+        )
+    }
+
+    /// Phase step of drawn vertices for pixel `px_m`, and whether the piece is drawn as the
+    /// bare axis (meanders fully faded at both ends).
+    fn steps(&self, i: usize, px_m: f64) -> usize {
+        let p = &self.pieces[i];
+        let (a, b) = (&self.nodes[p.n0 as usize], &self.nodes[p.n1 as usize]);
+        let meanders = Self::fade(a.lam, px_m).max(Self::fade(b.lam, px_m)) > 0.0;
+        let n = if meanders {
+            p.dpsi / (2.0 * math::PI / 20.0)
+        } else {
+            p.len_m / (2.0 * px_m.max(1.0))
+        };
+        (n.ceil() as usize).clamp(2, 20_000)
+    }
+
+    /// Drawn vertices of piece `i` at pixel size `px_m`: the main channel, then braid threads
+    /// (each a list of runs). Vertices sit at fixed phases of the piece, so the same in every
+    /// tile, and consecutive pieces share their end points.
+    pub fn polylines(&self, i: usize, px_m: f64) -> (Vec<Vec3>, Vec<Vec<Vec3>>) {
+        let p = &self.pieces[i];
+        let n = self.steps(i, px_m);
+        let psi = |k: usize| p.psi0 + p.dpsi * k as f64 / n as f64;
+        let main: Vec<Vec3> = (0..=n)
+            .map(|k| self.thread(i, psi(k), px_m, None).0)
+            .collect();
+        let mut braids = Vec::new();
+        let (a, b) = (&self.nodes[p.n0 as usize], &self.nodes[p.n1 as usize]);
+        if a.braid.max(b.braid) > 0.0 {
+            for t in 0..BRAID.len() {
+                let mut run: Vec<Vec3> = Vec::new();
+                for k in 0..=n {
+                    let (q, open) = self.thread(i, psi(k), px_m, Some(t));
+                    if open {
+                        if run.is_empty() && k > 0 {
+                            run.push(main[k - 1]);
+                        }
+                        run.push(q);
+                    } else if !run.is_empty() {
+                        run.push(main[k]);
+                        braids.push(std::mem::take(&mut run));
+                    }
+                }
+                if run.len() >= 2 {
+                    braids.push(run);
+                }
+            }
+        }
+        (main, braids)
+    }
+
+    /// Pieces whose cap may reach within `margin` (rad) of the cap `(centre, radius)`.
+    pub fn near(&self, centre: Vec3, radius: f64, margin: f64) -> Vec<u32> {
+        let cosmax = |a: f64| math::cos(a.min(math::PI));
+        self.pieces
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| math::dot(p.centre, centre) >= cosmax(p.radius + radius + margin))
+            .map(|(i, _)| i as u32)
+            .collect()
+    }
+}
+
+/// Linear interpolation of a 65-entry table at `s ∈ [0, 1]`.
+fn tab_at(tab: &[f64], s: f64) -> f64 {
+    if tab.len() < 2 {
+        return 0.0;
+    }
+    let x = s.clamp(0.0, 1.0) * 64.0;
+    let k = (x.floor() as usize).min(63);
+    tab[k] + (tab[k + 1] - tab[k]) * (x - k as f64)
+}
+
+/// Inverse of [`tab_at`] for a non-decreasing table.
+fn tab_inv(tab: &[f64], v: f64) -> f64 {
+    if tab.len() < 2 || tab[64] <= 0.0 {
+        return 0.0;
+    }
+    let v = v.clamp(0.0, tab[64]);
+    let k = tab.partition_point(|&x| x <= v).clamp(1, 64) - 1;
+    let span = (tab[k + 1] - tab[k]).max(1e-12);
+    ((k as f64 + ((v - tab[k]) / span).clamp(0.0, 1.0)) / 64.0).clamp(0.0, 1.0)
+}
+
+fn bez(b: &[Vec3; 4], t: f64) -> Vec3 {
+    let u = 1.0 - t;
+    let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+    let mut p = [0.0; 3];
+    for k in 0..4 {
+        p = math::add(p, math::scale(b[k], w[k]));
+    }
+    math::normalize(p)
+}
+
+fn bez_d(b: &[Vec3; 4], t: f64) -> Vec3 {
+    let u = 1.0 - t;
+    math::add(
+        math::add(
+            math::scale(math::sub(b[1], b[0]), 3.0 * u * u),
+            math::scale(math::sub(b[2], b[1]), 6.0 * u * t),
+        ),
+        math::scale(math::sub(b[3], b[2]), 3.0 * t * t),
+    )
+}
+
+/// Cubic control points of the quadratic Bézier `a, q, b`; `tail` scales the end handle
+/// (1 = the quadratic itself).
+fn quad(a: Vec3, q: Vec3, b: Vec3, tail: f64) -> [Vec3; 4] {
+    let h = |from: Vec3, k: f64| math::add(from, math::scale(math::sub(q, from), k));
+    [a, h(a, 2.0 / 3.0), h(b, 2.0 / 3.0 * tail), b]
+}
+
+/// Trunk channels rasterised onto one patch.
+#[derive(Default)]
+pub struct PatchChannels {
+    /// Claimed cells (local index, sorted): reference profile height (m), next cell
+    /// downstream (local index or `NONE`), runoff-weighted area (m²).
+    pub cells: Vec<(usize, f32, u32, f64)>,
+    /// Area entering through the domain boundary (local index, m²).
+    pub inflow: Vec<(usize, f64)>,
+    /// Boundary crossings, in and out (local index, area m²).
+    pub crossings: Vec<(usize, f64)>,
+    /// Floodplain cells and their slope cap.
+    pub flood: Vec<(usize, f32)>,
+}
+
+#[derive(Clone, Copy)]
+struct Claim {
+    has_next: bool,
+    area: f64,
+    piece: u32,
+    next: u32,
+    h: f32,
+}
+
+impl Claim {
+    fn beats(&self, o: &Claim) -> bool {
+        (self.has_next, self.area, std::cmp::Reverse(self.piece))
+            > (o.has_next, o.area, std::cmp::Reverse(o.piece))
+    }
+}
+
+impl Trunks {
+    /// Rasterises the trunks onto a patch domain `[i0, i0+nx) × [j0, j0+ny)` of `face` of
+    /// `grid` (cell size `cell_m`). Pure function of the trunks and the domain.
+    #[allow(clippy::too_many_arguments)]
+    pub fn rasterize(
+        &self,
+        grid: &super::CubeGrid,
+        face: u8,
+        i0: i64,
+        j0: i64,
+        nx: usize,
+        ny: usize,
+        cell_m: f64,
+    ) -> PatchChannels {
+        let mut out = PatchChannels::default();
+        if self.pieces.is_empty() {
+            return out;
+        }
+        let pc = grid.point(
+            face,
+            i0 as f64 + nx as f64 * 0.5,
+            j0 as f64 + ny as f64 * 0.5,
+        );
+        let prad = math::angle(pc, grid.point(face, i0 as f64, j0 as f64));
+        let near = self.near(pc, prad, 0.0);
+        let n = nx * ny;
+        let mut claim_of = vec![NONE; n];
+        let mut claims: Vec<Claim> = Vec::new();
+        let mut flood = vec![f32::INFINITY; n];
+        let local = |p: Vec3| -> Option<(i64, i64, f64, f64)> {
+            let (x, y) = grid.coords(face, p)?;
+            let (lx, ly) = (x.floor() as i64 - i0, y.floor() as i64 - j0);
+            Some((lx, ly, x - i0 as f64, y - j0 as f64))
+        };
+        let inside = |lx: i64, ly: i64| lx >= 0 && ly >= 0 && lx < nx as i64 && ly < ny as i64;
+        for &pi in &near {
+            let i = pi as usize;
+            let p = &self.pieces[i];
+            let steps = ((p.len_m / (0.25 * cell_m)).ceil() as usize).max(2);
+            // Samples of this piece, then a little of the downstream one (so the last cell
+            // links to the next piece's first cell).
+            let mut samp: Vec<(Vec3, f64, f64, f64)> = Vec::with_capacity(steps + 12);
+            for k in 0..=steps {
+                let s = k as f64 / steps as f64;
+                let prm = self.params(i, s);
+                samp.push((self.axis(i, s), self.height(i, s), prm.area, s));
+            }
+            if p.down != NONE {
+                let d = p.down as usize;
+                let len_d = self.pieces[d].len_m;
+                let ext = (2.5 * cell_m / len_d).min(1.0);
+                let ke = 10;
+                for k in 1..=ke {
+                    let s = ext * k as f64 / ke as f64;
+                    samp.push((
+                        self.axis(d, s),
+                        self.height(d, s),
+                        self.params(d, s).area,
+                        2.0,
+                    ));
+                }
+            }
+            // Floodplain stamps (own samples only).
+            for (k, &(q, _, _, s)) in samp.iter().enumerate().take(steps + 1) {
+                if k % 2 != 0 {
+                    continue;
+                }
+                let prm = self.params(i, s);
+                let r = prm.flood / cell_m;
+                if r < 0.75 {
+                    continue;
+                }
+                let Some((_, _, fx, fy)) = local(q) else {
+                    continue;
+                };
+                let cap = (2.0 * prm.slope).max(5e-4) as f32;
+                let ri = r.ceil() as i64;
+                for yy in (fy.floor() as i64 - ri)..=(fy.floor() as i64 + ri) {
+                    for xx in (fx.floor() as i64 - ri)..=(fx.floor() as i64 + ri) {
+                        if !inside(xx, yy) {
+                            continue;
+                        }
+                        let (dx, dy) = (xx as f64 + 0.5 - fx, yy as f64 + 0.5 - fy);
+                        if dx * dx + dy * dy <= r * r {
+                            let c = yy as usize * nx + xx as usize;
+                            flood[c] = flood[c].min(cap);
+                        }
+                    }
+                }
+            }
+            // Runs of distinct cells.
+            let mut run: Vec<(usize, f64, f64)> = Vec::new();
+            let mut prev_in = false;
+            let mut last_cell: Option<(i64, i64)> = None;
+            let flush = |run: &mut Vec<(usize, f64, f64)>,
+                         claims: &mut Vec<Claim>,
+                         claim_of: &mut Vec<u32>,
+                         out: &mut PatchChannels,
+                         exits: bool| {
+                for k in 0..run.len() {
+                    let (c, h, a) = run[k];
+                    let next = run.get(k + 1).map_or(NONE, |r| r.0 as u32);
+                    let cl = Claim {
+                        has_next: next != NONE,
+                        area: a,
+                        piece: pi,
+                        next,
+                        h: h as f32,
+                    };
+                    let slot = claim_of[c];
+                    if slot == NONE {
+                        claim_of[c] = claims.len() as u32;
+                        claims.push(cl);
+                    } else if cl.beats(&claims[slot as usize]) {
+                        claims[slot as usize] = cl;
+                    }
+                }
+                if exits && let Some(&(c, _, a)) = run.last() {
+                    out.crossings.push((c, a));
+                }
+                run.clear();
+            };
+            for (k, &(q, h, a, s)) in samp.iter().enumerate() {
+                let loc = local(q).filter(|&(lx, ly, _, _)| inside(lx, ly));
+                match loc {
+                    Some((lx, ly, _, _)) => {
+                        let adjacent = last_cell
+                            .is_some_and(|(px, py)| (lx - px).abs() <= 1 && (ly - py).abs() <= 1);
+                        if prev_in && !adjacent {
+                            flush(&mut run, &mut claims, &mut claim_of, &mut out, false);
+                        }
+                        if !prev_in && k > 0 && s > 0.0 {
+                            // Enters through the boundary: inject the upstream area.
+                            let c = ly as usize * nx + lx as usize;
+                            out.inflow.push((c, a));
+                            out.crossings.push((c, a));
+                        }
+                        let c = ly as usize * nx + lx as usize;
+                        if run.last().is_none_or(|r| r.0 != c) {
+                            run.push((c, h, a));
+                        }
+                        last_cell = Some((lx, ly));
+                        prev_in = true;
+                    }
+                    None => {
+                        if prev_in {
+                            flush(&mut run, &mut claims, &mut claim_of, &mut out, true);
+                        }
+                        prev_in = false;
+                        last_cell = None;
+                    }
+                }
+            }
+            flush(&mut run, &mut claims, &mut claim_of, &mut out, false);
+        }
+        for c in 0..n {
+            let slot = claim_of[c];
+            if slot != NONE {
+                let cl = claims[slot as usize];
+                out.cells.push((c, cl.h, cl.next, cl.area));
+            } else if flood[c].is_finite() {
+                out.flood.push((c, flood[c]));
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bessel_and_sinuosity() {
+        assert!((bessel_j(0, 1.0) - 0.765_197_686_6).abs() < 1e-9);
+        assert!((bessel_j(1, 2.0) - 0.576_724_807_8).abs() < 1e-9);
+        for s in [1.05, 1.5, 2.0, 2.5] {
+            let w = omega_for_sinuosity(s);
+            assert!((1.0 / bessel_j(0, w) - s).abs() < 1e-6, "{s}");
+        }
+    }
+
+    /// The closed-form curve has the sinuosity `1/J₀(ω)`: its length over one wavelength is
+    /// `M = λ/J₀`.
+    #[test]
+    fn sine_generated_length() {
+        for s in [1.2, 1.6, 2.2] {
+            let w = omega_for_sinuosity(s);
+            let lam = 1.0;
+            let n = 4000;
+            let mut len = 0.0;
+            let pt = |psi: f64| {
+                let (j0, p, g) = sg_terms(w, psi);
+                let k = lam / (2.0 * math::PI) / j0;
+                (lam / (2.0 * math::PI) * psi + k * p, k * g)
+            };
+            let mut prev = pt(0.0);
+            for i in 1..=n {
+                let q = pt(2.0 * math::PI * i as f64 / n as f64);
+                len += math::hypot(q.0 - prev.0, q.1 - prev.1);
+                prev = q;
+            }
+            assert!((len / lam - s).abs() < 0.01 * s, "s {s}: {len}");
+        }
+    }
+}

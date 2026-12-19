@@ -13,8 +13,10 @@
 //! that asks for a point gets the same value no matter which patches were solved first.
 
 pub mod solver;
+pub mod trunks;
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use rayon::prelude::*;
 
@@ -50,6 +52,9 @@ pub struct DetailParams {
     pub constraint_km: Option<f64>,
     pub solver: SolverParams,
     pub relief: ReliefModel,
+    /// Lay the coarse network's trunk rivers down first as fixed channel paths
+    /// ([`trunks`], R14).
+    pub rivers_first: bool,
 }
 
 impl DetailParams {
@@ -72,6 +77,7 @@ impl DetailParams {
                 dinf: true,
             },
             relief: ReliefModel::default(),
+            rivers_first: true,
         }
     }
 }
@@ -197,6 +203,8 @@ pub struct Coarse {
     pub relief: Vec<ReliefInputs>,
     /// Dry endorheic sink cells (land, no outflow, no lake).
     pub sinks: Vec<u32>,
+    /// Trunk rivers laid down before the solve (rivers-first detail, [`trunks`]).
+    pub trunks: Arc<trunks::Trunks>,
 }
 
 /// Runoff weight shared by the coarse and fine drainage areas.
@@ -245,10 +253,13 @@ impl Coarse {
                 }
             }
         }
+        let erosion: Vec<f32> = relief.iter().map(|r| r.erosion_rate).collect();
+        let trunks = Arc::new(trunks::Trunks::new(world, &area_m2, &erosion));
         Self {
             area_m2,
             relief,
             sinks,
+            trunks,
         }
     }
 }
@@ -742,9 +753,47 @@ pub fn solve_patch_interruptible(
         None => coarse_reaches(world, coarse, grid, id.face, pc, radius),
         Some(pp) => parent_reaches(world, grid, pp, id.face, box_),
     };
+    // Rivers first: the trunks' fixed channel paths (applied after the rim set-up below).
+    let chans = if prm.rivers_first {
+        coarse
+            .trunks
+            .rasterize(grid, id.face, i0, j0, nx, ny, dx.min(dy))
+    } else {
+        Default::default()
+    };
+    // A reach of the level above that is one of the trunks crossing the rim (same river:
+    // area within 2× of the trunk's, near its crossing) is carried by the trunk channel.
+    let near_r = match parent {
+        None => 12.0,
+        Some((pp, _)) => (3.0 * pp.res_km / prm.res_km).max(6.0),
+    };
+    let is_trunk_reach = |(a, b): ((f64, f64), (f64, f64)), area: f64| -> bool {
+        let along = march((a, b), i0, j0, nx, ny);
+        let Some(&c) = along
+            .iter()
+            .find(|&&c| kind[c] == solver::RIM || kind[c] == solver::RIM_OUT)
+            .or(along.first())
+        else {
+            return false;
+        };
+        let (cx, cy) = ((c % nx) as f64, (c / nx) as f64);
+        chans.crossings.iter().any(|&(k, ta)| {
+            let (kx, ky) = ((k % nx) as f64, (k / nx) as f64);
+            (kx - cx).abs().max((ky - cy).abs()) <= near_r && area <= 2.0 * ta && area >= 0.5 * ta
+        })
+    };
+    let trunk_reach: Vec<bool> = reaches
+        .iter()
+        .map(|&(a, b, area)| {
+            area >= f64::from(solver::BIG_RIVER_M2) && is_trunk_reach((a, b), area)
+        })
+        .collect();
     let mut inflow = vec![0.0f32; n];
     let min_inflow = 20.0 * cell_area;
-    for &(a, b, area) in &reaches {
+    for (ri, &(a, b, area)) in reaches.iter().enumerate() {
+        if trunk_reach[ri] {
+            continue;
+        }
         if inside(a) && !inside(b) && area >= f64::from(solver::BIG_RIVER_M2) {
             // A major river leaves here: open the rim for big rivers around the crossing.
             if let Some(&c) = march((a, b), i0, j0, nx, ny)
@@ -792,6 +841,65 @@ pub fn solve_patch_interruptible(
             }
         }
     }
+    // Trunk channels: fixed heights on their paths, routed along them, with the upstream
+    // area injected where they enter; floodplains keep near-zero slopes.
+    let mut chan_next = Vec::new();
+    let mut smax = s.smax;
+    if !chans.cells.is_empty() {
+        chan_next = vec![solver::NO_NEXT; n];
+        let claimable = |k: u8| k != solver::BASE;
+        let mut height = vec![f32::NAN; n];
+        for &(c, h, _, _) in &chans.cells {
+            if claimable(kind[c]) {
+                height[c] = h;
+            }
+        }
+        for &(c, h, next, _) in &chans.cells {
+            if !claimable(kind[c]) {
+                continue;
+            }
+            let ok = next == trunks::NONE
+                || match kind[next as usize] {
+                    solver::BASE => s.base_h[next as usize] < h,
+                    _ => {
+                        let hn = height[next as usize];
+                        hn.is_nan() || hn < h
+                    }
+                };
+            if !ok {
+                // Not lower than its successor (rare, at confluences): leave it free.
+                continue;
+            }
+            kind[c] = solver::CHAN;
+            chan_next[c] = next;
+            if next == trunks::NONE {
+                // Where the trunk leaves the domain it is a fixed base level: no higher than its
+                // breached profile (the rim target can sit on a valley side).
+                // Nor above the rim around it, so the trunk is the local outlet.
+                let (cx, cy) = ((c % nx) as i64, (c / nx) as i64);
+                let mut lo = init[c].min(h);
+                for yy in (cy - 3).max(0)..=(cy + 3).min(ny as i64 - 1) {
+                    for xx in (cx - 3).max(0)..=(cx + 3).min(nx as i64 - 1) {
+                        let k = yy as usize * nx + xx as usize;
+                        if matches!(kind[k], solver::RIM | solver::RIM_OUT | solver::WALL) {
+                            lo = lo.min(init[k] - 1.0);
+                        }
+                    }
+                }
+                init[c] = lo;
+            }
+        }
+        for &(c, a) in &chans.inflow {
+            if kind[c] != solver::BASE {
+                inflow[c] += a as f32;
+            }
+        }
+        for &(c, cap) in &chans.flood {
+            if kind[c] == solver::FREE {
+                smax[c] = smax[c].min(cap);
+            }
+        }
+    }
     let lp_km = prm
         .constraint_km
         .unwrap_or(world.mesh.spacing * grid.radius_km);
@@ -808,10 +916,11 @@ pub fn solve_patch_interruptible(
         kind,
         weight: s.weight,
         inflow,
-        smax: s.smax,
+        smax,
         a_crit: s.a_crit,
         sigma: s.sigma.iter().map(|&v| v * scale).collect(),
         jitter,
+        chan_next,
     };
     let out = solver::solve_interruptible(&inp, &sp, stop)?;
     Some(Patch {
@@ -1356,5 +1465,101 @@ mod tests {
         let (va, vb) = (sample_via(a), sample_via(b));
         assert_eq!(va, vb);
         assert!(va.iter().all(|v| v.is_finite()));
+    }
+
+    /// Rivers first: the trunk tree is continuous and falls downstream, patches crossed by a
+    /// trunk carry it as a fixed channel, and results do not depend on request order.
+    #[test]
+    fn trunks_continuous_and_order_independent() {
+        let cfg = WorldConfig {
+            seed: "trunks".into(),
+            quality: Quality::Draft,
+            ..Default::default()
+        };
+        let mut world = crate::terrain::noise_world(&cfg);
+        crate::hydro::simulate(&mut world, &crate::progress::Ctx::silent()).unwrap();
+        let coarse = Coarse::new(&world, &ReliefModel::default());
+        let t = coarse.trunks.clone();
+        assert!(t.pieces.len() > 10, "{} trunk pieces", t.pieces.len());
+        let r = t.radius_m();
+        for (i, p) in t.pieces.iter().enumerate() {
+            // Heights strictly fall downstream along the piece and match at the joint.
+            let mut prev = f64::INFINITY;
+            for k in 0..=20 {
+                let h = t.height(i, f64::from(k) / 20.0);
+                assert!(h < prev || k == 0, "piece {i} rises");
+                prev = h;
+            }
+            if p.down != trunks::NONE {
+                let d = p.down as usize;
+                assert!(
+                    math::angle(t.axis(i, 1.0), t.axis(d, 0.0)) * r < 1.0,
+                    "axis gap"
+                );
+                assert!((t.height(i, 1.0) - t.height(d, 0.0)).abs() < 1e-3);
+                let pd = &t.pieces[d];
+                let gap = math::angle(
+                    t.planform(i, p.psi0 + p.dpsi, 0.0),
+                    t.planform(d, pd.psi0, 0.0),
+                ) * r;
+                // A tributary joins inside the main stem's channel, whose frame it does not share.
+                let tolerance = if p.trib {
+                    0.25 * t.nodes[p.n1 as usize].w
+                } else {
+                    1.0
+                };
+                assert!(gap < tolerance, "planform gap {gap} m at piece {i}");
+            }
+        }
+        // A cascade around the largest trunk node.
+        let ni = (0..t.nodes.len())
+            .max_by(|&a, &b| t.nodes[a].area.total_cmp(&t.nodes[b].area))
+            .unwrap();
+        let centre = world.mesh.points[t.nodes[ni].cell as usize];
+        let mut cascade = Cascade::with_top(40.0, 160.0);
+        for (k, l) in cascade.levels.iter_mut().enumerate() {
+            (l.patch, l.margin, l.blend) = if k == 0 { (24, 8, 6) } else { (32, 10, 8) };
+            l.solver.iterations = 8;
+        }
+        let ring = |d: f64| -> Vec<Vec3> {
+            (0..12)
+                .map(|k| {
+                    let (e, n) = math::tangent_basis(centre);
+                    let a = f64::from(k) * math::PI / 6.0;
+                    math::normalize(math::add(
+                        centre,
+                        math::add(
+                            math::scale(e, d * math::cos(a)),
+                            math::scale(n, d * math::sin(a)),
+                        ),
+                    ))
+                })
+                .collect()
+        };
+        let probe = ring(0.01);
+        let run = |first: Vec<Vec3>| {
+            let mut cache = CascadeCache::default();
+            ensure_cascade(&world, &cascade, 1, &first, &mut cache);
+            ensure_cascade(&world, &cascade, 1, &probe, &mut cache);
+            probe
+                .iter()
+                .map(|&p| sample(&world, cascade.finest(), &cache.sets[1], p))
+                .collect::<Vec<_>>()
+        };
+        let a = run(ring(0.05));
+        let b = run(ring(0.002));
+        assert_eq!(a, b);
+        // The trunk is a fixed channel in its patch.
+        let prm = cascade.levels[0];
+        let grid = CubeGrid::new(world.radius_km(), prm.res_km);
+        let (f, i, j) = grid.cell_of(centre);
+        let id = PatchId {
+            face: f,
+            pi: i / prm.patch,
+            pj: j / prm.patch,
+        };
+        let (i0, j0, nx, ny) = domain(&grid, &prm, id);
+        let ch = t.rasterize(&grid, f, i0, j0, nx, ny, prm.res_km * 1000.0);
+        assert!(!ch.cells.is_empty(), "no trunk cells in the patch");
     }
 }
