@@ -15,7 +15,7 @@
 use rayon::prelude::*;
 
 use super::atmosphere::sat_vapour_hpa;
-use super::circulation::{Itcz, zonal_profile};
+use super::circulation::{Itcz, zonal_gradient, zonal_profile};
 use super::ebm::sea_ice;
 use super::geom::Geo;
 use crate::math::{self, smoothstep};
@@ -26,6 +26,8 @@ const DT: f64 = 8.0 * 3600.0;
 /// Eddy moisture diffusivity (m²/s): background and storm-track increment.
 const EDDY_K0: f64 = 4.0e6;
 const EDDY_K1: f64 = 14.0e6;
+/// Share of the background eddy diffusivity left in the deep tropics.
+const TROPICAL_EDDY: f64 = 0.35;
 /// Ocean evaporation scale (mm/day at 20 °C SST and calm-ish wind).
 const E_OCEAN: f64 = 1.85;
 /// Share of recent rainfall returned by evapotranspiration (land), and the soil-moisture
@@ -34,6 +36,14 @@ const RECYCLE: f64 = 0.65;
 const SOIL_TAU: f64 = 40.0 * DAY;
 /// Column relative humidity at which the humidity factor is 1.
 const R_REF: f64 = 0.55;
+/// Precipitation rate (per day) per K/day of large-scale warm advection (slantwise ascent of
+/// air moving poleward up the temperature gradient).
+const WARM_ADV_K: f64 = 0.25;
+/// Share of the lift-driven rate that does not need a humid column (dry air must be lifted
+/// to saturation before it rains).
+const DYN_FLOOR: f64 = 0.25;
+/// Divergence (s⁻¹) at which subsidence (the trade inversion) halves background convection.
+const SUBSIDENCE_DIV: f64 = 3e-6;
 
 pub struct MoistureInput<'a> {
     pub geo: &'a Geo<'a>,
@@ -130,6 +140,9 @@ pub fn simulate(inp: &MoistureInput) -> MoistureOutput {
         // Warm anomalies (warm pools, summer continents) destabilise the column; cold ones
         // (upwelling coasts, winter continents) suppress convection.
         let zonal = zonal_profile(geo, |c| inp.sst[c][m]);
+        // Meridional temperature gradient of the zonal mean (K per radian): poleward flow up
+        // it is warm advection (slantwise ascent).
+        let dtdy = zonal_gradient(geo, |c| inp.sst[c][m]);
         let cells: Vec<Cell> = order
             .par_iter()
             .map(|&c| {
@@ -138,7 +151,11 @@ pub fn simulate(inp: &MoistureInput) -> MoistureOutput {
                 let dep = math::normalize(math::sub(p, math::scale(u3[c], DT / r)));
                 // Transient eddies mix moisture (strongest along storm tracks, more zonally
                 // than meridionally): sample the departure field at offsets √(4·K·Δt).
-                let k_eddy = EDDY_K0 + EDDY_K1 * inp.storm[c][m];
+                // They are a baroclinic (extratropical) process: the deep tropics mix moisture
+                // far less, which keeps desert margins sharp.
+                let baroclinic = TROPICAL_EDDY
+                    + (1.0 - TROPICAL_EDDY) * smoothstep(12.0, 32.0, geo.lat[c].to_degrees().abs());
+                let k_eddy = EDDY_K0 * baroclinic + EDDY_K1 * inp.storm[c][m];
                 let s = math::sqrt(4.0 * k_eddy * DT) / r;
                 let off_n = math::scale(geo.north[c], s);
                 let east = math::normalize(math::cross(geo.north[c], p));
@@ -176,10 +193,15 @@ pub fn simulate(inp: &MoistureInput) -> MoistureOutput {
                 let k_dyn = 1.8 * (-div).max(0.0)
                     + 0.8 / DAY * inp.storm[c][m]
                     + 0.6 * w_oro.max(0.0) / 2500.0;
-                let k_th = 0.35 / DAY / (1.0 + div.max(0.0) / 8e-6)
+                // Background convection is capped by the trade inversion where the air sinks
+                // (divergence); daytime heating of land drives deeper convection than the sea.
+                let k_th = 0.25 / DAY / (1.0 + div.max(0.0) / SUBSIDENCE_DIV)
                     + 0.35 / DAY * math::exp(-d_itcz * d_itcz)
-                    + 0.3 / DAY * smoothstep(14.0, 27.0, t) * (0.7 + 0.5 * land);
+                    + 0.3 / DAY * smoothstep(14.0, 27.0, t) * (0.4 + 0.8 * land);
                 let k_th = k_th * math::exp(0.2 * (inp.sst[c][m] - zonal[c])).clamp(0.35, 2.5);
+                // Temperature advection by the steering wind (K/day, positive = warm).
+                let adv = -u[1] * dtdy[c] / r * DAY;
+                let k_dyn = k_dyn + WARM_ADV_K * adv.max(0.0) / DAY;
                 let lee = math::exp(-(-w_oro).max(0.0) / 0.08);
                 let sst = inp.sst[c][m];
                 let e_ocean = (1.0 - land)
@@ -230,7 +252,8 @@ pub fn simulate(inp: &MoistureInput) -> MoistureOutput {
                         let e = k.e_ocean * ((1.4 - r).clamp(0.2, 1.2) / 0.8)
                             + (RECYCLE * sm_c[i]).min(k.pet);
                         let h = humidity_factor(r);
-                        let rate = (k.k_dyn * (0.35 + 0.65 * h) + k.k_th * h) * k.lee;
+                        let rate =
+                            (k.k_dyn * (DYN_FLOOR + (1.0 - DYN_FLOOR) * h) + k.k_th * h) * k.lee;
                         let mut wn = (wd * k.cont + e * DT) / (1.0 + rate * DT);
                         let mut pr = rate * wn;
                         if wn > k.wsat {
