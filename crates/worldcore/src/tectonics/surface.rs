@@ -747,7 +747,8 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
     // Continental basalt erupted this step (`volcanism`) is laid down as a strata unit.
     let basalt_in = std::mem::take(&mut st.basalt_pending);
     let crust = &st.crust;
-    st.sed
+    let exchange: Vec<[f32; 4]> = st
+        .sed
         .par_iter_mut()
         .zip(st.volc.par_iter_mut())
         .zip(st.thick.par_iter_mut())
@@ -755,7 +756,7 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
         .zip(h.par_iter_mut())
         .zip(st.strata.par_iter_mut())
         .enumerate()
-        .for_each(|(c, (((((sed, volc), thick), exhum), hc), col))| {
+        .map(|(c, (((((sed, volc), thick), exhum), hc), col))| {
             let land = *hc >= sl;
             let (carb, basalt, diss) = if is_cont(crust[c]) {
                 strata_sources(
@@ -776,12 +777,15 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
             let d = dep[c] + carb + basalt;
             let sed0 = *sed;
             let mut dz = 0.0f32;
+            let mut ex = [r.max(0.0), 0.0, 0.0, d.max(0.0)];
             if r > 0.0 {
                 let from_sed = r.min(*sed);
                 *sed -= from_sed;
                 // Then the volcanic pile, then the crust beneath.
                 let from_pile = volcanism::erode(volc, r - from_sed);
                 let from_rock = r - from_sed - from_pile;
+                ex[1] = from_rock;
+                ex[2] = from_sed;
                 *thick = (*thick - from_rock / 1000.0).max(OCEAN_THICKNESS);
                 *exhum += from_rock;
                 dz -= from_sed * sed_lift + from_pile * VOLC_LIFT + from_rock * rock_lift;
@@ -793,7 +797,7 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
             *hc += dz;
             if col.n == 0 && d <= 0.0 {
                 col.exposed_myr = 0.0;
-                return;
+                return ex;
             }
             if r > 0.0 || d > 0.0 {
                 col.erode(r.min(sed0));
@@ -821,7 +825,23 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
             } else {
                 col.exposed_myr = 0.0;
             }
-        });
+            ex
+        })
+        .collect();
+    for (c, ex) in exchange.iter().enumerate() {
+        super::ledger::record_surface(
+            &mut st.ledger,
+            st.crust[c],
+            h[c] >= sl,
+            st.uplift[c],
+            mesh.area[c],
+            dt,
+            ex[0],
+            ex[1],
+            ex[2],
+            ex[3],
+        );
+    }
     st.surf = h;
     st.sea_level = sl;
 }

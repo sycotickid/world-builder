@@ -64,6 +64,7 @@ fn main() {
     );
     let t0 = Instant::now();
     let mut t = 0.0;
+    let mut prev: Option<(f64, worldcore::tectonics::ledger::Ledger)> = None;
     loop {
         let st = &h.branches[0].head;
         let s = shape::shape_metrics(&h.mesh, &st.crust);
@@ -169,6 +170,33 @@ fn main() {
                 hi / la.max(1e-12),
                 od / oa.max(1e-12)
             );
+        }
+        {
+            // Continental mass budget over the last interval (km³/Myr; denudation m/Myr).
+            let b = worldcore::tectonics::ledger::Budget::of(&h.mesh, st);
+            if let Some((t_prev, l_prev)) = prev {
+                let r = worldcore::tectonics::ledger::Rates::between(
+                    &l_prev,
+                    &st.ledger,
+                    st.time_myr - t_prev,
+                    cfg.planet.radius_km(),
+                );
+                println!(
+                    "   ledger rock {:.0} sed_dep {:.0} sed_ero {:.0} to_ocean {:.0} relax+ {:.0} relax- {:.0} buried {:.0} | den land {:.1} craton {:.1} active {:.0} | bare {:.3}",
+                    r.rock_eroded,
+                    r.sed_deposited,
+                    r.sed_eroded,
+                    r.sed_to_ocean,
+                    r.relax_added,
+                    r.relax_removed,
+                    r.buried,
+                    r.land_denudation,
+                    r.craton_denudation,
+                    r.active_denudation,
+                    b.bare_frac
+                );
+            }
+            prev = Some((st.time_myr, st.ledger));
         }
         if pngs.iter().any(|&p| (p - st.time_myr).abs() < 1e-6)
             && let Some(w) = h.frame_world(0, st.time_myr)

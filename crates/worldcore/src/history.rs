@@ -46,6 +46,8 @@ pub struct Frame {
     pub thick: Vec<u8>,
     pub boundary: Vec<u8>,
     pub metrics: Metrics,
+    /// Continental mass budget at this frame (diagnostic).
+    pub budget: tectonics::ledger::Budget,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -444,6 +446,7 @@ fn make_frame(mesh: &SphereMesh, st: &SimState, config: &WorldConfig) -> Frame {
             .collect(),
         boundary: st.boundary.clone(),
         metrics,
+        budget: tectonics::ledger::Budget::of(mesh, st),
     }
 }
 

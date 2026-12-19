@@ -110,6 +110,8 @@ pub struct SimState {
     /// Continental flood basalt erupted this step (m), laid into `strata` by the surface
     /// pass of the same step.
     pub basalt_pending: Vec<f32>,
+    /// Continental mass budget since the start of the timeline (diagnostic only).
+    pub ledger: super::ledger::Ledger,
 }
 
 /// Per-plate area totals (steradians) and area-weighted centroid sums.
@@ -848,6 +850,12 @@ impl SimState {
                         }
                     }
                 };
+                let relaxed = f64::from(self.thick[c] - th) * mesh.area[c];
+                if relaxed > 0.0 {
+                    self.ledger.relax_added += relaxed;
+                } else {
+                    self.ledger.relax_removed -= relaxed;
+                }
                 if ct == CrustType::VolcanicArc
                     && hop[c] == u8::MAX
                     && self.thick[c] < 38.0
