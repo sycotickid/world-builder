@@ -401,10 +401,20 @@ pub fn simulate(world: &World, ctx: &Ctx) -> StageResult<RecentEpoch> {
     ctx.check()?;
     ctx.report("epoch", 0.45);
 
+    // Equilibrium ice sheets from the climate stage (they survive the present climate on
+    // their own height and albedo).
+    let sheet = world
+        .climate
+        .as_ref()
+        .map(|cl| cl.ice_thickness.as_slice())
+        .filter(|h| h.len() == n);
     let ice: Vec<f32> = (0..n)
         .map(|c| {
             if elev[c] < 0.0 {
                 return 0.0;
+            }
+            if sheet.is_some_and(|h| h[c] > 0.0) {
+                return 1.0;
             }
             let f = glacier_fraction(st[c].t_max, elev[c], relief[c], st[c].p_ann);
             if ice_onset[c] <= 0.0 { 1.0 } else { f }

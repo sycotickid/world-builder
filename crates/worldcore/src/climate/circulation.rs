@@ -12,6 +12,9 @@ pub const OMEGA_EARTH: f64 = 2.0 * math::PI / 86_400.0;
 /// Equator-to-pole annual contrast of the Earth-default EBM (K), used to normalise Ro_T.
 pub const CONTRAST_EARTH: f64 = 45.0;
 pub const ITCZ_BINS: usize = 72;
+/// Smoothing passes of the ITCZ along longitude (1-2-1 filter on 5° bins): enough to merge
+/// neighbouring bins, little enough that a monsoon continent keeps its own excursion.
+const ITCZ_LON_SMOOTH: usize = 2;
 /// Belt pressure amplitude (hPa).
 const BELT_HPA: f64 = 10.0;
 /// Thermal low/high response (hPa per K of anomaly from the zonal mean).
@@ -109,7 +112,7 @@ pub fn itcz(geo: &Geo, t: &[[f64; 12]], belts: &Belts) -> Itcz {
             for b in 0..ITCZ_BINS {
                 row[b] = if w[b] > 0.0 { s[b] / w[b] } else { 0.0 };
             }
-            for _ in 0..6 {
+            for _ in 0..ITCZ_LON_SMOOTH {
                 let prev = row;
                 for b in 0..ITCZ_BINS {
                     row[b] = 0.25 * prev[(b + ITCZ_BINS - 1) % ITCZ_BINS]
@@ -117,9 +120,8 @@ pub fn itcz(geo: &Geo, t: &[[f64; 12]], belts: &Belts) -> Itcz {
                         + 0.25 * prev[(b + 1) % ITCZ_BINS];
                 }
             }
-            let zonal = row.iter().sum::<f64>() / ITCZ_BINS as f64;
             for v in &mut row {
-                *v = (0.75 * *v + 0.25 * zonal).clamp(-lim, lim);
+                *v = v.clamp(-lim, lim);
             }
             row
         })

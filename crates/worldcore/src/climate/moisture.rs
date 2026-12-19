@@ -24,8 +24,8 @@ const DAY: f64 = 86_400.0;
 pub const DAYS_PER_MONTH: f64 = 365.25 / 12.0;
 const DT: f64 = 8.0 * 3600.0;
 /// Eddy moisture diffusivity (m²/s): background and storm-track increment.
-const EDDY_K0: f64 = 2.0e6;
-const EDDY_K1: f64 = 6.0e6;
+const EDDY_K0: f64 = 4.0e6;
+const EDDY_K1: f64 = 14.0e6;
 /// Ocean evaporation scale (mm/day at 20 °C SST and calm-ish wind).
 const E_OCEAN: f64 = 1.85;
 /// Share of recent rainfall returned by evapotranspiration (land), and the soil-moisture

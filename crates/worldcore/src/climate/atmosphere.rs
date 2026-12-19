@@ -8,8 +8,9 @@ use crate::math;
 pub const CO2_REF_PPM: f64 = 280.0;
 pub const CH4_REF_PPB: f64 = 700.0;
 
-/// OLR = `a − forcing + b·T` (T in °C), Budyko–Sellers style.
-pub const OLR_A: f64 = 223.0;
+/// OLR = `a − forcing + b·T` (T in °C), Budyko–Sellers style. `a` is calibrated so the
+/// Earth validation run (tests/earth_climate.rs) has a global mean near 14–15 °C.
+pub const OLR_A: f64 = 225.5;
 pub const OLR_B: f64 = 1.85;
 /// Meridional diffusivity (W m⁻² K⁻¹ with ∇² on the unit sphere) for Earth.
 pub const D_EARTH: f64 = 0.5;

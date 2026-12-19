@@ -164,6 +164,7 @@ fn stats(world: &World) {
         }
         eprintln!("{line}");
     }
+    seed_qa(world);
     if let Some(h) = &world.hydro {
         let lakes = h.lake.iter().filter(|&&l| l != 0).count();
         let mut hist = [[0usize; 3]; 5];
@@ -257,7 +258,7 @@ fn main() {
         }
         return;
     }
-    for name in layers.split(',') {
+    for name in layers.split(',').filter(|s| *s != "none") {
         let layer = Layer::parse(name).unwrap_or_else(|| panic!("bad layer {name}"));
         let t = Instant::now();
         let rows: Vec<Vec<u8>> = (0..h)
@@ -283,4 +284,98 @@ fn main() {
         enc.write_header().unwrap().write_image_data(&rgba).unwrap();
         eprintln!("wrote {} ({el:.2?})", path.display());
     }
+}
+
+/// Seed-level QA against Earth targets: Köppen B and Cs shares, polar ice and
+/// precipitation, and the timing of the tropical summer rains (first-harmonic peak month of
+/// land precipitation, 5–25° each side; Earth ≈ Jul–Aug north, Jan–Feb south).
+fn seed_qa(world: &World) {
+    use worldcore::biome::koppen;
+    use worldcore::math;
+    let (Some(cl), Some(life)) = (world.climate.as_ref(), world.life.as_ref()) else {
+        return;
+    };
+    let mesh = &world.mesh;
+    let n = mesh.len();
+    let (mut land, mut bw, mut bs, mut cs) = (0.0, 0.0, 0.0, 0.0);
+    let mut polar = [[0.0f64; 4]; 2]; // per hemisphere: land area, iced, area, area·P
+    let mut rain = [[0.0f64; 12]; 2];
+    for c in 0..n {
+        let (lat, _) = math::to_lat_lon(mesh.points[c]);
+        let a = mesh.area[c];
+        let h = usize::from(lat < 0.0);
+        if lat.abs() > 60.0 {
+            polar[h][2] += a;
+            polar[h][3] += a * f64::from(cl.annual_precip(c));
+        }
+        if !world.is_land(c) {
+            continue;
+        }
+        land += a;
+        match life.koppen[c] {
+            koppen::BWH | koppen::BWK => bw += a,
+            koppen::BSH | koppen::BSK => bs += a,
+            koppen::CSA | koppen::CSB | koppen::CSC => cs += a,
+            _ => {}
+        }
+        if lat.abs() > 60.0 {
+            polar[h][0] += a;
+            if world.epoch.as_ref().is_some_and(|e| e.ice[c] >= 0.5) {
+                polar[h][1] += a;
+            }
+        }
+        if lat.abs() > 5.0 && lat.abs() < 25.0 {
+            for m in 0..12 {
+                rain[h][m] += a * f64::from(cl.precip[c][m]);
+            }
+        }
+    }
+    let peak = |v: &[f64; 12]| {
+        let (mut s, mut co) = (0.0, 0.0);
+        for (m, &x) in v.iter().enumerate() {
+            let ang = math::TAU * m as f64 / 12.0;
+            s += x * math::sin(ang);
+            co += x * math::cos(ang);
+        }
+        (math::atan2(s, co) / math::TAU * 12.0).rem_euclid(12.0) + 1.0
+    };
+    // Polar land by latitude band: annual and warmest-month T, precipitation, ice share.
+    for (lo, hi) in [(-90.0, -80.0), (-80.0, -70.0), (-70.0, -60.0), (60.0, 70.0), (70.0, 80.0), (80.0, 90.0)] {
+        let (mut a, mut t, mut tx, mut p, mut ice) = (0.0, 0.0, 0.0, 0.0, 0.0);
+        for c in 0..n {
+            let (lat, _) = math::to_lat_lon(mesh.points[c]);
+            if !world.is_land(c) || lat < lo || lat >= hi {
+                continue;
+            }
+            let ar = mesh.area[c];
+            a += ar;
+            t += ar * f64::from(cl.annual_temp(c));
+            tx += ar * f64::from(cl.temp[c].iter().copied().fold(f32::MIN, f32::max));
+            p += ar * f64::from(cl.annual_precip(c));
+            if cl.ice_thickness.get(c).is_some_and(|&h| h > 0.0) {
+                ice += ar;
+            }
+        }
+        if a > 0.0 {
+            eprintln!(
+                "[qa] land {lo:.0}..{hi:.0}: T {:.1} Tmax {:.1} P {:.0} mm, ice sheet {:.0}%",
+                t / a,
+                tx / a,
+                p / a,
+                100.0 * ice / a
+            );
+        }
+    }
+    eprintln!(
+        "[qa] Koppen BW {:.1}% BS {:.1}% Cs {:.1}% | polar land ice N {:.0}% S {:.0}% | polar P (>60, all) N {:.0} S {:.0} mm | tropical rain peak month N {:.1} S {:.1}",
+        100.0 * bw / land,
+        100.0 * bs / land,
+        100.0 * cs / land,
+        100.0 * polar[0][1] / polar[0][0].max(1e-12),
+        100.0 * polar[1][1] / polar[1][0].max(1e-12),
+        polar[0][3] / polar[0][2],
+        polar[1][3] / polar[1][2],
+        peak(&rain[0]),
+        peak(&rain[1]),
+    );
 }
