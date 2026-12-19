@@ -101,6 +101,9 @@ pub struct SimState {
     /// Thermal blanketing in the mantle frame (fixed mesh, 0…1): mantle under large,
     /// long-stationary continental interiors warms and swells them into broad plateaus.
     pub blanket: Vec<f32>,
+    /// Stratigraphy of the sediment cover (`strata`), one column per cell; its total
+    /// tracks `sed`.
+    pub strata: Vec<super::strata::Column>,
 }
 
 /// Per-plate area totals (steradians) and area-weighted centroid sums.
@@ -138,6 +141,7 @@ pub struct CrustRef {
     pub sed: Vec<f32>,
     pub exhum: Vec<f32>,
     pub upl: Vec<f32>,
+    pub strata: Vec<super::strata::Column>,
 }
 
 /// Rotation matrix about unit `axis` by `ang` radians.
@@ -382,6 +386,7 @@ impl SimState {
             sed: self.sed.clone(),
             exhum: self.exhum.clone(),
             upl: self.upl.clone(),
+            strata: self.strata.clone(),
         };
         self.rot = vec![IDENTITY; self.plates.len()];
         self.src = (0..self.plate.len() as u32).collect();
@@ -407,6 +412,9 @@ impl SimState {
             self.reference.sed[s] = self.sed[c];
             self.reference.exhum[s] = self.exhum[c];
             self.reference.upl[s] = self.upl[c];
+            if let (Some(&col), Some(r)) = (self.strata.get(c), self.reference.strata.get_mut(s)) {
+                *r = col;
+            }
         }
     }
 
@@ -562,6 +570,21 @@ impl SimState {
             self.sed[c] = cell.sed;
             self.exhum[c] = cell.exhum;
             self.upl[c] = cell.upl;
+            // Stratigraphy follows the parcel (looked up here rather than carried in `Cell`):
+            // copied crust takes its reference column, a rift keeps its own, new ocean
+            // floor starts bare.
+            if self.strata.len() == n {
+                if cell.src != u32::MAX {
+                    self.strata[c] = self
+                        .reference
+                        .strata
+                        .get(cell.src as usize)
+                        .copied()
+                        .unwrap_or_default();
+                } else if !is_cont(cell.crust) {
+                    self.strata[c] = Default::default();
+                }
+            }
             self.src[c] = cell.src;
             if let Some((a, b)) = cell.collision {
                 *self.contact.entry((a.min(b), a.max(b))).or_insert(0.0) += mesh.area[c];

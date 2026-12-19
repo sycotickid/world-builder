@@ -442,6 +442,7 @@ pub fn initial_state(config: &WorldConfig, mesh: &SphereMesh, key: Key) -> SimSt
         water_volume: 0.0,
         dyn_seed: key.derive("mantle-swells").0,
         blanket: Vec::new(),
+        strata: Vec::new(),
     };
     super::surface::init(
         &mut st,

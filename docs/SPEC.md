@@ -1,9 +1,10 @@
 # Terracana World Builder: Technical Specification
 
-**Status:** Draft v0.4.1, 2026-12-18 (private project)
+**Status:** Draft v0.4.2, 2026-12-18 (private project)
 **Scope:** Terracana World Builder is a procedural planet generator, delivered **first as a Windows desktop app (Tauri v2)** and later as a browser build from the same codebase. It simulates tectonics, climate, hydrology, erosion and population spread, keeps a replayable plate history, and lets the user explore, label and export the result.
 
 ### Changelog
+- **v0.4.2:** emergent stratigraphy: the plate history records shale, sand/sandstone, limestone, evaporite and flood basalt by deposition environment; mesas, buttes and karst now emerge from scarp retreat and carbonate dissolution instead of placement (engine 0.10.1).
 - **v0.4.1:** coastal lowlands from wave planation and graded alluvial plains, low forearcs, 80 km crust cap and cold-based summit ice (engine 0.9.0).
 - **v0.4:** renamed **Terracana World Builder** (matches the Terracana brand icon). Updater publishes through GitHub Releases; Windows code signing is wired but disabled until a certificate is supplied. Realism pass from user review: irregular force-driven plate motion, compact continents with wide ocean basins, inland relief, clumped population, and a sparse niche-landforms stage (§6.8a).
 - **v0.3:** named Terraforge (private). Windows-only for v1, web later. Historical eras added as an optional population feature that scales with the detail tier (§6.10.1).
@@ -314,6 +315,7 @@ Phase F stages are cached by `hash(config subset, upstream hashes)`. Changing a 
    - *Wave planation:* the sea bevels coastal land toward sea level, cutting about 8 %/Myr of its height on soft cover and ≈ 5× slower on hard basement; the debris builds the adjacent shelf. Coasts retreat into low coastal plains (target: land within 100 km of the coast averages ≈ 250–350 m, while 300–700 km inland stays near 1 km), and only actively uplifted belts keep high coasts.
    - *Crust evolution feeding the surface:* passive margins thin toward shelves and the stable crust thickens gently over ≈ 1500 km inland, so interiors stand higher than coasts. Relic volcanic arcs relax toward cratonic thickness (e-folding ≈ 45 Myr) and become ordinary continental crust. Continental collisions propagate thickening up to 8 cells (≈ 900 km on the Draft mesh) into the upper plate along noise-weighted weak zones (Tian Shan-style intracontinental ranges). Andean arcs peak 2–3 cells (≈ 200–350 km) inland behind a low forearc (no magmatic thickening at the trench-side cell, little in the next) and need fast convergence to build great ranges. **Flat slabs:** where young (≲ 50 Myr), buoyant ocean floor subducts fast under a continent, the arc shuts down and shortening steps 3–8 cells inland (Laramide Rockies, Sierras Pampeanas), building interior ranges and plateaus. Crust is capped at 80 km (doubled crust under the greatest collisional plateaus).
    - *Eustasy:* sea level solved for the target ocean fraction plus a bounded (±80 m) water-volume anomaly that relaxes over 60 Myr.
+   - *Stratigraphy* (`tectonics::strata`): each parcel's cover is a stack of up to 6 lithological units recorded from the environment of each deposit. Humid land and sea mud → shale; warm, dry land → loose sand, cemented into **sandstone** once buried under ≈ 500 m; warm, dry closed basins → evaporite. **Carbonate** grows in place on warm (≲ 30° latitude), shallow continental seas away from river mud (≈ 30 m/Myr, up to 15 m below sea level). **Flood basalt** erupts over plumes under continental crust. Exposed carbonate **dissolves** (≈ 45 m/Myr × the precipitation proxy × warmth; removed in solution, not as sediment) and records how long it has been exposed. Erosion strips the stack from the top; the top ≈ 120 m set the cover's erodibility (shale, sand, evaporite 1; sandstone 0.45; limestone 0.4; basalt 0.35), so resistant caps over weak strata erode differentially. At history end `Geology` carries the top unit (`lith_top`, `lith_top_m`), the weak strata beneath it (`weak_below_m`) and the carbonate's exposure time (`karst_myr`).
    - The result (`relief_m`, `sediment_m`, `erodibility`, `uplift_recent_m`, `exhumation_m`) drives the broad terrain form in synthesis (§6.4) and the landform classifiers, so Phase F only adds the finished-map detail.
 9. **Optional carbon cycle** (`co2Evolution: tectonic`). CO₂ rises with volcanic outgassing (ridge length and arc activity) and falls with silicate weathering (∝ exposed mountain area × warmth × runoff from a cheap annual climate). This gives greenhouse and icehouse swings through history.
 10. **History capture** (see §6.3).
@@ -376,7 +378,7 @@ Project
 | Old orogens | Low-amplitude, smoothed ridges |
 | Volcanic arcs / hotspots | Sparse Worley-F1 cones with calderas |
 | Rifts | Graben profile + en-echelon fault blocks |
-| Plateaus / mesas | Worley terracing + domain warp |
+| Plateaus / mesas | Stepped terracing + domain warp where the history left a resistant cap over weak strata |
 | Abyssal plains / ridges | Low fBm + ridge-parallel abyssal hills |
 | Cratons | Very low relief, glacially scoured lake fields where glaciated |
 
@@ -460,7 +462,7 @@ Runs after the recent epoch and before biomes. It scores suitability for distinc
 - **Glacial:** terminal and recessional moraines with outwash plains at the LGM ice margin. Where the margin meets a shallow shelf, these become moraine islands and forelands (Long Island, Cape Cod). Also overdeepened finger lakes, extended fjords, megaflood scablands from drained proglacial lakes, and subtle drumlin and esker fields.
 - **Fluvial:** canyons where large rivers cross uplifted dry plateaus (Grand Canyon), with side canyons; antecedent gorges; meander belts and oxbow lakes; distributary deltas; braided outwash rivers.
 - **Coastal:** barrier islands and lagoons, tombolos, rias, sea cliffs.
-- **Optional:** calderas and crater lakes at hotspots and arcs; mesas and buttes; karst.
+- **Optional:** calderas and crater lakes at hotspots and arcs. (Mesas, buttes and karst now emerge from the layered cover, §6.8b.)
 
 Each kind has a cap (typically 0–3 per world) and is recorded with a name anchor, so labels and the inspector can reference it.
 
@@ -474,26 +476,30 @@ Each kind has a cap (typically 0–3 per world) and is recorded with a name anch
   - stream-power fluvial erosion;
   - hillslope diffusion;
   - sediment routing and deposition into basins and onto margins;
+  - carbonate growth on warm shallow seas, flood basalt over plumes, carbonate dissolution;
   - eustatic sea level.
 - **Carried per crust parcel** and exposed on `Geology`:
   - eroded tectonic relief;
-  - sediment and strata thickness;
+  - sediment and strata thickness, and the stratigraphy (top unit, weak strata beneath it, carbonate exposure time);
   - rock erodibility (soft cover, hard basement, volcanic);
   - cumulative recent uplift (≈ last 20 Myr);
   - exhumation.
 - **What emerges:**
   - old ranges wear down;
   - sedimentary basins and passive-margin wedges build up;
-  - layered plateaus form, ready for incision.
+  - layered plateaus form, ready for incision, with caprock (sandstone, limestone, basalt) over weak strata where the parcel's drift through climate belts and sea levels laid them down.
 
 **Finished map (full resolution).**
 - **Fluvial:** stream-power incision with uplift history and layered erodibility gives knickpoints, canyons and gorges. Sediment transport and deposition build floodplains and deltas.
 - **Glacial:** a shallow-ice flow model of the LGM ice sheets erodes in proportion to sliding, which carves troughs, fjords and finger lakes. Debris carried to the margin forms moraines, and on a shelf these become moraine islands. Meltwater builds outwash plains and eskers.
 - **Coastal:** wave energy and longshore drift build spits, barriers and tombolos.
+- **Layered cover** (`landforms::layered`):
+  - *Scarp retreat → mesas and buttes.* Where a resistant unit (sandstone, limestone, basalt; ≥ 25 m) caps weak strata (≥ 40 m) on dry ground (aridity index ≲ 0.9), every river that has cut through the cap (valley depth below its banks plus knickpoint incision) and every cap edge above lower uncapped ground starts a cliff that retreats sideways at ≈ 3 km/Myr × the weak share of the cliff × jointing noise (0.45–1.55), for 20 Myr. Behind the fronts the cap and the weak rock beneath are stripped (by the share of each cell crossed, never below the breach's base level plus a 1 m/km bench). Ground the fronts did not reach keeps its cap: flat-topped mesas, and buttes where fronts closed in from all sides. Detected where surviving caps stand ≥ 120 m above stripped ground (≥ 80 m stripped) in reaches of ≤ 400 km.
+  - *Karst.* Exposed limestone dissolves at 0.06 m/Myr per mm/yr of runoff × warmth (0.4 + 0.04·T, soil CO₂) × (CO₂/280)^⅓ over its exposure time (≤ 10 Myr). ≥ 40 m makes karst: joint-controlled hollows lower the surface; ≥ 250 m under a hot (T ≥ 18 °C), wet (runoff ≥ 700 mm) climate leaves residual towers (**tower karst**), otherwise a pitted **sinkhole plain**. Small streams on karst (discharge < 6× the river threshold) sink underground (losing streams: `order` 0, discharge kept, so the water re-emerges downstream). Detected as karst reaches of ≤ 600 km (≥ 3 cells; tower karst ≥ 150 km, sinkhole plains ≥ 250 km across) averaging ≥ 60 m of dissolution, tower karst where ≥ 20 % of the reach is towers.
 
 **Detection.** A detection pass then classifies these results into the `Landforms` record, keeping labels and the inspector working.
 
-**How many are recorded and labelled.** On Standard the processes leave about 250–600 raw candidates. Those of notable physical size (minimum extent per kind) are claimed round-robin: the strongest of every kind first (kinds in `ALL` order), then the second strongest, and so on. Every candidate that is not mostly covered by an earlier claim is **recorded** as a `Landform` (≈120–180 on the `terraforge` and `alpha` seeds), so the inspector and exports see all of them. There is no per-kind limit unless `landforms.perKindCap` is set. `Some(n)` scales the classic caps (4; 3 for drumlins, eskers and scablands) by n/4, so 4 reproduces them. Rule-placed calderas, mesas and karst always keep their cap of 2. `landforms.maxLabelled` (default 30, range 10–150, clamped) limits only the **map labels**. Placed features come first, then the largest detected feature of each kind, then the second largest, and so on by notability (`Landform::label_rank`). Unlabelled features keep a generated name in the inspector. Labels carry a zoom `tier` by label rank: the first 15 show at every zoom, up to 30 from zoom 2.5, up to 75 from 3.5 and the rest from 4.5. Recording all features costs nothing extra in sculpting, because processes act on the terrain before detection; the stage takes about 0.5 s on Standard.
+**How many are recorded and labelled.** On Standard the processes leave about 250–600 raw candidates. Those of notable physical size (minimum extent per kind) are claimed round-robin: the strongest of every kind first (kinds in `ALL` order), then the second strongest, and so on. Every candidate that is not mostly covered by an earlier claim is **recorded** as a `Landform` (≈120–180 on the `terraforge` and `alpha` seeds), so the inspector and exports see all of them. There is no per-kind limit unless `landforms.perKindCap` is set. `Some(n)` scales the classic caps (4; 3 for drumlins, eskers and scablands) by n/4, so 4 reproduces them. Rule-placed calderas always keep their cap of 2; mesas, tower karst and sinkhole plains are detected (classic cap 3). `landforms.maxLabelled` (default 30, range 10–150, clamped) limits only the **map labels**. Placed features come first, then the largest detected feature of each kind, then the second largest, and so on by notability (`Landform::label_rank`). Unlabelled features keep a generated name in the inspector. Labels carry a zoom `tier` by label rank: the first 15 show at every zoom, up to 30 from zoom 2.5, up to 75 from 3.5 and the rest from 4.5. Recording all features costs nothing extra in sculpting, because processes act on the terrain before detection; the stage takes about 0.5 s on Standard.
 
 ### 6.9 Biomes, Köppen, soils, NPP
 - Full **Köppen–Geiger** classification from monthly T and P.

@@ -7,6 +7,7 @@
 
 pub mod init;
 pub mod sim;
+pub mod strata;
 pub mod surface;
 pub mod upsample;
 
@@ -127,6 +128,18 @@ pub struct Geology {
     pub uplift_recent_m: Vec<f32>,
     /// Cumulative rock removed by erosion over the parcel's history (m).
     pub exhumation_m: Vec<f32>,
+
+    // Stratigraphy of the cover at history end (SPEC §6.8b, `strata`). Empty when
+    // unavailable (noise worlds, history frames); consumers must check lengths.
+    /// Lithology of the uppermost unit (`strata::Lith as u8`; 255 = bare basement).
+    pub lith_top: Vec<u8>,
+    /// Thickness of the uppermost unit (m).
+    pub lith_top_m: Vec<f32>,
+    /// Weak strata (shale, evaporite) directly beneath the uppermost unit (m): with a
+    /// resistant top unit, the soft rock a scarp retreats through.
+    pub weak_below_m: Vec<f32>,
+    /// Time the uppermost carbonate has been exposed to rain (Myr; 0 if not carbonate).
+    pub karst_myr: Vec<f32>,
 }
 
 /// Converts cm/yr at the surface to angular rad/Myr for a planet radius in km.

@@ -233,6 +233,47 @@ fn surface_stats(world: &World, g: &worldcore::tectonics::Geology) {
     let (low_x, _) = mean(&|c| g.relief_m[c] >= 0.0 && g.relief_m[c] < 200.0, &|c| {
         g.exhumation_m[c]
     });
+    if g.lith_top.len() == n {
+        let land_a: f64 = (0..n)
+            .filter(|&c| world.elevation[c] >= 0.0)
+            .map(|c| a[c])
+            .sum();
+        let mut line = String::from("[strata] land top unit:");
+        for (k, name) in [
+            (0u8, "shale"),
+            (1, "sandstone"),
+            (2, "limestone"),
+            (3, "evaporite"),
+            (4, "basalt"),
+            (5, "sand"),
+            (255, "basement"),
+        ] {
+            let s: f64 = (0..n)
+                .filter(|&c| world.elevation[c] >= 0.0 && g.lith_top[c] == k)
+                .map(|c| a[c])
+                .sum();
+            line += &format!(" {name} {:.1}%", 100.0 * s / land_a);
+        }
+        let capped: f64 = (0..n)
+            .filter(|&c| {
+                world.elevation[c] >= 300.0
+                    && matches!(g.lith_top[c], 1 | 2 | 4)
+                    && g.lith_top_m[c] >= 25.0
+                    && g.weak_below_m[c] >= 40.0
+            })
+            .map(|c| a[c])
+            .sum();
+        let karst: f64 = (0..n)
+            .filter(|&c| world.elevation[c] >= 0.0 && g.lith_top[c] == 2 && g.karst_myr[c] > 0.0)
+            .map(|c| a[c])
+            .sum();
+        line += &format!(
+            " | cap over weak ≥300 m: {:.2}% | exposed limestone: {:.2}%",
+            100.0 * capped / land_a,
+            100.0 * karst / land_a
+        );
+        eprintln!("{line}");
+    }
     eprintln!(
         "[crust] land thickness {thick:.1} km | lowlands <200 m: {:.1}% of sphere, {low_t:.1} km crust, {low_s:.0} m sediment, {low_x:.0} m exhumed",
         100.0 * lowf
@@ -282,6 +323,71 @@ fn geo_field(world: &World, name: &str) -> (Vec<f32>, GeoRamp) {
         }),
         "exhumation" => (&g.exhumation_m, |v, e| {
             dim(SEQUENTIAL.at((v.max(0.0) / 25000.0).sqrt()), e)
+        }),
+        "lfmk" => {
+            // Mesa (orange), tower karst (green) and sinkhole-plain (cyan) features over a
+            // grey elevation map.
+            use worldcore::landforms::LandformKind as K;
+            let lf = world.landforms.as_ref().expect("lfmk needs landforms");
+            let v: Vec<f32> = (0..world.mesh.len())
+                .map(|c| {
+                    let code = match lf.at(c).map(|f| f.kind) {
+                        Some(K::Mesa) => 1.0,
+                        Some(K::Karst) => 2.0,
+                        Some(K::SinkholePlain) => 3.0,
+                        _ => 0.0,
+                    };
+                    code + (world.elevation[c].max(0.0) / 4000.0).min(0.99)
+                })
+                .collect();
+            return (v, |v, e| {
+                if e < 0.0 {
+                    return [25, 35, 60];
+                }
+                let t = v - v.floor();
+                let g = (90.0 + 160.0 * t.sqrt()) as u8;
+                match v as u8 {
+                    1 => [255, 120, 20],
+                    2 => [20, 200, 60],
+                    3 => [40, 220, 230],
+                    _ => [g, g, g],
+                }
+            });
+        }
+        "lith" => {
+            // Top unit: shale grey-green, sandstone ochre, limestone pale blue, evaporite
+            // pink, basalt dark red, basement grey; shaded by unit thickness.
+            let v: Vec<f32> = g
+                .lith_top
+                .iter()
+                .zip(&g.lith_top_m)
+                .map(|(&k, &m)| f32::from(k.min(6)) + (m / 1000.0).clamp(0.0, 0.99))
+                .collect();
+            assert_eq!(v.len(), world.mesh.len(), "lith unavailable");
+            return (v, |v, e| {
+                let base: [u8; 3] = match v as u8 {
+                    0 => [120, 140, 110],
+                    1 => [215, 160, 80],
+                    2 => [140, 200, 235],
+                    3 => [235, 150, 200],
+                    4 => [140, 40, 40],
+                    5 => [240, 225, 150],
+                    _ => [150, 150, 150],
+                };
+                let t = 0.55 + 0.45 * (v - v.floor()).sqrt();
+                let c = base.map(|x| (f32::from(x) * t) as u8);
+                if e < 0.0 {
+                    c.map(|x| (f32::from(x) * 0.5) as u8)
+                } else {
+                    c
+                }
+            });
+        }
+        "karst" => (&g.karst_myr, |v, e| {
+            dim(SEQUENTIAL.at((v.max(0.0) / 40.0).sqrt()), e)
+        }),
+        "weak" => (&g.weak_below_m, |v, e| {
+            dim(SEQUENTIAL.at((v.max(0.0) / 2000.0).sqrt()), e)
         }),
         "uplift" => (&g.uplift_recent_m, |v, e| {
             let t = (v / 1500.0).clamp(-1.0, 1.0);
@@ -357,6 +463,7 @@ fn main() {
         hypsometry("final", &world);
         profile(&world);
         life_stats(&world);
+        layered_stats(&world);
     }
 
     // Optional regional view: PREVIEW_VIEW="lat_north,lat_south,lon_west,lon_east".
@@ -401,6 +508,12 @@ fn main() {
                     let mut c = match &geo {
                         Some((field, ramp)) => {
                             let (v, c) = world.mesh.sample(field, p, hint);
+                            // Categorical fields use the nearest cell.
+                            let v = if matches!(lname, "geo:lith" | "geo:lfmk") {
+                                field[c as usize]
+                            } else {
+                                v
+                            };
                             hint = Some(c);
                             let rgb = ramp(v, world.elevation[c as usize]);
                             [rgb[0], rgb[1], rgb[2], 255]
@@ -481,4 +594,61 @@ fn life_stats(world: &World) {
         }
     }
     eprintln!("{line}");
+}
+
+/// Lists the mesa and karst features (layered-cover processes) with where and why.
+fn layered_stats(world: &World) {
+    use worldcore::landforms::LandformKind as K;
+    let Some(lf) = &world.landforms else { return };
+    let g = world.geology.as_ref();
+    let mut line = String::from("[landforms]");
+    for (k, n) in lf.summary() {
+        line += &format!(" {}={n}", k.id());
+    }
+    eprintln!("{line} (total {})", lf.features.len());
+    for f in &lf.features {
+        if !matches!(f.kind, K::Mesa | K::Karst | K::SinkholePlain) {
+            continue;
+        }
+        let c = f.name_hint_cell as usize;
+        let lith = g.and_then(|g| {
+            (g.lith_top.len() == world.mesh.len()).then(|| {
+                format!(
+                    "{} {:.0} m over {:.0} m weak, exposed {:.1} Myr",
+                    worldcore::tectonics::strata::Lith::from_u8(g.lith_top[c]).name(),
+                    g.lith_top_m[c],
+                    g.weak_below_m[c],
+                    g.karst_myr[c]
+                )
+            })
+        });
+        let (t, p) = world
+            .climate
+            .as_ref()
+            .map(|cl| {
+                (
+                    cl.temp[c].iter().sum::<f32>() / 12.0,
+                    cl.precip[c].iter().sum::<f32>(),
+                )
+            })
+            .unwrap_or((f32::NAN, f32::NAN));
+        eprintln!(
+            "  {:<15} {:>6.1},{:>7.1}  cells {:>3}  relief {:>5.0} m  score {:>7.1}  elev {:>5.0} m  T {:>4.1}°C  P {:>5.0} mm  {}{}",
+            f.kind.id(),
+            f.lat,
+            f.lon,
+            f.cells.len(),
+            f.relief_m,
+            f.score,
+            world.elevation[c],
+            t,
+            p,
+            lith.unwrap_or_default(),
+            if f.label_rank.is_some() {
+                "  [labelled]"
+            } else {
+                ""
+            }
+        );
+    }
 }
