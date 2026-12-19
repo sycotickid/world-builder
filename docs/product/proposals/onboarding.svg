@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="720" viewBox="0 0 1200 720" font-family="Segoe UI, system-ui, sans-serif">
+  <defs>
+    <radialGradient id="planet" cx="0.38" cy="0.35" r="0.75">
+      <stop offset="0" stop-color="#4f8fbf"/><stop offset="0.55" stop-color="#1d4a78"/><stop offset="1" stop-color="#081629"/>
+    </radialGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0.8" stop-color="#7fc4ff" stop-opacity="0.25"/><stop offset="1" stop-color="#7fc4ff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#070912"/><stop offset="1" stop-color="#0d1220"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="720" fill="url(#bg)"/>
+  <!-- logo -->
+  <g transform="translate(36,40)">
+    <circle cx="12" cy="0" r="10" fill="none" stroke="#e2553f" stroke-width="2.5"/>
+    <ellipse cx="12" cy="0" rx="18" ry="6" fill="none" stroke="#f0b36b" stroke-width="1.5" transform="rotate(-20 12 0)"/>
+    <text x="40" y="6" fill="#f2e9dc" font-size="20" font-weight="700" letter-spacing="1">Terracana</text>
+  </g>
+  <text x="1164" y="46" fill="#8c94a8" font-size="13" text-anchor="end">Open file…   ·   Paste recipe…</text>
+  <!-- hero planet -->
+  <circle cx="330" cy="270" r="190" fill="url(#glow)"/>
+  <circle cx="330" cy="270" r="160" fill="url(#planet)"/>
+  <path d="M240 210 q40 -50 110 -30 q60 20 40 80 q-20 50 -90 40 q-80 -10 -60 -90z" fill="#7a8f4a" opacity="0.9"/>
+  <path d="M300 250 q30 -10 50 20 q10 30 -30 30 q-30 -10 -20 -50z" fill="#c9a064" opacity="0.9"/>
+  <path d="M360 320 q30 0 40 30 q-10 30 -50 20z" fill="#5f7d3c" opacity="0.9"/>
+  <path d="M250 150 q60 -25 120 -5" stroke="#ffffff" stroke-opacity="0.5" stroke-width="6" fill="none" stroke-linecap="round"/>
+  <path d="M420 330 a160 160 0 0 1 -200 50" stroke="#000" stroke-opacity="0.35" stroke-width="40" fill="none"/>
+  <!-- headline -->
+  <g transform="translate(600,190)">
+    <text fill="#f2e9dc" font-size="34" font-weight="700">Plant a continent.</text>
+    <text y="46" fill="#f2e9dc" font-size="34" font-weight="700">Run 400 million years.</text>
+    <text y="92" fill="#f0b36b" font-size="34" font-weight="700">Meet the world that results.</text>
+    <rect y="130" width="190" height="46" rx="8" fill="#e2553f"/>
+    <text x="95" y="160" fill="#fff" font-size="17" font-weight="600" text-anchor="middle">✦ Surprise me</text>
+    <text x="216" y="160" fill="#c9cede" font-size="16">Design from scratch →</text>
+    <text y="206" fill="#8c94a8" font-size="13">A finished, explorable world in about 15 seconds.</text>
+  </g>
+  <!-- presets -->
+  <text x="36" y="500" fill="#8c94a8" font-size="12" letter-spacing="1.5">START FROM A PRESET</text>
+  <g font-size="13" fill="#e6e8ee">
+    <g transform="translate(36,514)"><rect width="140" height="120" rx="10" fill="#121828" stroke="#2f3850"/><circle cx="70" cy="48" r="30" fill="#2f6f9e"/><path d="M52 40 q15 -15 30 0 q5 15 -15 18z" fill="#6f8f4a"/><text x="12" y="98">Earth-like</text><text x="12" y="113" fill="#8c94a8" font-size="11">balanced · 71 % ocean</text></g>
+    <g transform="translate(188,514)"><rect width="140" height="120" rx="10" fill="#121828" stroke="#2f3850"/><circle cx="70" cy="48" r="30" fill="#1f4f7a"/><path d="M48 38 q22 -18 44 0 q6 22 -22 26 q-26 -4 -22 -26z" fill="#a47c45"/><text x="12" y="98">Pangaea break-up</text><text x="12" y="113" fill="#8c94a8" font-size="11">one supercontinent</text></g>
+    <g transform="translate(340,514)"><rect width="140" height="120" rx="10" fill="#121828" stroke="#2f3850"/><circle cx="70" cy="48" r="30" fill="#1e5d8c"/><circle cx="58" cy="40" r="4" fill="#6f8f4a"/><circle cx="78" cy="52" r="5" fill="#6f8f4a"/><circle cx="70" cy="34" r="3" fill="#6f8f4a"/><text x="12" y="98">Archipelago</text><text x="12" y="113" fill="#8c94a8" font-size="11">island chains</text></g>
+    <g transform="translate(492,514)"><rect width="140" height="120" rx="10" fill="#121828" stroke="#2f3850"/><circle cx="70" cy="48" r="30" fill="#3a5f7d"/><path d="M48 40 q22 -14 44 2 q0 20 -22 22 q-26 -4 -22 -24z" fill="#d1a465"/><text x="12" y="98">Desert world</text><text x="12" y="113" fill="#8c94a8" font-size="11">dry, hot interiors</text></g>
+    <g transform="translate(644,514)"><rect width="140" height="120" rx="10" fill="#121828" stroke="#2f3850"/><circle cx="70" cy="48" r="30" fill="#dfe9f2"/><path d="M52 46 q18 -8 36 4" stroke="#9fb3c8" stroke-width="3" fill="none"/><text x="12" y="98">Snowball</text><text x="12" y="113" fill="#8c94a8" font-size="11">global glaciation</text></g>
+    <g transform="translate(796,514)"><rect width="140" height="120" rx="10" fill="#121828" stroke="#2f3850"/><circle cx="70" cy="48" r="30" fill="#16609a"/><circle cx="80" cy="42" r="4" fill="#6f8f4a"/><text x="12" y="98">Water world</text><text x="12" y="113" fill="#8c94a8" font-size="11">95 % ocean</text></g>
+    <g transform="translate(948,514)"><rect width="140" height="120" rx="10" fill="#121828" stroke="#2f3850"/><circle cx="70" cy="48" r="30" fill="#7a4b2a"/><path d="M50 44 q20 -14 40 0 q-4 18 -20 18z" fill="#c8813f"/><text x="12" y="98">Hothouse</text><text x="12" y="113" fill="#8c94a8" font-size="11">thick, warm air</text></g>
+  </g>
+  <!-- recent -->
+  <text x="36" y="672" fill="#8c94a8" font-size="12" letter-spacing="1.5">RECENT</text>
+  <g font-size="13" fill="#e6e8ee">
+    <rect x="110" y="656" width="26" height="22" rx="3" fill="#2a4a3a"/><text x="144" y="672">Kelkarora · 2 h ago</text>
+    <rect x="300" y="656" width="26" height="22" rx="3" fill="#3a3a5a"/><text x="334" y="672">Ashen Reach · yesterday</text>
+  </g>
+</svg>

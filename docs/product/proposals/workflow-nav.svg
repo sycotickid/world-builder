@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="700" viewBox="0 0 1200 700" font-family="Segoe UI, system-ui, sans-serif" font-size="12">
+  <defs>
+    <radialGradient id="pl" cx="0.4" cy="0.35" r="0.75"><stop offset="0" stop-color="#4f8fbf"/><stop offset="1" stop-color="#091a2f"/></radialGradient>
+  </defs>
+  <rect width="1200" height="700" fill="#070912"/>
+  <!-- top bar -->
+  <rect width="1200" height="44" fill="#0f1320" stroke="#252d42"/>
+  <circle cx="22" cy="22" r="8" fill="none" stroke="#d9603b" stroke-width="2"/><ellipse cx="22" cy="22" rx="14" ry="5" fill="none" stroke="#f0b36b" transform="rotate(-20 22 22)"/>
+  <text x="42" y="27" fill="#ece6da" font-weight="700" font-size="14">Terracana</text>
+  <text x="130" y="27" fill="#ece6da">Kelkarora ▾</text><circle cx="208" cy="23" r="3" fill="#f0b36b"/>
+  <rect x="380" y="9" width="270" height="26" rx="6" fill="#161c2c" stroke="#252d42"/>
+  <text x="425" y="27" fill="#9198ab" text-anchor="middle">Create</text>
+  <rect x="472" y="11" width="88" height="22" rx="5" fill="#d9603b"/><text x="516" y="27" fill="#fff" text-anchor="middle" font-weight="600">Explore</text>
+  <text x="605" y="27" fill="#9198ab" text-anchor="middle">Share</text>
+  <text x="680" y="27" fill="#6fae7b">✓ History 400 Myr</text><text x="790" y="27" fill="#9198ab">→</text><text x="808" y="27" fill="#6fae7b">✓ World</text>
+  <rect x="1040" y="10" width="80" height="24" rx="4" fill="#161c2c" stroke="#252d42"/><text x="1080" y="27" fill="#ece6da" text-anchor="middle">Chronicle</text>
+  <text x="1160" y="27" fill="#ece6da" text-anchor="middle">⋯</text>
+  <!-- left: inspector -->
+  <rect x="0" y="44" width="300" height="600" fill="#0f1320" stroke="#252d42"/>
+  <text x="16" y="70" fill="#9198ab" letter-spacing="1.2" font-size="11">INSPECTOR</text>
+  <text x="16" y="96" fill="#ece6da" font-size="13">Cold semi-arid steppe on a</text>
+  <text x="16" y="114" fill="#ece6da" font-size="13">1,532 m plateau, 12 km from</text>
+  <text x="16" y="132" fill="#ece6da" font-size="13">Elsana. Mean 6 °C, 161 mm/yr.</text>
+  <rect x="16" y="144" width="64" height="22" rx="4" fill="#161c2c" stroke="#252d42"/><text x="48" y="159" fill="#ece6da" text-anchor="middle">📌 Pin</text>
+  <rect x="88" y="144" width="70" height="22" rx="4" fill="#161c2c" stroke="#252d42"/><text x="123" y="159" fill="#ece6da" text-anchor="middle">⧉ Copy</text>
+  <g fill="#ece6da"><text x="16" y="196">▾ Climate</text>
+  <rect x="16" y="206" width="268" height="80" fill="#0b0e18" stroke="#252d42"/>
+  <path d="M26 266 q30 -40 60 -30 t60 20 t60 -10 t60 -20" stroke="#ff6b8a" fill="none"/>
+  <text x="16" y="310">Köppen</text><text x="120" y="310">Cold semi-arid (BSk)</text>
+  <text x="16" y="332">▾ Land</text><text x="16" y="354">Biome</text><text x="120" y="354">Temperate grassland</text>
+  <text x="16" y="376">Soil</text><text x="120" y="376">Aridisol</text>
+  <text x="16" y="406">▸ People</text><text x="16" y="430">▸ Technical</text>
+  <line x1="16" y1="452" x2="284" y2="452" stroke="#252d42"/>
+  <text x="16" y="476" fill="#9198ab">▸ Layers (advanced)</text><text x="16" y="500" fill="#9198ab">▸ Touch up</text></g>
+  <!-- map -->
+  <rect x="300" y="44" width="600" height="600" fill="#05060a"/>
+  <circle cx="600" cy="340" r="220" fill="url(#pl)"/>
+  <path d="M480 280 q60 -70 150 -40 q80 30 50 110 q-40 70 -130 50 q-90 -20 -70 -120z" fill="#7a8f4a" opacity="0.9"/>
+  <path d="M560 320 q40 -10 60 20 q10 40 -40 40 q-40 -10 -20 -60z" fill="#c9a064"/>
+  <rect x="314" y="56" width="140" height="28" rx="5" fill="#0f1320" fill-opacity="0.92" stroke="#252d42"/><rect x="322" y="63" width="14" height="14" fill="#7a8f4a"/><text x="344" y="75" fill="#ece6da">Satellite blend ▾</text>
+  <g transform="translate(464,56)"><rect width="150" height="28" rx="5" fill="#0f1320" fill-opacity="0.92" stroke="#252d42"/><text x="14" y="19" fill="#f0b36b">⌖</text><text x="42" y="19" fill="#ece6da">✎</text><text x="70" y="19" fill="#ece6da">📏</text><text x="98" y="19" fill="#ece6da">⌕</text></g>
+  <rect x="624" y="56" width="200" height="28" rx="5" fill="#0f1320" fill-opacity="0.92" stroke="#252d42"/><text x="636" y="75" fill="#9198ab">⌕ Find a place…</text>
+  <rect x="314" y="560" width="230" height="70" rx="6" fill="#0f1320" fill-opacity="0.9" stroke="#252d42"/>
+  <text x="326" y="580" fill="#ece6da" font-weight="600">Satellite blend</text><text x="326" y="600" fill="#9198ab" font-size="11">■ forest ■ grassland ■ desert ■ ice</text>
+  <!-- chronicle -->
+  <rect x="900" y="44" width="300" height="600" fill="#0f1320" stroke="#252d42"/>
+  <text x="914" y="70" fill="#ece6da" font-weight="600">The Chronicle of Kelkarora</text>
+  <rect x="914" y="82" width="272" height="22" fill="#1d3a2a"/><rect x="1010" y="82" width="70" height="22" fill="#d9603b"/>
+  <text x="1018" y="97" fill="#fff" font-size="10">The Furrow</text>
+  <g font-family="Georgia, serif" fill="#ece6da" font-size="13"><text x="914" y="136">The Age of the Furrow, from</text><text x="914" y="156">some ten thousand years ago,</text><text x="914" y="176">was the age of the first going-out…</text></g>
+  <!-- timeline strip -->
+  <rect x="0" y="644" width="1200" height="56" fill="#0f1320" stroke="#252d42"/>
+  <text x="16" y="676" fill="#ece6da">▸ Timeline · main · 400 Myr · 46 events</text>
+  <line x1="300" y1="672" x2="1180" y2="672" stroke="#252d42" stroke-width="3"/><line x1="300" y1="672" x2="1180" y2="672" stroke="#d9603b" stroke-width="3" stroke-dasharray="880 0"/>
+  <circle cx="1180" cy="672" r="5" fill="#f0b36b"/>
+</svg>

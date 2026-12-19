@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="420" viewBox="0 0 960 420" font-family="Segoe UI, system-ui, sans-serif">
+  <defs>
+    <linearGradient id="temp" x1="0" x2="1">
+      <stop offset="0" stop-color="#2b1d6b"/><stop offset="0.25" stop-color="#3a7bd5"/>
+      <stop offset="0.5" stop-color="#e8f1d0"/><stop offset="0.75" stop-color="#f6a04d"/><stop offset="1" stop-color="#b3172b"/>
+    </linearGradient>
+    <radialGradient id="globe" cx="0.4" cy="0.35" r="0.7">
+      <stop offset="0" stop-color="#3d6e9e"/><stop offset="1" stop-color="#0b1a33"/>
+    </radialGradient>
+  </defs>
+  <rect width="960" height="420" fill="#05060a"/>
+  <text x="20" y="30" fill="#8c94a8" font-size="13">Proposal 03: map legend (bottom-left of map, above scale bar)</text>
+  <!-- map area -->
+  <rect x="20" y="45" width="920" height="355" fill="#070a12" stroke="#232a3a"/>
+  <circle cx="620" cy="220" r="160" fill="url(#globe)"/>
+  <path d="M520 170 q40 -40 90 -20 t80 30 q20 40 -10 70 t-90 20 q-50 -10 -70 -100z" fill="#c98a4b" opacity="0.85"/>
+  <path d="M640 280 q30 -10 50 10 t-10 40 q-30 10 -40 -50z" fill="#e8f1d0" opacity="0.8"/>
+  <!-- continuous legend -->
+  <g transform="translate(40,270)">
+    <rect width="300" height="96" rx="8" fill="#0d1018" fill-opacity="0.88" stroke="#2f3850"/>
+    <text x="14" y="22" fill="#e6e8ee" font-size="13" font-weight="600">Temperature · July</text>
+    <text x="282" y="22" fill="#8c94a8" font-size="12" text-anchor="end">▾</text>
+    <rect x="14" y="34" width="272" height="14" rx="3" fill="url(#temp)"/>
+    <g fill="#8c94a8" font-size="11" text-anchor="middle">
+      <text x="14" y="64">-40</text><text x="82" y="64">-20</text><text x="150" y="64">0</text><text x="218" y="64">20</text><text x="286" y="64">40 °C</text>
+    </g>
+    <path d="M195 50 l-6 9 h12z" fill="#ffd166"/>
+    <text x="195" y="84" fill="#ffd166" font-size="12" text-anchor="middle">12.4 °C under cursor</text>
+  </g>
+  <!-- categorical legend -->
+  <g transform="translate(40,70)">
+    <rect width="300" height="180" rx="8" fill="#0d1018" fill-opacity="0.88" stroke="#2f3850"/>
+    <text x="14" y="22" fill="#e6e8ee" font-size="13" font-weight="600">Köppen climate (alternate state)</text>
+    <g font-size="12" fill="#e6e8ee">
+      <rect x="14" y="36" width="14" height="14" fill="#0b6e4f"/><text x="36" y="48">Af · Tropical rainforest</text><text x="286" y="48" text-anchor="end" fill="#8c94a8">18 %</text>
+      <rect x="14" y="60" width="14" height="14" fill="#e8a33d"/><text x="36" y="72">BWh · Hot desert</text><text x="286" y="72" text-anchor="end" fill="#8c94a8">14 %</text>
+      <rect x="14" y="84" width="14" height="14" fill="#7fb069"/><text x="36" y="96">Cfb · Oceanic</text><text x="286" y="96" text-anchor="end" fill="#8c94a8">11 %</text>
+      <rect x="14" y="108" width="14" height="14" fill="#5b7fa6"/><text x="36" y="120">Dfc · Subarctic</text><text x="286" y="120" text-anchor="end" fill="#8c94a8">9 %</text>
+      <text x="36" y="146" fill="#ff7a5c">+ 14 more classes</text>
+      <text x="14" y="168" fill="#8c94a8" font-size="11">Hover a swatch to highlight it on the map</text>
+    </g>
+  </g>
+  <!-- scale bar -->
+  <rect x="40" y="378" width="90" height="14" fill="none" stroke="#e6e8ee"/>
+  <text x="46" y="389" fill="#e6e8ee" font-size="10">2000 km</text>
+</svg>

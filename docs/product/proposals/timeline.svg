@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="260" viewBox="0 0 1100 260" font-family="Segoe UI, system-ui, sans-serif" font-size="12">
+  <rect width="1100" height="260" fill="#0d1018"/>
+  <text x="14" y="24" fill="#e6e8ee" font-weight="700" font-size="13">Timeline</text>
+  <rect x="80" y="10" width="64" height="22" rx="4" fill="#151a26" stroke="#2f3850"/><text x="90" y="25" fill="#e6e8ee">main ▾</text>
+  <text x="156" y="25" fill="#ffd166" font-weight="600">236 Myr</text>
+  <rect x="690" y="10" width="78" height="22" rx="4" fill="#151a26" stroke="#2f3850"/><text x="700" y="25" fill="#e6e8ee">Find… ▾</text>
+  <rect x="776" y="10" width="96" height="22" rx="4" fill="#151a26" stroke="#2f3850"/><text x="786" y="25" fill="#e6e8ee">★ Bookmark</text>
+  <rect x="880" y="10" width="150" height="22" rx="4" fill="#e2553f"/><text x="955" y="25" fill="#fff" text-anchor="middle" font-weight="600">Finish world here</text>
+  <rect x="1038" y="10" width="40" height="22" rx="4" fill="#151a26" stroke="#2f3850"/><text x="1058" y="25" fill="#e6e8ee" text-anchor="middle">⋯</text>
+  <!-- legend chips -->
+  <g font-size="11">
+    <rect x="14" y="42" width="104" height="20" rx="10" fill="#1c2333"/><text x="24" y="56" fill="#ffd166">✕</text><text x="38" y="56" fill="#e6e8ee">Collisions 14</text>
+    <rect x="124" y="42" width="74" height="20" rx="10" fill="#1c2333"/><text x="134" y="56" fill="#ef476f">⋀</text><text x="148" y="56" fill="#e6e8ee">Rifts 6</text>
+    <rect x="204" y="42" width="84" height="20" rx="10" fill="#1c2333"/><text x="214" y="56" fill="#90e0ef">↻</text><text x="228" y="56" fill="#e6e8ee">Reorg 9</text>
+    <rect x="294" y="42" width="128" height="20" rx="10" fill="#1c2333"/><text x="304" y="56" fill="#ff8c42">◉</text><text x="318" y="56" fill="#e6e8ee">Supercontinent 2</text>
+    <rect x="428" y="42" width="104" height="20" rx="10" fill="#151a26" stroke="#2f3850" stroke-dasharray="3 2"/><text x="438" y="56" fill="#4cc9f0" opacity="0.5">✳</text><text x="452" y="56" fill="#8c94a8">Dispersal 1</text>
+    <rect x="538" y="42" width="118" height="20" rx="10" fill="#1c2333"/><text x="548" y="56" fill="#c77dff">⌄</text><text x="562" y="56" fill="#e6e8ee">Subduction 4</text>
+  </g>
+  <!-- marker lane -->
+  <g font-size="13" text-anchor="middle">
+    <text x="150" y="88" fill="#ffd166">✕</text><text x="210" y="88" fill="#90e0ef">↻</text>
+    <circle cx="270" cy="83" r="9" fill="#2f3850"/><text x="270" y="87" fill="#e6e8ee" font-size="10">3</text>
+    <text x="330" y="88" fill="#ef476f">⋀</text><text x="470" y="88" fill="#ff8c42">◉</text>
+    <text x="620" y="88" fill="#ffd166">✕</text>
+    <circle cx="700" cy="83" r="9" fill="#2f3850"/><text x="700" y="87" fill="#e6e8ee" font-size="10">5</text>
+    <text x="790" y="88" fill="#90e0ef">↻</text>
+    <text x="905" y="80" fill="#ffd166" font-size="12">★</text><text x="915" y="80" fill="#ffd166" font-size="11" text-anchor="start">The Long Rift</text>
+  </g>
+  <!-- tooltip for cluster -->
+  <rect x="200" y="96" width="170" height="56" rx="5" fill="#1c2333" stroke="#2f3850"/>
+  <g font-size="11" fill="#e6e8ee"><text x="210" y="112">✕ Collision · 118 Myr</text><text x="210" y="127">⋀ Rift · 120 Myr</text><text x="210" y="142">↻ Reorganisation · 121 Myr</text></g>
+  <!-- axis -->
+  <line x1="130" y1="160" x2="1080" y2="160" stroke="#2f3850"/>
+  <g fill="#8c94a8" font-size="10" text-anchor="middle"><text x="130" y="174">0</text><text x="367" y="174">100</text><text x="605" y="174">200</text><text x="842" y="174">300</text><text x="1080" y="174">400 Myr</text></g>
+  <line x1="690" y1="70" x2="690" y2="245" stroke="#ffd166"/>
+  <!-- sparklines -->
+  <text x="14" y="196" fill="#7bd389">Land 29 %</text>
+  <path d="M130 194 q40 -6 80 0 t80 0 t80 2 t80 -3 t80 0 t80 2 t80 -2 t80 0 t80 1 t80 -1 t80 0 t40 0" stroke="#7bd389" fill="none"/>
+  <text x="1080" y="196" fill="#8c94a8" font-size="10" text-anchor="end">24–31 %</text>
+  <text x="14" y="222" fill="#ff8c42">Largest share</text>
+  <path d="M130 226 h120 l40 -16 h140 l30 16 h120 l40 -20 h200 l30 20 h210" stroke="#ff8c42" fill="none"/>
+  <text x="1080" y="222" fill="#8c94a8" font-size="10" text-anchor="end">34–82 %</text>
+  <text x="696" y="208" fill="#ffd166" font-size="10">82 %</text>
+  <text x="14" y="248" fill="#e6e8ee">main</text>
+  <line x1="130" y1="244" x2="1080" y2="244" stroke="#e2553f" stroke-width="3"/>
+</svg>
