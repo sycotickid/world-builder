@@ -24,17 +24,15 @@ use std::sync::{Arc, Condvar, Mutex, RwLock, Weak};
 use rayon::prelude::*;
 use serde::Serialize;
 use worldcore::detail::{
-    Cascade, CascadeCache, CubeGrid, Patch, PatchId, PatchSet, patches_at, plan_cascade,
-    solve_patch,
+    Cascade, CascadeCache, CubeGrid, Patch, PatchId, patches_at, plan_cascade, solve_patch,
 };
 use worldcore::detail_view::{self, PatchSource};
 use worldcore::math::{self, Vec3};
 use worldcore::render::{self, Layer};
 use worldcore::world::World;
 
-/// Finest level served on map tiles (web stops at 1 km: ~25 MB of solver scratch per patch).
-// 250 m (level 2) is off until the solver stops showing D8 herringbone at that scale.
-pub const MAX_LEVEL: usize = 1;
+/// Finest level served on map tiles (web stops at 1 km: ~30 MB of solver scratch per patch).
+pub const MAX_LEVEL: usize = if cfg!(target_arch = "wasm32") { 1 } else { 2 };
 /// Memory cap for cached patches across worlds.
 pub const CAP_BYTES: usize = if cfg!(target_arch = "wasm32") {
     96 << 20
@@ -159,10 +157,7 @@ impl DetailService {
         let mut m = self.shared.worlds.lock().expect("lock");
         m.entry(id.to_string())
             .or_insert_with(|| {
-                let mut cache = CascadeCache::default();
-                cache
-                    .sets
-                    .resize_with(self.shared.cascade.levels.len(), PatchSet::new);
+                let cache = CascadeCache::for_world(world, &self.shared.cascade);
                 Arc::new(WorldDetail {
                     cache: RwLock::new(cache),
                     stamps: Mutex::default(),
@@ -406,9 +401,10 @@ impl DetailService {
             let prm = &cascade.levels[level];
             let grid = CubeGrid::new(world.radius_km(), prm.res_km);
             let parent = (level > 0).then(|| (&cascade.levels[level - 1], &c.sets[level - 1]));
+            let coarse = c.coarse.as_ref().expect("built with the cache");
             ids.par_iter()
                 .filter(|id| !c.sets[level].contains_key(id))
-                .map(|&id| solve_patch(&world, &grid, prm, parent, id))
+                .map(|&id| solve_patch(&world, coarse, &grid, prm, parent, id))
                 .collect()
         };
         #[cfg(not(target_arch = "wasm32"))]

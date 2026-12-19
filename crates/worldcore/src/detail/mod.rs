@@ -49,6 +49,7 @@ pub struct DetailParams {
     /// Low-pass constraint scale (km); `None` = the coarse mesh spacing.
     pub constraint_km: Option<f64>,
     pub solver: SolverParams,
+    pub relief: ReliefModel,
 }
 
 impl DetailParams {
@@ -62,14 +63,192 @@ impl DetailParams {
             solver: SolverParams {
                 iterations: 40,
                 m: 0.5,
-                max_slope: 0.75,
                 blur: 0,
                 u0: 150.0,
                 gain: 0.6,
+                relief_gain: 0.5,
                 smooth: 1,
                 d8_jitter: 0.6,
-                a_crit: 5e5,
+                dinf: true,
             },
+            relief: ReliefModel::default(),
+        }
+    }
+}
+
+/// How the world's geology and climate set the fine relief (see `docs/design/detail-erosion.md`).
+///
+/// The erosion-rate proxy is `E = max(uplift, uplift_recent_m / 20 Myr)` (m/Myr). Local
+/// relief rises with `E` and saturates at a ceiling set by rock strength (Montgomery &
+/// Brandon 2002: relief tracks erosion rate until hillslopes reach their threshold angle).
+#[derive(Clone, Copy, Debug)]
+pub struct ReliefModel {
+    /// Standard deviation of elevation at the 28 km scale (m) of an inactive range.
+    pub sigma_old: f64,
+    /// Extra σ₂₈ (m) of an active range in the hardest rock (soft rock gets `soft_frac` of it).
+    pub sigma_active: f64,
+    pub soft_frac: f64,
+    /// Erosion rate (m/Myr) at which relief reaches 63 % of its ceiling.
+    pub e0: f64,
+    /// σ cap as a fraction of the coarse elevation (no 2 km relief on a 1 km plain).
+    pub elev_frac: f64,
+    /// Threshold hillslope gradient of the softest and the hardest rock.
+    pub smax_soft: f64,
+    pub smax_hard: f64,
+    /// Channel-head area (m²) of an active range; inactive ranges get `acrit_old_mul` × it
+    /// (long convex hilltops), soft rock a further `acrit_soft_mul`.
+    pub acrit: f64,
+    pub acrit_old_mul: f64,
+    pub acrit_soft_mul: f64,
+}
+
+impl Default for ReliefModel {
+    fn default() -> Self {
+        Self {
+            sigma_old: 140.0,
+            sigma_active: 900.0,
+            soft_frac: 0.55,
+            e0: 40.0,
+            elev_frac: 0.3,
+            smax_soft: 0.45,
+            smax_hard: 0.85,
+            acrit: 1.2e5,
+            acrit_old_mul: 14.0,
+            acrit_soft_mul: 2.0,
+        }
+    }
+}
+
+/// Relief controls of one coarse cell.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ReliefInputs {
+    /// Erosion-rate proxy (m/Myr).
+    pub erosion_rate: f32,
+    /// Rock hardness 0 (soft sediment) … 1 (hard basement).
+    pub hardness: f32,
+    /// Target σ of elevation at the 28 km scale (m), before the elevation cap.
+    pub sigma28: f32,
+    pub smax: f32,
+    pub a_crit: f32,
+}
+
+/// Relief controls of coarse cell `c` from geology (falls back to crust type / neutral
+/// values when deep-time fields are absent).
+pub fn relief_inputs(world: &World, rm: &ReliefModel, c: usize) -> ReliefInputs {
+    let n = world.mesh.len();
+    let (mut e, mut erod) = (0.0f64, 0.6f64);
+    if let Some(g) = world.geology.as_ref() {
+        let at = |v: &Vec<f32>| v.get(c).filter(|_| v.len() == n).map(|&x| f64::from(x));
+        e = at(&g.uplift).unwrap_or(0.0).max(0.0);
+        if let Some(r) = at(&g.uplift_recent_m) {
+            e = e.max(r / 20.0);
+        }
+        erod = match at(&g.erodibility) {
+            Some(v) => v,
+            None => match g
+                .crust
+                .get(c)
+                .map(|&k| crate::tectonics::CrustType::from_u8(k))
+            {
+                Some(crate::tectonics::CrustType::Craton) => 0.25,
+                Some(crate::tectonics::CrustType::Orogen) => 0.4,
+                Some(crate::tectonics::CrustType::VolcanicArc) => 0.6,
+                Some(crate::tectonics::CrustType::Rift) => 0.8,
+                _ => 0.6,
+            },
+        };
+    }
+    let hard = ((1.0 - erod) / 0.8).clamp(0.0, 1.0);
+    let act = 1.0 - math::exp(-e.max(0.0) / rm.e0);
+    let ceil = rm.sigma_active * (rm.soft_frac + (1.0 - rm.soft_frac) * hard);
+    // Wetter climates erode faster for the same uplift (K ∝ runoff): slightly lower relief.
+    let runoff = world
+        .hydro
+        .as_ref()
+        .and_then(|h| h.runoff_mm.get(c))
+        .map_or(400.0, |&r| f64::from(r).max(0.0));
+    let wet = math::pow(500.0 / (runoff + 100.0), 0.12).clamp(0.85, 1.15);
+    ReliefInputs {
+        erosion_rate: e as f32,
+        hardness: hard as f32,
+        sigma28: ((rm.sigma_old + act * ceil) * wet) as f32,
+        smax: (rm.smax_soft + (rm.smax_hard - rm.smax_soft) * hard) as f32,
+        a_crit: (rm.acrit
+            * (1.0 + (rm.acrit_old_mul - 1.0) * (1.0 - act))
+            * (1.0 + (rm.acrit_soft_mul - 1.0) * (1.0 - hard))) as f32,
+    }
+}
+
+/// Scale factor of the relief target for a constraint at Gaussian scale `l_km` (1 at
+/// 28 km): σ(L) ∝ L^0.3 above 6 km and ∝ L^0.65 below (self-affine topography).
+pub fn relief_scale(l_km: f64) -> f64 {
+    if l_km >= 6.0 {
+        math::pow((l_km / 28.0).min(2.0), 0.3)
+    } else {
+        math::pow(6.0 / 28.0, 0.3) * math::pow(l_km.max(0.05) / 6.0, 0.65)
+    }
+}
+
+/// Coarse-world fields every patch reads; build once per world (`O(cells)`).
+pub struct Coarse {
+    /// Runoff-weighted upstream area (m²) along `hydro.flow_to`, same weighting as the
+    /// fine grid.
+    pub area_m2: Vec<f64>,
+    pub relief: Vec<ReliefInputs>,
+    /// Dry endorheic sink cells (land, no outflow, no lake).
+    pub sinks: Vec<u32>,
+}
+
+/// Runoff weight shared by the coarse and fine drainage areas.
+fn runoff_weight(runoff_mm: f64) -> f64 {
+    ((runoff_mm.max(0.0) + 50.0) / 400.0).clamp(0.1, 6.0)
+}
+
+impl Coarse {
+    pub fn new(world: &World, rm: &ReliefModel) -> Self {
+        let n = world.mesh.len();
+        let r2 = (world.radius_km() * 1000.0) * (world.radius_km() * 1000.0);
+        let relief: Vec<ReliefInputs> = (0..n).map(|c| relief_inputs(world, rm, c)).collect();
+        let (mut area_m2, mut sinks) = (vec![0.0; n], Vec::new());
+        if let Some(h) = world.hydro.as_ref() {
+            for c in 0..n {
+                area_m2[c] = world.mesh.area[c] * r2 * runoff_weight(f64::from(h.runoff_mm[c]));
+            }
+            // Kahn order on the flow forest (deterministic: FIFO from index order).
+            let mut indeg = vec![0u32; n];
+            for &d in &h.flow_to {
+                if d != crate::hydro::NO_FLOW {
+                    indeg[d as usize] += 1;
+                }
+            }
+            let mut q: Vec<u32> = (0..n as u32).filter(|&c| indeg[c as usize] == 0).collect();
+            let mut head = 0;
+            while head < q.len() {
+                let c = q[head] as usize;
+                head += 1;
+                let d = h.flow_to[c];
+                if d != crate::hydro::NO_FLOW {
+                    let d = d as usize;
+                    area_m2[d] += area_m2[c];
+                    indeg[d] -= 1;
+                    if indeg[d] == 0 {
+                        q.push(d as u32);
+                    }
+                }
+            }
+            for c in 0..n {
+                if h.flow_to[c] == crate::hydro::NO_FLOW
+                    && h.lake[c] == 0
+                    && world.elevation[c] >= 0.0
+                {
+                    sinks.push(c as u32);
+                }
+            }
+        }
+        Self {
+            area_m2,
+            relief,
+            sinks,
         }
     }
 }
@@ -90,8 +269,12 @@ pub struct Patch {
     pub nx: usize,
     pub ny: usize,
     pub height: Vec<f32>,
-    /// Runoff-weighted drainage area (km²) of the solution, for overlays.
+    /// Runoff-weighted drainage area (km²) of the solution, inflow from beyond the rim
+    /// included.
     pub area_km2: Vec<f32>,
+    /// D8 receiver direction (index into [`solver::OFFS`], [`solver::NO_DIR`] at base
+    /// levels): finer levels read it to inject this level's rivers at their rims.
+    pub dir: Vec<u8>,
     pub stats: SolveStats,
 }
 
@@ -212,9 +395,15 @@ fn detail_seed(world: &World) -> u64 {
 
 /// Coarse-surface inputs on a patch's cells (row-major), sampled sequentially.
 struct Sampled {
-    target: Vec<f64>,
-    fixed_h: Vec<Option<f64>>,
-    weight: Vec<f64>,
+    target: Vec<f32>,
+    kind: Vec<u8>,
+    /// Height of `BASE` cells (sea floor / lake level).
+    base_h: Vec<f32>,
+    weight: Vec<f32>,
+    smax: Vec<f32>,
+    a_crit: Vec<f32>,
+    /// σ₂₈ target, capped by the coarse elevation.
+    sigma: Vec<f32>,
 }
 
 /// Parent level used as target: its parameters and solved patches.
@@ -223,6 +412,8 @@ pub type Parent<'a> = Option<(&'a DetailParams, &'a PatchSet)>;
 #[allow(clippy::too_many_arguments)]
 fn sample_inputs(
     world: &World,
+    coarse: &Coarse,
+    rm: &ReliefModel,
     grid: &CubeGrid,
     parent: Parent,
     face: u8,
@@ -232,9 +423,15 @@ fn sample_inputs(
     ny: usize,
 ) -> Sampled {
     let n = nx * ny;
-    let mut target = Vec::with_capacity(n);
-    let mut fixed_h = Vec::with_capacity(n);
-    let mut weight = Vec::with_capacity(n);
+    let mut s = Sampled {
+        target: Vec::with_capacity(n),
+        kind: Vec::with_capacity(n),
+        base_h: Vec::with_capacity(n),
+        weight: Vec::with_capacity(n),
+        smax: Vec::with_capacity(n),
+        a_crit: Vec::with_capacity(n),
+        sigma: Vec::with_capacity(n),
+    };
     let mut sampler = Sampler::new(world);
     let mut hint = None;
     let hy = world.hydro.as_ref();
@@ -249,30 +446,44 @@ fn sample_inputs(
                 None => f64::from(sampler.elevation(p)),
                 Some((pp, set)) => f64::from(sample(world, pp, set, p).0),
             };
-            target.push(e);
-            let (t, w, c) = world.mesh.locate(p, hint);
-            hint = Some(c);
-            let c = c as usize;
-            let mut fh = if e < 0.0 { Some(e) } else { None };
+            s.target.push(e as f32);
+            let (t, w, _) = world.mesh.locate(p, hint);
+            hint = Some(t[0]);
+            let bary =
+                |f: &dyn Fn(usize) -> f64| (0..3).map(|k| f(t[k] as usize) * w[k]).sum::<f64>();
+            let e_bary = bary(&|c| f64::from(world.elevation[c]));
+            let (mut kind, mut bh) = if e < 0.0 {
+                (solver::BASE, e)
+            } else {
+                (solver::FREE, 0.0)
+            };
             let mut wr = 1.0;
             if let Some(h) = hy {
-                if h.lake[c] != 0 {
-                    fh = Some(f64::from(h.lake_level[c]));
+                // Lakes: the shoreline is the contour where the interpolated coarse bed meets
+                // the water level (not the blocky outline of the lake's mesh cells).
+                for &tk in &t {
+                    let c = tk as usize;
+                    if h.lake[c] != 0 && e_bary < f64::from(h.lake_level[c]) {
+                        kind = solver::BASE;
+                        bh = f64::from(h.lake_level[c]);
+                        break;
+                    }
                 }
-                let r = (0..3)
-                    .map(|k| f64::from(h.runoff_mm[t[k] as usize]).max(0.0) * w[k])
-                    .sum::<f64>();
-                wr = (r + 50.0) / 400.0;
+                wr = runoff_weight(bary(&|c| f64::from(h.runoff_mm[c])));
             }
-            fixed_h.push(fh);
-            weight.push(wr.clamp(0.1, 6.0));
+            let rel = |f: &dyn Fn(&ReliefInputs) -> f32| bary(&|c| f64::from(f(&coarse.relief[c])));
+            s.kind.push(kind);
+            s.base_h.push(bh as f32);
+            s.weight.push(wr as f32);
+            s.smax.push(rel(&|r| r.smax) as f32);
+            // Channel heads are compared with runoff-weighted area: scale them with the same
+            // weight (in wet climates too, not every cell is a channel).
+            s.a_crit.push((rel(&|r| r.a_crit) * wr.max(1.0)) as f32);
+            let cap = rm.elev_frac * e_bary.max(0.0) + 30.0;
+            s.sigma.push(rel(&|r| r.sigma28).min(cap) as f32);
         }
     }
-    Sampled {
-        target,
-        fixed_h,
-        weight,
-    }
+    s
 }
 
 /// Domain (core + margin) of a patch in face cell indices.
@@ -289,59 +500,275 @@ fn domain(grid: &CubeGrid, prm: &DetailParams, id: PatchId) -> (i64, i64, usize,
     (i0, j0, (i1 - i0) as usize, (j1 - j0) as usize)
 }
 
+/// A river reach of the level above (or of the coarse mesh) in this patch's face cell
+/// coordinates: from, to, runoff-weighted upstream area at `from` (m²).
+type Reach = ((f64, f64), (f64, f64), f64);
+
+/// Coarse-mesh reaches near a patch (level 0).
+fn coarse_reaches(
+    world: &World,
+    coarse: &Coarse,
+    grid: &CubeGrid,
+    face: u8,
+    centre: Vec3,
+    radius: f64,
+) -> Vec<Reach> {
+    let Some(h) = world.hydro.as_ref() else {
+        return Vec::new();
+    };
+    let cosr = math::cos(radius.min(1.2));
+    let mut out = Vec::new();
+    for c in 0..world.mesh.len() {
+        let d = h.flow_to[c];
+        if d == crate::hydro::NO_FLOW || world.elevation[c] < 0.0 {
+            continue;
+        }
+        let p = world.mesh.points[c];
+        if math::dot(p, centre) < cosr {
+            continue;
+        }
+        if let (Some(a), Some(b)) = (
+            grid.coords(face, p),
+            grid.coords(face, world.mesh.points[d as usize]),
+        ) {
+            out.push((a, b, coarse.area_m2[c]));
+        }
+    }
+    out
+}
+
+/// Parent-level reaches crossing the boundary of the box `[x0, x1) × [y0, y1)` (child cells), either way.
+fn parent_reaches(
+    world: &World,
+    grid: &CubeGrid,
+    (pp, set): (&DetailParams, &PatchSet),
+    face: u8,
+    (x0, x1, y0, y1): (f64, f64, f64, f64),
+) -> Vec<Reach> {
+    let gp = CubeGrid::new(world.radius_km(), pp.res_km);
+    let r = grid.delta / gp.delta;
+    let np = i64::from(gp.patches_per_side(pp.patch));
+    let ps = i64::from(pp.patch);
+    let inside = |x: f64, y: f64| x >= x0 && x < x1 && y >= y0 && y < y1;
+    let (bx0, bx1) = ((x0 * r).floor() as i64 - 2, (x1 * r).ceil() as i64 + 2);
+    let (by0, by1) = ((y0 * r).floor() as i64 - 2, (y1 * r).ceil() as i64 + 2);
+    let mut out = Vec::new();
+    for jj in by0..by1 {
+        for ii in bx0..bx1 {
+            let ring = ii < bx0 + 4 || ii >= bx1 - 4 || jj < by0 + 4 || jj >= by1 - 4;
+            if !ring {
+                continue;
+            }
+            let from = ((ii as f64 + 0.5) / r, (jj as f64 + 0.5) / r);
+            let id = PatchId {
+                face,
+                pi: ii.div_euclid(ps).clamp(0, np - 1) as u32,
+                pj: jj.div_euclid(ps).clamp(0, np - 1) as u32,
+            };
+            let Some(patch) = set.get(&id) else {
+                continue;
+            };
+            let (lx, ly) = (ii - patch.i0, jj - patch.j0);
+            if lx < 0 || ly < 0 || lx >= patch.nx as i64 || ly >= patch.ny as i64 {
+                continue;
+            }
+            let k = ly as usize * patch.nx + lx as usize;
+            let d = patch.dir[k];
+            if d == solver::NO_DIR {
+                continue;
+            }
+            let (ox, oy) = solver::OFFS[d as usize];
+            let to = (
+                ((ii + ox as i64) as f64 + 0.5) / r,
+                ((jj + oy as i64) as f64 + 0.5) / r,
+            );
+            if inside(to.0, to.1) != inside(from.0, from.1) {
+                out.push((from, to, f64::from(patch.area_km2[k]) * 1e6));
+            }
+        }
+    }
+    out
+}
+
+/// Cells (local indices) along a reach that lie inside the patch, in flow order.
+fn march((a, b): ((f64, f64), (f64, f64)), i0: i64, j0: i64, nx: usize, ny: usize) -> Vec<usize> {
+    let len = ((b.0 - a.0).abs().max((b.1 - a.1).abs()) * 4.0)
+        .ceil()
+        .max(1.0) as usize;
+    let mut out: Vec<usize> = Vec::new();
+    for s in 0..=len {
+        let t = s as f64 / len as f64;
+        let (x, y) = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+        let (lx, ly) = (x.floor() as i64 - i0, y.floor() as i64 - j0);
+        if lx < 0 || ly < 0 || lx >= nx as i64 || ly >= ny as i64 {
+            continue;
+        }
+        let c = ly as usize * nx + lx as usize;
+        if out.last() != Some(&c) {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// Solves one patch. Pure function of its arguments; sequential inside.
 pub fn solve_patch(
     world: &World,
+    coarse: &Coarse,
     grid: &CubeGrid,
     prm: &DetailParams,
     parent: Parent,
     id: PatchId,
 ) -> Patch {
     let (i0, j0, nx, ny) = domain(grid, prm, id);
-    let s = sample_inputs(world, grid, parent, id.face, i0, j0, nx, ny);
+    let n = nx * ny;
+    let s = sample_inputs(
+        world,
+        coarse,
+        &prm.relief,
+        grid,
+        parent,
+        id.face,
+        i0,
+        j0,
+        nx,
+        ny,
+    );
     // Physical cell size at the patch centre.
     let (cx, cy) = (i0 as f64 + nx as f64 * 0.5, j0 as f64 + ny as f64 * 0.5);
     let r_m = grid.radius_km * 1000.0;
     let pc = grid.point(id.face, cx, cy);
     let dx = math::angle(pc, grid.point(id.face, cx + 1.0, cy)) * r_m;
     let dy = math::angle(pc, grid.point(id.face, cx, cy + 1.0)) * r_m;
+    let cell_area = dx * dy;
     // Fine-scale perturbation seeds the first network; evaluated in 3D so it is identical
     // across patches and faces.
     let seed = detail_seed(world);
     let freq = grid.radius_km / (6.0 * prm.res_km);
-    let mut init = Vec::with_capacity(nx * ny);
-    let mut fixed = Vec::with_capacity(nx * ny);
     let jkey = Key(seed).derive("d8");
-    let jitter: Vec<u64> = (0..nx * ny)
+    let jitter: Vec<u32> = (0..n)
         .map(|c| {
             let (i, j) = (i0 + (c % nx) as i64, j0 + (c / nx) as i64);
-            jkey.hash(u64::from(id.face), i as u64, j as u64)
+            jkey.hash(u64::from(id.face), i as u64, j as u64) as u32
         })
         .collect();
+    let mut kind = s.kind;
+    let mut init = Vec::with_capacity(n);
     for y in 0..ny {
         for x in 0..nx {
             let c = y * nx + x;
             let rim = x == 0 || y == 0 || x == nx - 1 || y == ny - 1;
-            match s.fixed_h[c] {
-                Some(h) => {
-                    init.push(h);
-                    fixed.push(true);
+            let e = f64::from(s.target[c]);
+            if kind[c] == solver::BASE {
+                init.push(s.base_h[c]);
+                continue;
+            }
+            if rim {
+                kind[c] = solver::RIM;
+                init.push(e as f32);
+                continue;
+            }
+            let p = grid.point(
+                id.face,
+                (i0 + x as i64) as f64 + 0.5,
+                (j0 + y as i64) as f64 + 0.5,
+            );
+            let nz = noise::fbm(seed, math::scale(p, freq), 3, 2.0, 0.5);
+            let amp = if parent.is_some() {
+                3.0 + 0.005 * e.max(0.0)
+            } else {
+                10.0 + 0.02 * e.max(0.0)
+            };
+            init.push((e + nz * amp) as f32);
+        }
+    }
+    let box_ = (
+        (i0 + 1) as f64,
+        (i0 + nx as i64 - 1) as f64,
+        (j0 + 1) as f64,
+        (j0 + ny as i64 - 1) as f64,
+    );
+    let inside = |(x, y): (f64, f64)| x >= box_.0 && x < box_.1 && y >= box_.2 && y < box_.3;
+    // Dry endorheic sinks of the coarse network stay base levels (closed basins drain to
+    // them, not to the patch rim).
+    let radius = math::angle(pc, grid.point(id.face, i0 as f64, j0 as f64)) + world.mesh.spacing;
+    let sink_r = (2.0 / prm.res_km).max(1.5);
+    for &sc in &coarse.sinks {
+        let sp = world.mesh.points[sc as usize];
+        if math::angle(sp, pc) > radius {
+            continue;
+        }
+        let Some((sx, sy)) = grid.coords(id.face, sp) else {
+            continue;
+        };
+        let r = sink_r.ceil() as i64;
+        for jy in (sy.floor() as i64 - r)..=(sy.floor() as i64 + r) {
+            for ix in (sx.floor() as i64 - r)..=(sx.floor() as i64 + r) {
+                let (lx, ly) = (ix - i0, jy - j0);
+                if lx < 1 || ly < 1 || lx >= nx as i64 - 1 || ly >= ny as i64 - 1 {
+                    continue;
                 }
-                None => {
-                    let p = grid.point(
-                        id.face,
-                        (i0 + x as i64) as f64 + 0.5,
-                        (j0 + y as i64) as f64 + 0.5,
-                    );
-                    let nz = noise::fbm(seed, math::scale(p, freq), 3, 2.0, 0.5);
-                    let e = s.target[c];
-                    let amp = if parent.is_some() {
-                        3.0 + 0.005 * e.max(0.0)
-                    } else {
-                        10.0 + 0.02 * e.max(0.0)
-                    };
-                    init.push(if rim { e } else { e + nz * amp });
-                    fixed.push(rim);
+                let (ddx, ddy) = (ix as f64 + 0.5 - sx, jy as f64 + 0.5 - sy);
+                let c = ly as usize * nx + lx as usize;
+                if ddx * ddx + ddy * ddy <= sink_r * sink_r && kind[c] == solver::FREE {
+                    kind[c] = solver::BASE;
+                    init[c] = s.target[c];
+                }
+            }
+        }
+    }
+    // Rivers of the level above (the coarse mesh for level 0) enter through the rim with
+    // their full upstream area, and major ones may only leave where the level above says.
+    let reaches = match parent {
+        None => coarse_reaches(world, coarse, grid, id.face, pc, radius),
+        Some(pp) => parent_reaches(world, grid, pp, id.face, box_),
+    };
+    let mut inflow = vec![0.0f32; n];
+    let min_inflow = 20.0 * cell_area;
+    for &(a, b, area) in &reaches {
+        if inside(a) && !inside(b) && area >= f64::from(solver::BIG_RIVER_M2) {
+            // A major river leaves here: open the rim for big rivers around the crossing.
+            if let Some(&c) = march((a, b), i0, j0, nx, ny)
+                .iter()
+                .find(|&&c| kind[c] == solver::RIM || kind[c] == solver::RIM_OUT)
+            {
+                let (cx, cy) = ((c % nx) as i64, (c / nx) as i64);
+                for yy in (cy - 2).max(0)..=(cy + 2).min(ny as i64 - 1) {
+                    for xx in (cx - 2).max(0)..=(cx + 2).min(nx as i64 - 1) {
+                        let k = yy as usize * nx + xx as usize;
+                        if kind[k] == solver::RIM {
+                            kind[k] = solver::RIM_OUT;
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        if inside(a) || !inside(b) || area < min_inflow {
+            continue;
+        }
+        let cells = march((a, b), i0, j0, nx, ny);
+        if let Some(&c) = cells.iter().find(|&&c| {
+            let (x, y) = ((c % nx) as i64 + i0, (c / nx) as i64 + j0);
+            inside((x as f64 + 0.5, y as f64 + 0.5))
+        }) && kind[c] == solver::FREE
+        {
+            inflow[c] += area as f32;
+        }
+    }
+    // Wall off the rim around major inflows: their water has to find its way inwards
+    // (the initial priority-flood spills it over the lowest inward path).
+    const WALL_R: i64 = 8;
+    for (c, &q) in inflow.iter().enumerate() {
+        if q < solver::BIG_RIVER_M2 {
+            continue;
+        }
+        let (cx, cy) = ((c % nx) as i64, (c / nx) as i64);
+        for yy in (cy - WALL_R).max(0)..=(cy + WALL_R).min(ny as i64 - 1) {
+            for xx in (cx - WALL_R).max(0)..=(cx + WALL_R).min(nx as i64 - 1) {
+                let k = yy as usize * nx + xx as usize;
+                if kind[k] == solver::RIM {
+                    kind[k] = solver::WALL;
                 }
             }
         }
@@ -351,6 +778,7 @@ pub fn solve_patch(
         .unwrap_or(world.mesh.spacing * grid.radius_km);
     let mut sp = prm.solver;
     sp.blur = ((0.5 * lp_km / prm.res_km).round() as usize).max(1);
+    let scale = relief_scale(sp.blur as f64 * prm.res_km) as f32;
     let inp = solver::PatchInput {
         nx,
         ny,
@@ -358,20 +786,25 @@ pub fn solve_patch(
         dy,
         target: s.target,
         init,
-        fixed,
+        kind,
         weight: s.weight,
+        inflow,
+        smax: s.smax,
+        a_crit: s.a_crit,
+        sigma: s.sigma.iter().map(|&v| v * scale).collect(),
         jitter,
     };
-    let (h, area, stats) = solver::solve(&inp, &sp);
+    let out = solver::solve(&inp, &sp);
     Patch {
         id,
         i0,
         j0,
         nx,
         ny,
-        height: h.iter().map(|&v| v as f32).collect(),
-        area_km2: area.iter().map(|&v| (v * 1e-6) as f32).collect(),
-        stats,
+        height: out.height.iter().map(|&v| v as f32).collect(),
+        area_km2: out.area.iter().map(|&v| v * 1e-6).collect(),
+        dir: out.dir,
+        stats: out.stats,
     }
 }
 
@@ -448,21 +881,28 @@ pub struct HeightGrid {
 
 /// Solved patches by id. Callers may keep one across requests: entries never change.
 pub type PatchSet = BTreeMap<PatchId, Patch>;
-/// Solves every patch of one level needed for `points` that `cache` lacks (in parallel,
-/// in a fixed order) and inserts them. `parent` must already cover these patches'
-/// domains (see [`ensure_cascade`]).
+/// Solves the patches `ids` of one level that `cache` lacks (in parallel, in a fixed
+/// order) and inserts them. `parent` must already cover these patches' domains and
+/// parent rings (see [`ensure_cascade`]).
 pub fn ensure_patches(
     world: &World,
+    coarse: &Coarse,
     prm: &DetailParams,
     parent: Parent,
-    points: &[Vec3],
+    ids: &[PatchId],
     cache: &mut PatchSet,
 ) {
-    let need = needed(world, prm, points, cache);
     let grid = CubeGrid::new(world.radius_km(), prm.res_km);
+    let mut need: Vec<PatchId> = ids
+        .iter()
+        .copied()
+        .filter(|id| !cache.contains_key(id))
+        .collect();
+    need.sort_unstable();
+    need.dedup();
     let solved: Vec<Patch> = need
         .par_iter()
-        .map(|&id| solve_patch(world, &grid, prm, parent, id))
+        .map(|&id| solve_patch(world, coarse, &grid, prm, parent, id))
         .collect();
     for p in solved {
         cache.insert(p.id, p);
@@ -479,6 +919,42 @@ fn needed(world: &World, prm: &DetailParams, points: &[Vec3], cache: &PatchSet) 
     need.sort_unstable();
     need.dedup();
     need
+}
+
+/// Same-face parent patches that [`parent_reaches`] reads for patch `id`.
+fn parent_ring_ids(
+    world: &World,
+    prm: &DetailParams,
+    pp: &DetailParams,
+    id: PatchId,
+) -> Vec<PatchId> {
+    let grid = CubeGrid::new(world.radius_km(), prm.res_km);
+    let gp = CubeGrid::new(world.radius_km(), pp.res_km);
+    let (i0, j0, nx, ny) = domain(&grid, prm, id);
+    let r = grid.delta / gp.delta;
+    let np = i64::from(gp.patches_per_side(pp.patch));
+    let ps = i64::from(pp.patch);
+    let lo = |v: i64| {
+        ((v as f64 * r).floor() as i64 - 2)
+            .div_euclid(ps)
+            .clamp(0, np - 1) as u32
+    };
+    let hi = |v: i64| {
+        ((v as f64 * r).ceil() as i64 + 2)
+            .div_euclid(ps)
+            .clamp(0, np - 1) as u32
+    };
+    let mut out = Vec::new();
+    for pj in lo(j0 + 1)..=hi(j0 + ny as i64 - 1) {
+        for pi in lo(i0 + 1)..=hi(i0 + nx as i64 - 1) {
+            out.push(PatchId {
+                face: id.face,
+                pi,
+                pj,
+            });
+        }
+    }
+    out
 }
 
 /// Eroded height (and drainage area) at `p` from solved patches of one level.
@@ -538,13 +1014,23 @@ impl Cascade {
     }
 }
 
-/// Per-level patch caches of a cascade.
-#[derive(Clone, Debug, Default)]
+/// Per-level patch caches of a cascade, plus the coarse-world fields they share.
+#[derive(Default)]
 pub struct CascadeCache {
     pub sets: Vec<PatchSet>,
+    pub coarse: Option<Coarse>,
 }
 
 impl CascadeCache {
+    /// An empty cache sized for `cascade`, with the coarse-world fields already built
+    /// (hosts that call [`solve_patch`] themselves pass `cache.coarse`).
+    pub fn for_world(world: &World, cascade: &Cascade) -> Self {
+        Self {
+            sets: (0..cascade.levels.len()).map(|_| PatchSet::new()).collect(),
+            coarse: Some(Coarse::new(world, &cascade.levels[0].relief)),
+        }
+    }
+
     pub fn patches(&self) -> usize {
         self.sets.iter().map(BTreeMap::len).sum()
     }
@@ -562,51 +1048,94 @@ pub fn ensure_cascade(
     if cache.sets.len() < cascade.levels.len() {
         cache.sets.resize_with(cascade.levels.len(), PatchSet::new);
     }
+    let need = needed(world, &cascade.levels[level], points, &cache.sets[level]);
+    ensure_ids(world, cascade, level, &need, cache);
+}
+
+/// Level-`level - 1` patches that solving the level-`level` patches `need` reads, not yet
+/// in `have` (sorted, deduplicated). Parent coverage of the patches' whole domains: parent
+/// blend bands are ≥ 4 parent cells wide, so sampling every 8 child cells (≤ 2 parent
+/// cells at a 4× ratio) plus the rim finds every parent patch with non-zero weight. The
+/// same-face parents whose rivers cross the rim are added explicitly.
+fn parent_needs(
+    world: &World,
+    cascade: &Cascade,
+    level: usize,
+    need: &[PatchId],
+    have: &PatchSet,
+) -> Vec<PatchId> {
     let prm = &cascade.levels[level];
-    let need = needed(world, prm, points, &cache.sets[level]);
-    if need.is_empty() {
-        return;
-    }
-    if level > 0 {
-        // Parent coverage of the new patches' whole domains. Parent blend bands are
-        // ≥ 4 parent cells wide, so sampling every 8 child cells (≤ 2 parent cells at a
-        // 4× ratio) plus the rim finds every parent patch with non-zero weight.
-        let grid = CubeGrid::new(world.radius_km(), prm.res_km);
-        let mut pts = Vec::new();
-        for &id in &need {
-            let (i0, j0, nx, ny) = domain(&grid, prm, id);
-            for y in 0..ny {
-                for x in 0..nx {
-                    let rim = x == 0 || y == 0 || x == nx - 1 || y == ny - 1;
-                    if rim || (x % 8 == 0 && y % 8 == 0) {
-                        pts.push(grid.point(
-                            id.face,
-                            (i0 + x as i64) as f64 + 0.5,
-                            (j0 + y as i64) as f64 + 0.5,
-                        ));
-                    }
+    let pp = &cascade.levels[level - 1];
+    let grid = CubeGrid::new(world.radius_km(), prm.res_km);
+    let mut pts = Vec::new();
+    let mut ring = Vec::new();
+    for &id in need {
+        let (i0, j0, nx, ny) = domain(&grid, prm, id);
+        for y in 0..ny {
+            for x in 0..nx {
+                let rim = x == 0 || y == 0 || x == nx - 1 || y == ny - 1;
+                if rim || (x % 8 == 0 && y % 8 == 0) {
+                    pts.push(grid.point(
+                        id.face,
+                        (i0 + x as i64) as f64 + 0.5,
+                        (j0 + y as i64) as f64 + 0.5,
+                    ));
                 }
             }
         }
-        ensure_cascade(world, cascade, level - 1, &pts, cache);
+        ring.extend(parent_ring_ids(world, prm, pp, id));
     }
+    let mut up = needed(world, pp, &pts, have);
+    up.extend(ring.into_iter().filter(|id| !have.contains_key(id)));
+    up.sort_unstable();
+    up.dedup();
+    up
+}
+
+fn ensure_ids(
+    world: &World,
+    cascade: &Cascade,
+    level: usize,
+    need: &[PatchId],
+    cache: &mut CascadeCache,
+) {
+    if need.is_empty() {
+        return;
+    }
+    let prm = &cascade.levels[level];
+    if level > 0 {
+        let up = parent_needs(world, cascade, level, need, &cache.sets[level - 1]);
+        ensure_ids(world, cascade, level - 1, &up, cache);
+    }
+    let coarse = cache
+        .coarse
+        .get_or_insert_with(|| Coarse::new(world, &cascade.levels[0].relief));
     let (above, rest) = cache.sets.split_at_mut(level);
     let parent = if level > 0 {
         Some((&cascade.levels[level - 1], &above[level - 1]))
     } else {
         None
     };
-    ensure_patches(world, prm, parent, points, &mut rest[0]);
+    ensure_patches(world, coarse, prm, parent, need, &mut rest[0]);
 }
 
 /// Eroded heights for a lat/lon box at the cascade's finest resolution.
 pub fn erode_region(world: &World, bbox: GeoBox, cascade: &Cascade) -> HeightGrid {
+    erode_region_cached(world, bbox, cascade, &mut CascadeCache::default())
+}
+
+/// [`erode_region`] reusing (and filling) a cache.
+pub fn erode_region_cached(
+    world: &World,
+    bbox: GeoBox,
+    cascade: &Cascade,
+    cache: &mut CascadeCache,
+) -> HeightGrid {
     let prm = cascade.finest();
     let (w, h) = bbox.raster(prm.res_km, world.radius_km());
     let pts: Vec<Vec3> = (0..w * h).map(|i| bbox.pixel(w, h, i % w, i / w)).collect();
-    let mut cache = CascadeCache::default();
     let last = cascade.levels.len() - 1;
-    ensure_cascade(world, cascade, last, &pts, &mut cache);
+    ensure_cascade(world, cascade, last, &pts, cache);
     let set = &cache.sets[last];
     let vals: Vec<(f32, f32)> = pts
         .par_iter()
@@ -639,7 +1168,8 @@ pub fn try_sample(world: &World, prm: &DetailParams, patches: &PatchSet, p: Vec3
 /// Read-only counterpart of [`ensure_cascade`]: the patches it would solve, per level
 /// (index = level, coarsest first). Lets a host solve them off a shared cache that tile
 /// readers keep using meanwhile (solve level `k` with [`solve_patch`] against the cache's
-/// level `k - 1`, in order). Mirrors `ensure_cascade`'s parent-coverage sampling.
+/// level `k - 1`, in order, passing the cache's [`Coarse`]; see [`CascadeCache::for_world`]).
+/// Shares `ensure_cascade`'s parent-coverage logic (`parent_needs`).
 pub fn plan_cascade(
     world: &World,
     cascade: &Cascade,
@@ -651,34 +1181,28 @@ pub fn plan_cascade(
     let mut plan = vec![Vec::new(); level + 1];
     let prm = &cascade.levels[level];
     let need = needed(world, prm, points, cache.sets.get(level).unwrap_or(&empty));
+    plan_ids(world, cascade, level, need, cache, &mut plan);
+    plan
+}
+
+fn plan_ids(
+    world: &World,
+    cascade: &Cascade,
+    level: usize,
+    need: Vec<PatchId>,
+    cache: &CascadeCache,
+    plan: &mut [Vec<PatchId>],
+) {
     if need.is_empty() {
-        return plan;
+        return;
     }
     if level > 0 {
-        let grid = CubeGrid::new(world.radius_km(), prm.res_km);
-        let mut pts = Vec::new();
-        for &id in &need {
-            let (i0, j0, nx, ny) = domain(&grid, prm, id);
-            for y in 0..ny {
-                for x in 0..nx {
-                    let rim = x == 0 || y == 0 || x == nx - 1 || y == ny - 1;
-                    if rim || (x % 8 == 0 && y % 8 == 0) {
-                        pts.push(grid.point(
-                            id.face,
-                            (i0 + x as i64) as f64 + 0.5,
-                            (j0 + y as i64) as f64 + 0.5,
-                        ));
-                    }
-                }
-            }
-        }
-        let above = plan_cascade(world, cascade, level - 1, &pts, cache);
-        for (k, ids) in above.into_iter().enumerate() {
-            plan[k] = ids;
-        }
+        let empty = PatchSet::new();
+        let have = cache.sets.get(level - 1).unwrap_or(&empty);
+        let up = parent_needs(world, cascade, level, &need, have);
+        plan_ids(world, cascade, level - 1, up, cache, plan);
     }
     plan[level] = need;
-    plan
 }
 
 /// Patch ids of `level` with non-zero weight at any of `points` (sorted, deduplicated).
@@ -690,6 +1214,7 @@ impl Patch {
     /// Approximate heap size in bytes.
     pub fn bytes(&self) -> usize {
         (self.height.capacity() + self.area_km2.capacity()) * std::mem::size_of::<f32>()
+            + self.dir.capacity()
     }
 }
 
