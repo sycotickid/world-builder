@@ -72,7 +72,7 @@ pub fn fallback_climate(world: &World) -> Climate {
     let coast = coast_distance_km(world, 4000.0);
     let key = Key::from_seed(&world.config.seed).derive("fallback-climate");
     let (st, sp) = (key.derive("temp").0, key.derive("precip").0);
-    let tilt = world.config.planet.axial_tilt_deg.abs().min(60.0);
+    let tilt = crate::config::obliquity_from_tilt(world.config.planet.axial_tilt_deg).min(60.0);
     let season_k = tilt / 23.44;
     let shift = (8.0 * season_k).min(20.0);
 
@@ -152,37 +152,50 @@ pub fn fallback_climate(world: &World) -> Climate {
 }
 
 /// Monthly Thornthwaite potential evapotranspiration (mm/month), with day-length and
-/// month-length correction. Above 26.5 °C the Willmott et al. (1985) extension is used.
+/// month-length correction. Above 26.5 °C the Willmott et al. (1985) extension is used,
+/// held at its maximum (37.5 °C, ≈ 188 mm/month before corrections) for hotter months: the
+/// quadratic turns down and reaches 0 near 58 °C, which would make hot worlds look humid.
+/// `tilt_deg` is the planet's axial tilt (any value; folded to its obliquity) and day length
+/// uses the exact solar declination `asin(sin ε · sin λ)`. Biomes and the hydrology water
+/// balance share this one implementation.
 pub fn pet_thornthwaite(t: &[f32; 12], lat_deg: f64, tilt_deg: f64) -> [f32; 12] {
+    let t64: [f64; 12] = std::array::from_fn(|m| f64::from(t[m]));
+    let pet = pet_thornthwaite_f64(&t64, lat_deg, tilt_deg);
+    std::array::from_fn(|m| pet[m] as f32)
+}
+
+/// [`pet_thornthwaite`] on f64 monthly temperatures (°C), returning f64 mm/month.
+pub fn pet_thornthwaite_f64(t: &[f64; 12], lat_deg: f64, tilt_deg: f64) -> [f64; 12] {
     let mut heat = 0.0f64;
     for &tm in t {
         if tm > 0.0 {
-            heat += math::pow(f64::from(tm) / 5.0, 1.514);
+            heat += math::pow(tm / 5.0, 1.514);
         }
     }
-    let mut out = [0f32; 12];
+    let mut out = [0f64; 12];
     if heat <= 0.0 {
         return out;
     }
     let a = 6.75e-7 * heat * heat * heat - 7.71e-5 * heat * heat + 1.792e-2 * heat + 0.49239;
     let phi = lat_deg.clamp(-89.5, 89.5).to_radians();
     let tan_phi = math::tan(phi);
-    let tilt = tilt_deg.to_radians();
+    let sin_obl = math::sin(crate::config::obliquity_from_tilt(tilt_deg).to_radians());
     for m in 0..12 {
-        let tm = f64::from(t[m]);
+        let tm = t[m];
         if tm <= 0.0 {
             continue;
         }
         let base = if tm >= 26.5 {
-            -415.85 + 32.24 * tm - 0.43 * tm * tm
+            let th = tm.min(37.5);
+            -415.85 + 32.24 * th - 0.43 * th * th
         } else {
             16.0 * math::pow(10.0 * tm / heat, a)
         };
         let doy = 15.0 + 30.42 * m as f64;
-        let decl = tilt * math::sin(math::TAU * (doy - 80.0) / 365.0);
+        let decl = math::asin(sin_obl * math::sin(math::TAU * (doy - 80.0) / 365.0));
         let cos_w = (-tan_phi * math::tan(decl)).clamp(-1.0, 1.0);
         let day_h = 24.0 * math::acos(cos_w) / math::PI;
-        out[m] = (base.max(0.0) * (day_h / 12.0) * (f64::from(MONTH_DAYS[m]) / 30.0)) as f32;
+        out[m] = base.max(0.0) * (day_h / 12.0) * (f64::from(MONTH_DAYS[m]) / 30.0);
     }
     out
 }

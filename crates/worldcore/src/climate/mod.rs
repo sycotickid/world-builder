@@ -278,7 +278,8 @@ pub fn simulate_with(world: &World, ctx: &Ctx, opts: &Options) -> StageResult<Cl
                 .declination
                 .to_degrees()
         }),
-        tilt: cfg.planet.axial_tilt_deg,
+        // Season strength: the maximum |declination| (obliquity), not the raw tilt.
+        tilt: cfg.planet.obliquity_deg(),
     };
     let fine = &world.mesh;
     let nf = fine.len();

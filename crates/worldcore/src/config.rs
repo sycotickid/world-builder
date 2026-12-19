@@ -47,6 +47,23 @@ impl Default for WorldConfig {
     }
 }
 
+/// Axial tilt folded into 0–180° (non-finite → Earth's 23.4°).
+pub fn fold_tilt(tilt_deg: f64) -> f64 {
+    let t = if tilt_deg.is_finite() {
+        tilt_deg.rem_euclid(360.0)
+    } else {
+        23.4
+    };
+    if t > 180.0 { 360.0 - t } else { t }
+}
+
+/// Effective obliquity (0–90°) of an axial tilt in degrees (any value): see
+/// [`PlanetConfig::obliquity_deg`].
+pub fn obliquity_from_tilt(tilt_deg: f64) -> f64 {
+    let t = fold_tilt(tilt_deg);
+    if t > 90.0 { 180.0 - t } else { t }
+}
+
 /// `v` if finite, else `default`.
 fn finite_or(v: f64, default: f64) -> f64 {
     if v.is_finite() { v } else { default }
@@ -181,19 +198,13 @@ impl PlanetConfig {
     /// Axial tilt folded into 0–180° (a negative tilt is the same obliquity seen from the
     /// other pole; above 90° the planet rotates retrograde).
     pub fn tilt_deg(&self) -> f64 {
-        let t = if self.axial_tilt_deg.is_finite() {
-            self.axial_tilt_deg.rem_euclid(360.0)
-        } else {
-            23.4
-        };
-        if t > 180.0 { 360.0 - t } else { t }
+        fold_tilt(self.axial_tilt_deg)
     }
     /// Effective obliquity for seasons (0–90°): `asin(|sin tilt|)`. Equal to the tilt up to
     /// 90°; a retrograde tilt `t` has the seasons of `180° − t`. The maximum solar
     /// declination is this angle.
     pub fn obliquity_deg(&self) -> f64 {
-        let t = self.tilt_deg();
-        if t > 90.0 { 180.0 - t } else { t }
+        obliquity_from_tilt(self.axial_tilt_deg)
     }
     /// Solar constant (W/m²), kept positive and finite.
     pub fn solar_constant_wm2(&self) -> f64 {
