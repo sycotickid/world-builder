@@ -121,7 +121,8 @@ impl Rates {
 }
 
 /// Adds one parcel's surface-process exchange to `l` (`removed`/`deposited` m of column,
-/// `rock` m of crustal rock among `removed`, `sed` m of sediment among it).
+/// `rock` m of crustal rock among `removed`, `sed` m of sediment among it, `buried` m of
+/// sediment turned to crust).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn record_surface(
     l: &mut Ledger,
@@ -134,7 +135,9 @@ pub(crate) fn record_surface(
     rock: f32,
     sed: f32,
     deposited: f32,
+    buried: f32,
 ) {
+    l.buried += f64::from(buried) * area;
     if is_cont(crust) {
         l.rock_eroded += f64::from(rock) * area;
         l.sed_eroded += f64::from(sed) * area;
