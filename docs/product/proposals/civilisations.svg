@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="460" viewBox="0 0 960 460" font-family="Segoe UI, system-ui, sans-serif">
+  <rect width="960" height="460" fill="#05060a"/>
+  <text x="20" y="30" fill="#8c94a8" font-size="13">Proposal 19: Peoples roster (left), edit sheet with style samples (right), homelands in Setup (bottom)</text>
+  <!-- roster -->
+  <g transform="translate(20,45)">
+    <rect width="520" height="250" rx="8" fill="#0d1018" stroke="#2f3850"/>
+    <text x="16" y="26" fill="#e6e8ee" font-size="15" font-weight="600">Peoples of Ostara</text>
+    <rect x="300" y="10" width="96" height="24" rx="4" fill="#1a2030" stroke="#2f3850"/><text x="348" y="27" fill="#c9d1e3" font-size="12" text-anchor="middle">Import pack</text>
+    <rect x="404" y="10" width="100" height="24" rx="4" fill="#1a2030" stroke="#2f3850"/><text x="454" y="27" fill="#c9d1e3" font-size="12" text-anchor="middle">Export pack</text>
+    <g transform="translate(16,50)">
+      <rect width="488" height="52" rx="6" fill="#141a28" stroke="#4d7cff"/>
+      <circle cx="16" cy="18" r="7" fill="#e69f00"/>
+      <text x="32" y="23" fill="#e6e8ee" font-size="14" font-weight="600">The Varn</text>
+      <text x="110" y="23" fill="#8c94a8" font-size="12">was: the Riverfolk</text>
+      <text x="476" y="23" fill="#c9d1e3" font-size="12" text-anchor="end">3 regions · 41 towns · 2.1 M</text>
+      <text x="32" y="42" fill="#8c94a8" font-size="12" font-style="italic">"Fjord-raiders turned traders…" · names: your list (24)</text>
+    </g>
+    <g transform="translate(16,110)">
+      <rect width="488" height="52" rx="6" fill="#111622" stroke="#232a3a"/>
+      <circle cx="16" cy="18" r="7" fill="#56b4e9"/>
+      <text x="32" y="23" fill="#e6e8ee" font-size="14" font-weight="600">The Selzaren</text>
+      <text x="140" y="23" fill="#8c94a8" font-size="12">generated</text>
+      <text x="476" y="23" fill="#c9d1e3" font-size="12" text-anchor="end">5 regions · 66 towns · 3.4 M</text>
+      <text x="32" y="42" fill="#8c94a8" font-size="12">naming: "Hard coast" — Brashora, Kelvane, Durrow</text>
+    </g>
+    <g transform="translate(16,170)">
+      <rect width="488" height="30" rx="6" fill="#111622" stroke="#232a3a"/>
+      <circle cx="16" cy="15" r="7" fill="#56b4e9" opacity="0.4"/>
+      <text x="32" y="20" fill="#8c94a8" font-size="13">Hollow Kin · merged into The Selzaren</text>
+      <text x="476" y="20" fill="#4d7cff" font-size="12" text-anchor="end">Unmerge</text>
+    </g>
+    <text x="32" y="232" fill="#4d7cff" font-size="13">+ Replace all generated peoples…</text>
+  </g>
+  <!-- edit sheet -->
+  <g transform="translate(560,45)">
+    <rect width="380" height="250" rx="8" fill="#0d1018" stroke="#2f3850"/>
+    <text x="16" y="26" fill="#e6e8ee" font-size="15" font-weight="600">Edit people</text>
+    <text x="16" y="52" fill="#8c94a8" font-size="12">Name</text>
+    <rect x="80" y="38" width="200" height="22" rx="4" fill="#141a28" stroke="#2f3850"/><text x="88" y="54" fill="#e6e8ee" font-size="13">The Varn</text>
+    <text x="292" y="54" fill="#8c94a8" font-size="12">Colour</text><rect x="338" y="40" width="22" height="18" rx="3" fill="#e69f00"/>
+    <text x="16" y="84" fill="#8c94a8" font-size="12">Place names (largest first)</text>
+    <rect x="16" y="90" width="348" height="46" rx="4" fill="#141a28" stroke="#2f3850"/>
+    <text x="24" y="106" fill="#e6e8ee" font-size="12">Skarholm · Vennick · Tollvik · Hrafnby …</text>
+    <text x="24" y="124" fill="#8c94a8" font-size="11">more names are generated in the same style</text>
+    <text x="16" y="160" fill="#8c94a8" font-size="12">Naming style (when no list)</text>
+    <rect x="16" y="166" width="348" height="44" rx="4" fill="#141a28" stroke="#2f3850"/>
+    <text x="24" y="183" fill="#e6e8ee" font-size="12">● Northern — Skarvik, Holmby, Tjarn</text>
+    <text x="24" y="201" fill="#8c94a8" font-size="12">○ Hard coast — Brashora, Kelvane, Durrow</text>
+    <text x="16" y="236" fill="#8c94a8" font-size="12">Merge into: — · </text><text x="112" y="236" fill="#4d7cff" font-size="12">Show on map</text>
+    <rect x="290" y="222" width="74" height="22" rx="4" fill="#4d7cff"/><text x="327" y="237" fill="#fff" font-size="12" text-anchor="middle">Save</text>
+  </g>
+  <!-- homelands -->
+  <g transform="translate(20,310)">
+    <rect width="920" height="130" rx="8" fill="#0d1018" stroke="#2f3850"/>
+    <text x="16" y="26" fill="#e6e8ee" font-size="15" font-weight="600">Setup › People › Homelands</text>
+    <circle cx="28" cy="52" r="6" fill="#e69f00"/><text x="44" y="57" fill="#e6e8ee" font-size="13">The Varn</text>
+    <text x="180" y="57" fill="#c9d1e3" font-size="12">62.1°N 8.4°E · from 14 000 years ago · size 200 · names: Varn pack (24)</text><text x="890" y="57" fill="#4d7cff" font-size="12" text-anchor="end">Edit</text>
+    <circle cx="28" cy="80" r="6" fill="#8c94a8"/><text x="44" y="85" fill="#8c94a8" font-size="13">Unnamed people</text>
+    <text x="180" y="85" fill="#c9d1e3" font-size="12">12.0°S 31.5°E · from 9 000 years ago</text><text x="890" y="85" fill="#4d7cff" font-size="12" text-anchor="end">Give it a name…</text>
+    <rect x="16" y="98" width="120" height="22" rx="4" fill="#1a2030" stroke="#2f3850"/><text x="76" y="113" fill="#c9d1e3" font-size="12" text-anchor="middle">+ Place homeland</text>
+    <rect x="146" y="98" width="140" height="22" rx="4" fill="#1a2030" stroke="#2f3850"/><text x="216" y="113" fill="#c9d1e3" font-size="12" text-anchor="middle">Use a people pack…</text>
+    <text x="890" y="113" fill="#8c94a8" font-size="11" text-anchor="end">Names only: the simulation and the recipe's terrain are unchanged</text>
+  </g>
+</svg>
