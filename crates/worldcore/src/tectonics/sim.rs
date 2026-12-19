@@ -359,6 +359,9 @@ struct Cell {
     /// Collision between (winner, loser) plates, if any.
     collision: Option<(u16, u16)>,
     src: u32,
+    /// Gap cell whose stratigraphy and volcanic record it takes from the previous step's
+    /// state (itself when a gap persists, a neighbour when one fills it); `u32::MAX` if none.
+    fill: u32,
 }
 
 impl SimState {
@@ -641,6 +644,7 @@ impl SimState {
                     upl: rf.upl[s],
                     collision: None,
                     src: s as u32,
+                    fill: u32::MAX,
                 };
                 match nf {
                     0 => {
@@ -677,6 +681,7 @@ impl SimState {
                                 upl: st.upl[c],
                                 collision: None,
                                 src: u32::MAX,
+                                fill: u32::MAX,
                             }
                         } else if torn
                             && is_cont(st.crust[c])
@@ -695,20 +700,65 @@ impl SimState {
                                 upl: st.upl[c],
                                 collision: None,
                                 src: u32::MAX,
+                                fill: u32::MAX,
                             }
-                        } else {
+                        } else if st.src[c] == u32::MAX
+                            && st.plate[c] == plate
+                            && st.crust[c] == CrustType::Oceanic as u8
+                        {
+                            // Still a gap since the last step: the crust that filled it keeps
+                            // ageing until the next resample makes it part of the reference.
                             Cell {
                                 plate,
-                                crust: CrustType::Oceanic as u8,
-                                age: 0.0,
-                                thick: OCEAN_THICKNESS,
-                                uplift: 0.0,
-                                surf: ridge_surf,
-                                sed: 0.0,
-                                exhum: 0.0,
-                                upl: 0.0,
+                                crust: st.crust[c],
+                                age: st.age[c],
+                                thick: st.thick[c],
+                                uplift: st.uplift[c],
+                                surf: st.surf[c],
+                                sed: st.sed[c],
+                                exhum: st.exhum[c],
+                                upl: st.upl[c],
                                 collision: None,
                                 src: u32::MAX,
+                                fill: c as u32,
+                            }
+                        } else {
+                            // New ocean floor only where the plates around the gap move apart.
+                            // Along a transform or a convergent boundary the gap is a
+                            // cell-scale rounding hole (paired with an overlap nearby), and
+                            // the neighbouring ocean floor fills it.
+                            let fill = (gap_opening(mesh, st, c) <= 0.0)
+                                .then(|| fill_source(mesh, st, c, plate))
+                                .flatten();
+                            match fill {
+                                Some(f) => Cell {
+                                    plate,
+                                    crust: CrustType::Oceanic as u8,
+                                    age: st.age[f],
+                                    thick: st.thick[f],
+                                    uplift: 0.0,
+                                    surf: st.surf[f],
+                                    sed: st.sed[f],
+                                    exhum: 0.0,
+                                    upl: 0.0,
+                                    collision: None,
+                                    src: u32::MAX,
+                                    fill: f as u32,
+                                },
+                                None => Cell {
+                                    plate,
+                                    crust: CrustType::Oceanic as u8,
+                                    age: 0.0,
+                                    thick: OCEAN_THICKNESS,
+                                    uplift: 0.0,
+                                    surf: ridge_surf,
+                                    sed: 0.0,
+                                    exhum: 0.0,
+                                    upl: 0.0,
+                                    collision: None,
+                                    src: u32::MAX,
+                                    fill: u32::MAX,
+                                },
                             }
                         }
                     }
@@ -747,6 +797,20 @@ impl SimState {
                 }
             })
             .collect();
+        // Columns of the cells that fill other gaps, read before any is overwritten.
+        let filled: Vec<(usize, super::strata::Column)> = cells
+            .iter()
+            .enumerate()
+            .filter(|(c, cell)| cell.fill != u32::MAX && cell.fill as usize != *c)
+            .map(|(c, cell)| {
+                let col = self
+                    .strata
+                    .get(cell.fill as usize)
+                    .copied()
+                    .unwrap_or_default();
+                (c, col)
+            })
+            .collect();
         for (c, cell) in cells.iter().enumerate() {
             self.plate[c] = cell.plate;
             self.crust[c] = cell.crust;
@@ -761,7 +825,13 @@ impl SimState {
             // copied crust takes its reference column, a rift keeps its own, new ocean
             // floor starts bare.
             if self.strata.len() == n {
-                if cell.src != u32::MAX {
+                if cell.fill != u32::MAX {
+                    if cell.fill as usize != c {
+                        if let Ok(i) = filled.binary_search_by_key(&c, |x| x.0) {
+                            self.strata[c] = filled[i].1;
+                        }
+                    }
+                } else if cell.src != u32::MAX {
                     self.strata[c] = self
                         .reference
                         .strata
@@ -775,7 +845,7 @@ impl SimState {
             // The volcanic record rides with the reference crust (kept out of `Cell` to keep
             // the advection pass lean): a rift gap keeps its own, new ocean floor has none.
             self.volc[c] = match cell.src {
-                u32::MAX if is_cont(cell.crust) => self.volc[c],
+                u32::MAX if cell.fill as usize == c || is_cont(cell.crust) => self.volc[c],
                 u32::MAX => Volc::NONE,
                 s => self.reference.volc[s as usize],
             };
@@ -2132,6 +2202,73 @@ pub fn relax_stable(th: f32, tgt: f32, hops: u8, ef: f32, ek: f32) -> f32 {
     } else {
         th
     }
+}
+
+/// Rate (rad/Myr) at which the plates around gap cell `c` move apart: the largest, over pairs
+/// of plates within two cells, of the rate of change of the distance between their local
+/// crust centroids. Positive at a spreading ridge, about zero along a transform, negative
+/// where plates converge.
+fn gap_opening(mesh: &SphereMesh, st: &SimState, c: usize) -> f64 {
+    let mut ids = [u16::MAX; 8];
+    let mut sums = [[0.0f64; 3]; 8];
+    let mut k = 0;
+    let mut add = |x: usize| {
+        if st.src[x] == u32::MAX {
+            return;
+        }
+        let p = st.plate[x];
+        let i = match ids[..k].iter().position(|&q| q == p) {
+            Some(i) => i,
+            None if k < ids.len() => {
+                ids[k] = p;
+                k += 1;
+                k - 1
+            }
+            None => return,
+        };
+        sums[i] = math::add(sums[i], mesh.points[x]);
+    };
+    let mut ring = [u32::MAX; 64];
+    let mut nr = 0;
+    for &a in mesh.neighbors(c) {
+        for &b in std::iter::once(&a).chain(mesh.neighbors(a as usize)) {
+            if b as usize != c && !ring[..nr].contains(&b) && nr < ring.len() {
+                ring[nr] = b;
+                nr += 1;
+            }
+        }
+    }
+    for &x in &ring[..nr] {
+        add(x as usize);
+    }
+    let mut best = f64::NEG_INFINITY;
+    for i in 0..k {
+        for j in i + 1..k {
+            let (xi, xj) = (math::normalize(sums[i]), math::normalize(sums[j]));
+            let d = math::sub(xj, xi);
+            let len = math::len(d);
+            if len < 1e-12 {
+                continue;
+            }
+            let rel = math::sub(
+                st.plates[ids[j] as usize].velocity(xj),
+                st.plates[ids[i] as usize].velocity(xi),
+            );
+            best = best.max(math::dot(rel, d) / len);
+        }
+    }
+    best
+}
+
+/// Oceanic crust next to gap cell `c` to fill it from where the plates are not moving apart:
+/// the same plate's first oceanic neighbour, else any oceanic neighbour (previous step).
+fn fill_source(mesh: &SphereMesh, st: &SimState, c: usize, plate: u16) -> Option<usize> {
+    let nbs = mesh.neighbors(c);
+    let ocean = |x: usize| st.crust[x] == CrustType::Oceanic as u8;
+    nbs.iter()
+        .map(|&x| x as usize)
+        .find(|&x| st.plate[x] == plate && ocean(x))
+        .or_else(|| nbs.iter().map(|&x| x as usize).find(|&x| ocean(x)))
 }
 
 /// Unit tangent at `p` pointing toward `q`.
