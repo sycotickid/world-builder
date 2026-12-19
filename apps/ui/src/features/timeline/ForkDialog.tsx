@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Modal } from "../../components/Modal";
 import { useStore } from "../../store";
 import { AtmosphereSection, ClimateSection, TectonicsParams } from "../setup/sections";
-import { forkAt } from "./actions";
+import { forkAt, snapTime } from "./actions";
 
 /** Fork a new branch at `tMyr` with a patched config (mantle heat, CO₂, …). */
 export function ForkDialog({ tMyr, onClose }: { tMyr: number; onClose: () => void }) {
@@ -28,6 +28,7 @@ export function ForkDialog({ tMyr, onClose }: { tMyr: number; onClose: () => voi
           <button onClick={onClose}>Cancel</button>
           <button
             className="primary-inline"
+            disabled={!Number.isFinite(t)}
             onClick={() => {
               onClose();
               void forkAt(t, cfg, name.trim() || "fork");
@@ -45,7 +46,7 @@ export function ForkDialog({ tMyr, onClose }: { tMyr: number; onClose: () => voi
         </div>
         <div className="field">
           <label htmlFor="fork-t">Fork at (Myr)</label>
-          <input id="fork-t" type="number" value={t} step={project.config.timeline.frameIntervalMyr} onChange={(e) => setT(Number(e.target.value))} />
+          <input id="fork-t" type="number" value={Number.isFinite(t) ? t : ""} step={project.config.timeline.frameIntervalMyr} onChange={(e) => setT(e.target.value === "" ? NaN : Number(e.target.value))} onBlur={() => Number.isFinite(t) && setT(snapTime(t))} />
         </div>
       </div>
       <p className="hint">The new branch starts from the exact state at this time and runs with the parameters below.</p>

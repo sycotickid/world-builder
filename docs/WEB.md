@@ -36,6 +36,11 @@ apps/ui (React)  ──EngineAPI──►  WasmEngine (packages/engine-api/src/w
   - With `?mock` or `VITE_ENGINE=mock`, it uses `MockEngine`.
   - Otherwise it uses `WasmEngine` if `{base}wasm/worldwasm_bg.wasm` is served, and falls
     back to `MockEngine` if not.
+  - Engines are separate entry points (`@terraforge/engine-api/native`, `/wasm`, `/mock`) loaded
+    with dynamic `import()`, gated by the build mode: the desktop production build bundles only
+    `NativeEngine`; the web build bundles `WasmEngine` and a lazily fetched `MockEngine` chunk;
+    the dev server has all three. A loading shell paints before the engine is chosen.
+  - Source maps are not emitted in production builds; set `SOURCEMAP=1` to get them.
   - `?debug` installs the `window.__terraforge` automation handle in production builds.
 
 ## Threads

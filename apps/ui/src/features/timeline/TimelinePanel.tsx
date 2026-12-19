@@ -1,11 +1,13 @@
 import type { BranchInfo, Marker, Metrics } from "@terraforge/engine-api";
-import { type PointerEvent as ReactPointerEvent, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, lazy, Suspense, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { Segmented } from "../../components/controls";
 import { flyTo } from "../../map/instance";
 import { useStore } from "../../store";
 import { prepareFrameExport } from "../export/actions";
-import { continueHere, finishHere, openFinished, resumeHistory, showFrame, snapTime, switchBranch } from "./actions";
-import { ForkDialog } from "./ForkDialog";
+import { useDragResize } from "../../lib/useDragResize";
+import { cancelScheduledFrame, continueHere, finishHere, openFinished, resumeHistory, scheduleFrame, snapTime, switchBranch } from "./actions";
+
+const ForkDialog = lazy(() => import("./ForkDialog").then((m) => ({ default: m.ForkDialog })));
 
 const GUTTER = 128;
 const ROW = 20;
@@ -36,16 +38,32 @@ const MARKER_STYLE: Record<Marker["kind"], { icon: string; color: string; name: 
   subduction: { icon: "⌄", color: "#c77dff", name: "Subduction begins" },
 };
 
-function useWidth(ref: RefObject<HTMLDivElement | null>): number {
+/**
+ * Width of an element attached through the returned callback ref. Re-observes whenever the element
+ * changes (the chart unmounts while the dock is hidden).
+ */
+function useWidth(): [number, (el: HTMLDivElement | null) => void] {
   const [w, setW] = useState(600);
+  const [el, setEl] = useState<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
-    const el = ref.current;
     if (!el) return;
+    setW(Math.max(100, el.getBoundingClientRect().width || 600));
     const ro = new ResizeObserver(([e]) => e && setW(Math.max(100, e.contentRect.width)));
     ro.observe(el);
     return () => ro.disconnect();
-  }, [ref]);
-  return w;
+  }, [el]);
+  return [w, setEl];
+}
+
+/** Enter/Space activation for SVG and other non-button clickables. */
+function onActivate(fn: () => void) {
+  return (e: ReactKeyboardEvent) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      e.stopPropagation();
+      fn();
+    }
+  };
 }
 
 function niceTicks(max: number, px: number): number[] {
@@ -109,9 +127,8 @@ export function TimelinePanel() {
   const busy = useStore((s) => s.job !== null);
   const [addMyr, setAddMyr] = useState(100);
   const [forkOpen, setForkOpen] = useState(false);
-  const chartRef = useRef<HTMLDivElement>(null);
-  const width = useWidth(chartRef);
-  const debounce = useRef(0);
+  const closeFork = () => setForkOpen(false);
+  const [width, chartRef] = useWidth();
 
   const branches = useMemo(() => laneOrder(project?.branches ?? []), [project]);
   const branch = project?.branches.find((b) => b.id === branchId);
@@ -120,11 +137,7 @@ export function TimelinePanel() {
   const metrics = timeline?.metrics ?? [];
   const current = nearest(metrics, scrub);
 
-  const scheduleFrame = (t: number) => {
-    window.clearTimeout(debounce.current);
-    debounce.current = window.setTimeout(() => void showFrame(t), 140);
-  };
-  useEffect(() => () => window.clearTimeout(debounce.current), []);
+  useEffect(() => cancelScheduledFrame, []);
 
   const scrubTo = (t: number) => {
     const s = snapTime(t);
@@ -140,16 +153,17 @@ export function TimelinePanel() {
     scrubTo(((e.clientX - rect.left - 8) / (width - 28)) * maxT);
   };
 
-  const startResize = (e: ReactPointerEvent) => {
-    const y0 = e.clientY;
-    const h0 = height;
-    const move = (ev: PointerEvent) => setDock({ height: h0 + (y0 - ev.clientY) });
-    const up = () => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-    };
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
+  const startResize = useDragResize((_dx, dy, h0: number) => setDock({ height: h0 - dy }), () => height);
+
+  const onChartKey = (e: ReactKeyboardEvent<SVGSVGElement>) => {
+    if (!timeline) return;
+    const step = project?.config.timeline.frameIntervalMyr ?? 1;
+    const big = e.shiftKey ? 10 : 1;
+    const to =
+      e.key === "ArrowLeft" ? scrub - step * big : e.key === "ArrowRight" ? scrub + step * big : e.key === "Home" ? timeline.startMyr : e.key === "End" ? timeline.endMyr : null;
+    if (to === null) return;
+    e.preventDefault();
+    scrubTo(to);
   };
 
   if (!open) return null;
@@ -165,12 +179,12 @@ export function TimelinePanel() {
 
   return (
     <section className="timeline" style={{ height }}>
-      <div className="timeline-resize" onPointerDown={startResize} title="Drag to resize" />
+      <div className="timeline-resize" onPointerDown={startResize} title="Drag to resize" role="separator" aria-orientation="horizontal" aria-label="Resize timeline" />
       <header className="timeline-head">
         <strong>Timeline</strong>
         {project ? (
           <>
-            <select value={branchId} onChange={(e) => switchBranch(Number(e.target.value))} title="Branch">
+            <select value={branchId} onChange={(e) => switchBranch(Number(e.target.value))} title="Branch" aria-label="Branch">
               {branches.map((b) => (
                 <option key={b.id} value={b.id}>
                   {b.name}
@@ -199,7 +213,7 @@ export function TimelinePanel() {
               <button disabled={!canAct} onClick={() => void continueHere(addMyr)} title="Extend this branch with the same parameters">
                 Continue
               </button>
-              <input type="number" min={5} step={5} value={addMyr} onChange={(e) => setAddMyr(Number(e.target.value))} />
+              <input type="number" min={5} step={5} value={addMyr} onChange={(e) => setAddMyr(Number(e.target.value))} aria-label="Myr to continue by" />
               <span className="muted small">Myr</span>
             </span>
             <button disabled={!canAct} onClick={() => setForkOpen(true)} title="Start a new branch from this time with changed parameters">
@@ -212,7 +226,7 @@ export function TimelinePanel() {
         ) : (
           <span className="muted small">Create a project in Setup to build its history.</span>
         )}
-        <button className="icon" onClick={() => setDock({ open: false })} title="Hide timeline">
+        <button className="icon" onClick={() => setDock({ open: false })} title="Hide timeline" aria-label="Hide timeline">
           ▾
         </button>
       </header>
@@ -231,14 +245,34 @@ export function TimelinePanel() {
           ))}
           <div style={{ height: 8 }} />
           {branches.map((b) => (
-            <div key={b.id} className={`gutter-row lane-name ${b.id === branchId ? "active" : ""}`} style={{ height: LANE }} onClick={() => switchBranch(b.id)}>
+            <button
+              key={b.id}
+              type="button"
+              className={`gutter-row lane-name ${b.id === branchId ? "active" : ""}`}
+              style={{ height: LANE }}
+              aria-pressed={b.id === branchId}
+              onClick={() => switchBranch(b.id)}
+            >
               {b.name}
-            </div>
+            </button>
           ))}
         </div>
 
         <div className="timeline-chart" ref={chartRef}>
-          <svg width={width} height={svgH} onPointerDown={onPointer} onPointerMove={onPointer}>
+          <svg
+            width={width}
+            height={svgH}
+            onPointerDown={onPointer}
+            onPointerMove={onPointer}
+            onKeyDown={onChartKey}
+            tabIndex={0}
+            role="slider"
+            aria-label="Timeline scrubber"
+            aria-valuemin={timeline?.startMyr ?? 0}
+            aria-valuemax={timeline?.endMyr ?? 0}
+            aria-valuenow={scrub}
+            aria-valuetext={`${scrub.toFixed(0)} Myr`}
+          >
             {/* axis */}
             <line x1={x(0)} x2={x(maxT)} y1={axisY} y2={axisY} className="axis" />
             {ticks.map((t) => (
@@ -257,8 +291,13 @@ export function TimelinePanel() {
                 key={w.worldId}
                 className={`pin ${world?.id === w.worldId ? "active" : ""} ${w.pending ? "pending" : ""}`}
                 transform={`translate(${x(w.timeMyr)},${axisY - 9})`}
+                tabIndex={0}
+                role="button"
+                aria-label={`Open finished world at ${w.timeMyr} Myr`}
+                onKeyDown={onActivate(() => void openFinished(w.worldId, branchId, w.timeMyr, w.pending))}
                 onPointerDown={(e) => {
                   e.stopPropagation();
+                  cancelScheduledFrame();
                   void openFinished(w.worldId, branchId, w.timeMyr, w.pending);
                 }}
               >
@@ -280,6 +319,13 @@ export function TimelinePanel() {
                   textAnchor="middle"
                   className="marker"
                   fill={st.color}
+                  tabIndex={0}
+                  role="button"
+                  aria-label={`${st.name}: ${m.label} (${m.timeMyr} Myr)`}
+                  onKeyDown={onActivate(() => {
+                    scrubTo(m.timeMyr);
+                    if (m.lat !== null && m.lon !== null) flyTo(m.lon, m.lat, 2);
+                  })}
                   onPointerDown={(e) => {
                     e.stopPropagation();
                     scrubTo(m.timeMyr);
@@ -331,8 +377,13 @@ export function TimelinePanel() {
                       key={w.worldId}
                       d={`M${x(w.timeMyr)},${y - 5} l4,5 l-4,5 l-4,-5 Z`}
                       className={`pin ${worldKind === "finished" && worldRef?.branchId === b.id && world?.id === w.worldId ? "active" : ""} ${w.pending ? "pending" : ""}`}
+                      tabIndex={0}
+                      role="button"
+                      aria-label={`Open ${b.name} finished world at ${w.timeMyr} Myr`}
+                      onKeyDown={onActivate(() => void openFinished(w.worldId, b.id, w.timeMyr, w.pending))}
                       onPointerDown={(e) => {
                         e.stopPropagation();
+                        cancelScheduledFrame();
                         void openFinished(w.worldId, b.id, w.timeMyr, w.pending);
                       }}
                     >
@@ -355,7 +406,11 @@ export function TimelinePanel() {
           </svg>
         </div>
       </div>
-      {forkOpen && project && <ForkDialog tMyr={scrub} onClose={() => setForkOpen(false)} />}
+      {forkOpen && project && (
+        <Suspense fallback={null}>
+          <ForkDialog tMyr={scrub} onClose={closeFork} />
+        </Suspense>
+      )}
     </section>
   );
 }

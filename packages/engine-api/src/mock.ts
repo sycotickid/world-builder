@@ -1055,8 +1055,9 @@ export class MockEngine implements EngineAPI {
       localStorage.setItem(LS_SAVED, JSON.stringify(this.saved));
       localStorage.setItem(`${LS_SAVED}.recipes`, JSON.stringify([...this.savedRecipes]));
       localStorage.setItem(LS_ANN, JSON.stringify([...this.annotations]));
-    } catch {
-      /* storage full or unavailable: ignore in the mock */
+    } catch (e) {
+      // Storage full or unavailable: the mock keeps working in memory, but say so.
+      console.warn("Mock engine: saving to localStorage failed; projects/annotations are kept in memory only.", e);
     }
   }
 

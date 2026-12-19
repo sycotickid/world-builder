@@ -14,6 +14,7 @@ export function LibraryPanel() {
   const [items, setItems] = useState<SavedProject[] | null>(null);
   const [recipeOpen, setRecipeOpen] = useState(false);
   const [recipe, setRecipe] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState<SavedProject | null>(null);
 
   const refresh = useCallback(async () => {
     setItems((await attempt("Library", () => engine.listProjects())) ?? []);
@@ -38,7 +39,7 @@ export function LibraryPanel() {
   };
 
   const remove = async (item: SavedProject) => {
-    if (!window.confirm(`Delete “${item.name}”? This removes ${item.path}.`)) return;
+    setConfirmDelete(null);
     await attempt("Delete project", () => engine.deleteProject(item.path));
     await refresh();
   };
@@ -148,7 +149,7 @@ export function LibraryPanel() {
                 <button className="small" disabled={busy} onClick={() => void open(it.path)}>
                   Open
                 </button>
-                <button className="small danger" onClick={() => void remove(it)}>
+                <button className="small danger" disabled={busy} onClick={() => setConfirmDelete(it)}>
                   Delete
                 </button>
               </div>
@@ -156,6 +157,25 @@ export function LibraryPanel() {
           ))}
         </ul>
       </Section>
+
+      {confirmDelete && (
+        <Modal
+          title="Delete project"
+          onClose={() => setConfirmDelete(null)}
+          footer={
+            <>
+              <button onClick={() => setConfirmDelete(null)}>Cancel</button>
+              <button className="danger" disabled={busy} onClick={() => void remove(confirmDelete)}>
+                Delete
+              </button>
+            </>
+          }
+        >
+          <p>
+            Delete “<strong>{confirmDelete.name}</strong>”? This removes <code>{confirmDelete.path}</code>.
+          </p>
+        </Modal>
+      )}
 
       {recipeOpen && (
         <Modal
@@ -171,7 +191,7 @@ export function LibraryPanel() {
           }
         >
           <p className="hint">A recipe recreates the world exactly: config, seed and branch operations.</p>
-          <textarea className="recipe" value={recipe} onChange={(e) => setRecipe(e.target.value)} rows={8} spellCheck={false} />
+          <textarea aria-label="Recipe" className="recipe" value={recipe} onChange={(e) => setRecipe(e.target.value)} rows={8} spellCheck={false} />
         </Modal>
       )}
     </div>

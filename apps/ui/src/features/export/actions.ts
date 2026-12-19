@@ -1,8 +1,9 @@
 import type { ExportRequest } from "@terraforge/engine-api";
 import { engine } from "../../engine";
+import { safeFileName } from "../../lib/files";
 import { attempt, runJob } from "../../lib/jobs";
 import { store } from "../../store";
-import { showFrame } from "../timeline/actions";
+import { frameFor } from "../timeline/actions";
 import { KINDS } from "./kinds";
 
 /** Timeline "Export frame": preset the Export tab to a history frame at `t`. */
@@ -16,7 +17,7 @@ export function prepareFrameExport(t: number): void {
 export async function chooseOutput(): Promise<void> {
   const d = store().exportDraft;
   const meta = KINDS[d.kind];
-  const base = (store().project?.name ?? "world").replace(/[^\w-]+/g, "_");
+  const base = safeFileName(store().project?.name ?? "world");
   const path = meta.ext
     ? await attempt("Save dialog", () => engine.pickSavePath(`${base}-${d.kind}.${meta.ext}`, [{ name: meta.label, extensions: [meta.ext!] }]))
     : await attempt("Folder dialog", () => engine.pickDirectory());
@@ -58,15 +59,24 @@ export async function runExport(): Promise<void> {
     store().pushToast("error", "Choose an output path first.");
     return;
   }
-  // History exports render from a frame; make sure one is registered for the chosen time.
-  if (KINDS[req.kind].opts.includes("history") && store().worldKind !== "frame") await showFrame(req.fromMyr ?? 0);
-  const world = store().world;
-  if (!world) {
+  // History exports render from a frame of the chosen branch/time: register it without touching
+  // the map, and export against that frame (never the finished world on display).
+  let worldId: string | null;
+  if (KINDS[req.kind].opts.includes("history")) {
+    const t = req.fromMyr ?? 0;
+    const frame = await attempt(`Frame ${t} Myr`, () => frameFor(req.branchId ?? store().branchId, t));
+    if (!frame) return;
+    worldId = frame.id;
+  } else {
+    worldId = store().world?.id ?? null;
+  }
+  if (!worldId) {
     store().pushToast("error", "Nothing to export: no world is loaded.");
     return;
   }
+  const id = worldId;
   store().setExportResult(null);
-  const res = await runJob("export", `Export ${KINDS[req.kind].label}`, (onP) => engine.export(world.id, req, onP));
+  const res = await runJob("export", `Export ${KINDS[req.kind].label}`, (onP) => engine.export(id, req, onP));
   if (res) {
     store().setExportResult(res);
     store().pushToast("success", `Exported ${res.files.length} file${res.files.length === 1 ? "" : "s"} in ${(res.millis / 1000).toFixed(1)} s`);

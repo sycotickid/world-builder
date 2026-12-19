@@ -1,7 +1,8 @@
 import type { MapLayerMouseEvent, MapMouseEvent, Map as MlMap, PointLike } from "maplibre-gl";
 import { inspectAt } from "../features/inspector/actions";
 import { addPoint, finishDraft, moveSelectedTo } from "../features/labels/actions";
-import { store } from "../store";
+import { wrapLon } from "../lib/geo";
+import { store, useStore } from "../store";
 
 type Pos = [number, number];
 
@@ -64,6 +65,15 @@ function onClick(map: MlMap, e: MapMouseEvent): void {
   }
 }
 
+/** True when a key event should drive map tools: focus is on the page body or inside the map. */
+export function mapShortcutTarget(target: EventTarget | null, map: Pick<MlMap, "getContainer">): boolean {
+  if (typeof document !== "undefined" && document.querySelector(".modal-backdrop")) return false;
+  if (!(target instanceof HTMLElement)) return true;
+  if (target === document.body || target === document.documentElement) return true;
+  if (target.isContentEditable || target.closest("input, textarea, select, button, a[href], [role='dialog'], [contenteditable]")) return false;
+  return map.getContainer().contains(target);
+}
+
 /** Registers all map mouse/keyboard handlers. Returns a disposer. */
 export function attachInteractions(map: MlMap): () => void {
   let dragging: number | null = null;
@@ -100,15 +110,15 @@ export function attachInteractions(map: MlMap): () => void {
     const idx = dragging;
     const { lng, lat } = e.lngLat;
     cancelAnimationFrame(frame);
-    frame = requestAnimationFrame(() =>
-      store().setConfig((c) => {
-        const seed = c.tectonics.continentalSeeds[idx];
-        if (seed) {
-          seed.lat = Math.round(Math.max(-89, Math.min(89, lat)) * 100) / 100;
-          seed.lon = Math.round((((((lng + 180) % 360) + 360) % 360) - 180) * 100) / 100;
-        }
-      }),
-    );
+    // Targeted immutable update (no full config clone per frame while dragging).
+    frame = requestAnimationFrame(() => {
+      const c = store().config;
+      const seeds = c.tectonics.continentalSeeds;
+      const seed = seeds[idx];
+      if (!seed) return;
+      const moved = { ...seed, lat: Math.round(Math.max(-89, Math.min(89, lat)) * 100) / 100, lon: Math.round(wrapLon(lng) * 100) / 100 };
+      useStore.setState({ config: { ...c, tectonics: { ...c.tectonics, continentalSeeds: seeds.map((x, i) => (i === idx ? moved : x)) } } });
+    });
   };
 
   const up = () => {
@@ -125,7 +135,9 @@ export function attachInteractions(map: MlMap): () => void {
   };
 
   const key = (e: KeyboardEvent) => {
-    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+    // Map shortcuts only when nothing else has focus (body or the map itself): never while typing,
+    // on a select/button/link, or inside a dialog (which handles its own Escape).
+    if (e.defaultPrevented || !mapShortcutTarget(e.target, map)) return;
     const s = store();
     if (e.key === "Escape") {
       if (s.draft.length || s.measure.length) {

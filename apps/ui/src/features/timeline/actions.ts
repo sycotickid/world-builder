@@ -1,11 +1,14 @@
 /** Project / history orchestration (SPEC §9): create → run history → scrub → finish / continue / fork. */
 import type { ProgressEvent, ProjectInfo, StageId, WorldConfig, WorldSummary } from "@terraforge/engine-api";
 import { engine } from "../../engine";
+import { errorText } from "../../lib/errors";
 import { attempt, runJob } from "../../lib/jobs";
 import { layerDef } from "../../lib/layers";
-import { store } from "../../store";
+import { store, type WorldKind } from "../../store";
+import { useChronicle } from "../chronicle/state";
 
-const PHASE_F: StageId[] = ["terrain", "climate", "hydrology", "epoch", "landforms", "biomes", "population"];
+/** Phase F stages that can be re-run from, in order. */
+export const PHASE_F_STAGES: StageId[] = ["terrain", "climate", "hydrology", "epoch", "landforms", "biomes", "population"];
 
 /**
  * Frame worlds by project/branch/time. The engine keeps only the 8 most recently created
@@ -16,7 +19,51 @@ const PHASE_F: StageId[] = ["terrain", "climate", "hydrology", "epoch", "landfor
 const frameCache = new Map<string, WorldSummary>();
 const FRAME_CACHE_MAX = 8;
 const worldCache = new Map<string, WorldSummary>();
+
+/** Latest frame request; older frame loads are dropped when they resolve. */
 let frameToken = 0;
+/**
+ * View generation: bumped whenever something other than a history frame takes the map (a finished
+ * world, a preview, another project). Deferred frame displays (scrub debounce, in-flight
+ * `frameWorld`, branch switch, live history follow) carry the generation they were requested in and
+ * are dropped if it changed, so they cannot flip the map back to a frame.
+ */
+let viewGen = 0;
+let frameTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** Current view generation (for deferred `showFrame` calls). */
+export function currentViewGen(): number {
+  return viewGen;
+}
+
+/** Cancels the pending scrub-debounced frame. */
+export function cancelScheduledFrame(): void {
+  clearTimeout(frameTimer);
+  frameTimer = undefined;
+}
+
+/** Shows the frame at `t` after `delayMs` unless another frame or world is shown first (scrubbing). */
+export function scheduleFrame(t: number, delayMs = 140): void {
+  cancelScheduledFrame();
+  const gen = viewGen;
+  frameTimer = setTimeout(() => {
+    frameTimer = undefined;
+    void showFrame(t, gen);
+  }, delayMs);
+}
+
+/** Invalidates every pending frame display (see `viewGen`). */
+export function invalidateFrames(): void {
+  viewGen++;
+  frameToken++;
+  cancelScheduledFrame();
+}
+
+/** Shows a non-frame world and drops any frame load still in flight. */
+function showExclusive(w: WorldSummary, kind: Exclude<WorldKind, "frame">, ref: { branchId: number; timeMyr: number } | null = null): void {
+  invalidateFrames();
+  store().showWorld(w, kind, ref);
+}
 
 function frameKey(projectId: string, branchId: number, t: number): string {
   return `${projectId}:${branchId}:${t}`;
@@ -37,40 +84,72 @@ function ensureFrameLayer(): void {
   if (def?.stage) store().setMap({ baseLayer: "plates" });
 }
 
-/** Shows the history frame at `t` on the map (cached per branch/time; latest request wins). */
-export async function showFrame(t: number): Promise<void> {
-  const { project, branchId } = store();
-  if (!project) return;
+/** Registers (or reuses) the frame world at `t` without showing it. Throws on engine errors. */
+export async function frameFor(branchId: number, t: number): Promise<WorldSummary | null> {
+  const project = store().project;
+  if (!project) return null;
   const key = frameKey(project.id, branchId, t);
-  const my = ++frameToken;
   let w = frameCache.get(key);
   if (!w) {
-    try {
-      w = await engine.frameWorld(project.id, branchId, t);
-    } catch (e) {
-      if (my === frameToken) store().pushToast("error", `Frame ${t} Myr: ${e instanceof Error ? e.message : String(e)}`);
-      return;
-    }
+    w = await engine.frameWorld(project.id, branchId, t);
     frameCache.set(key, w);
     while (frameCache.size > FRAME_CACHE_MAX) frameCache.delete(frameCache.keys().next().value as string);
   }
-  if (my !== frameToken) return;
+  return w;
+}
+
+/**
+ * Shows the history frame at `t` on the map (cached per branch/time; latest request wins).
+ * `gen` is the view generation the request belongs to (default: now). Returns the frame shown, or
+ * null when it failed or was superseded.
+ */
+export async function showFrame(t: number, gen = viewGen): Promise<WorldSummary | null> {
+  const { project, branchId } = store();
+  if (!project || gen !== viewGen) return null;
+  cancelScheduledFrame();
+  const my = ++frameToken;
+  let w: WorldSummary | null;
+  try {
+    w = await frameFor(branchId, t);
+  } catch (e) {
+    if (my === frameToken && gen === viewGen) store().pushToast("error", `Frame ${t} Myr: ${errorText(e)}`);
+    return null;
+  }
+  if (!w || my !== frameToken || gen !== viewGen || store().project?.id !== project.id || store().branchId !== branchId) return null;
   ensureFrameLayer();
   store().showWorld(w, "frame", { branchId, timeMyr: t });
+  return w;
+}
+
+const CHRONICLE_INITIAL = useChronicle.getState();
+
+/**
+ * Clears everything that belongs to the displayed world/project: the map world, inspector cell,
+ * chronicle, export history settings and pending frame loads (opening or creating a project).
+ */
+export function resetWorkspace(): void {
+  invalidateFrames();
+  store().showWorld(null, null);
+  store().setCell(null);
+  store().setChronicleOpen(false);
+  const { width, collapsed } = useChronicle.getState();
+  useChronicle.setState({ ...CHRONICLE_INITIAL, width, collapsed });
+  store().setExport({ branchId: undefined, fromMyr: undefined, toMyr: undefined });
+  store().setExportResult(null);
 }
 
 export async function loadTimeline(branchId = store().branchId): Promise<void> {
   const project = store().project;
   if (!project) return;
   const tl = await attempt("Timeline", () => engine.getTimeline(project.id, branchId));
-  if (tl && store().branchId === branchId) store().setTimeline(tl);
+  if (tl && store().branchId === branchId && store().project?.id === project.id) store().setTimeline(tl);
 }
 
 export async function refreshProject(): Promise<ProjectInfo | null> {
   const project = store().project;
   if (!project) return null;
   const p = await attempt("Project", () => engine.getProject(project.id));
-  if (p) store().setProject(p);
+  if (p && store().project?.id === p.id) store().setProject(p);
   return p;
 }
 
@@ -82,6 +161,8 @@ async function runHistoryLive(label: string, fn: (onProgress: (e: ProgressEvent)
   const project = store().project;
   if (!project) return;
   const branchId = store().branchId;
+  // Following the newest frame stops once another world is opened.
+  const gen = viewGen;
   let last = 0;
   let inFlight = false;
   const tick = (e: ProgressEvent) => {
@@ -93,20 +174,23 @@ async function runHistoryLive(label: string, fn: (onProgress: (e: ProgressEvent)
     engine
       .getTimeline(project.id, branchId)
       .then((tl) => {
-        if (store().branchId !== branchId) return;
+        if (store().branchId !== branchId || store().project?.id !== project.id) return;
         store().setTimeline(tl);
+        if (gen !== viewGen) return;
         store().setScrub(t);
-        return showFrame(snapTime(t));
+        return showFrame(snapTime(t), gen);
       })
       .catch(() => undefined)
       .finally(() => (inFlight = false));
   };
   await runJob("history", label, fn, tick);
+  if (store().project?.id !== project.id) return;
   await refreshProject();
   await loadTimeline(branchId);
+  if (gen !== viewGen) return;
   const end = store().timeline?.endMyr ?? 0;
   store().setScrub(end);
-  await showFrame(end);
+  await showFrame(end, gen);
 }
 
 export async function previewPlates(): Promise<void> {
@@ -114,7 +198,7 @@ export async function previewPlates(): Promise<void> {
   if (!w) return;
   store().setMap({ baseLayer: "plates" });
   store().toggleVector("plates", true);
-  store().showWorld(w, "preview");
+  showExclusive(w, "preview");
 }
 
 export async function createAndRun(): Promise<void> {
@@ -122,6 +206,7 @@ export async function createAndRun(): Promise<void> {
   const project = await runJob("other", "Create project", () => engine.createProject(config, projectName));
   if (!project) return;
   const main = project.branches.find((b) => b.parent === null) ?? project.branches[0];
+  resetWorkspace();
   store().setProject(project);
   store().setBranch(main?.id ?? 0);
   store().setTimeline(null);
@@ -145,9 +230,9 @@ export async function continueHere(addMyr: number): Promise<void> {
 
 export async function forkAt(tMyr: number, config: WorldConfig, name: string): Promise<void> {
   const { project, branchId } = store();
-  if (!project) return;
+  if (!project || !Number.isFinite(tMyr)) return;
   const before = new Set(project.branches.map((b) => b.id));
-  const updated = await attempt("Fork", () => engine.forkBranch(project.id, branchId, tMyr, config, name));
+  const updated = await attempt("Fork", () => engine.forkBranch(project.id, branchId, snapTime(tMyr), config, name));
   if (!updated) return;
   store().setProject(updated);
   const fresh = updated.branches.find((b) => !before.has(b.id));
@@ -159,18 +244,17 @@ export async function forkAt(tMyr: number, config: WorldConfig, name: string): P
 }
 
 export function switchBranch(id: number): void {
+  const gen = viewGen;
   store().setBranch(id);
   store().setTimeline(null);
   void loadTimeline(id).then(() => {
     const tl = store().timeline;
-    if (!tl) return;
+    if (!tl || gen !== viewGen || store().branchId !== id) return;
     const t = Math.min(Math.max(store().scrubMyr, tl.startMyr), tl.endMyr);
     store().setScrub(t);
-    void showFrame(snapTime(t));
+    void showFrame(snapTime(t), gen);
   });
 }
-
-export const PHASE_F_STAGES = PHASE_F;
 
 function chooseExploreLayer(w: WorldSummary): void {
   store().setMap({ baseLayer: w.stages.includes("biomes") ? "satellite" : "elevation" });
@@ -180,10 +264,10 @@ export async function finishHere(tMyr = store().scrubMyr): Promise<void> {
   const { project, branchId } = store();
   if (!project) return;
   const w = await runJob("finish", `Finish world @ ${tMyr} Myr`, (onP) => engine.finishWorld(project.id, branchId, tMyr, null, onP));
-  if (!w) return;
+  if (!w || store().project?.id !== project.id) return;
   worldCache.set(w.id, w);
   chooseExploreLayer(w);
-  store().showWorld(w, "finished", { branchId, timeMyr: tMyr });
+  showExclusive(w, "finished", { branchId, timeMyr: tMyr });
   store().setTab("layers");
   await refreshProject();
 }
@@ -195,7 +279,7 @@ export async function rerunFrom(stage: StageId): Promise<void> {
   const w = await runJob("finish", `Re-run from ${stage}`, (onP) => engine.rerunFrom(world.id, stage, config, onP));
   if (!w) return;
   worldCache.set(w.id, w);
-  store().showWorld(w, "finished", worldRef);
+  showExclusive(w, "finished", worldRef);
 }
 
 /**
@@ -203,6 +287,9 @@ export async function rerunFrom(stage: StageId): Promise<void> {
  * `pending` and re-finished here (deterministic: identical to the saved world) under their id.
  */
 export async function openFinished(worldId: string, branchId: number, timeMyr: number, pending = false): Promise<void> {
+  // Opening wins over any frame still loading, including while this one is rebuilt or looked up.
+  invalidateFrames();
+  const gen = viewGen;
   if (pending && !worldCache.has(worldId)) {
     const project = store().project;
     if (!project) return;
@@ -210,42 +297,27 @@ export async function openFinished(worldId: string, branchId: number, timeMyr: n
     if (!rebuilt) return;
     worldCache.set(rebuilt.id, rebuilt);
     await refreshProject();
-    if (rebuilt.id !== worldId) {
-      // Older hosts register a new id; open that one.
-      worldId = rebuilt.id;
-    }
+    // Older hosts register a new id; open that one.
+    worldId = rebuilt.id;
   }
-  let w = worldCache.get(worldId) ?? null;
-  if (!w && engine.worldSummary) w = await attempt("World", () => engine.worldSummary!(worldId));
-  if (!w) {
-    const cfg = store().project?.config;
-    // Fallback: the API has no world lookup; assume a complete Phase F world.
-    w = {
-      id: worldId,
-      cells: 0,
-      radiusKm: 6371 * (cfg?.planet.radiusEarths ?? 1),
-      oceanFraction: cfg?.planet.oceanFraction ?? 0.7,
-      minElevation: 0,
-      maxElevation: 0,
-      millis: 0,
-      timeMyr,
-      stages: cfg?.population.detail === "off" ? PHASE_F.slice(0, 5) : [...PHASE_F],
-    };
-  }
+  const w = worldCache.get(worldId) ?? (await attempt("World", () => engine.worldSummary(worldId)));
+  if (!w || gen !== viewGen) return;
   worldCache.set(worldId, w);
   if (store().branchId !== branchId) {
     // Not switchBranch: its deferred frame display would replace the finished world.
     store().setBranch(branchId);
     store().setTimeline(null);
     await loadTimeline(branchId);
+    if (gen !== viewGen) return;
   }
   store().setScrub(timeMyr);
   chooseExploreLayer(w);
-  store().showWorld(w, "finished", { branchId, timeMyr });
+  showExclusive(w, "finished", { branchId, timeMyr });
 }
 
 /** Adopts a project from the library or a recipe. */
 export async function adoptProject(p: ProjectInfo): Promise<void> {
+  resetWorkspace();
   store().setProject(p);
   store().replaceConfig(p.config);
   store().setProjectName(p.name);
@@ -253,8 +325,10 @@ export async function adoptProject(p: ProjectInfo): Promise<void> {
   store().setBranch(main?.id ?? 0);
   store().setTimelineDock({ open: true });
   store().setTimeline(null);
+  const gen = viewGen;
   await loadTimeline(main?.id ?? 0);
+  if (gen !== viewGen || store().project?.id !== p.id) return;
   const end = store().timeline?.endMyr ?? 0;
   store().setScrub(end);
-  if (end > 0) await showFrame(end);
+  if (end > 0) await showFrame(end, gen);
 }

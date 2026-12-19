@@ -8,6 +8,10 @@ export function errorText(e: unknown): string {
   }
 }
 
+/**
+ * True for the engine's user-cancel error only: worldcore's `Cancelled` displays as exactly
+ * "cancelled" (the mock engine throws the same), possibly behind an "Error:" prefix.
+ */
 export function isCancelled(e: unknown): boolean {
-  return /cancel/i.test(errorText(e));
+  return /^(?:error:\s*)?cancell?ed\.?$/i.test(errorText(e).trim());
 }

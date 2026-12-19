@@ -2,6 +2,7 @@ import type { ExportKind, ProjectionId } from "@terraforge/engine-api";
 import { Num, ProgressBar, Section, Select, Toggle } from "../../components/controls";
 import { engineKind } from "../../engine";
 import { getMap, viewBounds } from "../../map/instance";
+import { useShallow } from "zustand/react/shallow";
 import { useStore } from "../../store";
 import { chooseOutput, runExport } from "./actions";
 import { canCrop, detailEstimate, EXPORT_VECTORS, isCentered, KIND_GROUPS, KINDS, kindDefaults, PROJECTIONS, RESOLUTIONS } from "./kinds";
@@ -11,7 +12,7 @@ export function ExportPanel() {
   const set = useStore((s) => s.setExport);
   const setResult = useStore((s) => s.setExportResult);
   const result = useStore((s) => s.exportResult);
-  const job = useStore((s) => s.job);
+  const job = useStore(useShallow((s) => (s.job ? { kind: s.job.kind, stage: s.job.stage, fraction: Math.round(s.job.fraction * 200) / 200 } : null)));
   const world = useStore((s) => s.world);
   const worldKind = useStore((s) => s.worldKind);
   const project = useStore((s) => s.project);
@@ -71,7 +72,7 @@ export function ExportPanel() {
           <div className="row gap">
             <div className="field">
               <label>Branch</label>
-              <select value={d.branchId ?? 0} onChange={(e) => set({ branchId: Number(e.target.value) })}>
+              <select aria-label="Branch" value={d.branchId ?? 0} onChange={(e) => set({ branchId: Number(e.target.value) })}>
                 {project?.branches.map((b) => (
                   <option key={b.id} value={b.id}>
                     {b.name}
@@ -81,12 +82,12 @@ export function ExportPanel() {
             </div>
             <div className="field">
               <label>{has("range") ? "From (Myr)" : "Time (Myr)"}</label>
-              <input type="number" value={d.fromMyr ?? 0} onChange={(e) => set({ fromMyr: Number(e.target.value) })} />
+              <input aria-label={has("range") ? "From (Myr)" : "Time (Myr)"} type="number" value={d.fromMyr ?? 0} onChange={(e) => set({ fromMyr: Number(e.target.value) })} />
             </div>
             {has("range") && (
               <div className="field">
                 <label>To (Myr)</label>
-                <input type="number" value={d.toMyr ?? 0} onChange={(e) => set({ toMyr: Number(e.target.value) })} />
+                <input aria-label="To (Myr)" type="number" value={d.toMyr ?? 0} onChange={(e) => set({ toMyr: Number(e.target.value) })} />
               </div>
             )}
           </div>
@@ -108,11 +109,11 @@ export function ExportPanel() {
               <div className="row gap">
                 <div className="field">
                   <label>Centre lat</label>
-                  <input type="number" value={d.centerLat ?? 0} step={0.1} onChange={(e) => set({ centerLat: Number(e.target.value) })} />
+                  <input aria-label="Centre lat" type="number" value={d.centerLat ?? 0} step={0.1} onChange={(e) => set({ centerLat: Number(e.target.value) })} />
                 </div>
                 <div className="field">
                   <label>Centre lon</label>
-                  <input type="number" value={d.centerLon ?? 0} step={0.1} onChange={(e) => set({ centerLon: Number(e.target.value) })} />
+                  <input aria-label="Centre lon" type="number" value={d.centerLon ?? 0} step={0.1} onChange={(e) => set({ centerLon: Number(e.target.value) })} />
                 </div>
                 <button
                   className="small self-end"
@@ -133,7 +134,7 @@ export function ExportPanel() {
             <>
               <div className="field">
                 <label>Resolution</label>
-                <select
+                <select aria-label="Resolution"
                   value={RESOLUTIONS.some((r) => `${r.w}x${r.h}` === resKey) ? resKey : "custom"}
                   onChange={(e) => {
                     const r = RESOLUTIONS.find((x) => `${x.w}x${x.h}` === e.target.value);
@@ -151,11 +152,11 @@ export function ExportPanel() {
               <div className="row gap">
                 <div className="field">
                   <label>Width</label>
-                  <input type="number" min={16} value={d.width} onChange={(e) => set({ width: Math.max(16, Math.round(Number(e.target.value))) })} />
+                  <input aria-label="Width" type="number" min={16} value={d.width} onChange={(e) => set({ width: Math.max(16, Math.round(Number(e.target.value))) })} />
                 </div>
                 <div className="field">
                   <label>Height</label>
-                  <input type="number" min={16} value={d.height} onChange={(e) => set({ height: Math.max(16, Math.round(Number(e.target.value))) })} />
+                  <input aria-label="Height" type="number" min={16} value={d.height} onChange={(e) => set({ height: Math.max(16, Math.round(Number(e.target.value))) })} />
                 </div>
               </div>
             </>
@@ -230,7 +231,7 @@ export function ExportPanel() {
 
       <Section title="Output">
         <div className="row gap">
-          <input className="grow" readOnly value={d.outPath} placeholder={meta.ext ? `file.${meta.ext}` : "folder"} />
+          <input aria-label="Output path" className="grow" readOnly value={d.outPath} placeholder={meta.ext ? `file.${meta.ext}` : "folder"} />
           <button onClick={() => void chooseOutput()}>{meta.ext ? "Save as…" : "Folder…"}</button>
         </div>
         {job?.kind === "export" && (

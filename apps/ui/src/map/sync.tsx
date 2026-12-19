@@ -127,7 +127,24 @@ export function RasterSync({ map }: Props) {
 
   return null;
 }
+/** Vector errors already reported for the displayed world (cleared when the world changes). */
 const warned = new Set<string>();
+let warnedWorld: string | null = null;
+
+/** Error toast once per world and message. */
+function warnOnce(worldId: string, key: string, text: string): void {
+  if (warnedWorld !== worldId) {
+    warned.clear();
+    warnedWorld = worldId;
+  }
+  if (warned.has(key)) return;
+  warned.add(key);
+  store().pushToast("error", text);
+}
+
+/** Engine helpers bound once (stable identities for effect deps). */
+const vectorTileUrl = engine.vectorTileUrl?.bind(engine);
+const detailStatus = engine.detailStatus?.bind(engine);
 
 export function VectorSync({ map, fonts }: Props & { fonts: Fonts | null }) {
   const world = useStore((s) => s.world);
@@ -171,12 +188,12 @@ export function VectorSync({ map, fonts }: Props & { fonts: Fonts | null }) {
           } else setGeoJson(map, `v-${def.id}`, fc);
         },
         (e: unknown) => {
+          if (loaded.current[def.id] !== key) return;
           loaded.current[def.id] = undefined;
-          const w = `${def.id}:${errorText(e)}`;
-          if (!warned.has(w)) {
-            warned.add(w);
-            store().pushToast("error", `Vectors "${kind}": ${errorText(e)}`);
-          }
+          // Don't leave the previous world's lines on this world's terrain.
+          if (def.id === "labels") rawLabels.current = EMPTY_FC;
+          setGeoJson(map, `v-${def.id}`, EMPTY_FC);
+          warnOnce(world.id, `${def.id}:${errorText(e)}`, `Vectors "${kind}": ${errorText(e)}`);
         },
       );
     }
@@ -269,14 +286,23 @@ export function SunSync({ map }: Props) {
     }
     let timer = 0;
     let token = 0;
+    let failed = false;
     const query = () => {
       window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         const my = ++token;
         const c = map.getCenter();
         engine.sun(worldId, day, hour, c.lat, c.lng).then(
-          (s) => my === token && store().setMap({ sunState: s }),
-          (e: unknown) => store().pushToast("error", `Sun position: ${errorText(e)}`),
+          (s) => {
+            failed = false;
+            if (my === token) store().setMap({ sunState: s });
+          },
+          (e: unknown) => {
+            // One toast per failure streak, not one per pan.
+            if (my !== token || failed) return;
+            failed = true;
+            store().pushToast("error", `Sun position: ${errorText(e)}`);
+          },
         );
       }, 120);
     };
@@ -326,7 +352,7 @@ export function DetailSync({ map }: Props) {
   const on = useStore((s) => s.detailRelief);
 
   useEffect(() => {
-    const status = engine.detailStatus?.bind(engine);
+    const status = detailStatus;
     if (!on || !worldId || !status) {
       store().setMap({ detailPending: 0 });
       return;
@@ -334,11 +360,31 @@ export function DetailSync({ map }: Props) {
     let stopped = false;
     let busy = false;
     let lastSwap = 0;
+    let lastVersion = -1;
+    let idleSince = performance.now();
+    let timer = 0;
+    // 1 s while patches are queued or just after a view change; backs off to 5 s when idle;
+    // paused while the window is hidden or the view is too shallow for detail tiles.
+    const schedule = () => {
+      window.clearTimeout(timer);
+      if (stopped || document.hidden) return;
+      const idle = performance.now() - idleSince > 3000;
+      timer = window.setTimeout(() => void poll(), idle ? 5000 : 1000);
+    };
+    const wake = () => {
+      idleSince = performance.now();
+      void poll();
+    };
     const poll = async () => {
       if (busy || stopped) return;
+      if (document.hidden) return;
+      // Shallow views have no detail tiles; idle until the next zoom/move wakes us.
+      if (map.getZoom() < 4 && store().detailPending === 0) return schedule();
       busy = true;
       try {
         const st = await status();
+        if (st.pending > 0 || st.version !== lastVersion) idleSince = performance.now();
+        lastVersion = st.version;
         if (stopped) return;
         const s = store();
         if (s.detailPending !== st.pending) s.setMap({ detailPending: st.pending });
@@ -353,14 +399,20 @@ export function DetailSync({ map }: Props) {
         // engine busy or gone; try again next tick
       } finally {
         busy = false;
+        schedule();
       }
     };
-    const timer = window.setInterval(() => void poll(), 1000);
-    map.on("zoomend", poll);
+    const onVisible = () => !document.hidden && wake();
+    void poll();
+    map.on("zoomend", wake);
+    map.on("moveend", wake);
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       stopped = true;
-      window.clearInterval(timer);
-      map.off("zoomend", poll);
+      window.clearTimeout(timer);
+      map.off("zoomend", wake);
+      map.off("moveend", wake);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, [map, worldId, on]);
 
@@ -379,7 +431,7 @@ export function RiverDetailSync({ map }: Props) {
   const riversOn = useStore((s) => s.vectors.rivers);
   const detailOn = useStore((s) => s.detailRelief);
   const version = useStore((s) => s.detailVersion);
-  const urlOf = engine.vectorTileUrl?.bind(engine);
+  const urlOf = vectorTileUrl;
   const active = !!world && !!urlOf && riversOn && detailOn && world.stages.includes("hydrology");
 
   useEffect(() => {
