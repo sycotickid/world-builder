@@ -824,6 +824,7 @@ Tooling: pnpm workspaces, Cargo workspace, Tauri CLI v2, Biome, Vitest, Playwrig
 | Platform leaks block future macOS/Linux/web ports | Core-only determinism tests already run on Linux in CI. Platform code stays in `apps/desktop`. URLs go through `tileUrl()`. |
 | Memory at Ultra | Memory-mapped fields, Tier A only for monthly fields, a quality gate based on available RAM |
 | Climate looks "procedural" | Validated on a real Earth DEM fixture (ETOPO1, 0.5°): zonal T/P, regional seasonal cycles, Köppen shares and ice-sheet cover against observed climatologies (§6.6, `tests/earth_climate.rs`) |
+| Generated worlds drift from Earth-like shape (e.g. "spaghetti" continents after > 1000 Myr) without anyone noticing | **Earth-likeness scorecard** (R7 + R1, `docs/scorecard.md`): about 40 metrics on finished worlds — hypsometry, landmass sizes and Korčák slope, distance to coast, coastline dimension, shelf width, relief by coast distance, Hack/Horton/sinuosity, lakes and endorheic share, Köppen/desert/dryland/ice shares, population clumping, landform count, and continent health over the plate history (crust area and drift, fragments, crust distance to margin). Shape references are computed from ETOPO1 sampled to the same mesh; the rest cite literature. `scorecard` example and ignored `tests/earth_scorecard.rs` (four seeds, fails on hard metrics only). Diagnostics only: output unchanged |
 | Extreme population is slow | Bands on a coarsened graph, yearly steps only within the last N kyr, decadal before that |
 
 ---

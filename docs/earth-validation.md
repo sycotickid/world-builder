@@ -129,3 +129,7 @@ Peel's E share (12.8 %) excludes most of Antarctica, which is part of "all land"
   falls from 46 % to 12 %. The other seeds keep their polar ice within 7 points (beta N 75 → 68 %). Ice
   sheets are bistable, so a few tenths of a kelvin of summer warmth decides whether a sheet
   survives.
+
+See also `docs/scorecard.md`: the Earth-likeness scorecard scores *generated* worlds (shape,
+rivers, climate shares, continent health) against Earth, with shape references computed from
+the same ETOPO1 fixture sampled to the world's mesh.

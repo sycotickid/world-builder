@@ -31,6 +31,8 @@ pub mod progress;
 pub mod project;
 pub mod render;
 pub mod rng;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod scorecard;
 pub mod sealevel;
 pub mod tectonics;
 pub mod terrain;
