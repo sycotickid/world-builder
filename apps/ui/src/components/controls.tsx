@@ -1,4 +1,14 @@
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useId, useState } from "react";
+
+/** Plain-text accessible name from a label node (strings/numbers; otherwise undefined). */
+function textOf(n: ReactNode): string | undefined {
+  if (typeof n === "string" || typeof n === "number") return String(n);
+  if (Array.isArray(n)) {
+    const parts = n.map(textOf);
+    return parts.every((x) => x !== undefined) ? parts.join("") : undefined;
+  }
+  return undefined;
+}
 
 /** Small "?" badge that reveals an explanatory tooltip on hover/focus. */
 export function Tip({ text }: { text: string }) {
@@ -9,11 +19,17 @@ export function Tip({ text }: { text: string }) {
   );
 }
 
-export function FieldLabel({ label, tip, value }: { label: ReactNode; tip?: string | undefined; value?: ReactNode }) {
+export function FieldLabel({ label, tip, value, htmlFor, id }: { label: ReactNode; tip?: string | undefined; value?: ReactNode; htmlFor?: string; id?: string }) {
   return (
     <div className="field-label">
       <span>
-        {label}
+        {htmlFor ? (
+          <label htmlFor={htmlFor} id={id}>
+            {label}
+          </label>
+        ) : (
+          <span id={id}>{label}</span>
+        )}
         {tip && <Tip text={tip} />}
       </span>
       {value !== undefined && <span className="field-value">{value}</span>}
@@ -39,6 +55,8 @@ interface NumProps {
 /** Slider + numeric input pair. */
 export function Num({ label, value, onChange, min, max, step = 0.01, unit, tip, log, disabled, digits }: NumProps) {
   const [text, setText] = useState(String(value));
+  const id = useId();
+  const name = textOf(label);
   useEffect(() => setText(fmt(value, digits ?? decimals(step))), [value, step, digits]);
   const toSlider = (v: number) => (log ? Math.log10(Math.max(v, min)) : v);
   const fromSlider = (v: number) => (log ? round(10 ** v, step) : v);
@@ -49,10 +67,13 @@ export function Num({ label, value, onChange, min, max, step = 0.01, unit, tip, 
   };
   return (
     <div className={`num ${disabled ? "disabled" : ""}`}>
-      <FieldLabel label={label} tip={tip} />
+      <FieldLabel label={label} tip={tip} htmlFor={`${id}-n`} id={`${id}-l`} />
       <div className="num-row">
         <input
           type="range"
+          aria-labelledby={`${id}-l`}
+          aria-valuetext={unit ? `${fmt(value, digits ?? decimals(step))} ${unit}` : undefined}
+          title={name}
           disabled={disabled}
           min={toSlider(min)}
           max={toSlider(max)}
@@ -62,6 +83,7 @@ export function Num({ label, value, onChange, min, max, step = 0.01, unit, tip, 
         />
         <input
           type="number"
+          id={`${id}-n`}
           disabled={disabled}
           value={text}
           step={step}
@@ -113,10 +135,11 @@ export function Select<T extends string>({
   onChange: (v: T) => void;
   tip?: string;
 }) {
+  const id = useId();
   return (
     <div className="select">
-      <FieldLabel label={label} tip={tip} />
-      <select value={value} onChange={(e) => onChange(e.target.value as T)}>
+      <FieldLabel label={label} tip={tip} htmlFor={id} />
+      <select id={id} value={value} onChange={(e) => onChange(e.target.value as T)}>
         {options.map(([v, name]) => (
           <option key={v} value={v}>
             {name}
@@ -127,11 +150,11 @@ export function Select<T extends string>({
   );
 }
 
-export function Segmented<T extends string>({ value, options, onChange }: { value: T; options: readonly (readonly [T, string])[]; onChange: (v: T) => void }) {
+export function Segmented<T extends string>({ value, options, onChange, label }: { value: T; options: readonly (readonly [T, string])[]; onChange: (v: T) => void; label?: string }) {
   return (
-    <div className="segmented">
+    <div className="segmented" role="group" aria-label={label}>
       {options.map(([v, name]) => (
-        <button key={v} className={v === value ? "active" : ""} onClick={() => onChange(v)}>
+        <button key={v} type="button" aria-pressed={v === value} className={v === value ? "active" : ""} onClick={() => onChange(v)}>
           {name}
         </button>
       ))}
@@ -160,10 +183,11 @@ export function Advanced({ children, label = "Advanced" }: { children: ReactNode
   );
 }
 
-export function ProgressBar({ fraction }: { fraction: number }) {
+export function ProgressBar({ fraction, label = "Progress" }: { fraction: number; label?: string }) {
+  const pct = Math.round(Math.max(0, Math.min(1, fraction)) * 100);
   return (
-    <div className="progress">
-      <div style={{ width: `${Math.round(Math.max(0, Math.min(1, fraction)) * 100)}%` }} />
+    <div className="progress" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
+      <div style={{ width: `${pct}%` }} />
     </div>
   );
 }

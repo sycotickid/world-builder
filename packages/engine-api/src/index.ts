@@ -393,16 +393,13 @@ export interface EngineAPI {
   /** Re-runs Phase F from `stage` with a patched config. Returns a new world id. */
   rerunFrom(worldId: string, stage: StageId, config: WorldConfig, onProgress: (e: ProgressEvent) => void): Promise<WorldSummary>;
   cancel(jobId: string): Promise<void>;
-  /**
-   * Optional: summary of an already-registered (e.g. finished) world, so the UI can reopen worlds
-   * listed in `BranchInfo.worlds`. Without it the UI synthesises a summary from the project config.
-   */
-  worldSummary?(worldId: string): Promise<WorldSummary>;
+  /** Summary of an already-registered (e.g. finished) world, so the UI can reopen worlds listed in `BranchInfo.worlds`. */
+  worldSummary(worldId: string): Promise<WorldSummary>;
 
   inspect(worldId: string, lat: number, lon: number): Promise<CellInfo>;
   vectors(worldId: string, kind: VectorKind): Promise<GeoJSON.FeatureCollection>;
   sun(worldId: string, dayOfYear: number, hourUtc: number, centerLat: number, centerLon: number): Promise<SunState>;
-  /** Era list / chronicle (population eras), Markdown. */
+  /** Era list / chronicle (population eras), Markdown. Not used by the UI (which renders `chronicleDoc`); kept as API surface for scripts. */
   chronicle(worldId: string): Promise<string>;
   /** Structured chronicle document (throws when the world has no population history). */
   chronicleDoc(worldId: string): Promise<ChronicleDoc>;
@@ -476,7 +473,6 @@ export interface DetailStatus {
   loaded?: number;
 }
 
-export { NativeEngine } from "./native";
-export { MockEngine } from "./mock";
-export { WasmEngine } from "./wasm";
+// Engine implementations are separate entry points so each build bundles only what it uses:
+// `@terraforge/engine-api/native`, `/wasm`, `/mock`.
 export { tileQuery } from "./tiles";

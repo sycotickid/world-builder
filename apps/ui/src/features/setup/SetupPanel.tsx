@@ -63,7 +63,7 @@ export function SetupPanel() {
         </div>
         <div className="field">
           <label htmlFor="preset">Preset</label>
-          <select
+          <select aria-label="Preset"
             id="preset"
             value={preset}
             onChange={(e) => {

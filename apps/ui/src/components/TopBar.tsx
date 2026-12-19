@@ -1,5 +1,6 @@
 import { engineKind } from "../engine";
 import { cancelJob } from "../lib/jobs";
+import { useShallow } from "zustand/react/shallow";
 import { useStore } from "../store";
 import { ProgressBar } from "./controls";
 import { UpdateButton } from "./UpdateButton";
@@ -7,16 +8,16 @@ import { UpdateButton } from "./UpdateButton";
 export function TopBar() {
   const project = useStore((s) => s.project);
   const projectName = useStore((s) => s.projectName);
-  const job = useStore((s) => s.job);
+  const job = useStore(useShallow((s) => (s.job ? { label: s.job.label, stage: s.job.stage, timeMyr: s.job.timeMyr, fraction: Math.round(s.job.fraction * 200) / 200, jobId: s.job.jobId } : null)));
   const info = useStore((s) => s.engineInfo);
   const world = useStore((s) => s.world);
   const worldKind = useStore((s) => s.worldKind);
   const worldRef = useStore((s) => s.worldRef);
   const setChronicle = useStore((s) => s.setChronicleOpen);
-  const config = useStore((s) => s.config);
+  const projectEras = useStore((s) => s.project?.config.population.eras);
   const timelineOpen = useStore((s) => s.timelineOpen);
   const setDock = useStore((s) => s.setTimelineDock);
-  const hasChronicle = !!world && worldKind === "finished" && world.stages.includes("population") && (world.populationEras ?? config.population.eras);
+  const hasChronicle = !!world && worldKind === "finished" && world.stages.includes("population") && (world.populationEras ?? projectEras);
 
   return (
     <header className="topbar">

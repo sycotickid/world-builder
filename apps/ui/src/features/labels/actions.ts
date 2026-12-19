@@ -59,21 +59,46 @@ export function clearLabelOverride(key: string): void {
   store().editAnnotations((fs) => fs.filter((f) => overrideOf(f)?.key !== key));
 }
 
+const EMPTY: GeoJSON.FeatureCollection = { type: "FeatureCollection", features: [] };
 
-let saveTimer = 0;
+let saveTimer: ReturnType<typeof setTimeout> | undefined;
+/** Edits waiting for the debounce, captured with the world they belong to. */
+let pendingSave: { worldId: string; fc: GeoJSON.FeatureCollection } | null = null;
+let loadToken = 0;
 
-/** Debounced persistence of the annotation collection for the current world. */
+/**
+ * Debounced persistence of the annotation collection. The world id and collection are captured
+ * now, so a world switch inside the debounce window still saves them to the right world.
+ */
 export function scheduleSave(): void {
-  window.clearTimeout(saveTimer);
-  saveTimer = window.setTimeout(() => void saveNow(), 800);
+  const { annotationsWorld, annotations } = store();
+  if (!annotationsWorld) return;
+  pendingSave = { worldId: annotationsWorld, fc: annotations };
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => void flushSave(), 800);
 }
 
+/** Writes debounced edits immediately (world switch, app close). */
+export async function flushSave(): Promise<boolean> {
+  clearTimeout(saveTimer);
+  const p = pendingSave;
+  pendingSave = null;
+  if (!p) return true;
+  return write(p.worldId, p.fc);
+}
+
+/** Saves the current world's annotations now (the Save button). */
 export async function saveNow(): Promise<boolean> {
-  window.clearTimeout(saveTimer);
+  clearTimeout(saveTimer);
+  pendingSave = null;
   const { annotationsWorld, annotations } = store();
   if (!annotationsWorld) return false;
+  return write(annotationsWorld, annotations);
+}
+
+async function write(worldId: string, fc: GeoJSON.FeatureCollection): Promise<boolean> {
   try {
-    await engine.saveAnnotations(annotationsWorld, annotations);
+    await engine.saveAnnotations(worldId, fc);
     return true;
   } catch (e) {
     store().pushToast("error", `Saving annotations: ${errorText(e)}`);
@@ -81,17 +106,23 @@ export async function saveNow(): Promise<boolean> {
   }
 }
 
+/**
+ * Loads the annotations of `worldId` (null: none). Until they arrive the collection is empty and not
+ * bound to any world, so nothing is saved under the wrong id; results for a world that is no
+ * longer displayed, or for a superseded request, are dropped.
+ */
 export async function loadAnnotations(worldId: string | null): Promise<void> {
+  const my = ++loadToken;
   store().selectAnn(null);
-  if (!worldId) {
-    store().setAnnotations({ type: "FeatureCollection", features: [] }, null);
-    return;
-  }
+  store().setAnnotations(EMPTY, null);
+  if (!worldId) return;
+  let fc = EMPTY;
   try {
-    const fc = await engine.getAnnotations(worldId);
-    if (store().world?.id === worldId) store().setAnnotations(fc?.features ? fc : { type: "FeatureCollection", features: [] }, worldId);
+    const got = await engine.getAnnotations(worldId);
+    if (got?.features) fc = got;
   } catch {
-    // Worlds without stored annotations (e.g. history frames) start empty.
-    store().setAnnotations({ type: "FeatureCollection", features: [] }, worldId);
+    // Worlds without stored annotations start empty.
   }
+  if (my !== loadToken || store().world?.id !== worldId) return;
+  store().setAnnotations(fc, worldId);
 }

@@ -10,7 +10,8 @@ export interface UpdateInfo {
 const isTauri = () => "__TAURI_INTERNALS__" in window;
 
 export async function checkForUpdate(): Promise<UpdateInfo | null> {
-  if (!isTauri()) return null;
+  // The web build never updates itself (and does not bundle the Tauri plugins).
+  if (import.meta.env.MODE === "web" || !isTauri()) return null;
   const { check } = await import("@tauri-apps/plugin-updater");
   const update = await check();
   if (!update) return null;

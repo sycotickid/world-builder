@@ -1,3 +1,4 @@
+/// <reference types="vitest/config" />
 import { cpSync, existsSync, readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { dirname, join, resolve } from "node:path";
@@ -63,6 +64,8 @@ export default defineConfig(({ mode }) => {
     preview: { headers: isolation },
     worker: { format: "es" },
     // Desktop app loads from disk; MapLibre alone is ~1 MB, so the web-oriented 500 kB warning is noise.
-    build: { target: "chrome120", sourcemap: true, chunkSizeWarningLimit: 2000, outDir: web ? "dist-web" : "dist" },
+    // Source maps are not shipped (the Tauri bundle and the public site); `SOURCEMAP=1` emits them for debugging.
+    build: { target: "chrome120", sourcemap: process.env["SOURCEMAP"] === "1", chunkSizeWarningLimit: 2000, outDir: web ? "dist-web" : "dist" },
+    test: { environment: "jsdom", include: ["src/**/*.test.{ts,tsx}"], setupFiles: ["src/test/setup.ts"] },
   };
 });

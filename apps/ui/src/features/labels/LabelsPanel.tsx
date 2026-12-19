@@ -6,6 +6,7 @@ import { fetchVectors } from "../../lib/vectorCache";
 import { flyTo } from "../../map/instance";
 import { type MapTool, useStore } from "../../store";
 import { clearLabelOverride, finishDraft, saveNow, setLabelOverride } from "./actions";
+import { clickable } from "../../lib/a11y";
 
 const DRAW_TOOLS: [MapTool, string, string][] = [
   ["inspect", "Select", "Click annotations or auto labels to select them"],
@@ -89,7 +90,7 @@ function AnnotationEditor({ f }: { f: GeoJSON.Feature }) {
       </div>
       <div className="field">
         <label>Name</label>
-        <input value={p.name} onChange={(e) => patch({ name: e.target.value })} autoFocus />
+        <input aria-label="Name" value={p.name} onChange={(e) => patch({ name: e.target.value })} autoFocus />
       </div>
       <div className="field">
         <label>Colour</label>
@@ -97,14 +98,14 @@ function AnnotationEditor({ f }: { f: GeoJSON.Feature }) {
           {ANN_COLORS.map((c) => (
             <button key={c} className={`swatch ${c === p.color ? "active" : ""}`} style={{ background: c }} onClick={() => patch({ color: c })} aria-label={c} />
           ))}
-          <input type="color" value={p.color} onChange={(e) => patch({ color: e.target.value })} />
+          <input aria-label="Custom colour" type="color" value={p.color} onChange={(e) => patch({ color: e.target.value })} />
         </div>
       </div>
       <div className="row gap">
         {(p.annType === "line" || p.annType === "polygon") && (
           <div className="field">
             <label>Style</label>
-            <select value={p.style} onChange={(e) => patch({ style: e.target.value as AnnStyle })}>
+            <select aria-label="Style" value={p.style} onChange={(e) => patch({ style: e.target.value as AnnStyle })}>
               <option value="solid">Solid</option>
               <option value="dashed">Dashed</option>
               <option value="dotted">Dotted</option>
@@ -113,7 +114,7 @@ function AnnotationEditor({ f }: { f: GeoJSON.Feature }) {
         )}
         <div className="field">
           <label>{p.annType === "text" ? "Text size" : p.annType === "pin" ? "Pin size" : "Width"}</label>
-          <input type="number" min={1} max={12} value={p.size} onChange={(e) => patch({ size: Number(e.target.value) })} />
+          <input aria-label={p.annType === "text" ? "Text size" : p.annType === "pin" ? "Pin size" : "Width"} type="number" min={1} max={12} value={p.size} onChange={(e) => patch({ size: Number(e.target.value) })} />
         </div>
       </div>
       {p.annType === "line" && <p className="hint">Length {formatKm(pathLengthKm(pts, radiusKm))}</p>}
@@ -141,7 +142,7 @@ function AutoLabelEditor({ labelKeyStr, labels }: { labelKeyStr: string; labels:
       </div>
       <div className="field">
         <label>Text</label>
-        <input value={ov?.text ?? original} onChange={(e) => setLabelOverride(labelKeyStr, { text: e.target.value === original ? undefined : e.target.value })} />
+        <input aria-label="Text" value={ov?.text ?? original} onChange={(e) => setLabelOverride(labelKeyStr, { text: e.target.value === original ? undefined : e.target.value })} />
       </div>
       <div className="row gap">
         <button onClick={() => setLabelOverride(labelKeyStr, { hidden: !ov?.hidden })}>{ov?.hidden ? "Show" : "Hide"}</button>
@@ -197,11 +198,11 @@ export function LabelsPanel() {
   return (
     <div>
       <Section title="Search">
-        <input className="search" placeholder="Find a named feature…" value={query} onChange={(e) => setQuery(e.target.value)} disabled={!world} />
+        <input aria-label="Find a named feature" className="search" placeholder="Find a named feature…" value={query} onChange={(e) => setQuery(e.target.value)} disabled={!world} />
         {hits.length > 0 && (
           <ul className="list compact">
             {hits.map((h, i) => (
-              <li key={i} onClick={() => flyTo(h.lon, h.lat, 4)}>
+              <li key={i} {...clickable(() => flyTo(h.lon, h.lat, 4))}>
                 <span>{h.name}</span>
                 <span className="muted small">{h.kind}</span>
               </li>
@@ -267,7 +268,7 @@ export function LabelsPanel() {
               {own.map((f) => {
                 const p = annProps(f)!;
                 return (
-                  <li key={p.id} className={p.id === selectedAnn ? "selected" : ""} onClick={() => selectAnn(p.id)}>
+                  <li key={p.id} className={p.id === selectedAnn ? "selected" : ""} {...clickable(() => selectAnn(p.id), p.id === selectedAnn)}>
                     <span>
                       <span className="swatch-dot" style={{ background: p.color }} /> {p.name || "(unnamed)"}
                     </span>
@@ -283,13 +284,13 @@ export function LabelsPanel() {
 
       {editable && labels && (
         <Section title={`Auto labels (${labels.features.length})`}>
-          <input className="search" placeholder="Filter…" value={labelFilter} onChange={(e) => setLabelFilter(e.target.value)} />
+          <input aria-label="Filter" className="search" placeholder="Filter…" value={labelFilter} onChange={(e) => setLabelFilter(e.target.value)} />
           <ul className="list compact scroll">
             {autoList.map((f) => {
               const key = labelKey(f);
               const ov = overrides.get(key);
               return (
-                <li key={key} className={`${key === selectedLabel ? "selected" : ""} ${ov?.hidden ? "dim" : ""}`} onClick={() => selectLabel(key)}>
+                <li key={key} className={`${key === selectedLabel ? "selected" : ""} ${ov?.hidden ? "dim" : ""}`} {...clickable(() => selectLabel(key), key === selectedLabel)}>
                   <span>
                     {ov?.text ?? String(f.properties?.["text"] ?? "")}
                     {ov?.text ? <span className="muted small"> (renamed)</span> : null}

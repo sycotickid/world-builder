@@ -1,6 +1,4 @@
-import { useEffect } from "react";
-import { ChroniclePanel } from "./features/chronicle/ChroniclePanel";
-import { loadAnnotations, scheduleSave } from "./features/labels/actions";
+import { lazy, Suspense, useEffect } from "react";
 import { PhaseFProgress } from "./features/timeline/PhaseFProgress";
 import { TimelinePanel } from "./features/timeline/TimelinePanel";
 import { LeftPanel } from "./components/LeftPanel";
@@ -10,23 +8,21 @@ import { engine } from "./engine";
 import { errorText } from "./lib/errors";
 import { MapView } from "./map/MapView";
 import { useStore } from "./store";
+import { installWorldSubscriptions } from "./workspace";
+
+const ChroniclePanel = lazy(() => import("./features/chronicle/ChroniclePanel").then((m) => ({ default: m.ChroniclePanel })));
 
 export function App() {
+  const chronicleOpen = useStore((s) => s.chronicleOpen);
+
   useEffect(() => {
     engine.info().then(
       (i) => useStore.getState().setEngineInfo(i),
       (e: unknown) => useStore.getState().pushToast("error", `Engine unavailable: ${errorText(e)}`),
     );
 
-    // Annotations follow finished worlds and persist (debounced) on edit.
-    const unsub = useStore.subscribe((s, prev) => {
-      if (s.world?.id !== prev.world?.id || s.worldKind !== prev.worldKind) {
-        void loadAnnotations(s.worldKind === "finished" ? (s.world?.id ?? null) : null);
-      } else if (s.annotations !== prev.annotations && s.annotationsWorld && s.annotationsWorld === prev.annotationsWorld) {
-        scheduleSave();
-      }
-    });
-    return unsub;
+    // Annotations and the inspector follow the displayed world.
+    return installWorldSubscriptions();
   }, []);
 
   return (
@@ -40,7 +36,11 @@ export function App() {
               <MapView />
               <PhaseFProgress />
             </div>
-            <ChroniclePanel />
+            {chronicleOpen && (
+              <Suspense fallback={null}>
+                <ChroniclePanel />
+              </Suspense>
+            )}
           </div>
           <TimelinePanel />
         </main>

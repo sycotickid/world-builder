@@ -2,6 +2,7 @@ import type { Slice } from "./slice";
 import type { UiSlice } from "./types";
 
 let toastId = 0;
+let lastJobUpdate = 0;
 
 export const createUiSlice: Slice<UiSlice> = (set, get) => ({
   tab: "setup",
@@ -16,6 +17,8 @@ export const createUiSlice: Slice<UiSlice> = (set, get) => ({
 
   toasts: [],
   pushToast: (kind, text) => {
+    // Identical toast already showing: don't stack duplicates.
+    if (get().toasts.some((t) => t.kind === kind && t.text === text)) return;
     const id = ++toastId;
     set((s) => ({ toasts: [...s.toasts.slice(-4), { id, kind, text }] }));
     if (kind !== "error") setTimeout(() => get().dismissToast(id), 4500);
@@ -24,7 +27,12 @@ export const createUiSlice: Slice<UiSlice> = (set, get) => ({
 
   job: null,
   startJob: (kind, label) => set({ job: { kind, label, stage: "starting", fraction: 0, jobId: null, timeMyr: null, stagesSeen: [] } }),
-  updateJob: (e) =>
+  updateJob: (e) => {
+    // Progress arrives many times a second: publish at most ~10 Hz unless the stage changes or it ends.
+    const j = get().job;
+    const now = Date.now();
+    if (j && j.stage === e.stage && e.fraction < 1 && now - lastJobUpdate < 100 && j.jobId === e.jobId) return;
+    lastJobUpdate = now;
     set((s) =>
       s.job
         ? {
@@ -38,7 +46,8 @@ export const createUiSlice: Slice<UiSlice> = (set, get) => ({
             },
           }
         : {},
-    ),
+    );
+  },
   endJob: () => set({ job: null }),
 
   timelineOpen: true,

@@ -1,6 +1,7 @@
 import { Num, Section, Segmented, Toggle } from "../../components/controls";
 import { LAYER_GROUPS, layerAvailable, layerDef, MONTHS, VECTOR_DEFS } from "../../lib/layers";
 import { engine } from "../../engine";
+import { useShallow } from "zustand/react/shallow";
 import { useStore } from "../../store";
 import { saveDetailRelief } from "../../store/map";
 import { PHASE_F_STAGES, rerunFrom } from "../timeline/actions";
@@ -13,7 +14,37 @@ function dayLabel(day: number): string {
 }
 
 export function LayersPanel() {
-  const s = useStore();
+  // Only the fields shown here (not the whole store: job progress, polls and toasts would re-render it).
+  const s = useStore(
+    useShallow((st) => ({
+      world: st.world,
+      worldKind: st.worldKind,
+      busy: st.job !== null,
+      baseLayer: st.baseLayer,
+      overlayLayer: st.overlayLayer,
+      overlayOpacity: st.overlayOpacity,
+      baseOpacity: st.baseOpacity,
+      month: st.month,
+      stepM: st.stepM,
+      projection: st.projection,
+      hillshade: st.hillshade,
+      hillshadeExaggeration: st.hillshadeExaggeration,
+      terrain3d: st.terrain3d,
+      terrainExaggeration: st.terrainExaggeration,
+      detailRelief: st.detailRelief,
+      detailPending: st.detailPending,
+      sunEnabled: st.sunEnabled,
+      dayOfYear: st.dayOfYear,
+      hourUtc: st.hourUtc,
+      terminator: st.terminator,
+      sunState: st.sunState,
+      glyphsAvailable: st.glyphsAvailable,
+      vectors: st.vectors,
+      contourStep: st.contourStep,
+      setMap: st.setMap,
+      toggleVector: st.toggleVector,
+    })),
+  );
   const world = s.world;
   const def = layerDef(s.baseLayer);
   const monthlyInUse = !!def?.monthly || !!(s.overlayLayer && layerDef(s.overlayLayer)?.monthly) || s.vectors.jets;
@@ -67,7 +98,7 @@ export function LayersPanel() {
 
       <Section title="Overlay raster">
         <div className="field">
-          <select value={s.overlayLayer ?? ""} onChange={(e) => s.setMap({ overlayLayer: e.target.value || null })}>
+          <select aria-label="Overlay raster" value={s.overlayLayer ?? ""} onChange={(e) => s.setMap({ overlayLayer: e.target.value || null })}>
             <option value="">None</option>
             {LAYER_GROUPS.map((g) => (
               <optgroup key={g.name} label={g.name}>
@@ -161,7 +192,7 @@ export function LayersPanel() {
           <p className="hint">Re-run Phase F from a stage using the current Setup parameters (climate, water, people…).</p>
           <div className="chips">
             {PHASE_F_STAGES.filter((st) => world.stages.includes(st)).map((st) => (
-              <button key={st} className="chip-btn" disabled={!!s.job} onClick={() => void rerunFrom(st)}>
+              <button key={st} className="chip-btn" disabled={s.busy} onClick={() => void rerunFrom(st)}>
                 {st}
               </button>
             ))}

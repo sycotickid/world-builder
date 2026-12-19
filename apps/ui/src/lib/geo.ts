@@ -115,3 +115,8 @@ export function bearing(a: LonLat, b: LonLat): number {
   const x = Math.cos(la1) * Math.sin(la2) - Math.sin(la1) * Math.cos(la2) * Math.cos(dl);
   return ((Math.atan2(y, x) / D) + 360) % 360;
 }
+
+/** Longitude wrapped into [-180, 180). */
+export function wrapLon(lon: number): number {
+  return ((((lon + 180) % 360) + 360) % 360) - 180;
+}

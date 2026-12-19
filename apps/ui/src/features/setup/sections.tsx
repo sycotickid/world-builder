@@ -3,6 +3,7 @@ import { defaultConfig, LANDFORMS_MAX_LABELLED_RANGE, type PopulationDetail, typ
 import { Advanced, Num, Segmented, Select, Toggle } from "../../components/controls";
 import { useStore } from "../../store";
 import { randomSeeds } from "./presets";
+import { clickable } from "../../lib/a11y";
 
 export interface SectionProps {
   cfg: WorldConfig;
@@ -291,7 +292,7 @@ export function ContinentsSection({ cfg, edit }: SectionProps) {
       {seeds.length > 0 && (
         <ul className="list compact">
           {seeds.map((s, i) => (
-            <li key={i} className={i === selected ? "selected" : ""} onClick={() => select(i)}>
+            <li key={i} className={i === selected ? "selected" : ""} {...clickable(() => select(i), i === selected)}>
               <span>
                 #{i + 1} · {s.lat.toFixed(1)}°, {s.lon.toFixed(1)}°
               </span>
@@ -643,7 +644,7 @@ export function QualitySection({ cfg, edit }: SectionProps) {
       <Segmented value={cfg.quality} options={QUALITIES.map(([q, n]) => [q, n] as const)} onChange={(q) => edit((c) => void (c.quality = q))} />
       <ul className="list compact">
         {QUALITIES.map(([q, name, cells]) => (
-          <li key={q} className={q === cfg.quality ? "selected" : ""} onClick={() => edit((c) => void (c.quality = q))}>
+          <li key={q} className={q === cfg.quality ? "selected" : ""} {...clickable(() => edit((c) => void (c.quality = q)), q === cfg.quality)}>
             <span>{name}</span>
             <span className="muted small">{cells}</span>
           </li>
