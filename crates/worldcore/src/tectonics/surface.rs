@@ -77,8 +77,17 @@ const GRADE: f64 = 0.0002;
 const WAVE: f64 = 0.08;
 /// Share of a regional load deficit expressed as flexural depression.
 const FLEX: f32 = 0.25;
-/// Largest eustatic sea-level anomaly from basin-volume changes (m).
-const EUSTASY_M: f32 = 80.0;
+/// Largest eustatic sea-level anomaly from basin-volume changes (m): a safety bound
+/// above Earth's Phanerozoic range (Late Cretaceous ≈ +170 m, 85–270 m; Müller et al.
+/// 2008).
+const EUSTASY_MAX_M: f32 = 300.0;
+/// Observed share of a basin-volume sea-level change once the added water has loaded
+/// the floor, (ρm − ρw)/ρm (hydro-isostasy; Pitman 1978).
+const HYDRO_ISOSTASY: f32 = 0.69;
+/// Eustasy mode A: the volume anomaly relaxes toward the configured ocean fraction over
+/// this time (Myr), slow enough to keep supercontinent lowstands and dispersal
+/// highstands; the finished map is re-solved to the configured fraction (`terrain`).
+const EUSTASY_ANCHOR_MYR: f64 = 250.0;
 /// Swell over fully blanketed mantle (m at Earth gravity): the African superswell.
 const BLANKET_M: f64 = 800.0;
 /// Time for the mantle under a stationary continent to warm (or cool once it leaves).
@@ -422,10 +431,47 @@ impl Hyps {
     }
 }
 
+/// Level holding water volume `v` over surface `h`, by bisection on the exact volume
+/// (used when the level leaves the hypsometry window).
+fn level_for_volume_exact(h: &[f32], area: &[f64], v: f64) -> f32 {
+    let (mut lo, mut hi) = h
+        .iter()
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), &e| {
+            (a.min(e), b.max(e))
+        });
+    if water_volume(h, area, hi) < v {
+        hi += ((v - water_volume(h, area, hi)) / area.iter().sum::<f64>()) as f32;
+        return hi;
+    }
+    for _ in 0..64 {
+        let mid = 0.5 * (lo + hi);
+        if water_volume(h, area, mid) < v {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    0.5 * (lo + hi)
+}
+
+/// Eustasy mode A for a raw volume anomaly `raw` (m, the level that conserves the water
+/// volume over a fixed floor, minus the configured-fraction level): returns the observed
+/// anomaly (hydro-isostatic share, bounded by `EUSTASY_MAX_M`) and the raw anomaly carried
+/// to the next step after relaxing over `anchor_myr`.
+fn eustasy(raw: f32, dt: f64, anchor_myr: f64) -> (f32, f32) {
+    let bound = EUSTASY_MAX_M / HYDRO_ISOSTASY;
+    let raw = raw.clamp(-bound, bound);
+    (
+        HYDRO_ISOSTASY * raw,
+        raw * math::exp(-dt / anchor_myr) as f32,
+    )
+}
+
 /// Eustatic sea level (SPEC §6.8b): the level for the configured ocean area plus an
 /// anomaly from conserving ocean water volume while basins change shape (young ridges
-/// and sediment raise it, ageing ocean floor lowers it). The anomaly is bounded and
-/// relaxes over ≈ 60 Myr. Returns (sea level, water volume to conserve next step).
+/// and sediment raise it, ageing ocean floor lowers it), with the hydro-isostatic
+/// response of the floor to the water load. The anomaly is bounded and relaxes over
+/// ≈ 250 Myr (`eustasy`). Returns (sea level, water volume to conserve next step).
 fn solve_sea_level(
     h: &[f32],
     area: &[f64],
@@ -434,16 +480,30 @@ fn solve_sea_level(
     prev: f32,
     dt: f64,
 ) -> (f32, f64) {
+    solve_sea_level_anchored(h, area, volume, of, prev, dt, EUSTASY_ANCHOR_MYR)
+}
+
+fn solve_sea_level_anchored(
+    h: &[f32],
+    area: &[f64],
+    volume: f64,
+    of: f64,
+    prev: f32,
+    dt: f64,
+    anchor_myr: f64,
+) -> (f32, f64) {
     let total: f64 = area.iter().sum();
     let hy = Hyps::new(h, area, prev - 1200.0, prev + 1200.0);
     let sl_area = hy
         .level_for_area(of * total)
         .unwrap_or_else(|| crate::sealevel::solve(h, area, of));
     let in_win = |x: f32| x > hy.lo && x < hy.hi;
-    let sl_vol = hy.level_for_volume(volume).unwrap_or(sl_area);
-    let anomaly = (sl_vol - sl_area).clamp(-EUSTASY_M, EUSTASY_M);
+    let sl_vol = hy
+        .level_for_volume(volume)
+        .unwrap_or_else(|| level_for_volume_exact(h, area, volume));
+    let (anomaly, carried) = eustasy(sl_vol - sl_area, dt, anchor_myr);
     let sl = sl_area + anomaly;
-    let keep = sl_area + anomaly * math::exp(-dt / 60.0) as f32;
+    let keep = sl_area + carried;
     let v = if in_win(keep) {
         hy.volume(keep)
     } else {
@@ -986,6 +1046,65 @@ mod tests {
         );
         // Below the compensation depth only clay settles.
         assert_eq!(pelagic(5500.0, 1.0), (1.0, 0.0));
+    }
+
+    /// 1000 unit cells: 600 abyssal (the first 100 at `strip` m), a shelf ramp from −100 to
+    /// −1 m and a land ramp from 0 to 299 m.
+    fn basin(strip: f32) -> (Vec<f32>, Vec<f64>) {
+        let h = (0..1000)
+            .map(|k| match k {
+                0..100 => strip,
+                100..600 => -5000.0,
+                600..700 => -100.0 + (k - 600) as f32,
+                _ => (k - 700) as f32,
+            })
+            .collect();
+        (h, vec![1.0; 1000])
+    }
+
+    #[test]
+    fn eustasy_from_younger_floor_is_hydro_isostatic() {
+        let (h0, area) = basin(-5600.0);
+        let sl0 = crate::sealevel::solve(&h0, &area, 0.7);
+        let v0 = water_volume(&h0, &area, sl0);
+        // Replace 100 cells of 150 Myr floor by 10 Myr floor (1400 m shallower).
+        let (h1, _) = basin(-4200.0);
+        let (sl, v) = solve_sea_level_anchored(&h1, &area, v0, 0.7, sl0, 1.0, f64::INFINITY);
+        // Displaced 140 000 m·cell rises over 700 ocean cells and floods the 1 m/cell
+        // land ramp: 700x + x²/2 = 140 000.
+        let x = -700.0 + math::sqrt(700.0 * 700.0 + 2.0 * 140_000.0);
+        let expect = sl0 + (0.69 * x) as f32;
+        assert!(
+            (sl - expect).abs() < 0.05 * (0.69 * x) as f32,
+            "{sl} vs {expect}"
+        );
+        // Without re-anchoring the water volume is conserved.
+        assert!((v - v0).abs() / v0 < 1e-6, "{v} vs {v0}");
+        // Mode A relaxes the carried anomaly toward the configured fraction.
+        let (_, v_a) = solve_sea_level(&h1, &area, v0, 0.7, sl0, 1.0);
+        assert!(v_a < v);
+    }
+
+    #[test]
+    fn sea_level_outside_window_uses_exact_volume() {
+        let (h0, area) = basin(-5600.0);
+        let sl0 = crate::sealevel::solve(&h0, &area, 0.7);
+        let v0 = water_volume(&h0, &area, sl0);
+        let (h1, _) = basin(-4200.0);
+        let near = solve_sea_level_anchored(&h1, &area, v0, 0.7, sl0, 1.0, f64::INFINITY);
+        let far = solve_sea_level_anchored(&h1, &area, v0, 0.7, 9000.0, 1.0, f64::INFINITY);
+        assert!((near.0 - far.0).abs() < 0.5, "{near:?} vs {far:?}");
+        assert!((near.1 - far.1).abs() / v0 < 1e-4);
+    }
+
+    #[test]
+    fn eustatic_anomaly_is_bounded() {
+        let (out, carried) = eustasy(2000.0, 1.0, f64::INFINITY);
+        assert!((out - EUSTASY_MAX_M).abs() < 1e-3);
+        assert!((carried * HYDRO_ISOSTASY - EUSTASY_MAX_M).abs() < 1e-3);
+        let (out, carried) = eustasy(-100.0, 250.0, EUSTASY_ANCHOR_MYR);
+        assert!((out + 69.0).abs() < 1e-3);
+        assert!((carried + 100.0 * math::exp(-1.0) as f32).abs() < 1e-3);
     }
 
     #[test]
