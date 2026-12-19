@@ -57,9 +57,9 @@ pub struct MoistureInput<'a> {
     /// Sea-surface temperature (°C) for ocean evaporation.
     pub sst: &'a [[f64; 12]],
     /// Surface wind (m/s), for evaporation.
-    pub wind: &'a [[[f64; 2]; 12]],
+    pub wind: Winds<'a>,
     /// Lower-tropospheric steering wind (m/s) that carries the vapour.
-    pub transport: &'a [[[f64; 2]; 12]],
+    pub transport: Winds<'a>,
     pub itcz: &'a Itcz,
     /// Storm-track factor per cell and month.
     pub storm: &'a [[f64; 12]],
@@ -67,6 +67,24 @@ pub struct MoistureInput<'a> {
     pub steps: usize,
     /// Large-scale wind divergence (s⁻¹) per cell and month; computed from `wind` if `None`.
     pub div: Option<&'a [[f64; 12]]>,
+}
+
+/// A monthly wind field (m/s, east/north): f64 on the coarse grid, f32 storage on the
+/// fine mesh (f64 would cost 192 B per cell per field, about 0.5 GB at Ultra).
+#[derive(Clone, Copy)]
+pub enum Winds<'a> {
+    F64(&'a [[[f64; 2]; 12]]),
+    F32(&'a [[[f32; 2]; 12]]),
+}
+
+impl Winds<'_> {
+    #[inline]
+    fn at(self, c: usize, m: usize) -> [f64; 2] {
+        match self {
+            Winds::F64(w) => w[c][m],
+            Winds::F32(w) => [f64::from(w[c][m][0]), f64::from(w[c][m][1])],
+        }
+    }
 }
 
 pub struct MoistureOutput {
@@ -134,18 +152,22 @@ pub fn simulate(inp: &MoistureInput) -> MoistureOutput {
         .collect();
     let mut soil: Vec<f64> = vec![2.0 / DAY; n];
     let soil_k = DT / SOIL_TAU;
+    let mut cells: Vec<Cell> = Vec::new();
     // Spin up through November and December first so January starts from a winter state.
     for (pass, m) in [10, 11].into_iter().chain(0..12).enumerate() {
-        let u3: Vec<[f64; 3]> = (0..n).map(|c| geo.to3(c, inp.transport[c][m])).collect();
+        let u3: Vec<[f64; 3]> = (0..n)
+            .into_par_iter()
+            .map(|c| geo.to3(c, inp.transport.at(c, m)))
+            .collect();
         // Warm anomalies (warm pools, summer continents) destabilise the column; cold ones
         // (upwelling coasts, winter continents) suppress convection.
         let zonal = zonal_profile(geo, |c| inp.sst[c][m]);
         // Meridional temperature gradient of the zonal mean (K per radian): poleward flow up
         // it is warm advection (slantwise ascent).
         let dtdy = zonal_gradient(geo, |c| inp.sst[c][m]);
-        let cells: Vec<Cell> = order
-            .par_iter()
-            .map(|&c| {
+        // The ~240 B/cell `Cell` array is allocated once and refilled in place each month.
+        let make = |c: u32| -> Cell {
+            {
                 let c = c as usize;
                 let p = mesh.points[c];
                 let dep = math::normalize(math::sub(p, math::scale(u3[c], DT / r)));
@@ -178,8 +200,8 @@ pub fn simulate(inp: &MoistureInput) -> MoistureOutput {
                     tri[k] = t.map(|v| pos[v as usize]);
                     wt[k] = [w[0] * sw, w[1] * sw, w[2] * sw];
                 }
-                let u = inp.transport[c][m];
-                let us = inp.wind[c][m];
+                let u = inp.transport.at(c, m);
+                let us = inp.wind.at(c, m);
                 let speed = math::sqrt(us[0] * us[0] + us[1] * us[1]);
                 let div = match inp.div {
                     Some(d) => d[c][m],
@@ -223,8 +245,17 @@ pub fn simulate(inp: &MoistureInput) -> MoistureOutput {
                     wsat: w_sat(t),
                     cont: (1.0 - if div > 0.0 { 0.15 } else { 0.35 } * div * DT).clamp(0.3, 2.0),
                 }
-            })
-            .collect();
+            }
+        };
+        if cells.is_empty() {
+            cells = order.par_iter().map(|&c| make(c)).collect();
+        } else {
+            cells
+                .par_iter_mut()
+                .zip(order.par_iter())
+                .for_each(|(slot, &c)| *slot = make(c));
+        }
+        let cells: &[Cell] = &cells;
         let steps = if pass == 0 { inp.steps * 2 } else { inp.steps };
         let avg_from = steps / 2;
         let mut p_acc = vec![0.0; n];

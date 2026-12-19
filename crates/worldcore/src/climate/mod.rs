@@ -534,8 +534,8 @@ pub fn simulate_with(world: &World, ctx: &Ctx, opts: &Options) -> StageResult<Cl
             land: &land_c,
             t_surf: &ts,
             sst: &st1.ocean,
-            wind: &circ1.wind,
-            transport: &circ1.twind,
+            wind: moisture::Winds::F64(&circ1.wind),
+            transport: moisture::Winds::F64(&circ1.twind),
             itcz: &circ1.itcz,
             storm: &storm,
             steps: 24,
@@ -713,18 +713,14 @@ pub fn simulate_with(world: &World, ctx: &Ctx, opts: &Options) -> StageResult<Cl
             t
         })
         .collect();
-    // Only the f32 output is kept (the same rounding the output conversion applies).
-    let pres_f: Vec<[f32; 12]> = {
-        let cols: Vec<Vec<f64>> = (0..12)
-            .map(|m| {
-                let col: Vec<f64> = circ2.pressure.iter().map(|v| v[m]).collect();
-                grid.to_fine(&col)
-            })
-            .collect();
-        (0..nf)
-            .map(|c| std::array::from_fn(|m| cols[m][c] as f32))
-            .collect()
-    };
+    // Free the t_surf inputs before the moisture peak (audit H2): soil dryness and plateau
+    // heating are dead now, and only the f32 insolation output is kept.
+    drop((dry_cols, plateau_f));
+    let insolation: Vec<[f32; 12]> = q_fine
+        .iter()
+        .map(|q| std::array::from_fn(|m| q[m] as f32))
+        .collect();
+    drop(q_fine);
     let gz_f: Vec<[f64; 2]> = (0..nf)
         .into_par_iter()
         .map(|c| {
@@ -738,7 +734,7 @@ pub fn simulate_with(world: &World, ctx: &Ctx, opts: &Options) -> StageResult<Cl
             grid.to_fine3(&col)
         })
         .collect();
-    let wind_f: Vec<[[f64; 2]; 12]> = (0..nf)
+    let wind_f: Vec<[[f32; 2]; 12]> = (0..nf)
         .into_par_iter()
         .map(|c| {
             std::array::from_fn(|m| {
@@ -750,11 +746,12 @@ pub fn simulate_with(world: &World, ctx: &Ctx, opts: &Options) -> StageResult<Cl
                     s.omega,
                     30.0,
                 );
-                circulation::deflect(u, gz_f[c])
+                let d = circulation::deflect(u, gz_f[c]);
+                [d[0] as f32, d[1] as f32]
             })
         })
         .collect();
-    let twind_f: Vec<[[f64; 2]; 12]> = (0..nf)
+    let twind_f: Vec<[[f32; 2]; 12]> = (0..nf)
         .into_par_iter()
         .map(|c| {
             std::array::from_fn(|m| {
@@ -765,7 +762,8 @@ pub fn simulate_with(world: &World, ctx: &Ctx, opts: &Options) -> StageResult<Cl
                     s.rad.air_density,
                     s.omega,
                 );
-                circulation::deflect(u, gz_f[c])
+                let d = circulation::deflect(u, gz_f[c]);
+                [d[0] as f32, d[1] as f32]
             })
         })
         .collect();
@@ -798,8 +796,8 @@ pub fn simulate_with(world: &World, ctx: &Ctx, opts: &Options) -> StageResult<Cl
         land: &land_f,
         t_surf: &t_surf,
         sst: &t_sl,
-        wind: &wind_f,
-        transport: &twind_f,
+        wind: moisture::Winds::F32(&wind_f),
+        transport: moisture::Winds::F32(&twind_f),
         itcz: &circ2.itcz,
         storm: &storm_f,
         steps: 36,
@@ -816,10 +814,19 @@ pub fn simulate_with(world: &World, ctx: &Ctx, opts: &Options) -> StageResult<Cl
         .map(|m| m.iter().sum::<f64>() / 12.0)
         .collect();
     let global_mean = fgeo.mean(&annual_surf);
-    let insolation: Vec<[f32; 12]> = q_fine
-        .iter()
-        .map(|q| std::array::from_fn(|m| q[m] as f32))
-        .collect();
+    // Only the f32 output is kept (the same rounding the output conversion applies). Built
+    // after the moisture solve: it is not needed before.
+    let pres_f: Vec<[f32; 12]> = {
+        let cols: Vec<Vec<f64>> = (0..12)
+            .map(|m| {
+                let col: Vec<f64> = circ2.pressure.iter().map(|v| v[m]).collect();
+                grid.to_fine(&col)
+            })
+            .collect();
+        (0..nf)
+            .map(|c| std::array::from_fn(|m| cols[m][c] as f32))
+            .collect()
+    };
     let to32 = |v: &[[f64; 12]]| -> Vec<[f32; 12]> {
         v.iter()
             .map(|a| std::array::from_fn(|m| a[m] as f32))
@@ -828,10 +835,7 @@ pub fn simulate_with(world: &World, ctx: &Ctx, opts: &Options) -> StageResult<Cl
     let climate = Climate {
         temp: to32(&t_surf),
         precip: to32(&mo.precip),
-        wind: wind_f
-            .iter()
-            .map(|a| std::array::from_fn(|m| [a[m][0] as f32, a[m][1] as f32]))
-            .collect(),
+        wind: wind_f,
         current: (0..nf)
             .map(|c| {
                 if land_f[c] > 0.5 {
