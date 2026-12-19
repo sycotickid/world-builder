@@ -8,6 +8,8 @@
  *   → { type: "call", id, fn, args, progress?: boolean }
  *   ← { type: "progress", id, event } (JSON ProgressEvent string)
  *   ← { type: "result", id, value } | { type: "error", id, message }
+ *   → { type: "interaction" } (the user is panning/zooming: postpone detail solving)
+ *   ← { type: "crashed", message } (a background detail step trapped the instance)
  *
  * Between messages the worker solves queued detail-erosion patches (`detail_step`).
  */
@@ -39,10 +41,19 @@ const JOBS = new Set([
   "project_from_recipe",
 ]);
 
-/** Time of the last call message: detail solving yields while calls keep arriving (HOST-15). */
-let lastCall = 0;
+/** Detail solving yields until this time (HOST-15): calls and map interaction push it back. */
+let quietUntil = 0;
 /** Detail steps wait until calls have been quiet this long (tiles stream in while panning). */
 const DETAIL_QUIET_MS = 150;
+/**
+ * After a map interaction hint, detail steps wait this long: a patch solve cannot be interrupted,
+ * so one must not start while the user is still dragging (the page sends hints every ~100 ms).
+ */
+const INTERACTION_QUIET_MS = 400;
+
+function postpone(ms: number): void {
+  quietUntil = Math.max(quietUntil, performance.now() + ms);
+}
 
 function transferables(v: unknown): Transferable[] {
   if (v && typeof v === "object") {
@@ -71,16 +82,17 @@ function scheduleDetail(delayMs = 40): void {
     detailTimer = null;
     // A patch solve blocks the worker for seconds: while tile/inspect calls are arriving,
     // keep postponing it so they are served first (HOST-15).
-    const quiet = performance.now() - lastCall;
-    if (quiet < DETAIL_QUIET_MS) {
-      scheduleDetail(DETAIL_QUIET_MS - quiet + 10);
+    const wait = quietUntil - performance.now();
+    if (wait > 0) {
+      scheduleDetail(wait + 10);
       return;
     }
     let more = false;
     try {
       more = (glue!.detail_step as () => boolean)();
     } catch (err) {
-      console.warn("detail erosion step failed", err);
+      // The page decides whether the instance trapped and must be replaced.
+      scope.postMessage({ type: "crashed", message: `detail erosion step failed: ${message(err)}` });
     }
     if (more) scheduleDetail();
   }, delayMs);
@@ -89,7 +101,8 @@ function scheduleDetail(delayMs = 40): void {
 scope.onmessage = async (e: MessageEvent) => {
   const msg = e.data as
     | { type: "init"; glueUrl: string; wasmUrl: string; cancel?: Int32Array }
-    | { type: "call"; id: number; fn: string; args: unknown[] };
+    | { type: "call"; id: number; fn: string; args: unknown[] }
+    | { type: "interaction" };
   if (msg.type === "init") {
     try {
       glue = (await import(/* @vite-ignore */ msg.glueUrl)) as Glue;
@@ -101,8 +114,12 @@ scope.onmessage = async (e: MessageEvent) => {
     }
     return;
   }
+  if (msg.type === "interaction") {
+    postpone(INTERACTION_QUIET_MS);
+    return;
+  }
   const { id, fn, args } = msg;
-  lastCall = performance.now();
+  postpone(DETAIL_QUIET_MS);
   try {
     if (!glue) throw new Error("engine not initialised");
     const f = glue[fn];
@@ -118,6 +135,7 @@ scope.onmessage = async (e: MessageEvent) => {
   } catch (err) {
     scope.postMessage({ type: "error", id, message: message(err) });
   }
-  lastCall = performance.now();
+  postpone(DETAIL_QUIET_MS);
   scheduleDetail();
 };
+export {};

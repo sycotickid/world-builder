@@ -455,6 +455,11 @@ export interface EngineAPI {
   detailStatus?(): Promise<DetailStatus>;
   /** Optional: drops queued detail-erosion work. */
   detailClear?(): Promise<void>;
+  /**
+   * Optional: the user is panning or zooming the map. Hosts that solve detail erosion on the
+   * thread serving tiles postpone it, so a long patch solve does not start mid-gesture.
+   */
+  noteInteraction?(): void;
 }
 
 /**

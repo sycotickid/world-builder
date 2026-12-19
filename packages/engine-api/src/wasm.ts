@@ -73,6 +73,11 @@ interface LibraryRecord {
 const DB_NAME = "terraforge";
 const STORE = "projects";
 const MAX_TILES_IN_FLIGHT = 2;
+/** Interaction hints are sent at most this often while the user pans or zooms. */
+const INTERACTION_HINT_MS = 100;
+/** More crashes than this within `CRASH_WINDOW_MS` stop the restarts (a worker that cannot start). */
+const MAX_RESTARTS = 3;
+const CRASH_WINDOW_MS = 60_000;
 
 /** Directory holding the WASM bundle, relative to the page. */
 export function wasmBase(): string {
@@ -92,8 +97,11 @@ export class WasmEngine implements EngineAPI {
   private worker!: Worker;
   private ready!: Promise<EngineInfo>;
   private readonly base: string;
-  /** Called after the engine was restarted following a crash (all projects/worlds are gone). */
-  onRestart: ((reason: string) => void) | null = null;
+  /**
+   * Called after the engine was restarted (or stopped) following a crash, with the user-facing
+   * message: all projects and worlds are gone.
+   */
+  onRestart: ((message: string) => void) | null = null;
   private readonly pending = new Map<number, Pending>();
   private nextId = 1;
   private readonly cancelFlag: Int32Array | null;
@@ -106,6 +114,8 @@ export class WasmEngine implements EngineAPI {
   private uploadCounter = 0;
   private tileQueue: { path: string; abort: AbortController; resolve: (d: ArrayBuffer) => void; reject: (e: Error) => void }[] = [];
   private tilesInFlight = 0;
+  private lastInteractionHint = -Infinity;
+  private readonly restarts: number[] = [];
 
   /**
    * True when the WASM bundle is deployed next to the page (checked with a HEAD request; a
@@ -167,24 +177,44 @@ export class WasmEngine implements EngineAPI {
    * (the old instance's projects and worlds are lost).
    */
   private restart(reason: string): void {
-    const err = new Error(`The engine crashed and was restarted (${reason}). Reopen your project to continue.`);
+    const now = performance.now();
+    while (this.restarts.length && now - this.restarts[0]! > CRASH_WINDOW_MS) this.restarts.shift();
+    this.restarts.push(now);
+    const giveUp = this.restarts.length > MAX_RESTARTS;
+    const err = giveUp
+      ? new Error(`The engine crashed repeatedly and was stopped (${reason}). Reload the page to continue.`)
+      : new Error(`The engine crashed and was restarted (${reason}). Reopen your project to continue.`);
     const pending = [...this.pending.values()];
     this.pending.clear();
     for (const t of this.tileQueue) t.reject(err);
     this.tileQueue = [];
-    this.tilesInFlight = 0;
     this.currentJob = null;
+    // The new instance numbers projects and worlds from 1 again: library records and uploads
+    // keyed by the old ids would be overwritten by unrelated projects.
+    this.savedAs.clear();
+    this.uploads.clear();
     this.worker.terminate();
-    this.spawn();
+    if (giveUp) {
+      this.ready = Promise.reject(err);
+      this.ready.catch(() => {});
+    } else {
+      this.spawn();
+    }
     for (const p of pending) p.reject(err);
     console.error(err.message);
-    this.onRestart?.(reason);
+    this.onRestart?.(err.message);
   }
 
   private onMessage(msg: { type: string; id?: number; value?: unknown; message?: string; event?: string; info?: string }): void {
     if (msg.type === "ready") {
       this.pending.get(0)?.resolve(msg.info);
       this.pending.delete(0);
+      return;
+    }
+    if (msg.type === "crashed") {
+      const message = msg.message ?? "engine error";
+      if (TRAP.test(message)) this.restart(message);
+      else console.warn(message);
       return;
     }
     const p = this.pending.get(msg.id ?? -1);
@@ -272,6 +302,12 @@ export class WasmEngine implements EngineAPI {
   }
   async detailClear(): Promise<void> {
     await this.call("detail_clear", []);
+  }
+  noteInteraction(): void {
+    const now = performance.now();
+    if (now - this.lastInteractionHint < INTERACTION_HINT_MS) return;
+    this.lastInteractionHint = now;
+    this.worker.postMessage({ type: "interaction" });
   }
 
   // ---- engine -----------------------------------------------------------------------------

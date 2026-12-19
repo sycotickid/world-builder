@@ -4,8 +4,10 @@ import { engine } from "../../engine";
 import { errorText } from "../../lib/errors";
 import { attempt, runJob } from "../../lib/jobs";
 import { layerDef } from "../../lib/layers";
+import { clearVectors } from "../../lib/vectorCache";
 import { store, type WorldKind } from "../../store";
 import { useChronicle } from "../chronicle/state";
+import { discardPendingSave } from "../labels/actions";
 
 /** Phase F stages that can be re-run from, in order. */
 export const PHASE_F_STAGES: StageId[] = ["terrain", "climate", "hydrology", "epoch", "landforms", "biomes", "population"];
@@ -207,9 +209,28 @@ export async function previewPlates(): Promise<void> {
  */
 function releaseReplacedProject(next: ProjectInfo): void {
   const prev = store().project;
-  if (!prev || prev.id === next.id || !engine.closeProject) return;
+  if (!prev || prev.id === next.id) return;
+  // Summaries and vectors of the replaced project's worlds are never shown again.
   for (const k of [...frameCache.keys()]) if (k.startsWith(`${prev.id}:`)) frameCache.delete(k);
-  void engine.closeProject(prev.id).catch(() => {});
+  worldCache.clear();
+  clearVectors();
+  if (engine.closeProject) void engine.closeProject(prev.id).catch(() => {});
+}
+
+/**
+ * The engine crashed and was replaced (web worker): every project and world it held is gone and
+ * the new instance reuses their ids, so all cached ids are dropped and the workspace is cleared.
+ */
+export function handleEngineRestart(message: string): void {
+  frameCache.clear();
+  worldCache.clear();
+  clearVectors();
+  discardPendingSave();
+  resetWorkspace();
+  store().setProject(null);
+  store().setTimeline(null);
+  store().setScrub(0);
+  store().pushToast("error", message);
 }
 
 export async function createAndRun(): Promise<void> {

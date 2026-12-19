@@ -30,4 +30,10 @@ export function invalidateVectors(worldId: string): void {
   for (const c of [cache, eraCache]) for (const k of [...c.keys()]) if (k.startsWith(`${worldId}|`)) c.delete(k);
 }
 
+/** Drops every cached collection (the project was replaced or the engine restarted). */
+export function clearVectors(): void {
+  cache.clear();
+  eraCache.clear();
+}
+
 export const EMPTY_FC: GeoJSON.FeatureCollection = { type: "FeatureCollection", features: [] };

@@ -6,6 +6,7 @@ import { engine } from "../../engine";
 import { attempt, runJob } from "../../lib/jobs";
 import { useStore } from "../../store";
 import { adoptProject, openFinished } from "../timeline/actions";
+import { saveCurrentProject } from "./actions";
 
 export function LibraryPanel() {
   const project = useStore((s) => s.project);
@@ -30,12 +31,7 @@ export function LibraryPanel() {
   };
 
   const save = async () => {
-    if (!project) return;
-    const s = await attempt("Save project", () => engine.saveProject(project.id));
-    if (s) {
-      pushToast("success", `Saved ${s.name}`);
-      await refresh();
-    }
+    if (await saveCurrentProject()) await refresh();
   };
 
   const remove = async (item: SavedProject) => {

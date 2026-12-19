@@ -1,0 +1,134 @@
+/** Page side of the web engine: crash recovery, restart limits and interaction hints. */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { WasmEngine } from "@terraforge/engine-api/wasm";
+
+type Message = { type: string; id?: number; fn?: string; args?: unknown[] };
+
+class FakeWorker {
+  static all: FakeWorker[] = [];
+  static answer: (fn: string, args: unknown[]) => unknown = () => null;
+  onmessage: ((event: MessageEvent) => void) | null = null;
+  onerror: ((event: ErrorEvent) => void) | null = null;
+  received: Message[] = [];
+  terminated = false;
+  constructor() {
+    FakeWorker.all.push(this);
+  }
+  postMessage(message: Message): void {
+    this.received.push(message);
+    queueMicrotask(() => {
+      if (this.terminated) return;
+      if (message.type === "init") this.send({ type: "ready", info: JSON.stringify({ version: "test" }) });
+      if (message.type === "call") this.send({ type: "result", id: message.id, value: FakeWorker.answer(message.fn!, message.args!) });
+    });
+  }
+  send(data: unknown): void {
+    this.onmessage?.({ data } as MessageEvent);
+  }
+  terminate(): void {
+    this.terminated = true;
+  }
+}
+
+function fakeIndexedDb(rows: Map<string, unknown>): IDBFactory {
+  const request = (result: unknown, transaction: { oncomplete?: () => void }) => {
+    queueMicrotask(() => transaction.oncomplete?.());
+    return { result };
+  };
+  const database = {
+    objectStoreNames: { contains: () => true },
+    transaction() {
+      const transaction: { oncomplete?: () => void; objectStore?: () => unknown } = {};
+      transaction.objectStore = () => ({
+        put: (record: { id: string }) => request(rows.set(record.id, record) && record.id, transaction),
+        get: (id: string) => request(rows.get(id), transaction),
+        getAll: () => request([...rows.values()], transaction),
+      });
+      return transaction;
+    },
+  };
+  return {
+    open() {
+      const opening: { result?: unknown; onsuccess?: () => void } = {};
+      queueMicrotask(() => {
+        opening.result = database;
+        opening.onsuccess?.();
+      });
+      return opening;
+    },
+  } as unknown as IDBFactory;
+}
+
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+let rows: Map<string, unknown>;
+let engine: WasmEngine;
+
+beforeEach(() => {
+  FakeWorker.all = [];
+  FakeWorker.answer = () => null;
+  rows = new Map();
+  vi.stubGlobal("Worker", FakeWorker);
+  vi.stubGlobal("indexedDB", fakeIndexedDb(rows));
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  engine = new WasmEngine("http://localhost/wasm/");
+});
+afterEach(() => {
+  engine.dispose();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+const trap = (worker: FakeWorker) => worker.send({ type: "crashed", message: "detail erosion step failed: RuntimeError: unreachable" });
+
+describe("WasmEngine crash recovery", () => {
+  it("restarts the worker when a background detail step traps, and tells the UI", async () => {
+    await engine.info();
+    const restarted = vi.fn();
+    engine.onRestart = restarted;
+    trap(FakeWorker.all[0]!);
+    expect(FakeWorker.all[0]!.terminated).toBe(true);
+    expect(FakeWorker.all).toHaveLength(2);
+    expect(restarted).toHaveBeenCalledWith(expect.stringContaining("Reopen your project"));
+    await expect(engine.info()).resolves.toEqual({ version: "test" });
+  });
+
+  it("stops restarting a worker that keeps crashing", async () => {
+    const restarted = vi.fn();
+    engine.onRestart = restarted;
+    for (let crash = 0; crash < 4; crash++) {
+      await flush();
+      trap(FakeWorker.all.at(-1)!);
+    }
+    expect(FakeWorker.all).toHaveLength(4);
+    expect(restarted).toHaveBeenLastCalledWith(expect.stringContaining("Reload the page"));
+    await expect(engine.detailStatus()).rejects.toThrow("Reload the page");
+  });
+
+  it("does not overwrite a library record with an unrelated project after a restart", async () => {
+    let now = 1000;
+    vi.spyOn(Date, "now").mockImplementation(() => ++now);
+    FakeWorker.answer = (fn) => (fn === "project_file" ? JSON.stringify({ name: "World" }) : null);
+    const first = await engine.saveProject("p1");
+    expect((await engine.saveProject("p1")).id).toBe(first.id);
+    trap(FakeWorker.all[0]!);
+    const afterRestart = await engine.saveProject("p1");
+    expect(afterRestart.id).not.toBe(first.id);
+    expect(rows.size).toBe(2);
+  });
+});
+
+describe("WasmEngine interaction hints", () => {
+  it("forwards map gestures to the worker at most every 100 ms", async () => {
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const worker = FakeWorker.all[0]!;
+    const hints = () => worker.received.filter((m) => m.type === "interaction").length;
+    engine.noteInteraction();
+    now = 50;
+    engine.noteInteraction();
+    expect(hints()).toBe(1);
+    now = 120;
+    engine.noteInteraction();
+    expect(hints()).toBe(2);
+  });
+});

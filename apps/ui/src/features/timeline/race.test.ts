@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setEngine } from "../../engine";
 import { useStore } from "../../store";
 import { deferred, flush, project, summary, TestEngine } from "../../test/fakeEngine";
-import { adoptProject, openFinished, scheduleFrame, showFrame, switchBranch } from "./actions";
+import { fetchVectors } from "../../lib/vectorCache";
+import { adoptProject, handleEngineRestart, openFinished, scheduleFrame, showFrame, switchBranch } from "./actions";
 
 let n = 0;
 let eng: TestEngine;
@@ -89,5 +90,37 @@ describe("adoptProject resets the workspace", () => {
     expect(s.cell).toBeNull();
     expect(s.exportDraft.branchId).toBeUndefined();
     expect(s.exportDraft.fromMyr).toBeUndefined();
+  });
+});
+
+describe("engine restart and project replacement", () => {
+  it("drops cached frame ids after the engine restarts", async () => {
+    let frames = 0;
+    eng.frameWorld = async () => summary(`frame-${++frames}`);
+    await showFrame(10);
+    await showFrame(10);
+    expect(frames).toBe(1);
+    handleEngineRestart("The engine crashed and was restarted (test). Reopen your project to continue.");
+    expect(useStore.getState().project).toBeNull();
+    expect(useStore.getState().world).toBeNull();
+    const restarted = project("p1");
+    useStore.setState({ project: restarted, branchId: 0 });
+    await showFrame(10);
+    expect(frames).toBe(2);
+    expect(useStore.getState().world?.id).toBe("frame-2");
+  });
+
+  it("drops cached vectors when another project replaces the open one", async () => {
+    let fetched = 0;
+    eng.vectors = async () => {
+      fetched++;
+      return { type: "FeatureCollection", features: [] };
+    };
+    await fetchVectors("w1", "coast");
+    await fetchVectors("w1", "coast");
+    expect(fetched).toBe(1);
+    await adoptProject(project("other"));
+    await fetchVectors("w1", "coast");
+    expect(fetched).toBe(2);
   });
 });

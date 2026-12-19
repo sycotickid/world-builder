@@ -146,6 +146,8 @@ function warnOnce(worldId: string, key: string, text: string): void {
 /** Engine helpers bound once (stable identities for effect deps). */
 const vectorTileUrl = engine.vectorTileUrl?.bind(engine);
 const detailStatus = engine.detailStatus?.bind(engine);
+const detailClear = engine.detailClear?.bind(engine);
+const noteInteraction = engine.noteInteraction?.bind(engine);
 
 export function VectorSync({ map, fonts }: Props & { fonts: Fonts | null }) {
   const world = useStore((s) => s.world);
@@ -313,6 +315,8 @@ export function SunSync({ map }: Props) {
     map.on("moveend", query);
     return () => {
       window.clearTimeout(timer);
+      // A reply still in flight belongs to the old world, day or hour.
+      token++;
       map.off("moveend", query);
     };
   }, [map, worldId, enabled, day, hour]);
@@ -349,6 +353,10 @@ export function ViewSync({ map }: Props) {
  * are available, bumps the tile-URL version so deep-zoom tiles re-render (double-buffered, no
  * flash). While work is still pending, refreshes are spaced out so panning does not reload the
  * view every second; the last refresh happens as soon as the queue drains.
+ *
+ * Map gestures are reported to the engine so a patch solve (which blocks the web worker serving
+ * tiles) never starts mid-gesture, and the queue is dropped when the displayed world changes so
+ * patches of a world no longer shown do not delay the new world's tiles.
  */
 export function DetailSync({ map }: Props) {
   const worldId = useStore((s) => s.world?.id ?? null);
@@ -406,16 +414,20 @@ export function DetailSync({ map }: Props) {
       }
     };
     const onVisible = () => !document.hidden && wake();
+    const onGesture = () => noteInteraction?.();
     void poll();
     map.on("zoomend", wake);
     map.on("moveend", wake);
+    map.on("move", onGesture);
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       stopped = true;
       window.clearTimeout(timer);
       map.off("zoomend", wake);
       map.off("moveend", wake);
+      map.off("move", onGesture);
       document.removeEventListener("visibilitychange", onVisible);
+      void detailClear?.().catch(() => undefined);
     };
   }, [map, worldId, on]);
 
