@@ -449,6 +449,7 @@ pub fn initial_state(config: &WorldConfig, mesh: &SphereMesh, key: Key) -> SimSt
         plates,
         hotspots,
         co2_ppm: config.atmosphere.co2_ppm,
+        global_temp_c: super::carbon::temp_proxy_c(config.atmosphere.co2_ppm),
         contact: Default::default(),
         events: Vec::new(),
         reference: Default::default(),

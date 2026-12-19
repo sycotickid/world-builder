@@ -158,7 +158,7 @@ export function AtmosphereSection({ cfg, edit }: SectionProps) {
           ["tectonic", "Tectonic carbon cycle"],
         ]}
         onChange={(v) => edit((c) => void (c.atmosphere.co2Evolution = v))}
-        tip="Tectonic: CO₂ follows volcanic outgassing versus silicate weathering through history (supercontinents and orogenies change it)."
+        tip="Tectonic: CO₂ settles where volcanic outgassing (ridges, arcs, plumes, rising mountains) balances rock weathering, which needs warmth, rain and freshly eroded rock. Orogenies and wet tropical land cool the planet; fast spreading and big eruptions warm it. The CO₂ above is the start value and the level an Earth-like planet settles at; the finished climate uses the CO₂ reached at that time."
       />
       <Advanced>
         <Num
@@ -217,6 +217,29 @@ export function TectonicsParams({ cfg, edit }: SectionProps) {
         onChange={(v) => edit((c) => void (c.tectonics.hotspotCount = Math.round(v)))}
         tip="Mantle plumes that build island chains (like Hawaii) and large igneous provinces, and can trigger rifts."
       />
+      <Select
+        label="Secular cooling"
+        value={t.secularCooling}
+        options={[
+          ["off", "Off (constant)"],
+          ["sluggish", "Sluggish past (Korenaga)"],
+          ["conventional", "Vigorous past"],
+        ]}
+        onChange={(v) => edit((c) => void (c.tectonics.secularCooling = v))}
+        tip="The mantle cools as the planet ages. Sluggish: a hot young mantle made stiff plates that moved slower. Vigorous: faster plates in the past. Both melt more mantle (more volcanic CO₂) when young."
+      />
+      {t.secularCooling !== "off" && (
+        <Num
+          label="Planet age today"
+          unit="Gyr"
+          min={0.5}
+          max={10}
+          step={0.1}
+          value={t.planetAgeGyr}
+          onChange={(v) => edit((c) => void (c.tectonics.planetAgeGyr = v))}
+          tip="Age of the planet at the end of the timeline (Earth: 4.5). The history starts its duration earlier."
+        />
+      )}
       <Toggle
         label="Auto oceanic plate count"
         checked={t.oceanicPlateCount === null}

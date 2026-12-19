@@ -2,11 +2,15 @@
 //!
 //! * [`init`]: plates and continents from user seeds (or procedurally).
 //! * [`sim`]: time-stepped semi-Lagrangian plate motion with subduction, collision orogeny,
-//!   ridges, rifting, suturing, hotspots and a simple carbon cycle.
+//!   ridges, rifting, suturing and hotspots.
+//! * [`carbon`]: steady-state long-term carbon cycle (`co2Evolution: tectonic`).
+//! * [`secular`]: planet age and secular mantle cooling.
 //! * [`upsample`]: maps a coarse history state onto a finer Phase F mesh.
 
+pub mod carbon;
 pub mod init;
 pub mod ledger;
+pub mod secular;
 pub mod shape;
 pub mod sim;
 pub mod strata;
@@ -159,6 +163,9 @@ pub struct Geology {
     pub eruption_age_myr: Vec<f32>,
     /// Source that built most of the pile (`volcanism::Source as u8`).
     pub volcanic_source: Vec<u8>,
+    /// Atmospheric CO₂ (ppm) the tectonic carbon cycle reached at this time; `None` when
+    /// CO₂ is fixed (the config value applies).
+    pub co2_ppm: Option<f64>,
 }
 
 impl Geology {
