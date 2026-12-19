@@ -343,8 +343,7 @@ fn calderas_emerge_from_magma_fields() {
                 && w.hydro.as_ref().unwrap().lake[c] == 0
                 && w.hydro.as_ref().unwrap().order[c] == 0
                 && w.epoch.as_ref().unwrap().ice[c] < 0.5
-                && w
-                    .mesh
+                && w.mesh
                     .neighbors(c)
                     .iter()
                     .all(|&j| w.elevation[j as usize] > 100.0)
@@ -369,7 +368,11 @@ fn calderas_emerge_from_magma_fields() {
     assert_eq!(cal.len(), 1, "one caldera from one magma system");
     assert_eq!(cal[0].name_hint_cell as usize, site);
     // ≈ 1600 km³ per cycle: a Yellowstone-sized caldera (≈ 40 km across).
-    assert!((30.0..60.0).contains(&cal[0].length_km), "{}", cal[0].length_km);
+    assert!(
+        (30.0..60.0).contains(&cal[0].length_km),
+        "{}",
+        cal[0].length_km
+    );
     assert!(w.elevation[site] < base().elevation[site]);
     validate_hydro(&w).expect("hydrology valid after collapse");
 }

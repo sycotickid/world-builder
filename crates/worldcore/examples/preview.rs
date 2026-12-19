@@ -617,12 +617,19 @@ fn main() {
 
 /// Prints volcanic piles by source and the volcanic landforms detected from them.
 fn volcanic_stats(world: &World) {
-    let Some(g) = world.geology.as_ref().filter(|g| g.has_volcanism(world.mesh.len())) else {
+    let Some(g) = world
+        .geology
+        .as_ref()
+        .filter(|g| g.has_volcanism(world.mesh.len()))
+    else {
         return;
     };
     let all: f64 = world.mesh.area.iter().sum();
     let mut line = String::from("[volcanism] pile >100 m by source (% sphere, mean m):");
-    for (k, name) in ["none", "arc", "hotspot", "rift", "flood"].iter().enumerate() {
+    for (k, name) in ["none", "arc", "hotspot", "rift", "flood"]
+        .iter()
+        .enumerate()
+    {
         let (mut a, mut v) = (0.0, 0.0);
         for c in 0..world.mesh.len() {
             if g.volcanic_m[c] > 100.0 && g.volcanic_source[c] as usize == k {
@@ -674,7 +681,11 @@ fn volcanic_stats(world: &World) {
             g.thickness[c],
             world.elevation[c],
             f.score,
-            if f.label_rank.is_some() { "  [labelled]" } else { "" }
+            if f.label_rank.is_some() {
+                "  [labelled]"
+            } else {
+                ""
+            }
         );
     }
 }

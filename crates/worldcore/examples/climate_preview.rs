@@ -340,7 +340,14 @@ fn seed_qa(world: &World) {
         (math::atan2(s, co) / math::TAU * 12.0).rem_euclid(12.0) + 1.0
     };
     // Polar land by latitude band: annual and warmest-month T, precipitation, ice share.
-    for (lo, hi) in [(-90.0, -80.0), (-80.0, -70.0), (-70.0, -60.0), (60.0, 70.0), (70.0, 80.0), (80.0, 90.0)] {
+    for (lo, hi) in [
+        (-90.0, -80.0),
+        (-80.0, -70.0),
+        (-70.0, -60.0),
+        (60.0, 70.0),
+        (70.0, 80.0),
+        (80.0, 90.0),
+    ] {
         let (mut a, mut t, mut tx, mut p, mut ice) = (0.0, 0.0, 0.0, 0.0, 0.0);
         for c in 0..n {
             let (lat, _) = math::to_lat_lon(mesh.points[c]);

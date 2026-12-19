@@ -280,9 +280,7 @@ pub fn equilibrium(st: &SimState, mesh: &SphereMesh, g: f32, t: f64) -> Vec<f32>
                 .blanket
                 .get(c)
                 .map_or(0.0, |&b| BLANKET_M * f64::from(b) * f64::from(b));
-            local[c]
-                + flex
-                + ((mantle_topo(&bl, &hot, mesh.points[c]) + blanket) * gk) as f32
+            local[c] + flex + ((mantle_topo(&bl, &hot, mesh.points[c]) + blanket) * gk) as f32
         })
         .collect()
 }

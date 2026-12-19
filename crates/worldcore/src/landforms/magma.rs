@@ -96,10 +96,7 @@ pub(super) fn calderas(s: &mut Sculpt<'_>) {
     sort_desc(&mut cand);
     let mut chosen: Vec<usize> = Vec::new();
     for &(score, c) in &cand {
-        if chosen
-            .iter()
-            .any(|&o| s.dist_km(o, c) < CALDERA_SPACING_KM)
-        {
+        if chosen.iter().any(|&o| s.dist_km(o, c) < CALDERA_SPACING_KM) {
             continue;
         }
         if !s.free(c) || s.near_claimed(c, 1) {

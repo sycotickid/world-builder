@@ -17,3 +17,7 @@ serde = { version = "1.0.230", features = ["derive"] }
 [dev-dependencies]
 png = "0.18.1"
 serde_json = "1.0.157"
+
+# Index loops over parallel per-cell arrays are the house style for the numeric stages.
+[lints.clippy]
+needless_range_loop = "allow"
