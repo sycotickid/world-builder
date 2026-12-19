@@ -555,7 +555,7 @@ pub fn simulate(world: &World, history: &dyn ClimateHistory, ctx: &Ctx) -> Stage
     ctx.report("population", 0.0);
     let key = Key::from_seed(&world.config.seed).derive("population");
     // Century-aligned run length.
-    let years = ((cfg.sim_years.max(200.0) / 100.0).round() * 100.0) as f32;
+    let years = ((sanitize_years(cfg.sim_years) / 100.0).round() * 100.0) as f32;
     let start_kyr = years / 1000.0;
     let mut warnings = Vec::new();
 
@@ -655,4 +655,10 @@ pub fn simulate(world: &World, history: &dyn ClimateHistory, ctx: &Ctx) -> Stage
     people.warnings.extend(warnings);
     ctx.report("population", 1.0);
     Ok(people)
+}
+
+/// Simulated span (years), kept within 200 yr – 200 kyr (the UI range): memory and run
+/// time grow linearly with it (audit M6). Non-finite input falls back to the default.
+fn sanitize_years(y: f64) -> f64 {
+    if y.is_finite() { y.clamp(200.0, 200_000.0) } else { 20_000.0 }
 }

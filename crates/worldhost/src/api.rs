@@ -214,6 +214,7 @@ pub fn ensure_branch(p: &Project, branch: u32) -> R<()> {
 
 /// Instant Draft plate preview (no project). `millis` is left at 0 for the host to fill.
 pub fn preview_plates(state: &AppState, config: &WorldConfig) -> R<WorldSummary> {
+    let config = &config.sanitized();
     let h = History::new(config);
     let w = h.frame_world(0, 0.0).ok_or("no frame")?;
     let meta = WorldMeta {
@@ -229,6 +230,7 @@ pub fn preview_plates(state: &AppState, config: &WorldConfig) -> R<WorldSummary>
 }
 
 pub fn create_project(state: &AppState, config: WorldConfig, name: String) -> ProjectInfo {
+    let config = config.sanitized();
     let h = History::new(&config);
     let p = state.add_project(name, config, h);
     project_info(state, &p)
@@ -313,6 +315,7 @@ pub fn fork_branch(
     config: WorldConfig,
     name: String,
 ) -> R<ProjectInfo> {
+    let config = config.sanitized();
     let p = state.project(project_id)?;
     // New branch ids follow the saved ones, and the fork needs the parent's state.
     p.ensure_created(&Ctx::silent()).map_err(cancelled)?;
@@ -378,6 +381,7 @@ pub fn finish(
     rep: Report,
     flag: &AtomicBool,
 ) -> R<World> {
+    let config = &config.sanitized();
     {
         let noop = |_: &str, _: f64| {};
         p.ensure(branch, &Ctx::new(&noop, flag))
@@ -460,6 +464,7 @@ pub fn rerun_from(
     rep: Report,
     flag: &AtomicBool,
 ) -> R<WorldSummary> {
+    let config = config.sanitized();
     let meta = state.meta(world_id).ok_or("unknown world")?;
     let old = state.get(world_id).ok_or("unknown world")?;
     let w = if stage == Stage::Terrain {
@@ -676,6 +681,8 @@ fn world_seq(id: &str) -> u64 {
 /// lazily on first access (`Project::ensure`) and finished worlds are listed as pending,
 /// re-finished on first open (`finish_world`) under the id reserved here (SPEC §6.3).
 pub fn load(state: &AppState, file: ProjectFile) -> R<Arc<Project>> {
+    let mut file = file;
+    file.config = file.config.sanitized();
     let h = History::new(&file.config);
     let replay = crate::state::Replay::new(file.branches, file.thumbnail);
     let p = state.add_project_with(file.name, file.config, h, replay);
@@ -690,7 +697,7 @@ pub fn load(state: &AppState, file: ProjectFile) -> R<Arc<Project>> {
             world_id: state.reserve_world_id(),
             branch: f.branch,
             time_myr: f.time_myr,
-            config: f.config,
+            config: f.config.sanitized(),
         })
         .collect();
     *p.stored_finished.lock().expect("lock") = stored;

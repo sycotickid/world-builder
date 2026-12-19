@@ -221,7 +221,7 @@ fn main() {
     let t = Instant::now();
     world.climate = Some(worldcore::climate::simulate(&world, &ctx).unwrap());
     eprintln!("climate #2 {:.2?}", t.elapsed());
-    worldcore::hydro::simulate(&mut world, &ctx).unwrap();
+    worldcore::hydro::route(&mut world, &ctx).unwrap();
     world.epoch = Some(worldcore::epoch::simulate(&world, &ctx).unwrap());
     let t = Instant::now();
     world.life = Some(biome::classify(&world, &ctx).unwrap());

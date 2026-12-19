@@ -47,6 +47,82 @@ impl Default for WorldConfig {
     }
 }
 
+/// `v` if finite, else `default`.
+fn finite_or(v: f64, default: f64) -> f64 {
+    if v.is_finite() { v } else { default }
+}
+
+impl WorldConfig {
+    /// A copy that is safe to simulate: non-finite numbers fall back to their defaults and
+    /// values that would break the solvers (zero or negative gravity, densities, pressures,
+    /// unbounded counts) are clamped. Valid configs (everything the UI can produce) come
+    /// back unchanged, so this never changes output for them. Hosts call it on every
+    /// config they receive over IPC or from a project file.
+    pub fn sanitized(&self) -> Self {
+        let mut c = self.clone();
+        let d = WorldConfig::default();
+        let p = &mut c.planet;
+        p.radius_earths = finite_or(p.radius_earths, 1.0).clamp(0.3, 2.0);
+        p.density_gcm3 = finite_or(p.density_gcm3, d.planet.density_gcm3).clamp(1.0, 15.0);
+        p.gravity_override = p
+            .gravity_override
+            .filter(|g| g.is_finite())
+            .map(|g| g.clamp(0.5, 50.0));
+        p.axial_tilt_deg = finite_or(p.axial_tilt_deg, d.planet.axial_tilt_deg);
+        p.rotation_period_hours = finite_or(p.rotation_period_hours, 24.0).max(1.0);
+        p.orbital_eccentricity = finite_or(p.orbital_eccentricity, 0.0167).clamp(0.0, 0.9);
+        p.perihelion_longitude_deg = finite_or(p.perihelion_longitude_deg, 283.0);
+        p.solar_constant = p.solar_constant_wm2();
+        p.ocean_fraction = finite_or(p.ocean_fraction, 0.71).clamp(0.0, 1.0);
+        let a = &mut c.atmosphere;
+        a.surface_pressure_bar = finite_or(a.surface_pressure_bar, 1.0).clamp(1e-3, 200.0);
+        a.co2_ppm = finite_or(a.co2_ppm, 280.0).max(0.0);
+        a.ch4_ppb = finite_or(a.ch4_ppb, 700.0).max(0.0);
+        a.o2_fraction = finite_or(a.o2_fraction, 0.21).clamp(0.0, 1.0);
+        a.aerosol_optical_depth = finite_or(a.aerosol_optical_depth, 0.1).max(0.0);
+        let t = &mut c.tectonics;
+        t.continental_seeds.truncate(32);
+        for s in &mut t.continental_seeds {
+            s.lat = finite_or(s.lat, 0.0).clamp(-90.0, 90.0);
+            s.lon = finite_or(s.lon, 0.0);
+            s.size = finite_or(s.size, 1.0).max(0.0);
+            s.craton_age_myr = finite_or(s.craton_age_myr, 2000.0).max(0.0);
+            if let Some(dr) = &mut s.drift {
+                dr.bearing_deg = finite_or(dr.bearing_deg, 0.0);
+                dr.cm_per_yr = finite_or(dr.cm_per_yr, 0.0);
+            }
+        }
+        t.oceanic_plate_count = t.oceanic_plate_count.map(|n| n.min(64));
+        t.hotspot_count = t.hotspot_count.min(64);
+        t.continental_crust_fraction = finite_or(
+            t.continental_crust_fraction,
+            d.tectonics.continental_crust_fraction,
+        )
+        .clamp(0.0, 1.0);
+        t.mantle_heat = finite_or(t.mantle_heat, d.tectonics.mantle_heat).max(0.0);
+        let tl = &mut c.timeline;
+        tl.duration_myr = finite_or(tl.duration_myr, 400.0).clamp(0.0, 10_000.0);
+        tl.step_myr = finite_or(tl.step_myr, 2.0).clamp(0.1, 50.0);
+        tl.frame_interval_myr = finite_or(tl.frame_interval_myr, 5.0).max(0.1);
+        tl.checkpoint_interval_myr = finite_or(tl.checkpoint_interval_myr, 25.0).max(1.0);
+        c.climate.variability = finite_or(c.climate.variability, d.climate.variability);
+        let h = &mut c.hydrology;
+        h.erosion_strength = finite_or(h.erosion_strength, 1.0).max(0.0);
+        h.river_threshold_m3s = finite_or(h.river_threshold_m3s, 50.0).max(1e-3);
+        h.lake_evaporation_factor = finite_or(h.lake_evaporation_factor, 1.0).max(0.0);
+        let pp = &mut c.population;
+        pp.sim_years = finite_or(pp.sim_years, 20_000.0).clamp(200.0, 200_000.0);
+        pp.tech_mobility = finite_or(pp.tech_mobility, 0.5);
+        for s in &mut pp.spawns {
+            s.lat = finite_or(s.lat, 0.0).clamp(-90.0, 90.0);
+            s.lon = finite_or(s.lon, 0.0);
+            s.start_kyr_bp = finite_or(s.start_kyr_bp, default_spawn_start()).max(0.0);
+            s.initial_size = finite_or(s.initial_size, default_spawn_size()).max(0.0);
+        }
+        c
+    }
+}
+
 pub const EARTH_RADIUS_KM: f64 = 6371.0;
 const G_CONST: f64 = 6.674_30e-11;
 
@@ -83,19 +159,49 @@ impl Default for PlanetConfig {
 
 impl PlanetConfig {
     pub fn radius_km(&self) -> f64 {
-        self.radius_earths.clamp(0.3, 2.0) * EARTH_RADIUS_KM
+        finite_or(self.radius_earths, 1.0).clamp(0.3, 2.0) * EARTH_RADIUS_KM
     }
-    /// Surface gravity (m/s²): override, or `g = 4/3·π·G·ρ·R`.
+    /// Surface gravity (m/s²): override, or `g = 4/3·π·G·ρ·R`. Kept within 0.5–50 m/s²
+    /// (density within 1–15 g/cm³): zero, negative or non-finite inputs would make
+    /// isostasy and the lapse rate infinite or NaN.
     pub fn gravity(&self) -> f64 {
-        self.gravity_override.unwrap_or_else(|| {
-            4.0 / 3.0
-                * crate::math::PI
-                * G_CONST
-                * self.density_gcm3
-                * 1000.0
-                * self.radius_km()
-                * 1000.0
-        })
+        let g = self
+            .gravity_override
+            .filter(|g| g.is_finite())
+            .unwrap_or_else(|| {
+                let rho = if self.density_gcm3.is_finite() {
+                    self.density_gcm3.clamp(1.0, 15.0)
+                } else {
+                    5.51
+                };
+                4.0 / 3.0 * crate::math::PI * G_CONST * rho * 1000.0 * self.radius_km() * 1000.0
+            });
+        g.clamp(0.5, 50.0)
+    }
+    /// Axial tilt folded into 0–180° (a negative tilt is the same obliquity seen from the
+    /// other pole; above 90° the planet rotates retrograde).
+    pub fn tilt_deg(&self) -> f64 {
+        let t = if self.axial_tilt_deg.is_finite() {
+            self.axial_tilt_deg.rem_euclid(360.0)
+        } else {
+            23.4
+        };
+        if t > 180.0 { 360.0 - t } else { t }
+    }
+    /// Effective obliquity for seasons (0–90°): `asin(|sin tilt|)`. Equal to the tilt up to
+    /// 90°; a retrograde tilt `t` has the seasons of `180° − t`. The maximum solar
+    /// declination is this angle.
+    pub fn obliquity_deg(&self) -> f64 {
+        let t = self.tilt_deg();
+        if t > 90.0 { 180.0 - t } else { t }
+    }
+    /// Solar constant (W/m²), kept positive and finite.
+    pub fn solar_constant_wm2(&self) -> f64 {
+        if self.solar_constant.is_finite() {
+            self.solar_constant.clamp(1.0, 100_000.0)
+        } else {
+            1361.0
+        }
     }
     /// Gravity relative to Earth (9.81 m/s²).
     pub fn g_rel(&self) -> f64 {
@@ -374,6 +480,40 @@ mod tests {
     fn earth_gravity_from_density() {
         let g = PlanetConfig::default().gravity();
         assert!((g - 9.81).abs() < 0.05, "g = {g}");
+    }
+
+    #[test]
+    fn bad_planet_values_stay_finite() {
+        for (g, rho) in [(Some(0.0), 5.5), (Some(-3.0), 5.5), (None, 0.0), (None, -1.0), (Some(f64::NAN), f64::INFINITY)] {
+            let p = PlanetConfig {
+                gravity_override: g,
+                density_gcm3: rho,
+                ..Default::default()
+            };
+            let gr = p.g_rel();
+            assert!(gr.is_finite() && gr > 0.0, "g_rel {gr} for {g:?} {rho}");
+        }
+    }
+
+    #[test]
+    fn sanitized_keeps_valid_configs() {
+        let c = WorldConfig::default();
+        assert_eq!(c.sanitized(), c);
+        let mut bad = c.clone();
+        bad.planet.ocean_fraction = f64::NAN;
+        bad.population.sim_years = 1e12;
+        let s = bad.sanitized();
+        assert_eq!(s.planet.ocean_fraction, 0.71);
+        assert_eq!(s.population.sim_years, 200_000.0);
+    }
+
+    #[test]
+    fn tilt_folds_to_obliquity() {
+        let t = |d: f64| PlanetConfig { axial_tilt_deg: d, ..Default::default() };
+        assert!((t(-23.4).obliquity_deg() - 23.4).abs() < 1e-9);
+        assert_eq!(t(120.0).obliquity_deg(), 60.0);
+        assert_eq!(t(400.0).tilt_deg(), 40.0);
+        assert_eq!(t(23.4).obliquity_deg(), 23.4);
     }
 
     #[test]

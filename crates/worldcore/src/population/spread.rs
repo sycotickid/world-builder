@@ -648,8 +648,10 @@ pub fn run(
         years,
         ..Default::default()
     };
+    // At most about 64 full-mesh snapshots (500-yr spacing up to 32 kyr, then stretched in
+    // 500-yr multiples) so long runs do not grow memory linearly (audit M6).
     let snap_every: i64 = if years >= 5000 {
-        500
+        500 * ((years + 64 * 500 - 1) / (64 * 500)).max(1)
     } else {
         ((years / 10 / 100) * 100).max(100)
     };
