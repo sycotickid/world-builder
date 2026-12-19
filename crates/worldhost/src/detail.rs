@@ -24,7 +24,8 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock, Weak};
 use rayon::prelude::*;
 use serde::Serialize;
 use worldcore::detail::{
-    Cascade, CascadeCache, CubeGrid, Patch, PatchId, patches_at, plan_cascade, solve_patch,
+    Cascade, CascadeCache, CubeGrid, Patch, PatchId, patches_at, plan_cascade,
+    solve_patch_interruptible,
 };
 use worldcore::detail_rivers::{CoarseRivers, tile_rivers};
 use worldcore::detail_view::{self, PatchSource};
@@ -158,6 +159,9 @@ struct Shared {
     /// Serialises solving (the desktop thread and `drain`/`step` callers), so a level is
     /// never started before its parents are inserted.
     solving: Mutex<()>,
+    /// Bumped when queued or active work is dropped (`clear_queue`, `release_world`): a
+    /// solve in progress polls it and stops instead of finishing patches nobody wants.
+    interrupts: AtomicU64,
 }
 
 /// Background detail-erosion solver and patch cache shared by every world.
@@ -180,6 +184,7 @@ impl Default for DetailService {
                 last_batch_ms: AtomicU64::new(0),
                 store: RwLock::new(None),
                 solving: Mutex::new(()),
+                interrupts: AtomicU64::new(0),
             }),
         }
     }
@@ -254,6 +259,7 @@ impl DetailService {
         if q.active.as_ref().is_some_and(|a| a.job.world_id == id) {
             q.active = None;
             q.active_left = 0;
+            self.shared.interrupts.fetch_add(1, Ordering::Relaxed);
         }
         drop(q);
         drop(removed);
@@ -576,18 +582,35 @@ impl DetailService {
 
     /// Solves up to one patch (web worker idle loop). Returns whether work remains.
     pub fn step(&self) -> bool {
-        self.step_batch(1);
+        self.step_interruptible(&|| false)
+    }
+
+    /// One unit of web work: starting the next job (persistent-cache reads and planning)
+    /// or solving one patch. The solve gives up as soon as `stop` returns true (UI2-11: the
+    /// page has posted a call), and the patch goes back to the front of the plan.
+    /// Returns whether work remains.
+    pub fn step_interruptible(&self, stop: &(dyn Fn() -> bool + Sync)) -> bool {
+        self.step_batch_with(1, true, true, stop);
         self.status().pending > 0
     }
 
     /// Solves up to `max` patches of the current level of the active job (starting the
     /// next job if none). Returns false when there was nothing to do.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     fn step_batch(&self, max: usize) -> bool {
-        self.step_batch_with(max, true)
+        self.step_batch_with(max, true, false, &|| false)
     }
 
-    fn step_batch_with(&self, max: usize, prefetch: bool) -> bool {
+    /// With `plan_alone`, starting a job is a step of its own (no patch is solved in it).
+    fn step_batch_with(
+        &self,
+        max: usize,
+        prefetch: bool,
+        plan_alone: bool,
+        stop: &(dyn Fn() -> bool + Sync),
+    ) -> bool {
         let _solving = self.shared.solving.lck();
+        let interrupts = self.shared.interrupts.load(Ordering::Relaxed);
         // Pick the work under the queue lock; solve without it.
         let (wd, world, level, ids) = {
             let mut q = self.shared.queue.lck();
@@ -605,26 +628,36 @@ impl DetailService {
                         continue;
                     };
                     let wd = self.world_detail(&job.world_id, &world);
-                    // Disk reads without the queue lock (tile requests keep enqueueing).
+                    // Disk reads and planning without the queue lock (tile requests keep
+                    // enqueueing meanwhile).
                     let generation = q.generation;
                     drop(q);
                     self.preload(&wd, &world, &job);
-                    q = self.shared.queue.lck();
-                    if q.generation != generation {
-                        // Cleared meanwhile (detail turned off): drop the job.
-                        Self::finish(&mut q, &job);
-                        continue;
-                    }
                     let plan = {
                         let c = wd.cache.rd();
                         plan_cascade(&world, &self.shared.cascade, job.level, &job.points, &c)
                     };
+                    q = self.shared.queue.lck();
+                    let released = !self
+                        .shared
+                        .worlds
+                        .lck()
+                        .get(&job.world_id)
+                        .is_some_and(|cur| Arc::ptr_eq(cur, &wd));
+                    if q.generation != generation || released {
+                        // Cleared meanwhile (detail turned off) or the world was released.
+                        Self::finish(&mut q, &job);
+                        continue;
+                    }
                     q.active_left = plan.iter().map(Vec::len).sum();
                     q.active = Some(Active {
                         job,
                         plan,
                         level: 0,
                     });
+                    if plan_alone {
+                        return true;
+                    }
                 }
                 let a = q.active.as_mut().expect("active");
                 while a.level < a.plan.len() && a.plan[a.level].is_empty() {
@@ -651,7 +684,9 @@ impl DetailService {
         let wkey = store
             .as_ref()
             .map(|_| Self::world_key(&wd, &world, &self.shared.cascade));
-        let solved: Vec<Patch> = {
+        let dropped = || self.shared.interrupts.load(Ordering::Relaxed) != interrupts;
+        let halt = || dropped() || stop();
+        let results: Vec<Option<Patch>> = {
             let c = wd.cache.rd();
             let cascade = &self.shared.cascade;
             let prm = &cascade.levels[level];
@@ -659,22 +694,38 @@ impl DetailService {
             let parent = (level > 0).then(|| (&cascade.levels[level - 1], &c.sets[level - 1]));
             let coarse = c.coarse.as_ref().expect("built with the cache");
             ids.par_iter()
-                .filter(|id| !c.sets[level].contains_key(id))
                 .map(|&id| {
+                    if c.sets[level].contains_key(&id) {
+                        return None;
+                    }
                     if let (Some(s), Some(wk)) = (&store, wkey) {
                         if let Some(p) = Self::load_patch(s.as_ref(), wk, level, prm, id) {
                             self.shared.loaded.fetch_add(1, Ordering::Relaxed);
-                            return p;
+                            return Some(p);
                         }
-                        let p = solve_patch(&world, coarse, &grid, prm, parent, id);
+                        let p = solve_patch_interruptible(
+                            &world, coarse, &grid, prm, parent, id, &halt,
+                        )?;
                         let key = patchcache::patch_key(wk, level, prm, id);
                         s.save(&key, &patchcache::encode(&p, patchcache::key_hash(&key)));
-                        return p;
+                        return Some(p);
                     }
-                    solve_patch(&world, coarse, &grid, prm, parent, id)
+                    solve_patch_interruptible(&world, coarse, &grid, prm, parent, id, &halt)
                 })
                 .collect()
         };
+        let mut unsolved = Vec::new();
+        let mut solved = Vec::with_capacity(results.len());
+        {
+            let c = wd.cache.rd();
+            for (&id, r) in ids.iter().zip(results) {
+                match r {
+                    Some(p) => solved.push(p),
+                    None if !c.sets[level].contains_key(&id) => unsolved.push(id),
+                    None => {}
+                }
+            }
+        }
         #[cfg(not(target_arch = "wasm32"))]
         self.shared
             .last_batch_ms
@@ -696,7 +747,15 @@ impl DetailService {
             .fetch_add(n as u64 - read, Ordering::Relaxed);
         {
             let mut q = self.shared.queue.lck();
-            q.active_left = q.active_left.saturating_sub(ids.len());
+            q.active_left = q.active_left.saturating_sub(ids.len() - unsolved.len());
+            // Interrupted by the caller (not by a clear): the active job is still the one
+            // these patches came from (steps are serialised), so they are solved next.
+            if !unsolved.is_empty()
+                && !dropped()
+                && let Some(a) = q.active.as_mut().filter(|a| a.level == level)
+            {
+                a.plan[level].splice(0..0, unsolved);
+            }
         }
         if n > 0 {
             self.shared.version.fetch_add(1, Ordering::Relaxed);
@@ -828,20 +887,23 @@ impl DetailService {
         q.queued.clear();
         q.active_left = 0;
         q.generation += 1;
+        self.shared.interrupts.fetch_add(1, Ordering::Relaxed);
         drop(active);
     }
 
     /// Solves everything tiles have requested (not the low-priority prefetch), on the
     /// calling thread's pool (tests, benchmarks).
     pub fn drain(&self) {
-        while self.step_batch_with(usize::MAX, false) {}
+        while self.step_batch_with(usize::MAX, false, false, &|| false) {}
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicUsize;
     use worldcore::config::{Quality, WorldConfig};
+    use worldcore::detail::solve_patch;
 
     fn world() -> Arc<World> {
         let cfg = WorldConfig {
@@ -965,6 +1027,105 @@ mod tests {
         let k = bad.len() - 3;
         bad[k] ^= 0x55;
         assert!(patchcache::decode(&bad, 42, id).is_none());
+    }
+
+    /// A solve stopped between iterations returns nothing; one never stopped matches
+    /// `solve_patch` bit for bit.
+    #[test]
+    fn interruptible_solve_matches_or_gives_up() {
+        let w = world();
+        let cascade = detail_view::cascade();
+        let mut prm = cascade.levels[0];
+        (prm.patch, prm.margin, prm.blend) = (40, 12, 8);
+        prm.solver.iterations = 6;
+        let grid = CubeGrid::new(w.radius_km(), prm.res_km);
+        let id = PatchId {
+            face: 1,
+            pi: 2,
+            pj: 4,
+        };
+        let coarse = worldcore::detail::Coarse::new(&w, &prm.relief);
+        let polls = AtomicUsize::new(0);
+        let late_stop = || polls.fetch_add(1, Ordering::Relaxed) >= 3;
+        assert!(
+            solve_patch_interruptible(&w, &coarse, &grid, &prm, None, id, &late_stop).is_none()
+        );
+        let full = solve_patch_interruptible(&w, &coarse, &grid, &prm, None, id, &|| false)
+            .expect("not stopped");
+        assert!(same(
+            &full,
+            &solve_patch(&w, &coarse, &grid, &prm, None, id)
+        ));
+    }
+
+    /// Web steps (UI2-11): starting a job is a step of its own, an interrupted solve keeps
+    /// its patch queued, and the patches finally solved equal an uninterrupted drain.
+    #[test]
+    fn interrupted_steps_resume_to_identical_patches() {
+        let w = world();
+        let (z, x, y) = rugged_tile(&w);
+        let quiet = || {
+            let svc = DetailService::default();
+            svc.shared.queue.lock().expect("lock").worker = true;
+            svc
+        };
+        let reference = quiet();
+        reference.render_tile("w1", &w, Layer::Elevation, z, x, y, 64);
+        reference.drain();
+        let expected = patches(&reference, "w1");
+        assert!(!expected.is_empty());
+
+        let svc = quiet();
+        svc.render_tile("w1", &w, Layer::Elevation, z, x, y, 64);
+        svc.shared.queue.lck().bake.clear();
+        let pending = svc.status().pending;
+        assert!(svc.step_interruptible(&|| false), "planning step");
+        assert_eq!(patches(&svc, "w1").len(), 0, "planning solves nothing");
+        assert!(svc.step_interruptible(&|| true));
+        assert_eq!(
+            patches(&svc, "w1").len(),
+            0,
+            "an interrupted solve inserts nothing"
+        );
+        assert!(svc.status().pending >= pending.min(1));
+        let polls = AtomicUsize::new(0);
+        let flaky = || polls.fetch_add(1, Ordering::Relaxed) % 200 == 7;
+        let mut steps = 0;
+        while svc.step_interruptible(&flaky) {
+            steps += 1;
+            assert!(steps < 10_000, "steps never finish");
+        }
+        let got = patches(&svc, "w1");
+        assert_eq!(got.len(), expected.len());
+        for a in &expected {
+            let b = got
+                .iter()
+                .find(|b| b.id == a.id && b.nx == a.nx)
+                .expect("same patch set");
+            assert!(same(a, b), "patch {:?} differs after interruptions", a.id);
+        }
+    }
+
+    /// Clearing the queue stops a solve in progress instead of finishing it (desktop).
+    #[test]
+    fn clear_interrupts_the_running_solve() {
+        let w = world();
+        let (z, x, y) = rugged_tile(&w);
+        let svc = DetailService::default();
+        svc.shared.queue.lock().expect("lock").worker = true;
+        svc.render_tile("w1", &w, Layer::Elevation, z, x, y, 64);
+        svc.shared.queue.lck().bake.clear();
+        assert!(svc.step_interruptible(&|| false), "planning step");
+        let cleared = AtomicUsize::new(0);
+        let stop = || {
+            if cleared.fetch_add(1, Ordering::Relaxed) == 1 {
+                svc.clear_queue();
+            }
+            false
+        };
+        svc.step_batch_with(usize::MAX, true, false, &stop);
+        assert_eq!(patches(&svc, "w1").len(), 0, "cleared work was finished");
+        assert_eq!(svc.status().pending, 0);
     }
 
     #[test]

@@ -1,5 +1,4 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
-import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
   ChronicleDoc,
   ChronicleEdits,
@@ -125,16 +124,15 @@ export class NativeEngine implements EngineAPI {
   saveAnnotations(worldId: string, annotations: Annotations): Promise<void> {
     return invoke("save_annotations", { worldId, json: JSON.stringify(annotations) });
   }
-  async pickSavePath(defaultName: string, filters: { name: string; extensions: string[] }[]): Promise<string | null> {
-    return (await save({ defaultPath: defaultName, filters })) ?? null;
+  /** Dialogs are opened by the host, which only accepts export and open paths chosen in them. */
+  pickSavePath(defaultName: string, filters: { name: string; extensions: string[] }[]): Promise<string | null> {
+    return invoke("pick_save_path", { defaultName, filters });
   }
-  async pickDirectory(): Promise<string | null> {
-    const r = await open({ directory: true, multiple: false });
-    return typeof r === "string" ? r : null;
+  pickDirectory(): Promise<string | null> {
+    return invoke("pick_directory");
   }
-  async pickOpenPath(filters: { name: string; extensions: string[] }[]): Promise<string | null> {
-    const r = await open({ directory: false, multiple: false, filters });
-    return typeof r === "string" ? r : null;
+  pickOpenPath(filters: { name: string; extensions: string[] }[]): Promise<string | null> {
+    return invoke("pick_open_path", { filters });
   }
   export(worldId: string, req: ExportRequest, onProgress: (e: ProgressEvent) => void): Promise<ExportResult> {
     return invoke("export_world", { worldId, req, onProgress: channel(onProgress) });

@@ -139,8 +139,19 @@ pub fn start() {
     console_error_panic_hook::set_once();
 }
 
+/// Messages the page has posted that the worker has not received yet (slot 1 of the
+/// shared buffer; older pages share a one-slot buffer without it).
+fn calls_waiting() -> bool {
+    CANCEL.with(|c| {
+        c.borrow()
+            .as_ref()
+            .is_some_and(|a| a.length() > 1 && js_sys::Atomics::load(a, 1).unwrap_or(0) > 0)
+    })
+}
+
 /// Shares the cancellation flag (`Int32Array` over a `SharedArrayBuffer`; slot 0 != 0 =
-/// cancel the running job). The page resets it before each job.
+/// cancel the running job, reset by the page before each job; slot 1 = messages posted to
+/// the worker and not yet received, which interrupt a detail solve).
 #[wasm_bindgen]
 pub fn set_cancel_buffer(buf: Int32Array) {
     CANCEL.with(|c| *c.borrow_mut() = Some(buf));
@@ -388,11 +399,13 @@ pub fn detail_status() -> String {
     serde_json::to_string(&with_state(|s| s.detail.status())).expect("serializable")
 }
 
-/// Solves one queued detail-erosion patch (the worker calls this when idle, so a tile
-/// request never waits for more than one patch). Returns whether more work is queued.
+/// Starts the next queued detail-erosion job or solves one patch (the worker calls this
+/// when idle). A solve stops as soon as the page posts a message (UI2-11), so a tile or
+/// inspect request waits for at most one solver iteration. Returns whether more work is
+/// queued.
 #[wasm_bindgen]
 pub fn detail_step() -> bool {
-    with_state(|s| s.detail.step())
+    with_state(|s| s.detail.step_interruptible(&calls_waiting))
 }
 
 /// Drops queued detail-erosion work (detailed mountains turned off).

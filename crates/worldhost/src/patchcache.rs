@@ -170,10 +170,11 @@ pub fn decode(b: &[u8], key_hash: u64, id: PatchId) -> Option<Patch> {
     let capped_frac = f64::from_le_bytes(r.take()?);
     let kh = u64::from_le_bytes(r.take()?);
     let sum = u64::from_le_bytes(r.take()?);
-    if (PatchId { face, pi, pj }) != id || kh != key_hash || nx * ny == 0 || nx * ny > 1 << 24 {
+    // Checked: on 32-bit targets a corrupt header could wrap the product past the limit.
+    let n = nx.checked_mul(ny)?;
+    if (PatchId { face, pi, pj }) != id || kh != key_hash || n == 0 || n > 1 << 24 {
         return None;
     }
-    let n = nx * ny;
     let raw = miniz_oxide::inflate::decompress_to_vec_with_limit(r.0, n * 9).ok()?;
     if raw.len() != n * 9 {
         return None;

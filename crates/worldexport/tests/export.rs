@@ -81,6 +81,17 @@ fn heightmap_png16_and_raw() {
         .collect();
     assert_eq!(raw, vals);
 
+    // The single-pass spool (HOST-20) gives the encoding and values of two passes.
+    let two_pass = heightmap::encoding(world(), &spec, &opts).unwrap();
+    assert_eq!(enc, two_pass);
+    let mut expected = Vec::new();
+    worldexport::raster::sample_heights(world(), &spec, |_, rows| {
+        expected.extend(rows.iter().map(|&h| two_pass.encode(h)));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(vals, expected);
+
     // Metres mode with clamped sea floor.
     let opts = HeightOptions {
         scale: HeightScale::Metres {
@@ -385,6 +396,15 @@ fn step_map_and_poster_svg() {
     .unwrap();
     let s = String::from_utf8(out).unwrap();
     assert!(s.contains("data:image/png;base64,iVBOR"));
+    // The streamed raster (HOST-13) is one well-formed attribute value.
+    let start = s.find("base64,").unwrap() + "base64,".len();
+    let len = s[start..].find("\"/>\n").unwrap();
+    let b64 = &s[start..start + len];
+    assert!(b64.len().is_multiple_of(4) && b64.len() > 1000);
+    assert!(
+        b64.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'+' || c == b'/' || c == b'=')
+    );
     assert!(s.contains("Test &lt;World&gt;"));
     assert!(s.contains("id=\"coastlines\"") && s.contains("id=\"graticule\""));
     assert!(s.contains("id=\"legend\"") && s.contains(" km</text>"));

@@ -12,7 +12,7 @@ use worldcore::world::World;
 
 use crate::store::BranchOp;
 use crate::sync::{MutexExt, RwLockExt};
-use worldcore::population::chronicle::{Chronicle, ChronicleEdits};
+use worldcore::population::chronicle::ChronicleEdits;
 
 /// A finished world listed in a reopened project file, not yet rebuilt. Finished worlds are
 /// pure functions of (engine version, config, seed, branch, time), so they are re-finished
@@ -231,7 +231,7 @@ pub struct AppState {
     /// Detail-erosion patches for deep-zoom tiles (background solver + cache).
     pub detail: crate::detail::DetailService,
     /// Generated chronicles by world id (pure functions of the world and its history).
-    pub chronicles: Mutex<HashMap<String, Arc<Chronicle>>>,
+    pub chronicles: Mutex<crate::chronicle::ChronicleCache>,
     /// Pending finished worlds being rebuilt right now (HOST-37).
     rebuilding: Mutex<std::collections::HashSet<String>>,
 }

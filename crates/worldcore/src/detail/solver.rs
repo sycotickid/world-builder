@@ -270,6 +270,16 @@ pub fn scratch_bytes(cells: usize) -> usize {
 
 /// Solves one patch.
 pub fn solve(inp: &PatchInput, p: &SolverParams) -> Solved {
+    solve_interruptible(inp, p, &|| false).expect("never interrupted")
+}
+
+/// Solves one patch, giving up (`None`) when `stop` returns true at the start of an
+/// iteration. `stop` never affects the result of a solve that completes.
+pub fn solve_interruptible(
+    inp: &PatchInput,
+    p: &SolverParams,
+    stop: &dyn Fn() -> bool,
+) -> Option<Solved> {
     let (nx, ny) = (inp.nx, inp.ny);
     let n = nx * ny;
     let mut h: Vec<f64> = inp.init.iter().map(|&v| f64::from(v)).collect();
@@ -329,6 +339,9 @@ pub fn solve(inp: &PatchInput, p: &SolverParams) -> Solved {
     let iters = p.iterations.max(1);
     let has_outlets = inp.kind.contains(&RIM_OUT);
     for it in 0..iters {
+        if stop() {
+            return None;
+        }
         // 1. Steepest-descent (D8) receivers. Cells carrying inflow from beyond the rim
         //    may not hand it straight back to the rim.
         let mut changed = 0usize;
@@ -579,12 +592,12 @@ pub fn solve(inp: &PatchInput, p: &SolverParams) -> Solved {
             stats.inflow_leak_km2 += v;
         }
     }
-    Solved {
+    Some(Solved {
         height: h,
         area: a,
         dir,
         stats,
-    }
+    })
 }
 
 /// Facets `(cardinal, diagonal, cardinal-axis is x)` around a cell, as [`OFFS`] indices.

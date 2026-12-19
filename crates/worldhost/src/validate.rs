@@ -242,6 +242,7 @@ pub fn project_file(f: &ProjectFile) -> R<()> {
         if n > MAX_ANNOTATION_BYTES {
             return bad("chronicle edits are too large".into());
         }
+        crate::chronicle::check_edits(e).map_err(|e| format!("invalid project file: {e}"))?;
     }
     Ok(())
 }

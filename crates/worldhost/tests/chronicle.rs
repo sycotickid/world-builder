@@ -86,6 +86,9 @@ fn chronicle_renames_book_and_reopen() {
         "notes": { "era:0": "First note.", skey.clone(): "Founded by testers." }
     });
     api::save_chronicle_edits(&state, &wid, &edits.to_string()).unwrap();
+    // Oversized edits are refused and leave the saved ones in place (HOST-21).
+    let huge = serde_json::json!({ "renames": { skey.clone(): "x".repeat(5_000) } });
+    assert!(api::save_chronicle_edits(&state, &wid, &huge.to_string()).is_err());
     let back: serde_json::Value =
         serde_json::from_str(&api::get_chronicle_edits(&state, &wid).unwrap()).unwrap();
     assert_eq!(back["renames"][&skey], "Zzyzxville");

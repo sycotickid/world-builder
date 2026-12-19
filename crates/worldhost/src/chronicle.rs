@@ -2,6 +2,7 @@
 //! backdrop, caching, and the user's renames and notes (stored per finished world in the
 //! project, applied to map labels, the inspector and exports).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use worldcore::population::chronicle::{
@@ -11,6 +12,109 @@ use worldcore::world::World;
 
 use crate::api::R;
 use crate::state::{AppState, WorldMeta};
+use crate::sync::{MutexExt, RwLockExt};
+
+/// Generated chronicles kept at once (least recently used dropped first, HOST-40).
+pub const CACHED_CHRONICLES: usize = 8;
+/// Longest accepted rename (characters) and note (characters), HOST-21.
+pub const MAX_RENAME_CHARS: usize = 1_000;
+pub const MAX_NOTE_CHARS: usize = 100_000;
+/// Most renames, notes, civilization edits and names in one civilization's list.
+pub const MAX_EDIT_ENTRIES: usize = 100_000;
+/// Largest chronicle-edits JSON accepted from the UI.
+pub const MAX_EDITS_BYTES: usize = 16 << 20;
+
+/// Least-recently-used cache of generated chronicles by world id.
+#[derive(Default)]
+pub struct ChronicleCache {
+    entries: HashMap<String, (Arc<Chronicle>, u64)>,
+    tick: u64,
+}
+
+impl ChronicleCache {
+    pub fn get(&mut self, world_id: &str) -> Option<Arc<Chronicle>> {
+        self.tick += 1;
+        let tick = self.tick;
+        self.entries.get_mut(world_id).map(|(d, used)| {
+            *used = tick;
+            d.clone()
+        })
+    }
+
+    /// Inserts a chronicle, evicting the least recently used ones above
+    /// [`CACHED_CHRONICLES`].
+    pub fn insert(&mut self, world_id: String, doc: Arc<Chronicle>) {
+        self.tick += 1;
+        self.entries.insert(world_id, (doc, self.tick));
+        while self.entries.len() > CACHED_CHRONICLES {
+            let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (_, used))| *used)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+    }
+
+    pub fn remove(&mut self, world_id: &str) -> Option<Arc<Chronicle>> {
+        self.entries.remove(world_id).map(|(d, _)| d)
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn contains(&self, world_id: &str) -> bool {
+        self.entries.contains_key(world_id)
+    }
+}
+
+/// Bounds of user-written chronicle edits (HOST-21): from the UI and in project files.
+pub fn check_edits(e: &ChronicleEdits) -> R<()> {
+    let too_long = |what: &str, key: &str, value: &str, max: usize| {
+        if key.chars().count() > MAX_RENAME_CHARS {
+            return Err(format!(
+                "a chronicle {what} key is longer than {MAX_RENAME_CHARS} characters"
+            ));
+        }
+        if value.chars().count() > max {
+            return Err(format!(
+                "the chronicle {what} for {key} is longer than {max} characters"
+            ));
+        }
+        Ok(())
+    };
+    if e.renames.len() + e.notes.len() + e.civilizations.len() > MAX_EDIT_ENTRIES {
+        return Err(format!(
+            "more than {MAX_EDIT_ENTRIES} chronicle renames, notes and civilization edits"
+        ));
+    }
+    for (k, v) in &e.renames {
+        too_long("rename", k, v, MAX_RENAME_CHARS)?;
+    }
+    for (k, v) in &e.notes {
+        too_long("note", k, v, MAX_NOTE_CHARS)?;
+    }
+    for (k, c) in &e.civilizations {
+        too_long("civilization", k, "", 0)?;
+        if c.names.len() > MAX_EDIT_ENTRIES {
+            return Err(format!(
+                "civilization {k} has more than {MAX_EDIT_ENTRIES} names"
+            ));
+        }
+        for n in &c.names {
+            too_long("civilization name", k, n, MAX_RENAME_CHARS)?;
+        }
+    }
+    Ok(())
+}
 
 /// FNV-1a 64.
 fn fnv(bytes: &[u8]) -> u64 {
@@ -44,8 +148,7 @@ pub fn edits(state: &AppState, world_id: &str) -> ChronicleEdits {
     };
     let mut e = p
         .chronicle_edits
-        .lock()
-        .expect("lock")
+        .lck()
         .get(&world_key(&meta, &w))
         .cloned()
         .unwrap_or_default();
@@ -66,8 +169,15 @@ pub fn get_edits(state: &AppState, world_id: &str) -> R<String> {
 }
 
 pub fn save_edits(state: &AppState, world_id: &str, json: &str) -> R<()> {
+    if json.len() > MAX_EDITS_BYTES {
+        return Err(format!(
+            "chronicle edits are larger than {} MB",
+            MAX_EDITS_BYTES >> 20
+        ));
+    }
     let e: ChronicleEdits =
         serde_json::from_str(json).map_err(|e| format!("invalid chronicle edits: {e}"))?;
+    check_edits(&e)?;
     let meta = state.meta(world_id).ok_or("unknown world")?;
     let w = state.get(world_id).ok_or("unknown world")?;
     let pid = meta
@@ -77,7 +187,7 @@ pub fn save_edits(state: &AppState, world_id: &str, json: &str) -> R<()> {
     let p = state.project(&pid)?;
     let key = world_key(&meta, &w);
     let e = e.normalized();
-    let mut all = p.chronicle_edits.lock().expect("lock");
+    let mut all = p.chronicle_edits.lck();
     if e.is_empty() {
         all.remove(&key);
     } else {
@@ -90,7 +200,7 @@ pub fn save_edits(state: &AppState, world_id: &str, json: &str) -> R<()> {
 fn backdrop_input(state: &AppState, meta: &WorldMeta) -> Option<BackdropInput> {
     let pid = meta.project.as_ref()?;
     let p = state.project(pid).ok()?;
-    let h = p.history.read().expect("lock");
+    let h = p.history.rd();
     h.branch(meta.branch)?;
     let t = meta.time_myr + 1e-9;
     let metrics = h
@@ -113,8 +223,8 @@ fn backdrop_input(state: &AppState, meta: &WorldMeta) -> Option<BackdropInput> {
 
 /// The (cached) chronicle of a world.
 pub fn doc(state: &AppState, world_id: &str) -> R<Arc<Chronicle>> {
-    if let Some(d) = state.chronicles.lock().expect("lock").get(world_id) {
-        return Ok(d.clone());
+    if let Some(d) = state.chronicles.lck().get(world_id) {
+        return Ok(d);
     }
     let w = state.get(world_id).ok_or("unknown world")?;
     let meta = state.meta(world_id).ok_or("unknown world")?;
@@ -125,11 +235,10 @@ pub fn doc(state: &AppState, world_id: &str) -> R<Arc<Chronicle>> {
         .ok_or("this world has no population history")?;
     let input = backdrop_input(state, &meta);
     let d = Arc::new(chronicle::build(&w, people, input.as_ref()));
-    let mut cache = state.chronicles.lock().expect("lock");
-    if cache.len() > 8 {
-        cache.clear();
-    }
-    cache.insert(world_id.to_string(), d.clone());
+    state
+        .chronicles
+        .lck()
+        .insert(world_id.to_string(), d.clone());
     Ok(d)
 }
 
@@ -192,5 +301,44 @@ pub fn rename_cell_info(
         && let Some(x) = p.settlements.iter().find(|x| x.name == s.name)
     {
         s.name = names.settlement(p, x.id).to_string();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn empty_doc() -> Arc<Chronicle> {
+        Arc::new(Chronicle::default())
+    }
+
+    /// The cache drops the least recently used chronicle, not all of them (HOST-40).
+    #[test]
+    fn chronicle_cache_evicts_least_recently_used() {
+        let mut cache = ChronicleCache::default();
+        for index in 0..CACHED_CHRONICLES {
+            cache.insert(format!("w{index}"), empty_doc());
+        }
+        assert!(cache.get("w0").is_some());
+        cache.insert("new".into(), empty_doc());
+        assert_eq!(cache.len(), CACHED_CHRONICLES);
+        assert!(cache.contains("w0") && cache.contains("new"));
+        assert!(!cache.contains("w1"), "the least recently used entry goes");
+        assert!(cache.remove("w0").is_some() && !cache.contains("w0"));
+    }
+
+    #[test]
+    fn edit_limits() {
+        let mut e = ChronicleEdits::default();
+        e.renames.insert("s:1".into(), "Fine".into());
+        e.notes.insert("era:0".into(), "n".repeat(MAX_NOTE_CHARS));
+        assert!(check_edits(&e).is_ok());
+        e.notes
+            .insert("era:1".into(), "n".repeat(MAX_NOTE_CHARS + 1));
+        assert!(check_edits(&e).is_err());
+        e.notes.remove("era:1");
+        e.renames
+            .insert("k".repeat(MAX_RENAME_CHARS + 1), "key too long".into());
+        assert!(check_edits(&e).is_err());
     }
 }

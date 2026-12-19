@@ -620,6 +620,25 @@ pub fn solve_patch(
     parent: Parent,
     id: PatchId,
 ) -> Patch {
+    solve_patch_interruptible(world, coarse, grid, prm, parent, id, &|| false)
+        .expect("never interrupted")
+}
+
+/// [`solve_patch`] that gives up (`None`) once `stop` returns true; it is polled between
+/// solver iterations, so a single-threaded host can serve requests during a long solve.
+/// A completed solve is identical to [`solve_patch`]'s.
+pub fn solve_patch_interruptible(
+    world: &World,
+    coarse: &Coarse,
+    grid: &CubeGrid,
+    prm: &DetailParams,
+    parent: Parent,
+    id: PatchId,
+    stop: &dyn Fn() -> bool,
+) -> Option<Patch> {
+    if stop() {
+        return None;
+    }
     let (i0, j0, nx, ny) = domain(grid, prm, id);
     let n = nx * ny;
     let s = sample_inputs(
@@ -794,8 +813,8 @@ pub fn solve_patch(
         sigma: s.sigma.iter().map(|&v| v * scale).collect(),
         jitter,
     };
-    let out = solver::solve(&inp, &sp);
-    Patch {
+    let out = solver::solve_interruptible(&inp, &sp, stop)?;
+    Some(Patch {
         id,
         i0,
         j0,
@@ -805,7 +824,7 @@ pub fn solve_patch(
         area_km2: out.area.iter().map(|&v| v * 1e-6).collect(),
         dir: out.dir,
         stats: out.stats,
-    }
+    })
 }
 
 impl Patch {
