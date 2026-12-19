@@ -37,11 +37,11 @@ const MAX_DEP: f64 = 30.0;
 /// Glacial valley widening rate per step.
 const WG: f64 = 0.008;
 /// Shelf depth: marine deposition happens on shelves shallower than this.
-const SHELF: f64 = 300.0;
+const SHELF: f64 = crate::consts::SHELF_BREAK_M;
 /// River mouths shallower than this build subaerial deltas up to `DELTA_TOP`; deeper
 /// shelf mouths only shoal (to half their depth), so wide shelves do not silt up into
 /// new coastal land everywhere.
-const DELTA_DEPTH: f64 = 80.0;
+const DELTA_DEPTH: f64 = crate::consts::WAVE_BASE_M;
 const DELTA_TOP: f64 = 2.0;
 /// Epsilon for Priority-Flood filling (m).
 const EPS: f64 = 1e-4;

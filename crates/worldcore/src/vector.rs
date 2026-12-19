@@ -448,13 +448,22 @@ fn point_in_ring(r: &Ring, lat: f64, lon: f64) -> bool {
 /// Groups rings into polygons `[exterior, holes…]`: each clockwise hole is assigned to the
 /// smallest counter-clockwise exterior containing it. Holes without an exterior are dropped.
 pub fn group_rings(rings: &[Ring]) -> Vec<Vec<Ring>> {
-    let mut outers: Vec<(usize, f64)> = rings
+    // Areas and bounding boxes once per ring; a bbox test rejects most exterior candidates
+    // before the winding test (audit M9).
+    let areas: Vec<f64> = rings.iter().map(Ring::signed_area).collect();
+    let bbox: Vec<[f64; 4]> = rings
+        .iter()
+        .map(|r| {
+            r.points.iter().fold(
+                [f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY],
+                |b, p| [b[0].min(p[0]), b[1].max(p[0]), b[2].min(p[1]), b[3].max(p[1])],
+            )
+        })
+        .collect();
+    let mut outers: Vec<(usize, f64)> = areas
         .iter()
         .enumerate()
-        .filter_map(|(i, r)| {
-            let a = r.signed_area();
-            (a > 0.0).then_some((i, a))
-        })
+        .filter_map(|(i, &a)| (a > 0.0).then_some((i, a)))
         .collect();
     outers.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
     let mut polys: Vec<Vec<Ring>> = Vec::new();
@@ -464,7 +473,7 @@ pub fn group_rings(rings: &[Ring]) -> Vec<Vec<Ring>> {
         polys.push(vec![rings[i].clone()]);
     }
     for (i, r) in rings.iter().enumerate() {
-        if r.signed_area() >= 0.0 {
+        if areas[i] >= 0.0 {
             continue;
         }
         // Probe the midpoint of the hole's first non-degenerate edge, nudged inward.
@@ -477,7 +486,14 @@ pub fn group_rings(rings: &[Ring]) -> Vec<Vec<Ring>> {
         let probe = [mid[0] - dn / len * eps, mid[1] + dl / len * eps];
         if let Some(&(o, _)) = outers
             .iter()
-            .find(|(o, _)| point_in_ring(&rings[*o], probe[0], probe[1]))
+            .find(|(o, _)| {
+                let b = bbox[*o];
+                probe[0] >= b[0]
+                    && probe[0] <= b[1]
+                    && probe[1] >= b[2]
+                    && probe[1] <= b[3]
+                    && point_in_ring(&rings[*o], probe[0], probe[1])
+            })
         {
             polys[slot[o]].push(rings[i].clone());
         }

@@ -220,18 +220,21 @@ fn simulated_relief(
 fn smooth_flats(mesh: &SphereMesh, relief: Vec<f32>, r: f64) -> Vec<f32> {
     use crate::math::smoothstep;
     let n = mesh.len();
-    // Passes scale with resolution: about 150 km of smoothing at any quality.
-    let passes = ((150.0 / (mesh.spacing * r)).round() as usize).clamp(1, 12);
+    // Repeated neighbour averaging is diffusion: its reach grows with spacing·√passes, so
+    // the pass count scales with the inverse square of the spacing. That keeps the same
+    // smoothing length (about 110 km; one pass at Draft) at every quality, so coastlines on
+    // wide flats have the same character at Draft and Ultra (audit M10).
+    let k = 150.0 / (mesh.spacing * r);
+    let passes = ((0.5 * k * k).round() as usize).clamp(1, 200);
     let mut s = relief.clone();
+    let mut next = vec![0.0f32; n];
     for _ in 0..passes {
-        s = (0..n)
-            .into_par_iter()
-            .map(|c| {
-                let nb = mesh.neighbors(c);
-                let m: f32 = nb.iter().map(|&j| s[j as usize]).sum::<f32>() / nb.len() as f32;
-                0.5 * (s[c] + m)
-            })
-            .collect();
+        next.par_iter_mut().enumerate().for_each(|(c, out)| {
+            let nb = mesh.neighbors(c);
+            let m: f32 = nb.iter().map(|&j| s[j as usize]).sum::<f32>() / nb.len() as f32;
+            *out = 0.5 * (s[c] + m);
+        });
+        std::mem::swap(&mut s, &mut next);
     }
     (0..n)
         .into_par_iter()

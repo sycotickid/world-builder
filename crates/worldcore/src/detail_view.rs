@@ -178,7 +178,27 @@ impl StreamingDetail {
             }
         }
         let mut c = self.cache.write().expect("lock");
+        let before: Vec<usize> = c.sets.iter().map(|s| s.len()).collect();
+        let had: Vec<std::collections::BTreeSet<PatchId>> = (0..self.level.min(c.sets.len()))
+            .map(|l| c.sets[l].keys().copied().collect())
+            .collect();
         ensure_cascade(world, &self.cascade, self.level, points, &mut c);
+        // Coarser parent patches solved for this chunk count as used now, so eviction does
+        // not treat them as the oldest and re-solve them chunk after chunk (audit M8).
+        let mut st = self.stamps.lock().expect("lock");
+        let now = st.0;
+        for l in 0..self.level.min(c.sets.len()) {
+            if c.sets[l].len() == before.get(l).copied().unwrap_or(0) {
+                continue;
+            }
+            let empty = std::collections::BTreeSet::new();
+            let old = had.get(l).unwrap_or(&empty);
+            for id in c.sets[l].keys() {
+                if !old.contains(id) {
+                    st.1.insert((l, *id), now);
+                }
+            }
+        }
     }
 
     /// Starts a chunk: solves the patches under `points` (a sparse sample of the chunk),
@@ -201,12 +221,19 @@ impl StreamingDetail {
     /// queries the same points as the one before it) and returns that pass's result.
     pub fn passes<T>(&self, world: &World, sparse: &[Vec3], mut render: impl FnMut() -> T) -> T {
         self.prepare(world, sparse);
-        loop {
-            let r = render();
+        // Each pass queries the same points, so two or three passes settle. The cap guards
+        // against a hang if a missed patch were never produced (audit M8); the last pass is
+        // returned (its missing samples use the coarse fallback).
+        const MAX_PASSES: usize = 6;
+        let mut r = render();
+        for _ in 1..MAX_PASSES {
             if self.resolve(world) == 0 {
                 return r;
             }
+            r = render();
         }
+        let _ = self.resolve(world);
+        r
     }
 
     fn evict(&self) {
@@ -220,7 +247,7 @@ impl StreamingDetail {
         if bytes <= self.cap_bytes {
             return;
         }
-        let st = self.stamps.lock().expect("lock");
+        let mut st = self.stamps.lock().expect("lock");
         let now = st.0;
         // Finest level first, then coarser; oldest first within a level.
         for lvl in (0..c.sets.len()).rev() {
@@ -236,6 +263,7 @@ impl StreamingDetail {
                 }
                 if let Some(p) = c.sets[lvl].remove(&id) {
                     bytes = bytes.saturating_sub(p.bytes());
+                    st.1.remove(&(lvl, id));
                 }
             }
         }

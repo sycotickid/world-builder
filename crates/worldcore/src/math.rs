@@ -207,3 +207,10 @@ pub fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
+
+/// `x²` as a plain multiplication (`powi` is an LLVM intrinsic with unspecified precision
+/// and is banned by `clippy.toml`).
+#[inline]
+pub fn sq<T: core::ops::Mul<Output = T> + Copy>(x: T) -> T {
+    x * x
+}

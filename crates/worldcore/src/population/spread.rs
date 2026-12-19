@@ -111,7 +111,7 @@ pub fn resolve_spawns(
                 }
             })
             .collect();
-        let iters = ((300.0 / env.spacing_km.max(1.0)).powi(2).ceil() as usize).clamp(2, 40);
+        let iters = (crate::math::sq(300.0 / env.spacing_km.max(1.0)).ceil() as usize).clamp(2, 40);
         for _ in 0..iters {
             q = (0..n)
                 .into_par_iter()
@@ -269,7 +269,10 @@ pub fn sea_cap_km(tm: f64) -> f32 {
     if tm <= 0.0 {
         0.0
     } else {
-        (60.0 + 900.0 * tm.clamp(0.0, 2.0).powi(3).sqrt()) as f32
+        (60.0 + 900.0 * {
+            let x = tm.clamp(0.0, 2.0);
+            (x * x * x).sqrt()
+        }) as f32
     }
 }
 
