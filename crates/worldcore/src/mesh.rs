@@ -55,8 +55,8 @@ impl SphereMesh {
     pub fn build(n: usize, key: Key, jitter: f64, relax: u32) -> Self {
         assert!(n >= 12, "mesh needs at least 12 points");
         let mut points = fibonacci(n, key, jitter);
-        let mut mesh = Self::from_points(points.clone());
-        for _ in 0..relax {
+        let mut mesh = Self::from_points_inner(points.clone(), relax == 0);
+        for i in 0..relax {
             points.par_iter_mut().enumerate().for_each(|(c, p)| {
                 let mut acc = [0.0; 3];
                 for &t in mesh.cell_tris(c) {
@@ -65,7 +65,7 @@ impl SphereMesh {
                 *p = math::normalize(acc);
             });
             // Keep the projection pole stable so the triangulation stays well-conditioned.
-            mesh = Self::from_points(points.clone());
+            mesh = Self::from_points_inner(points.clone(), i + 1 == relax);
         }
         mesh
     }
@@ -90,6 +90,12 @@ impl SphereMesh {
 
     /// Builds the triangulation and adjacency for given unit-sphere sites.
     pub fn from_points(points: Vec<Vec3>) -> Self {
+        Self::from_points_inner(points, true)
+    }
+
+    /// `full == false` skips the Voronoi areas and the lookup grid (an intermediate mesh
+    /// that only feeds a Lloyd relaxation step).
+    fn from_points_inner(points: Vec<Vec3>, full: bool) -> Self {
         let n = points.len();
         let triangles = triangulate(&points);
         let circumcenters: Vec<Vec3> = triangles
@@ -104,25 +110,20 @@ impl SphereMesh {
             })
             .collect();
 
-        // CSR of incident triangles.
-        let mut deg = vec![0u32; n];
-        for t in &triangles {
-            for &v in t {
-                deg[v as usize] += 1;
-            }
-        }
-        let mut off = vec![0u32; n + 1];
-        for i in 0..n {
-            off[i + 1] = off[i] + deg[i];
-        }
-        let mut fill = off.clone();
-        let mut raw_tris = vec![0u32; off[n] as usize];
-        for (ti, t) in triangles.iter().enumerate() {
-            for &v in t {
-                raw_tris[fill[v as usize] as usize] = ti as u32;
-                fill[v as usize] += 1;
-            }
-        }
+        // CSR of incident triangles, each vertex's triangles in ascending index order:
+        // (vertex, triangle) pairs sorted in parallel (unique keys, fixed result).
+        let mut pairs: Vec<u64> = triangles
+            .par_iter()
+            .enumerate()
+            .flat_map_iter(|(ti, t)| t.iter().map(move |&v| (u64::from(v) << 32) | ti as u64))
+            .collect();
+        pairs.par_sort_unstable();
+        let off: Vec<u32> = (0..=n)
+            .into_par_iter()
+            .map(|v| pairs.partition_point(|&p| (p >> 32) < v as u64) as u32)
+            .collect();
+        let raw_tris: Vec<u32> = pairs.par_iter().map(|&p| p as u32).collect();
+        drop(pairs);
 
         // Order incident triangles CCW around each vertex by chaining shared edges:
         // for vertex a, tri (a, nx, pv) is followed by the tri whose `nx` equals this `pv`.
@@ -178,7 +179,7 @@ impl SphereMesh {
         });
 
         // Voronoi cell areas: fan of spherical triangles (site, cc_k, cc_k+1).
-        let area: Vec<f64> = (0..n)
+        let area: Vec<f64> = (0..if full { n } else { 0 })
             .into_par_iter()
             .map(|c| {
                 let p = points[c];
@@ -207,7 +208,9 @@ impl SphereMesh {
             lookup_w: 0,
             lookup_h: 0,
         };
-        mesh.build_lookup();
+        if full {
+            mesh.build_lookup();
+        }
         mesh
     }
 
@@ -357,7 +360,7 @@ fn triangulate(points: &[Vec3]) -> Vec<[u32; 3]> {
     let pole = points[n - 1];
     let (u, v) = math::tangent_basis(pole);
     let proj: Vec<delaunator::Point> = points[..n - 1]
-        .iter()
+        .par_iter()
         .map(|&q| {
             let d = 1.0 - math::dot(q, pole);
             delaunator::Point {
@@ -378,7 +381,7 @@ fn triangulate(points: &[Vec3]) -> Vec<[u32; 3]> {
     for i in 0..h {
         tris.push([t.hull[i] as u32, t.hull[(i + 1) % h] as u32, (n - 1) as u32]);
     }
-    for tri in &mut tris {
+    tris.par_iter_mut().for_each(|tri| {
         let (a, b, c) = (
             points[tri[0] as usize],
             points[tri[1] as usize],
@@ -388,7 +391,7 @@ fn triangulate(points: &[Vec3]) -> Vec<[u32; 3]> {
         if math::dot(nrm, math::add(math::add(a, b), c)) < 0.0 {
             tri.swap(1, 2);
         }
-    }
+    });
     tris
 }
 

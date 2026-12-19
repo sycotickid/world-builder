@@ -141,6 +141,7 @@ fn main() {
         worldcore::hydro::simulate(&mut w, &ctx).unwrap();
     });
     time("climate #2", &mut || {
+        w.climate = None; // as `pipeline::run_climate`
         w.climate = Some(worldcore::climate::simulate(&w, &ctx).unwrap());
     });
     time("hydro #2", &mut || {

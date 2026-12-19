@@ -4,6 +4,8 @@
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
+use rayon::prelude::*;
+
 use crate::mesh::SphereMesh;
 
 /// Min-heap entry ordered by (cost, cell) so ties break deterministically by cell id.
@@ -34,12 +36,27 @@ impl PartialOrd for Entry {
 /// Great-circle distance (radians) from the nearest source, travelling only through cells
 /// where `passable` holds (sources are always included). Unreached cells get `f32::INFINITY`.
 /// Stops expanding beyond `max_dist` radians.
+///
+/// Unbounded searches (`max_dist` ≥ π) visit most of the sphere, so the neighbour
+/// distances are computed up front in parallel instead of per relaxation; the values and
+/// the result are identical (Dijkstra's distances do not depend on the pop order of
+/// equal keys).
 pub fn distance_field(
     mesh: &SphereMesh,
     sources: impl IntoIterator<Item = usize>,
     passable: impl Fn(usize) -> bool,
     max_dist: f64,
 ) -> Vec<f32> {
+    let table: Option<Vec<f64>> = (max_dist >= crate::math::PI).then(|| {
+        (0..mesh.len())
+            .into_par_iter()
+            .flat_map_iter(|c| {
+                mesh.neighbors(c)
+                    .iter()
+                    .map(move |&j| mesh.dist(c, j as usize))
+            })
+            .collect()
+    });
     let mut dist = vec![f64::INFINITY; mesh.len()];
     let mut heap = BinaryHeap::new();
     for s in sources {
@@ -57,12 +74,17 @@ pub fn distance_field(
         if cost > dist[c] {
             continue;
         }
-        for &n in mesh.neighbors(c) {
+        let off = mesh.off[c] as usize;
+        for (k, &n) in mesh.neighbors(c).iter().enumerate() {
             let n = n as usize;
             if !passable(n) {
                 continue;
             }
-            let nc = cost + mesh.dist(c, n);
+            let d = match &table {
+                Some(t) => t[off + k],
+                None => mesh.dist(c, n),
+            };
+            let nc = cost + d;
             if nc < dist[n] && nc <= max_dist {
                 dist[n] = nc;
                 heap.push(Entry {

@@ -392,6 +392,28 @@ fn step_map_and_poster_svg() {
 }
 
 #[test]
+fn satellite_poster_has_no_elevation_legend() {
+    let poster = PosterOptions {
+        width: 600,
+        height: 400,
+        ..Default::default()
+    };
+    let mut out = Vec::new();
+    svg::write_poster_svg(
+        world(),
+        Layer::Satellite,
+        Projection::Equirectangular,
+        None,
+        &poster,
+        &mut out,
+        &no_progress,
+    )
+    .unwrap();
+    let s = String::from_utf8(out).unwrap();
+    assert!(!s.contains("Elevation (m)") && !s.contains("legend-ramp"));
+}
+
+#[test]
 fn csv_export() {
     let w = world();
     let mut out = Vec::new();

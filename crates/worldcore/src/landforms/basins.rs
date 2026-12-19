@@ -6,6 +6,8 @@
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
+use rayon::prelude::*;
+
 use super::Sculpt;
 use super::edit::LAND_FLOOR;
 use crate::hydro::{Lake, NO_FLOW};
@@ -42,51 +44,136 @@ pub struct Flood {
     pub order: Vec<u32>,
 }
 
+/// Maps an f32 to a u32 whose unsigned order equals `f32::total_cmp`.
+#[inline]
+fn mono(x: f32) -> u32 {
+    let b = x.to_bits();
+    if b >> 31 == 1 { !b } else { b | (1 << 31) }
+}
+
+#[inline]
+fn unmono(k: u32) -> f32 {
+    f32::from_bits(if k >> 31 == 1 { k & !(1 << 31) } else { !k })
+}
+
+/// (key, cell) packed so that integer order is the heap order.
+#[inline]
+fn pack(key: f32, cell: u32) -> u64 {
+    (u64::from(mono(key)) << 32) | u64::from(cell)
+}
+
 /// Floods `surf` inward from the seed cells (`seed(c) = Some(level)`), raising each
 /// reached cell to at least `eps` above the cell it was reached from. Cells not
 /// reachable from a seed keep `surf` and have no parent.
+///
+/// Cells pop exactly in the order of a binary min-heap on (key, cell). The queue is split
+/// three ways: the seeds pre-sorted by (level, cell); all other cells pre-sorted by
+/// (surface, cell), which pop from that list when reached at their own height (most of
+/// them); and a heap for raised cells and cells reached after the list cursor passed
+/// them. Each pop takes the smallest head, so the sequence and every output are the plain
+/// heap's.
 pub fn priority_flood(
     mesh: &SphereMesh,
     surf: &[f32],
-    seed: impl Fn(usize) -> Option<f32>,
+    seed: impl Fn(usize) -> Option<f32> + Sync,
     eps: f32,
 ) -> Flood {
-    let n = surf.len();
-    let mut filled = surf.to_vec();
-    let mut parent = vec![NO_FLOW; n];
-    let mut done = vec![false; n];
-    let mut heap = BinaryHeap::new();
-    for c in 0..n {
-        if let Some(v) = seed(c) {
-            filled[c] = v;
-            done[c] = true;
-            heap.push(Entry {
-                key: v,
-                cell: c as u32,
-            });
-        }
+    const UNREACHED: u8 = 0;
+    const PENDING: u8 = 1;
+    const DONE: u8 = 2;
+    #[derive(Clone, Copy)]
+    struct Slot {
+        val: f32,
+        parent: u32,
+        state: u8,
     }
-    let mut order = Vec::with_capacity(n);
-    while let Some(Entry { key, cell }) = heap.pop() {
+    let n = surf.len();
+    let seeds: Vec<Option<f32>> = (0..n).into_par_iter().map(&seed).collect();
+    let mut slots: Vec<Slot> = (0..n)
+        .into_par_iter()
+        .map(|c| match seeds[c] {
+            Some(v) => Slot {
+                val: v,
+                parent: NO_FLOW,
+                state: DONE,
+            },
+            None => Slot {
+                val: surf[c],
+                parent: NO_FLOW,
+                state: UNREACHED,
+            },
+        })
+        .collect();
+    // Packed keys are unique, so the parallel sorts' results are fixed.
+    let mut seed_list: Vec<u64> = (0..n)
+        .into_par_iter()
+        .filter_map(|c| seeds[c].map(|v| pack(v, c as u32)))
+        .collect();
+    seed_list.par_sort_unstable();
+    let mut list: Vec<u64> = (0..n)
+        .into_par_iter()
+        .filter(|&c| seeds[c].is_none())
+        .map(|c| pack(surf[c], c as u32))
+        .collect();
+    list.par_sort_unstable();
+    drop(seeds);
+    let mut heap: BinaryHeap<Entry> = BinaryHeap::new();
+    let mut order = Vec::with_capacity(list.len());
+    let (mut sp, mut ptr) = (0usize, 0usize);
+    loop {
+        let top = heap.peek().map(|e| pack(e.key, e.cell));
+        let seed_head = seed_list.get(sp).copied();
+        let other = top.unwrap_or(u64::MAX).min(seed_head.unwrap_or(u64::MAX));
+        // Skip list entries that cannot pop from the list (see `hydro::flood`).
+        while ptr < list.len() {
+            let s = list[ptr];
+            match slots[(s & 0xffff_ffff) as usize].state {
+                PENDING => break,
+                UNREACHED if other < s => break,
+                _ => ptr += 1,
+            }
+        }
+        let list_head = list
+            .get(ptr)
+            .copied()
+            .filter(|&s| slots[(s & 0xffff_ffff) as usize].state == PENDING);
+        let best = list_head.unwrap_or(u64::MAX).min(other);
+        if best == u64::MAX {
+            break;
+        }
+        let (key, cell) = if Some(best) == list_head {
+            ptr += 1;
+            slots[(best & 0xffff_ffff) as usize].state = DONE;
+            (unmono((best >> 32) as u32), (best & 0xffff_ffff) as u32)
+        } else if Some(best) == seed_head {
+            sp += 1;
+            (unmono((best >> 32) as u32), (best & 0xffff_ffff) as u32)
+        } else {
+            let e = heap.pop().expect("heap head");
+            (e.key, e.cell)
+        };
+        let cursor = list.get(ptr).copied();
         for &j in mesh.neighbors(cell as usize) {
-            let j = j as usize;
-            if done[j] {
+            let s = &mut slots[j as usize];
+            if s.state != UNREACHED {
                 continue;
             }
-            done[j] = true;
-            let v = surf[j].max(key + eps);
-            filled[j] = v;
-            parent[j] = cell;
-            order.push(j as u32);
-            heap.push(Entry {
-                key: v,
-                cell: j as u32,
-            });
+            let sj = s.val;
+            let v = sj.max(key + eps);
+            s.val = v;
+            s.parent = cell;
+            order.push(j);
+            if v.to_bits() == sj.to_bits() && cursor.is_some_and(|cur| pack(v, j) >= cur) {
+                s.state = PENDING;
+            } else {
+                s.state = DONE;
+                heap.push(Entry { key: v, cell: j });
+            }
         }
     }
     Flood {
-        filled,
-        parent,
+        filled: slots.par_iter().map(|s| s.val).collect(),
+        parent: slots.par_iter().map(|s| s.parent).collect(),
         order,
     }
 }
@@ -127,12 +214,6 @@ pub fn resolve(
     let endo = |c: usize| lake_of[c] != 0 && h.lakes[lake_of[c] as usize - 1].endorheic;
     let old: Vec<bool> = (0..n).map(|c| s.e0[c] >= 0.0 && s.e[c] >= 0.0).collect();
     let old_land = |c: usize| old[c];
-    let fl = priority_flood(
-        s.mesh,
-        &surf,
-        |c| (s.e[c] < 0.0 || endo(c) || !old_land(c)).then_some(surf[c]),
-        1e-3,
-    );
     // The same flood on the surface before the stage: basins that already existed (pits
     // beside endorheic lakes, flats) are not the processes' doing and stay as they are.
     let mut surf0 = s.e0.clone();
@@ -142,18 +223,33 @@ pub fn resolve(
             surf0[c] = surf0[c].max(h.lakes[l as usize - 1].level);
         }
     }
-    let fl0 = priority_flood(
-        s.mesh,
-        &surf0,
-        |c| (s.e0[c] < 0.0 || endo(c) || !old_land(c)).then_some(surf0[c]),
-        1e-3,
+    // Both floods are independent; only the filled surface of the second is needed.
+    let (e, e0, mesh) = (&s.e[..], &s.e0[..], s.mesh);
+    let (fl, fl0_filled) = rayon::join(
+        || {
+            priority_flood(
+                mesh,
+                &surf,
+                |c| (e[c] < 0.0 || endo(c) || !old_land(c)).then_some(surf[c]),
+                1e-3,
+            )
+        },
+        || {
+            priority_flood(
+                mesh,
+                &surf0,
+                |c| (e0[c] < 0.0 || endo(c) || !old_land(c)).then_some(surf0[c]),
+                1e-3,
+            )
+            .filled
+        },
     );
     let dep: Vec<bool> = (0..n)
         .map(|c| {
             old[c]
                 && lake_of[c] == 0
                 && fl.filled[c] - surf[c] > FLAT
-                && (fl.filled[c] - surf[c]) - (fl0.filled[c] - surf0[c]) > FLAT
+                && (fl.filled[c] - surf[c]) - (fl0_filled[c] - surf0[c]) > FLAT
         })
         .collect();
 
@@ -349,4 +445,99 @@ pub fn resolve(
         lk.outflow_m3s = q;
     }
     out
+}
+
+#[cfg(test)]
+mod flood_tests {
+    use super::*;
+
+    /// The original binary-heap flood, kept as the reference.
+    fn reference(
+        mesh: &SphereMesh,
+        surf: &[f32],
+        seed: impl Fn(usize) -> Option<f32>,
+        eps: f32,
+    ) -> Flood {
+        let n = surf.len();
+        let mut filled = surf.to_vec();
+        let mut parent = vec![NO_FLOW; n];
+        let mut done = vec![false; n];
+        let mut heap = BinaryHeap::new();
+        for c in 0..n {
+            if let Some(v) = seed(c) {
+                filled[c] = v;
+                done[c] = true;
+                heap.push(Entry {
+                    key: v,
+                    cell: c as u32,
+                });
+            }
+        }
+        let mut order = Vec::with_capacity(n);
+        while let Some(Entry { key, cell }) = heap.pop() {
+            for &j in mesh.neighbors(cell as usize) {
+                let j = j as usize;
+                if done[j] {
+                    continue;
+                }
+                done[j] = true;
+                let v = surf[j].max(key + eps);
+                filled[j] = v;
+                parent[j] = cell;
+                order.push(j as u32);
+                heap.push(Entry {
+                    key: v,
+                    cell: j as u32,
+                });
+            }
+        }
+        Flood {
+            filled,
+            parent,
+            order,
+        }
+    }
+
+    #[test]
+    fn split_queue_flood_matches_binary_heap() {
+        let mesh = SphereMesh::build(20_000, crate::rng::Key::from_seed("basins"), 0.5, 1);
+        let n = mesh.len();
+        let key = crate::rng::Key::from_seed("basins-h");
+        let noisy: Vec<f32> = (0..n)
+            .map(|c| {
+                let v =
+                    crate::noise::fbm(key.0, crate::math::scale(mesh.points[c], 3.0), 5, 2.0, 0.5);
+                (v * 3000.0) as f32
+            })
+            .collect();
+        let flat: Vec<f32> = noisy.iter().map(|&v| (v / 250.0).round() * 250.0).collect();
+        let zeros: Vec<f32> = flat
+            .iter()
+            .enumerate()
+            .map(|(c, &v)| if v == 0.0 && c % 2 == 0 { -0.0 } else { v })
+            .collect();
+        for surf in [&noisy, &flat, &zeros] {
+            for eps in [0.0f32, 1e-3] {
+                // Sea seeds at their own level, at a fixed level, and a sparse set (with
+                // cells unreachable behind high ground).
+                let seeds: [Box<dyn Fn(usize) -> Option<f32> + Sync>; 3] = [
+                    Box::new(|c| (surf[c] < 0.0).then_some(surf[c])),
+                    Box::new(|c| (surf[c] < -100.0).then_some(-50.0)),
+                    Box::new(|c| (c % 997 == 0 && surf[c] < 500.0).then_some(surf[c] + 3.0)),
+                ];
+                for sd in &seeds {
+                    let a = reference(&mesh, surf, sd, eps);
+                    let b = priority_flood(&mesh, surf, sd, eps);
+                    assert!(
+                        a.filled
+                            .iter()
+                            .zip(&b.filled)
+                            .all(|(x, y)| x.to_bits() == y.to_bits())
+                    );
+                    assert_eq!(a.parent, b.parent);
+                    assert_eq!(a.order, b.order);
+                }
+            }
+        }
+    }
 }

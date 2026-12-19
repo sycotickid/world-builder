@@ -55,6 +55,40 @@ pub(super) fn steepest(
         .collect()
 }
 
+/// [`steepest`] plus the distance (m) to the chosen receiver (0 for self-receivers).
+pub(super) fn steepest_dist(
+    mesh: &SphereMesh,
+    nd: &[f64],
+    surf: &[f64],
+    is_base: impl Fn(usize) -> bool + Sync,
+) -> (Vec<u32>, Vec<f64>) {
+    (0..mesh.len())
+        .into_par_iter()
+        .map(|c| {
+            if is_base(c) {
+                return (c as u32, 0.0);
+            }
+            let off = mesh.off[c] as usize;
+            let mut best = c as u32;
+            let mut best_s = 0.0f64;
+            let mut best_d = 0.0f64;
+            for (k, &j) in mesh.neighbors(c).iter().enumerate() {
+                let dz = surf[c] - surf[j as usize];
+                if dz <= 0.0 {
+                    continue;
+                }
+                let s = dz / nd[off + k];
+                if s > best_s || (s == best_s && best != c as u32 && j < best) {
+                    best_s = s;
+                    best = j;
+                    best_d = nd[off + k];
+                }
+            }
+            (best, best_d)
+        })
+        .unzip()
+}
+
 /// Kahn topological order with every cell after all of its donors (upstream first).
 /// `rcv[c]` is `NO_FLOW` or `c` for roots. Cells on cycles are omitted, so a complete
 /// order (`len == n`) proves the graph is acyclic.

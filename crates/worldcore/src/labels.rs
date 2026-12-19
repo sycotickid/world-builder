@@ -2,6 +2,7 @@
 //! ranges, rivers, lakes, deserts and regions. Names come from the population naming
 //! languages when people exist, otherwise from a neutral syllable generator.
 
+use rayon::prelude::*;
 use serde::Serialize;
 
 use crate::biome::id as biome;
@@ -178,7 +179,8 @@ pub fn auto_labels(world: &World) -> Vec<AutoLabel> {
     let mut cand: Vec<usize> = (0..n)
         .filter(|&c| !world.is_land(c) && dist[c].is_finite())
         .collect();
-    cand.sort_by(|&a, &b| dist[b].total_cmp(&dist[a]).then(a.cmp(&b)));
+    // (distance, cell) keys are unique: the parallel sort gives the same order.
+    cand.par_sort_unstable_by(|&a, &b| dist[b].total_cmp(&dist[a]).then(a.cmp(&b)));
     let mut picked: Vec<usize> = Vec::new();
     for c in cand {
         let d_km = f64::from(dist[c]) * radius;

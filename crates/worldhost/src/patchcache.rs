@@ -46,7 +46,9 @@ pub fn world_key(world: &World, probe_prm: &DetailParams) -> u64 {
         f.f32s(&h.runoff_mm).u32s(&h.lake).f32s(&h.lake_level);
     }
     if let Some(g) = world.geology.as_ref() {
-        f.f32s(&g.erodibility).f32s(&g.uplift_recent_m).f32s(&g.uplift);
+        f.f32s(&g.erodibility)
+            .f32s(&g.uplift_recent_m)
+            .f32s(&g.uplift);
     }
     // Probe: a tiny patch of the real world through the real solver.
     let mut prm = *probe_prm;
@@ -67,7 +69,9 @@ pub fn world_key(world: &World, probe_prm: &DetailParams) -> u64 {
             pj: 0,
         },
     );
-    f.f32s(&probe.height).f32s(&probe.area_km2).bytes(&probe.dir);
+    f.f32s(&probe.height)
+        .f32s(&probe.area_km2)
+        .bytes(&probe.dir);
     f.finish()
 }
 
