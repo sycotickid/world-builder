@@ -157,6 +157,14 @@ Seed order: terraforge / alpha / kepler / beta.
   divergence. A new history arranges the continents differently.
 
 ## 6. Open
+- **Continent compactness.** `tests/continent_shape.rs` fails: terraforge's crust fatness at
+  2000 / 3000 Myr is 0.28 / 0.31, below the 0.42 minimum. `longrun` fatness at 1000 / 2000 /
+  3000 Myr is terraforge 0.63 / 0.29 / 0.31, alpha 0.34 / 0.63 / 0.62, kepler
+  0.52 / 0.52 / 0.54 and beta 0.44 / 0.65 / 0.61; the continent fix gave 0.45–0.70. The low
+  values are supercontinent episodes: one block, largest share 0.99, IPQ ≈ 0.03. Without the
+  boundary churn, which used to re-create ocean floor at trenches, oceans between converging
+  continents close and continents assemble more often. The owner must decide between
+  re-baselining the test for a supercontinent cycle (R19) and making assemblies compact.
 - Merge order with R8 (PR #6): depth needs GDH1 once floor ages are right.
 - p99 age at 2000 Myr reaches 271–551 Myr. Some old floor survives in enclosed basins with
   no subduction. A follow-up could revisit passive-margin subduction initiation (≥ 90 Myr

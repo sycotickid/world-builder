@@ -822,14 +822,12 @@ impl SimState {
             self.exhum[c] = cell.exhum;
             self.upl[c] = cell.upl;
             // Stratigraphy follows the parcel (looked up here rather than carried in `Cell`):
-            // copied crust takes its reference column, a rift keeps its own, new ocean
-            // floor starts bare.
+            // copied crust takes its reference column, a rift or a persisting gap keeps its
+            // own, a filled gap takes its neighbour's, new ocean floor starts bare.
             if self.strata.len() == n {
                 if cell.fill != u32::MAX {
-                    if cell.fill as usize != c {
-                        if let Ok(i) = filled.binary_search_by_key(&c, |x| x.0) {
-                            self.strata[c] = filled[i].1;
-                        }
+                    if let Ok(i) = filled.binary_search_by_key(&c, |x| x.0) {
+                        self.strata[c] = filled[i].1;
                     }
                 } else if cell.src != u32::MAX {
                     self.strata[c] = self
