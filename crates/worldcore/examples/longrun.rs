@@ -148,6 +148,28 @@ fn main() {
                     st.sea_level
                 );
             }
+            {
+                // Excess thickness over the margin profile by crust type (km³ share of the
+                // sphere area, i.e. mean km over continental area) and area share.
+                let hops = worldcore::tectonics::sim::coast_hops(&h.mesh, &st.crust);
+                let (mut ex, mut ar, mut tot) = ([0.0f64; 6], [0.0f64; 6], 0.0);
+                for c in 0..h.mesh.len() {
+                    if !worldcore::tectonics::is_cont(st.crust[c]) {
+                        continue;
+                    }
+                    let k = st.crust[c] as usize;
+                    let tgt = worldcore::tectonics::sim::margin_target(hops[c], k == 5);
+                    let w = h.mesh.area[c];
+                    ex[k] += f64::from(st.thick[c] - tgt) * w;
+                    ar[k] += w;
+                    tot += w;
+                }
+                let names = ["", "cont", "oro", "arc", "rift", "craton"];
+                let parts: Vec<String> = (1..6)
+                    .map(|k| format!("{} {:.2}km/{:.2}", names[k], ex[k] / tot, ar[k] / tot))
+                    .collect();
+                println!("   excess {}", parts.join(" "));
+            }
             // Hypsometry of the frame (history mesh).
             let (mut la, mut le, mut hi, mut oa, mut od) = (0.0, 0.0, 0.0, 0.0, 0.0);
             for c in 0..h.mesh.len() {
@@ -194,6 +216,24 @@ fn main() {
                     r.craton_denudation,
                     r.active_denudation,
                     b.bare_frac
+                );
+                let names = worldcore::tectonics::ledger::STAGE_NAMES;
+                let parts: Vec<String> = names
+                    .iter()
+                    .zip(r.stage.iter())
+                    .map(|(n, v)| format!("{n} {:.2}", v * 1e-6))
+                    .collect();
+                let fluxes: Vec<String> = worldcore::tectonics::ledger::FLUX_NAMES
+                    .iter()
+                    .zip(r.flux.iter())
+                    .map(|(n, v)| format!("{n} {:.2}", v * 1e-6))
+                    .collect();
+                println!(
+                    "   stages km3/yr {} | net {:.2} | flux {} | flat {:.2}",
+                    parts.join(" "),
+                    r.stage.iter().sum::<f64>() * 1e-6,
+                    fluxes.join(" "),
+                    r.flat_share
                 );
             }
             prev = Some((st.time_myr, st.ledger));
