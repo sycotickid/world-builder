@@ -418,10 +418,15 @@ fn thin_checkpoints(cps: &mut Vec<SimState>) {
     });
 }
 
-/// Sea-level-referenced elevation of a sim state on its mesh.
+/// Elevation of a sim state on its mesh above its own sea level (the configured ocean
+/// fraction when the state has no simulated surface).
 pub fn state_elevation(mesh: &SphereMesh, st: &SimState, config: &WorldConfig) -> Vec<f32> {
     let raw = st.raw_elevation(config.planet.g_rel());
-    let sl = sealevel::solve(&raw, &mesh.area, config.planet.ocean_fraction);
+    let sl = if st.surf.len() == raw.len() {
+        st.sea_level
+    } else {
+        sealevel::solve(&raw, &mesh.area, config.planet.ocean_fraction)
+    };
     raw.into_iter().map(|e| e - sl).collect()
 }
 

@@ -128,6 +128,28 @@ impl Lobe {
     }
 }
 
+/// Oldest ocean floor at the start (Myr), as on Earth today (Müller et al. 2008).
+const OLDEST_START_FLOOR_MYR: f64 = 180.0;
+
+/// Turns the smooth noise held in the ocean cells of `age` into seafloor ages in steady
+/// state: ranked into Parsons' (1982) triangular age–area distribution, so the starting
+/// basins neither shoal nor deepen as the history begins and the conserved water volume
+/// matches the requested ocean.
+fn steady_state_floor(mesh: &SphereMesh, continent: &[u32], age: &mut [f32]) {
+    let mut ocean: Vec<(f32, usize)> = (0..mesh.len())
+        .filter(|&c| continent[c] == u32::MAX)
+        .map(|c| (age[c], c))
+        .collect();
+    ocean.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let total: f64 = ocean.iter().map(|&(_, c)| mesh.area[c]).sum();
+    let mut below = 0.0;
+    for &(_, c) in &ocean {
+        let share = (below + 0.5 * mesh.area[c]) / total;
+        below += mesh.area[c];
+        age[c] = (OLDEST_START_FLOOR_MYR * (1.0 - math::sqrt(1.0 - share))) as f32;
+    }
+}
+
 /// Builds the initial simulation state on `mesh`.
 pub fn initial_state(config: &WorldConfig, mesh: &SphereMesh, key: Key) -> SimState {
     let tc = &config.tectonics;
@@ -377,10 +399,10 @@ pub fn initial_state(config: &WorldConfig, mesh: &SphereMesh, key: Key) -> SimSt
             } as u8;
             age[c] = seeds[l].craton_age_myr as f32 * if craton { 1.0 } else { 0.5 };
         } else {
-            let v = 0.5 + 0.5 * noise::fbm(age_seed, math::scale(p, 2.0), 3, 2.0, 0.5);
-            age[c] = (10.0 + 150.0 * v) as f32;
+            age[c] = noise::fbm(age_seed, math::scale(p, 2.0), 3, 2.0, 0.5) as f32;
         }
     }
+    steady_state_floor(mesh, &continent, &mut age);
     let hops = coast_hops(mesh, &crust);
     let thick: Vec<f32> = (0..n)
         .map(|c| {

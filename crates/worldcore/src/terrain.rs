@@ -272,8 +272,15 @@ pub fn synthesize(
     let key = Key::from_seed(&config.seed).derive("terrain");
     let seeds = Seeds::new(key);
     let f = fields(mesh, g, r);
-    let of = config.planet.ocean_fraction;
-    let relief = smooth_flats(mesh, simulated_relief(config, mesh, g), r);
+    let simulated = simulated_relief(config, mesh, g);
+    // Simulated relief is measured from the history's own sea level, so the detailed surface
+    // keeps the ocean area the history ended with.
+    let of = if g.relief_m.len() == n {
+        sealevel::ocean_fraction(&simulated, &mesh.area)
+    } else {
+        config.planet.ocean_fraction
+    };
+    let relief = smooth_flats(mesh, simulated, r);
     // Broad slope of the simulated surface (m per km), at the history mesh's scale.
     let slope: Vec<f32> = (0..n)
         .into_par_iter()

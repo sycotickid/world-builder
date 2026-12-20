@@ -91,8 +91,6 @@ const GRADE: f64 = 0.0002;
 const WAVE: f64 = 0.08;
 /// Share of a regional load deficit expressed as flexural depression.
 const FLEX: f32 = 0.25;
-/// Largest eustatic sea-level anomaly from basin-volume changes (m).
-const EUSTASY_M: f32 = 80.0;
 /// Swell over fully blanketed mantle (m at Earth gravity): the African superswell.
 const BLANKET_M: f64 = 800.0;
 /// Time for the mantle under a stationary continent to warm (or cool once it leaves).
@@ -332,7 +330,8 @@ const VOLC_COMP: f32 = 0.85;
 /// Surface lowering per metre of volcanic pile eroded (local share of the load).
 const VOLC_LIFT: f32 = 0.8;
 
-/// Sets up the surface of a fresh state and the ocean water volume it conserves.
+/// Sets up the surface of a fresh state and the ocean water volume it conserves, which fills
+/// the starting basins to `ocean_fraction`.
 pub fn init(st: &mut SimState, mesh: &SphereMesh, g_rel: f64, ocean_fraction: f64) {
     let n = mesh.len();
     st.sed = vec![0.0; n];
@@ -405,19 +404,6 @@ impl Hyps {
         s
     }
 
-    /// Level whose submerged area first reaches `target` (as `sealevel::solve`).
-    fn level_for_area(&self, target: f64) -> Option<f32> {
-        if self.a[0] >= target {
-            return None;
-        }
-        let k = self.a.partition_point(|&x| x < target);
-        if k == 0 || k > self.h.len() {
-            return None;
-        }
-        let next = self.h.get(k).copied().unwrap_or(self.hi);
-        Some(0.5 * (self.h[k - 1] + next))
-    }
-
     /// Water volume below `sl` (must lie in the window).
     fn volume(&self, sl: f32) -> f64 {
         let k = self.h.partition_point(|&x| x < sl);
@@ -436,34 +422,31 @@ impl Hyps {
     }
 }
 
-/// Eustatic sea level (SPEC §6.8b): the level for the configured ocean area plus an
-/// anomaly from conserving ocean water volume while basins change shape (young ridges
-/// and sediment raise it, ageing ocean floor lowers it). The anomaly is bounded and
-/// relaxes over ≈ 60 Myr. Returns (sea level, water volume to conserve next step).
-fn solve_sea_level(
-    h: &[f32],
-    area: &[f64],
-    volume: f64,
-    of: f64,
-    prev: f32,
-    dt: f64,
-) -> (f32, f64) {
-    let total: f64 = area.iter().sum();
-    let hy = Hyps::new(h, area, prev - 1200.0, prev + 1200.0);
-    let sl_area = hy
-        .level_for_area(of * total)
-        .unwrap_or_else(|| crate::sealevel::solve(h, area, of));
-    let in_win = |x: f32| x > hy.lo && x < hy.hi;
-    let sl_vol = hy.level_for_volume(volume).unwrap_or(sl_area);
-    let anomaly = (sl_vol - sl_area).clamp(-EUSTASY_M, EUSTASY_M);
-    let sl = sl_area + anomaly;
-    let keep = sl_area + anomaly * math::exp(-dt / 60.0) as f32;
-    let v = if in_win(keep) {
-        hy.volume(keep)
-    } else {
-        water_volume(h, area, keep)
-    };
-    (sl, v)
+/// Eustatic sea level (SPEC §6.8b): the level that holds the ocean's water volume, fixed
+/// at the start. Young ridges, sediment and continental collisions raise or lower it as they
+/// change the basins' shape, so the ocean area follows the tectonics as on Earth.
+fn solve_sea_level(h: &[f32], area: &[f64], volume: f64, prev: f32) -> f32 {
+    Hyps::new(h, area, prev - 1200.0, prev + 1200.0)
+        .level_for_volume(volume)
+        .unwrap_or_else(|| level_for_volume(h, area, volume))
+}
+
+/// Level holding water volume `volume` anywhere on the surface (bisection).
+fn level_for_volume(h: &[f32], area: &[f64], volume: f64) -> f32 {
+    let (mut low, mut high) = h
+        .iter()
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), &e| {
+            (a.min(e), b.max(e))
+        });
+    for _ in 0..60 {
+        let middle = 0.5 * (low + high);
+        if water_volume(h, area, middle) < volume {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    0.5 * (low + high)
 }
 
 /// Priority-flood key: order-preserving bits of the level, then the cell id (so ties
@@ -543,15 +526,7 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
         st.upl[c] = st.upl[c] * decay + u;
     }
 
-    let (sl, volume) = solve_sea_level(
-        &h,
-        &mesh.area,
-        st.water_volume,
-        p.ocean_fraction,
-        st.sea_level,
-        dt,
-    );
-    st.water_volume = volume;
+    let sl = solve_sea_level(&h, &mesh.area, st.water_volume, st.sea_level);
     let (rcv, stack, fill) = route(mesh, &h, sl);
     let hops = coast_hops(mesh, &st.crust);
     let mean_area = 4.0 * math::PI / n as f64;

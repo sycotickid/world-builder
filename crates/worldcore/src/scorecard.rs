@@ -2081,7 +2081,7 @@ pub fn evaluate(world: &World, earth: Option<&Shape>, history: Option<&HistoryTr
         ),
         (
             "sea_level_max_abs_m",
-            "History largest eustatic anomaly (bound 300 m)",
+            "History largest eustatic anomaly (from the configured-fraction level)",
             sea_max,
         ),
     ] {

@@ -104,7 +104,8 @@ pub struct SimState {
     pub upl: Vec<f32>,
     /// Sea level on the isostasy datum (m), from the conserved ocean water volume.
     pub sea_level: f32,
-    /// Ocean water volume (m·sr) that eustatic sea level conserves.
+    /// Ocean water volume (m·sr) that eustatic sea level conserves: the volume that fills the
+    /// starting basins to the configured ocean fraction.
     pub water_volume: f64,
     /// Seed of the drifting mantle swells (dynamic topography); fixed for the timeline.
     pub dyn_seed: u64,
@@ -258,7 +259,6 @@ pub struct SimParams {
     pub mantle_heat: f64,
     pub co2_tectonic: bool,
     pub co2_base: f64,
-    pub ocean_fraction: f64,
 }
 
 impl SimParams {
@@ -270,7 +270,6 @@ impl SimParams {
             mantle_heat: cfg.tectonics.mantle_heat.clamp(0.1, 4.0),
             co2_tectonic: cfg.atmosphere.co2_evolution == crate::config::Co2Evolution::Tectonic,
             co2_base: cfg.atmosphere.co2_ppm,
-            ocean_fraction: cfg.planet.ocean_fraction,
         }
     }
 }
