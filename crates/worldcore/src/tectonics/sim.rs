@@ -1386,6 +1386,7 @@ impl SimState {
         let mut ridge = vec![[0.0; 3]; np];
         let mut coll = vec![[0.0; 3]; np];
         let mut suct = vec![[0.0; 3]; np];
+        let mut trench = vec![0.0; np];
         for c in 0..n {
             let a = self.plate[c] as usize;
             area[a] += mesh.area[c];
@@ -1418,14 +1419,21 @@ impl SimState {
             if kind == Boundary::Subduction as u8 {
                 let slab_age = 0.5 + 0.5 * f64::from(self.age[c].min(120.0)) / 120.0;
                 slab[a] = math::add(slab[a], math::scale(t, slab_age));
+                trench[a] += math::sqrt(mesh.area[c]);
             } else if kind == Boundary::Divergent as u8 {
-                ridge[a] = math::sub(ridge[a], t);
             } else if is_cont(self.crust[c]) && nb_cont {
                 coll[a] = math::sub(coll[a], t);
             } else {
                 suct[a] = math::add(suct[a], t);
             }
         }
+        for c in 0..n {
+            if !is_cont(self.crust[c]) {
+                let a = self.plate[c] as usize;
+                ridge[a] = math::add(ridge[a], ridge_push_torque(mesh, self, c));
+            }
+        }
+        let trench_resistance = TRENCH_RESISTANCE_KM / params.radius_km;
         let (k_slab, k_ridge, k_coll, k_suct) =
             (cm(4.5) * mh, cm(1.5) * mh, cm(20.0), cm(1.0) * mh);
         let dispersal = self.dispersal_flow(mesh, cm(DISPERSAL_CM_PER_YR) * mh);
@@ -1446,7 +1454,7 @@ impl SimState {
             let pu = p as u64;
             let a = area[p].max(1e-6);
             let cf = cont[p] / a;
-            let drag = (a + 1.5 * cont[p]).max(0.25);
+            let drag = (a + 1.5 * cont[p] + trench_resistance * trench[p]).max(0.25);
             let pl = &mut self.plates[p];
             let g = [gauss(pu, 32), gauss(pu, 33), gauss(pu, 34)];
             pl.drive = math::add(
@@ -2753,6 +2761,50 @@ pub fn ocean_depth_gdh1(age_myr: f32) -> f32 {
     d as f32
 }
 
+/// Width (km) of plate base whose drag equals the resistance a subducting plate meets per
+/// unit length of trench: bending through the outer rise and the slab's viscous coupling to
+/// the upper mantle. Slab pull is balanced partly at the trench, so slab-attached plates
+/// approach their slabs' sinking speed instead of speeding up as they shrink (Forsyth &
+/// Uyeda 1975; Conrad & Hager 1999). Calibrated so the area-weighted median plate speed is
+/// near Earth's ≈ 4 cm/yr (Zahirovic et al. 2015).
+const TRENCH_RESISTANCE_KM: f64 = 400.0;
+
+/// Age (Myr) by which oceanic lithosphere has cooled through its full plate thickness, so
+/// its ridge push stops growing (the plate model flattens at ≈ 80 Myr).
+const RIDGE_PUSH_MATURE_MYR: f32 = 80.0;
+
+/// Share of a mature ridge's push that floor of `age_myr` has built up: the push of a
+/// cooling plate grows linearly with its age (Turcotte & Schubert 2014, §6.20; Parsons &
+/// Richter 1980) and levels off once the plate is mature.
+fn ridge_push_share(age_myr: f32) -> f64 {
+    f64::from(age_myr.clamp(0.0, RIDGE_PUSH_MATURE_MYR) / RIDGE_PUSH_MATURE_MYR)
+}
+
+/// Torque of the ridge-push body force on oceanic cell `c`: the down-slope pull of its
+/// cooling lithosphere toward older floor on the same plate, the gradient of the ridge-push
+/// share times the cell's area. Summed across a flank it equals the boundary-length push of
+/// a mature ridge, and a fraction of it while the ocean behind the ridge is young.
+fn ridge_push_torque(mesh: &SphereMesh, st: &SimState, c: usize) -> Vec3 {
+    let pc = mesh.points[c];
+    let own = ridge_push_share(st.age[c]);
+    let neighbors = mesh.neighbors(c);
+    let mut gradient = [0.0; 3];
+    for &nb in neighbors {
+        let nb = nb as usize;
+        if st.plate[nb] != st.plate[c] || is_cont(st.crust[nb]) {
+            continue;
+        }
+        let q = mesh.points[nb];
+        let distance = math::len(math::sub(q, pc)).max(1e-12);
+        let rise = (ridge_push_share(st.age[nb]) - own) / distance;
+        gradient = math::add(gradient, math::scale(tangent_to(pc, q), rise));
+    }
+    // A sum of directional differences over k evenly spread neighbours is k/2 times the
+    // gradient.
+    let gradient = math::scale(gradient, 2.0 / neighbors.len() as f64);
+    math::scale(math::cross(pc, gradient), mesh.area[c])
+}
+
 /// Unit tangent at `p` pointing toward `q`.
 #[inline]
 fn tangent_to(p: Vec3, q: Vec3) -> Vec3 {
@@ -2855,5 +2907,107 @@ mod tests {
             strip = relax_stable(strip, coast, 1, ef, ek);
         }
         assert!((strip - coast).abs() < 0.1);
+    }
+
+    /// An all-oceanic world split along the equator: plate 0 stays put, plate 1 rotates at
+    /// `speed_cm_yr` about a pole at `pole_lat_deg` on the meridian through x.
+    fn two_plate_ocean(mesh: &SphereMesh, pole_lat_deg: f64, speed_cm_yr: f64) -> SimState {
+        let config = crate::config::WorldConfig::default();
+        let key = Key::from_seed(&config.seed);
+        let mut st = super::super::init::initial_state(&config, mesh, key);
+        for c in 0..mesh.len() {
+            st.crust[c] = CrustType::Oceanic as u8;
+            st.age[c] = 50.0;
+            st.thick[c] = OCEAN_THICKNESS;
+            st.plate[c] = u16::from(mesh.points[c][2] > 0.0);
+        }
+        let latitude = pole_lat_deg.to_radians();
+        let omega = cm_per_yr_to_rad_per_myr(speed_cm_yr, config.planet.radius_km());
+        for (index, plate) in st.plates.iter_mut().enumerate() {
+            plate.alive = index < 2;
+            plate.w = if index == 1 {
+                math::scale([math::cos(latitude), 0.0, math::sin(latitude)], omega)
+            } else {
+                [0.0; 3]
+            };
+        }
+        st.resample();
+        st
+    }
+
+    fn draft_mesh() -> SphereMesh {
+        let key = Key::from_seed("ridge-tests");
+        SphereMesh::build(
+            crate::mesh::cells_for_quality(crate::config::Quality::Draft),
+            key,
+            0.5,
+            1,
+        )
+    }
+
+    #[test]
+    fn new_ocean_floor_matches_the_opening_flux_at_any_obliquity() {
+        let mesh = draft_mesh();
+        for pole_lat_deg in [0.0, 30.0, 45.0, 60.0] {
+            let mut st = two_plate_ocean(&mesh, pole_lat_deg, 5.0);
+            let (dt, steps) = (2.0, 20);
+            for step in 0..steps {
+                st.advect(&mesh, dt);
+                if (step + 1) % RESAMPLE_EVERY == 0 {
+                    st.smooth_plate_boundaries(&mesh);
+                    st.resample();
+                }
+            }
+            let created: f64 = (0..mesh.len())
+                .filter(|&c| st.age[c] == 0.0)
+                .map(|c| mesh.area[c])
+                .sum();
+            let samples = 3600;
+            let opening: f64 = (0..samples)
+                .map(|index| {
+                    let longitude = (index as f64 + 0.5) / samples as f64 * math::TAU;
+                    let point = [math::cos(longitude), math::sin(longitude), 0.0];
+                    math::cross(st.plates[1].w, point)[2].max(0.0)
+                })
+                .sum::<f64>()
+                * math::TAU
+                / samples as f64;
+            let ratio = created / (opening * dt * steps as f64);
+            assert!(
+                (0.9..1.05).contains(&ratio),
+                "pole at {pole_lat_deg}°: new floor / opening flux = {ratio:.3}"
+            );
+        }
+    }
+
+    #[test]
+    fn ridge_push_grows_with_the_age_of_the_flank() {
+        let mesh = draft_mesh();
+        let push_with_flank_age = |age_scale: f32| {
+            let mut st = two_plate_ocean(&mesh, 0.0, 0.0);
+            for c in 0..mesh.len() {
+                let latitude = math::asin(mesh.points[c][2].abs());
+                st.age[c] = age_scale * (latitude / math::FRAC_PI_2) as f32;
+            }
+            let torque = (0..mesh.len())
+                .filter(|&c| st.plate[c] == 1 && mesh.points[c][0] > 0.0)
+                .fold([0.0; 3], |sum, c| {
+                    math::add(sum, ridge_push_torque(&mesh, &st, c))
+                });
+            math::len(torque)
+        };
+        // Half a ring of ridge whose flank matures 18° from it pushes like the same length
+        // of boundary: ∫ cos φ dφ over the half ring = 2.
+        let mature = push_with_flank_age(400.0);
+        let young = push_with_flank_age(10.0);
+        let boundary_push = 2.0;
+        assert!(
+            (mature / boundary_push - 1.0).abs() < 0.1,
+            "mature flank push {mature:.3} against {boundary_push:.3}"
+        );
+        assert!(
+            young < 0.15 * mature,
+            "young flank push {young:.3} against mature {mature:.3}"
+        );
     }
 }

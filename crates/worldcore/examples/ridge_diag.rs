@@ -15,6 +15,11 @@
 //!   full spreading rate. Each boundary cell takes the normal toward its other-plate
 //!   neighbours and stands for half of √area of boundary (a boundary is seen from both sides);
 //! - the area-weighted median plate RMS speed, mean and 99th-percentile seafloor age.
+//! - `made`: new ocean floor per Myr (cells no older than one step), and `cons`, the floor
+//!   consumed (`made` less the change in ocean area);
+//! - `ocean`: ocean share of the surface, `sea`: sea level on the isostasy datum (m), and `sc`:
+//!   1 while a supercontinent is assembled.
+//! - With `EVENTS=1`, the tectonic events of each interval by kind.
 
 use std::collections::BTreeMap;
 
@@ -37,6 +42,8 @@ struct Sums {
     close: f64,
     ridge_km: f64,
     ridge_flux: f64,
+    made: f64,
+    consumed: f64,
 }
 
 fn main() {
@@ -63,14 +70,45 @@ fn main() {
         params.dt
     );
     println!(
-        "{:>5} {:>3} | {:>5} {:>5} {:>5} {:>5} | {:>6} {:>5} | {:>5} {:>5} {:>4}",
-        "t", "pl", "young", "net", "gross", "close", "ridgeL", "uFull", "speed", "meanA", "p99"
+        "{:>5} {:>3} | {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} | {:>6} {:>5} | {:>5} {:>5} {:>4} | {:>5} {:>5} {:>2}",
+        "t",
+        "pl",
+        "young",
+        "made",
+        "cons",
+        "net",
+        "gross",
+        "close",
+        "ridgeL",
+        "uFull",
+        "speed",
+        "meanA",
+        "p99",
+        "ocean",
+        "sea",
+        "sc"
     );
+    let ocean_area = |st: &SimState| -> f64 {
+        km2((0..n)
+            .filter(|&c| !is_cont(st.crust[c]))
+            .map(|c| mesh.area[c])
+            .sum::<f64>())
+    };
+    let mut ocean_before = ocean_area(&st);
     let mut sums = Sums::default();
     let mut next_print = every;
     while st.time_myr + 1e-9 < myr {
         st.step(&mesh, &params, key);
         sums.steps += 1.0;
+        let made = km2((0..n)
+            .filter(|&c| !is_cont(st.crust[c]) && f64::from(st.age[c]) <= params.dt + 1e-6)
+            .map(|c| mesh.area[c])
+            .sum::<f64>())
+            / (params.dt * 1.0e6);
+        let ocean_now = ocean_area(&st);
+        sums.made += made;
+        sums.consumed += made - (ocean_now - ocean_before) / (params.dt * 1.0e6);
+        ocean_before = ocean_now;
         sums.young += km2((0..n)
             .filter(|&c| !is_cont(st.crust[c]) && st.age[c] < 10.0)
             .map(|c| mesh.area[c])
@@ -120,10 +158,12 @@ fn main() {
         let k = sums.steps;
         let (mean_age, p99) = age_stats(&mesh, &st);
         println!(
-            "{:>5.0} {:>3} | {:>5.2} {:>5.2} {:>5.2} {:>5.2} | {:>6.0} {:>5.2} | {:>5.2} {:>5.1} {:>4.0}",
+            "{:>5.0} {:>3} | {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} | {:>6.0} {:>5.2} | {:>5.2} {:>5.1} {:>4.0} | {:>5.3} {:>5.0} {:>2}",
             st.time_myr,
             st.alive_plates(),
             sums.young / k,
+            sums.made / k,
+            sums.consumed / k,
             sums.net / k,
             sums.gross / k,
             sums.close / k,
@@ -131,8 +171,22 @@ fn main() {
             sums.ridge_flux / sums.ridge_km.max(1e-9),
             median_speed(&mesh, &st, r),
             mean_age,
-            p99
+            p99,
+            ocean_now / km2(4.0 * std::f64::consts::PI),
+            st.sea_level,
+            u8::from(st.supercontinent_since_myr.is_some())
         );
+        if std::env::var("EVENTS").is_ok() {
+            let mut counts = std::collections::BTreeMap::<String, usize>::new();
+            for e in st
+                .events
+                .iter()
+                .filter(|e| e.time_myr > st.time_myr - every)
+            {
+                *counts.entry(format!("{:?}", e.kind)).or_insert(0) += 1;
+            }
+            println!("      events {counts:?}");
+        }
         sums = Sums::default();
     }
 }
