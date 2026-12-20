@@ -511,6 +511,65 @@ fn invalid_requests_are_rejected() {
 }
 
 #[test]
+fn crops_that_are_not_visible_are_rejected_for_posters_and_rasters() {
+    let out = worldexport::Output::memory();
+    let far_side = r#"{"type":"bounds","bounds":[170,-10,190,10]}"#;
+    let orthographic = r#"{"type":"orthographic","lat0":0,"lon0":0}"#;
+    let poster_options = r#"{"width":200,"height":200}"#;
+    let rejected = [
+        format!(
+            r#"{{"type":"poster","layer":"elevation","projection":{orthographic},"crop":{far_side},"options":{poster_options}}}"#
+        ),
+        format!(
+            r#"{{"type":"colorMap","layer":"elevation","raster":{{"projection":{orthographic},"width":32,"height":32,"crop":{far_side}}}}}"#
+        ),
+    ];
+    for r in &rejected {
+        let req: ExportRequest = serde_json::from_str(r).unwrap_or_else(|e| panic!("{r}: {e}"));
+        let result = worldexport::run_export_to(world(), &req, &out, &no_progress);
+        assert!(
+            matches!(&result, Err(worldexport::Error::Invalid(message)) if message.contains("not visible")),
+            "{r}: {result:?}"
+        );
+    }
+    let near_side = format!(
+        r#"{{"type":"poster","layer":"elevation","projection":{orthographic},"crop":{{"type":"bounds","bounds":[-10,-10,10,10]}},"options":{poster_options}}}"#
+    );
+    let req: ExportRequest = serde_json::from_str(&near_side).unwrap();
+    let files = worldexport::run_export_to(world(), &req, &out, &no_progress).unwrap();
+    assert_eq!(files.len(), 1);
+}
+
+#[test]
+fn only_cylindrical_projections_support_crops() {
+    use worldexport::request::ProjectionDef;
+    let supported = [
+        (ProjectionDef::Equirectangular, true),
+        (ProjectionDef::Mercator, true),
+        (ProjectionDef::Robinson, false),
+        (ProjectionDef::Mollweide, false),
+        (
+            ProjectionDef::Orthographic {
+                lat0: 0.0,
+                lon0: 0.0,
+            },
+            false,
+        ),
+        (
+            ProjectionDef::AzimuthalEquidistant {
+                lat0: 0.0,
+                lon0: 0.0,
+                max_angle_deg: 30.0,
+            },
+            false,
+        ),
+    ];
+    for (projection, expected) in supported {
+        assert_eq!(projection.supports_crop(), expected, "{projection:?}");
+    }
+}
+
+#[test]
 fn run_export_fails_when_a_file_cannot_be_placed() {
     let dir = std::env::temp_dir().join(format!("terraforge-export-place-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
