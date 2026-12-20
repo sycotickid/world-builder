@@ -30,6 +30,19 @@ describe("buildRequest", () => {
     expect(buildRequest().radiusDeg).toBe(15);
   });
 
+  it("sends a crop only where it applies", () => {
+    const crop: [number, number, number, number] = [0, 0, 10, 10];
+    useStore.getState().setExport({ kind: "poster", projection: "robinson", crop });
+    expect(buildRequest().crop).toBeUndefined();
+    expect(useStore.getState().exportDraft.crop).toEqual(crop);
+    useStore.getState().setExport({ projection: "equirectangular" });
+    expect(buildRequest().crop).toEqual(crop);
+    useStore.getState().setExport({ kind: "vectorGeoJson", projection: "orthographic" });
+    expect(buildRequest().crop).toEqual(crop);
+    useStore.getState().setExport({ kind: "historyAnimation", projection: "equirectangular" });
+    expect(buildRequest().crop).toBeUndefined();
+  });
+
   it("history kinds default to the current branch and scrub time", () => {
     useStore.getState().setExport({ kind: "historyAnimation" });
     expect(buildRequest()).toMatchObject({ branchId: 2, fromMyr: 40, toMyr: 40 });

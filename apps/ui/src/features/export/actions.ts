@@ -4,7 +4,7 @@ import { safeFileName } from "../../lib/files";
 import { attempt, runJob } from "../../lib/jobs";
 import { store } from "../../store";
 import { frameFor } from "../timeline/actions";
-import { KINDS } from "./kinds";
+import { cropApplies, KINDS } from "./kinds";
 
 /** Timeline "Export frame": preset the Export tab to a history frame at `t`. */
 export function prepareFrameExport(t: number): void {
@@ -35,7 +35,7 @@ export function buildRequest(): ExportRequest {
     req.centerLon = d.centerLon ?? 0;
     if (req.projection === "azimuthalEquidistant") req.radiusDeg = d.radiusDeg ?? 30;
   }
-  if ((opts.has("crop") || d.kind === "vectorGeoJson") && d.crop) req.crop = d.crop;
+  if (d.crop && cropApplies(d)) req.crop = d.crop;
   if (opts.has("heightmap")) {
     req.normalize = !!d.normalize;
     req.includeBathymetry = !!d.includeBathymetry;

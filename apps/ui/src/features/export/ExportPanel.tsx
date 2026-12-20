@@ -1,11 +1,11 @@
-import type { ExportKind, ProjectionId } from "@terraforge/engine-api";
+import { CROPPABLE_PROJECTIONS, type ExportKind, type ProjectionId } from "@terraforge/engine-api";
 import { Num, ProgressBar, Section, Select, Toggle } from "../../components/controls";
 import { engineKind } from "../../engine";
 import { getMap, viewBounds } from "../../map/instance";
 import { useShallow } from "zustand/react/shallow";
 import { useStore } from "../../store";
 import { chooseOutput, runExport } from "./actions";
-import { canCrop, detailEstimate, EXPORT_VECTORS, isCentered, KIND_GROUPS, KINDS, kindDefaults, PROJECTIONS, RESOLUTIONS } from "./kinds";
+import { cropApplies, detailEstimate, EXPORT_VECTORS, isCentered, KIND_GROUPS, KINDS, kindDefaults, projectionLabel, PROJECTIONS, RESOLUTIONS } from "./kinds";
 
 export function ExportPanel() {
   const d = useStore((s) => s.exportDraft);
@@ -21,6 +21,7 @@ export function ExportPanel() {
   const resKey = `${d.width}x${d.height}`;
   const isHistory = has("history");
   const needsFinished = !isHistory && d.kind !== "worldFile";
+  const cropOn = cropApplies(d);
 
   return (
     <div>
@@ -101,7 +102,7 @@ export function ExportPanel() {
               label="Projection"
               value={d.projection}
               options={PROJECTIONS}
-              onChange={(projection: ProjectionId) => set({ projection, crop: canCrop(projection) ? d.crop : undefined })}
+              onChange={(projection: ProjectionId) => set({ projection })}
             />
           )}
           {has("projection") && isCentered(d.projection) && (
@@ -161,10 +162,20 @@ export function ExportPanel() {
               </div>
             </>
           )}
-          {(has("crop") || d.kind === "vectorGeoJson") && canCrop(d.projection) && (
+          {has("crop") && (
             <>
-              <Toggle label="Crop to current map view" checked={!!d.crop} onChange={(on) => set({ crop: on ? (viewBounds() ?? undefined) : undefined })} />
-              {d.crop && (
+              <Toggle
+                label="Crop to current map view"
+                checked={cropOn && !!d.crop}
+                disabled={!cropOn}
+                onChange={(on) => set({ crop: on ? (viewBounds() ?? undefined) : undefined })}
+              />
+              {!cropOn && (
+                <p className="hint">
+                  Cropping isn't available in the {projectionLabel(d.projection)} projection. Choose {CROPPABLE_PROJECTIONS.map(projectionLabel).join(" or ")} to crop{d.crop ? "; your crop is kept" : ""}.
+                </p>
+              )}
+              {cropOn && d.crop && (
                 <p className="hint">
                   W {d.crop[0]}° S {d.crop[1]}° E {d.crop[2]}° N {d.crop[3]}°{" "}
                   <button className="link" onClick={() => set({ crop: viewBounds() ?? undefined })}>

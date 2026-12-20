@@ -320,6 +320,17 @@ export type ProjectionId =
   | "azimuthalEquidistant"
   | "cubeFaces";
 
+/**
+ * Projections that offer a lat/lon crop. The host drops `crop` for every other projection and the
+ * engine rejects crop bounds that a projection can't show; keep in step with
+ * `worldexport::request::ProjectionDef::supports_crop` (a worldhost test compares the two).
+ */
+export const CROPPABLE_PROJECTIONS: readonly ProjectionId[] = ["equirectangular", "mercator"];
+
+export function projectionSupportsCrop(projection: ProjectionId): boolean {
+  return CROPPABLE_PROJECTIONS.includes(projection);
+}
+
 export interface ExportRequest {
   kind: ExportKind;
   /** Raster layer id for colour maps, e.g. `biome`, `satellite`, `elevation`. */
@@ -332,7 +343,7 @@ export interface ExportRequest {
   radiusDeg?: number;
   width: number;
   height: number;
-  /** [west, south, east, north] degrees, equirectangular/mercator only. */
+  /** [west, south, east, north] degrees; only for projections in `CROPPABLE_PROJECTIONS`. */
   crop?: [number, number, number, number];
   /** Heightmaps. */
   normalize?: boolean;

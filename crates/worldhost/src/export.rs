@@ -105,20 +105,20 @@ fn projection_checked(r: &UiExportRequest) -> Result<ProjectionDef, String> {
     })
 }
 
+/// The request's crop, dropped for projections that don't support cropping.
+fn crop(r: &UiExportRequest, projection: ProjectionDef) -> Option<CropDef> {
+    r.crop
+        .filter(|_| projection.supports_crop())
+        .map(|bounds| CropDef::Bounds { bounds })
+}
+
 fn raster(r: &UiExportRequest) -> RasterDef {
     let projection = projection(r);
-    let cropable = matches!(
-        projection,
-        ProjectionDef::Equirectangular | ProjectionDef::Mercator
-    );
     RasterDef {
         projection,
         width: r.width.clamp(16, 65_536),
         height: r.height.clamp(16, 65_536),
-        crop: r
-            .crop
-            .filter(|_| cropable)
-            .map(|bounds| CropDef::Bounds { bounds }),
+        crop: crop(r, projection),
         // 2ⁿ+1 sizes (game-engine heightmaps) are corner-registered.
         point_registration: r.width % 2 == 1 && r.height % 2 == 1,
         detail_erosion: r.detail_erosion.unwrap_or(false),
@@ -185,10 +185,11 @@ pub fn translate(r: &UiExportRequest) -> Result<(ExportRequest, PathBuf), String
     let has_vector = |k: &str| r.vectors.as_ref().is_some_and(|v| v.iter().any(|x| x == k));
     let poster = |layer: String| {
         let vl = vector_layers(r);
+        let projection = projection(r);
         ExportKind::Poster {
             layer,
-            projection: projection(r),
-            crop: r.crop.map(|bounds| CropDef::Bounds { bounds }),
+            projection,
+            crop: crop(r, projection),
             options: PosterOptions {
                 title: r.title.clone().unwrap_or_default(),
                 width: r.width.clamp(200, 20_000),
@@ -662,6 +663,77 @@ mod tests {
             o.extend(e.clone());
         }
         serde_json::from_value(v).unwrap()
+    }
+
+    fn poster_crop(projection: &str) -> Option<CropDef> {
+        let request = req(
+            "poster",
+            "out/poster.svg",
+            serde_json::json!({ "projection": projection, "crop": [170.0, -10.0, 190.0, 10.0] }),
+        );
+        match translate(&request).unwrap().0.kind {
+            ExportKind::Poster { crop, .. } => crop,
+            other => panic!("expected a poster, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn posters_keep_crops_only_for_projections_that_support_them() {
+        let bounds = Some(CropDef::Bounds {
+            bounds: [170.0, -10.0, 190.0, 10.0],
+        });
+        assert_eq!(poster_crop("equirectangular"), bounds);
+        assert_eq!(poster_crop("mercator"), bounds);
+        for projection in [
+            "robinson",
+            "mollweide",
+            "orthographic",
+            "azimuthalEquidistant",
+        ] {
+            assert_eq!(poster_crop(projection), None, "{projection}");
+        }
+    }
+
+    /// The UI decides whether to offer a crop from the list in `@terraforge/engine-api`;
+    /// it must name the same projections that the host keeps crops for.
+    #[test]
+    fn engine_api_lists_the_projections_that_support_crops() {
+        let source = include_str!("../../../packages/engine-api/src/index.ts");
+        let list = source
+            .split("const CROPPABLE_PROJECTIONS")
+            .nth(1)
+            .and_then(|rest| rest.split_once("= [").map(|(_, after)| after))
+            .and_then(|rest| rest.split_once(']').map(|(inside, _)| inside))
+            .expect("engine-api defines CROPPABLE_PROJECTIONS");
+        let listed: Vec<&str> = list
+            .split(',')
+            .map(|id| id.trim().trim_matches('"'))
+            .filter(|id| !id.is_empty())
+            .collect();
+        let projections = [
+            "equirectangular",
+            "mercator",
+            "robinson",
+            "mollweide",
+            "orthographic",
+            "azimuthalEquidistant",
+        ];
+        for id in projections {
+            let request = req(
+                "colorMap",
+                "out/map.png",
+                serde_json::json!({ "projection": id }),
+            );
+            assert_eq!(
+                projection(&request).supports_crop(),
+                listed.contains(&id),
+                "{id}"
+            );
+        }
+        assert!(
+            listed.iter().all(|id| projections.contains(id)),
+            "{listed:?}"
+        );
     }
 
     /// Splat sets go into a folder named after the chosen file (or the chosen folder).

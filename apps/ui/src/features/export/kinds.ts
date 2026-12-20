@@ -1,4 +1,4 @@
-import type { ExportKind, ProjectionId } from "@terraforge/engine-api";
+import { type ExportKind, type ProjectionId, projectionSupportsCrop } from "@terraforge/engine-api";
 
 export type ExportOpt = "layer" | "projection" | "resolution" | "crop" | "heightmap" | "step" | "vectors" | "title" | "hillshade" | "history" | "range" | "detail";
 
@@ -90,8 +90,17 @@ export function isCentered(p: ProjectionId): boolean {
   return p === "orthographic" || p === "azimuthalEquidistant";
 }
 
-export function canCrop(p: ProjectionId): boolean {
-  return p === "equirectangular" || p === "mercator";
+/**
+ * Whether the draft's crop is used. Kinds without a projection option crop by lat/lon whatever the
+ * draft projection; the others only in projections that support cropping.
+ */
+export function cropApplies(d: { kind: ExportKind; projection: ProjectionId }): boolean {
+  const opts = KINDS[d.kind].opts;
+  return opts.includes("crop") && (!opts.includes("projection") || projectionSupportsCrop(d.projection));
+}
+
+export function projectionLabel(p: ProjectionId): string {
+  return PROJECTIONS.find(([id]) => id === p)?.[1] ?? p;
 }
 
 /** Pixels coarser than this (km) ignore detail erosion (`worldcore::detail_view::MAX_PIXEL_KM`). */
@@ -100,7 +109,7 @@ export const DETAIL_MAX_PIXEL_KM = 2.6;
 /** Rough ground size (km) of one export pixel at the raster centre. */
 export function exportPixelKm(d: { projection: ProjectionId; width: number; crop?: [number, number, number, number]; radiusDeg?: number }, radiusKm = 6371): number {
   const kmPerDeg = (Math.PI * radiusKm) / 180;
-  if (d.crop && canCrop(d.projection)) {
+  if (d.crop && projectionSupportsCrop(d.projection)) {
     const [w, s, e, n] = d.crop;
     const span = (e < w ? e + 360 : e) - w;
     return (span * kmPerDeg * Math.cos((((s + n) / 2) * Math.PI) / 180)) / Math.max(1, d.width);

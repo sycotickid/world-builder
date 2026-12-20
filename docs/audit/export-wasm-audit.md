@@ -9,7 +9,8 @@ unbounded allocations and differences between the native and wasm builds.
 
 World output did not change. The engine stays at its current version, the goldens and wasm parity are
 untouched, and no export produces different bytes for a request that worked before. The fixes only turn
-crashes, hangs, silent failures and impossible allocations into errors.
+crashes, hangs, silent failures and impossible allocations into errors. The one exception is the owner's decision on EXP-13: a poster whose
+crop bounds are not visible in its projection is now an error instead of a full-map poster.
 
 Severity: **H** = data loss, a crash or a security hole in a normal flow; **M** = a visible malfunction
 or a real performance or memory problem; **L** = minor or rare; **I** = information, no defect.
@@ -28,8 +29,8 @@ or a real performance or memory problem; **L** = minor or rare; **I** = informat
 | EXP-10 | L | `worldwasm/src/lib.rs:110` `Job::send` | fixed |
 | EXP-11 | L | `worldwasm/src/lib.rs:311` `rerun_from` | fixed |
 | EXP-12 | L | `worldwasm/Cargo.toml` | fixed |
-| EXP-13 | L | `worldexport/src/request.rs:558` (poster crop bounds) | owner decision |
-| EXP-14 | I | `worldexport/src/raster.rs:70` `DETAIL_MAX_LEVEL` | owner decision |
+| EXP-13 | L | `worldexport/src/request.rs:558` (poster crop bounds) | fixed (owner decision) |
+| EXP-14 | I | `worldexport/src/raster.rs:70` `DETAIL_MAX_LEVEL` | won't fix (owner decision) |
 | EXP-15 | L | `worldexport/src/request.rs:355` `valid_name` | open |
 | EXP-16 | L | `worldhost/src/export.rs:521` `check_memory_budget` | open |
 | EXP-17 | L | `scripts/wasm-parity.mjs` | open |
@@ -105,25 +106,39 @@ valid stage is the same.
 **EXP-12 (L): unused dependency.** `worldwasm` listed `terraforge-worldexport` but never used it directly.
 It still comes in through `worldhost`. The line is removed.
 
-## Owner decisions
+## Resolved by owner decision
 
-**EXP-13: posters silently ignore crop bounds that are not visible.** For raster exports
+**EXP-13: posters silently ignored crop bounds that were not visible.** For raster exports
 (`RasterDef::spec`), crop bounds that are not visible in the projection are an error: "crop bounds are
-not visible in this projection". The poster path in `run_export_to` maps the same case to `None` and
-renders the full map. The host passes the crop to posters for every projection; it filters crops only
-for raster kinds. So an orthographic poster cropped to the far side of the globe becomes a full-disc
-poster without any warning. Making the two paths consistent would turn those requests into errors. That
-changes what an existing request produces, so it is left for the owner to decide. Options:
-- error, the same as raster exports;
-- keep the fallback, but return a warning;
-- drop crops for non-croppable projections in the host, as `raster()` already does.
+not visible in this projection". The poster path in `run_export_to` mapped the same case to `None` and
+rendered the full map, and the host passed the crop to posters for every projection (it filtered crops
+only for raster kinds). So an orthographic poster cropped to the far side of the globe became a
+full-disc poster without any warning.
+
+Resolved by owner decision: the app stops sending such crops, and the engine rejects them as a safety net.
+- **App and host.** `ProjectionDef::supports_crop` (equirectangular and Mercator) decides where a crop
+  applies. The host's `crop` helper drops crops for other projections for posters and vector SVGs as well
+  as rasters. In `@terraforge/engine-api`, `CROPPABLE_PROJECTIONS` and `projectionSupportsCrop` hold the
+  same list for the UI; the worldhost test `engine_api_lists_the_projections_that_support_crops` fails if
+  the two lists differ. In the Export panel the crop toggle is disabled for other projections, with a
+  short explanation, and `buildRequest` leaves the crop out. The crop the user set stays in the draft
+  and comes back when they switch to a projection that supports cropping; before, switching projection
+  discarded it.
+- **Engine.** Posters resolve crops through the same `projected_crop` as rasters, so poster crop bounds
+  that are not visible are now `Error::Invalid` as well.
+
+Tests: `tests/export.rs::crops_that_are_not_visible_are_rejected_for_posters_and_rasters` and
+`only_cylindrical_projections_support_crops`; worldhost
+`posters_keep_crops_only_for_projections_that_support_them`; UI `ExportPanel.test.tsx` (disabled control,
+crop kept across projection switches) and `actions.test.ts` (crop sent only where it applies).
 
 **EXP-14: detail-erosion exports differ between the web and the desktop by design.** `DETAIL_MAX_LEVEL`
 is 1 on wasm32 (1 km) and 2 on native, and `DETAIL_CAP_BYTES` is 160 MB on wasm32 and 768 MB on native.
 The same request at under about 1 km per pixel therefore gives different heights on the web than on the
 desktop. The sidecar records the resolution used (`detailErosionKm`). According to
 `StreamingDetail::passes`, the memory cap does not change the result unless the six-pass limit is
-reached. Should the UI say that web exports stop at 1 km detail? There is no defect in the code.
+reached. There is no defect in the code. Won't fix by owner decision: the UI will not tell users about
+the difference.
 
 ## Open (not fixed here)
 

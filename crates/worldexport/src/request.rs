@@ -55,6 +55,15 @@ pub enum CubeFaceDef {
     NegZ,
 }
 
+impl ProjectionDef {
+    /// Whether the app offers a lat/lon crop for this projection. Only the cylindrical
+    /// projections map a lat/lon box to a rectangle that covers the same region, so the
+    /// host drops crops for the others and the UI disables its crop control for them.
+    pub fn supports_crop(&self) -> bool {
+        matches!(self, Self::Equirectangular | Self::Mercator)
+    }
+}
+
 impl From<ProjectionDef> for Projection {
     fn from(p: ProjectionDef) -> Self {
         match p {
@@ -122,18 +131,22 @@ impl Default for RasterDef {
     }
 }
 
+/// Resolves a crop to a normalized rectangle of the projected image. Lat/lon bounds that
+/// are not visible in `projection` are an error for every export kind.
+fn projected_crop(projection: Projection, crop: Option<CropDef>) -> Result<Option<[f64; 4]>> {
+    match crop {
+        None => Ok(None),
+        Some(CropDef::Normalized { rect }) => Ok(Some(rect)),
+        Some(CropDef::Bounds { bounds }) => crop_from_bounds(projection, bounds)
+            .map(Some)
+            .ok_or_else(|| Error::Invalid("crop bounds are not visible in this projection".into())),
+    }
+}
+
 impl RasterDef {
     pub fn spec(&self) -> Result<RasterSpec> {
         let projection: Projection = self.projection.into();
-        let crop = match self.crop {
-            None => None,
-            Some(CropDef::Normalized { rect }) => Some(rect),
-            Some(CropDef::Bounds { bounds }) => {
-                Some(crop_from_bounds(projection, bounds).ok_or_else(|| {
-                    Error::Invalid("crop bounds are not visible in this projection".into())
-                })?)
-            }
-        };
+        let crop = projected_crop(projection, self.crop)?;
         let spec = RasterSpec::new(projection, self.width, self.height)
             .with_crop(crop)
             .with_registration(if self.point_registration {
@@ -552,11 +565,7 @@ fn dispatch(
             options,
         } => {
             let projection: Projection = (*projection).into();
-            let crop = match crop {
-                None => None,
-                Some(CropDef::Normalized { rect }) => Some(*rect),
-                Some(CropDef::Bounds { bounds }) => crop_from_bounds(projection, *bounds),
-            };
+            let crop = projected_crop(projection, *crop)?;
             let p = file("svg");
             svg::write_poster_svg(
                 world,
