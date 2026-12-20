@@ -1,5 +1,7 @@
 # Terracana World Builder: product review and improvement roadmap
 
+> **Round 3 (December 2026, master `6e11e49`):** see [round-3/README.md](round-3/README.md) for what shipped since round 2, how the open research PRs change what users see, new proposals 27–31 (release notes, planet vital signs, ocean view, deep-time presets, remembered places) and updated owner decisions.
+>
 > **Round 2 (December 2026, master `0972cbf`):** see [round-2/README.md](round-2/README.md) for what changed since this review, the status of the 18 proposals below, new proposals 19–26 (civilisations as first-class, chronicle voice and book layout, missing SPEC layers, Phase F stage previews, web responsiveness, onboarding, engine upgrades and saved worlds, World health card) and an updated roadmap.
 
 *December 2026. Reviewed against master `a38a555` (engine 0.13.x). There is no go-to-market plan; the aim is to make the app itself more usable, understandable, polished and appealing.*
