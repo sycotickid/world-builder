@@ -442,3 +442,26 @@ Relief gate (`PREVIEW_TERRAIN_ONLY=1`, first `[profile]` line, 0.16.5): coast 0�
 196 / 291 / 302 m, land ≥ 2000 m 10.3 / 5.5 / 15.3 / 8.2 %, peaks 8.10 / 7.03 / 7.68 / 8.51 km,
 interior above the coast on all seeds. Alpha (196 m) misses the 250–350 m coast band low;
 kepler and beta, which missed at 0.16.4, now pass. The full-pipeline `[final]` line was not run.
+
+## Results: trench resistance and age-dependent ridge push (engine tag 0.16.0-r26)
+
+Before = engine 0.16.5; after = R26 (`docs/research/r26-post-breakup-ridges.md`). Seeds
+terraforge / alpha / kepler / beta, Standard, default config.
+
+| Metric | 400 Myr before | 400 Myr after | 2000 Myr before | 2000 Myr after | Earth |
+|---|---|---|---|---|---|
+| Aggregate | 0.879 / 0.827 / 0.705 / 0.892 | 0.782 / 0.881 / 0.803 / 0.763 | 0.940 / 0.861 / 0.863 / 0.908 | 0.851 / 0.872 / 0.865 / 0.793 | – |
+| Land (%, hard) | 26.5 / 26.0 / **15.8** / 27.2 | 26.7 / 25.3 / 24.7 / 26.7 | 28.6 / 27.9 / 22.1 / 26.2 | 27.1 / 25.6 / 26.2 / 23.2 | 29.1 |
+| Largest eustatic anomaly (m) | 141 / 124 / 805 / 103 | 108 / 178 / 316 / 130 | 127 / 140 / 805 / 140 | 176 / 178 / 648 / 190 | ≈ 250 |
+| Mean seafloor age (Myr) | 43.8 / 39.1 / 46.5 / 47.1 | 49.3 / 49.6 / 51.2 / 59.8 | 45.3 / 42.3 / 45.9 / 46.3 | 57.3 / 53.8 / 54.2 / 62.5 | 64 |
+| p99 seafloor age (Myr) | 219 / 168 / 227 / 235 | 238 / 222 / 239 / 331 | 220 / 223 / 267 / 236 | 324 / 277 / 298 / 317 | 180 |
+| Production (km²/yr) | 4.12 / 4.13 / 4.13 / 3.36 | 3.44 / 3.68 / 3.70 / 2.98 | 3.79 / 4.31 / 4.26 / 3.88 | 3.20 / 3.52 / 3.62 / 3.22 | 3.0 |
+| Median plate speed (cm/yr) | 6.05 / 4.72 / 4.71 / 3.90 | 3.85 / 3.91 / 3.60 / 3.00 | 3.92 / 4.46 / 3.60 / 3.74 | 3.02 / 3.09 / 3.25 / 2.75 | 4.0 |
+| Land ≥ 2 km (%) | 8.73 / 4.21 / 12.2 / 6.44 | 2.58 / 6.80 / 4.02 / 2.93 | 11.6 / 9.67 / 10.3 / 8.65 | 6.00 / 6.40 / 7.54 / 4.42 | 10.4 |
+
+- Means: aggregate 0.826 → 0.807 (400 Myr) and 0.893 → 0.845 (2000 Myr). No hard failures
+  after the change (kepler's land failure at 400 Myr is cleared).
+- Relief gate (first `[profile]` line): coast 0–100 km 275 / 196 / 291 / 302 → 185 / 237 / 201 /
+  218 m, all low of the 250–350 m band; land ≥ 2000 m 10.3 / 5.5 / 15.3 / 8.2 → 3.4 / 8.1 / 5.0 /
+  3.9 %; peaks 7.58 / 8.58 / 7.74 / 7.31 km. Mean coast over 8 seeds 271 → 229 m. The `[final]`
+  line was not run.
