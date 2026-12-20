@@ -414,3 +414,31 @@ Relief gate (`PREVIEW_TERRAIN_ONLY=1`, first `[profile]` line, 0.16.4): coast 0�
 345 / 243 / 421 m, land ≥ 2000 m 5.8 / 7.8 / 7.6 / 12.5 %, peaks 6.79 / 7.51 / 7.29 / 8.49 km,
 interior above the coast on all seeds. Kepler (243 m, high sea stand) and beta (421 m) miss
 the 250–350 m coast band; the rest passes. The full-pipeline `[final]` line was not run.
+
+## Results: subduction-girdle breakup (engine 0.16.5)
+
+Before = engine 0.16.4; after = engine 0.16.5 (the subduction girdle pulls supercontinents
+apart, `docs/research/r24-ridge-production.md` §10). Seeds terraforge / alpha / kepler / beta,
+Standard, default config.
+
+| Metric | 400 Myr before | 400 Myr after | 2000 Myr before | 2000 Myr after | Earth |
+|---|---|---|---|---|---|
+| Aggregate | 0.831 / 0.823 / 0.841 / 0.869 | 0.879 / 0.827 / 0.705 / 0.892 | 0.857 / 0.846 / 0.811 / 0.827 | 0.940 / 0.861 / 0.863 / 0.908 | – |
+| Mean ocean depth (m, hard) | 4515 / 4603 / 4611 / 4484 | 4386 / 4353 / 4175 / 4423 | 4483 / 4434 / 4442 / 4499 | 4474 / 4442 / 4498 / 4385 | 3689 |
+| W₁ ocean hypsometry (m) | 826 / 913 / 922 / 795 | 699 / 663 / 747 / 734 | 795 / 744 / 846 / 809 | 786 / 752 / 883 / 696 | 0 |
+| Ocean on continental crust (%) | 8.87 / 7.09 / 15.7 / 9.60 | 11.7 / 12.4 / 23.2 / 10.9 | 10.00 / 10.8 / 17.8 / 9.31 | 9.01 / 10.2 / 17.2 / 12.0 | 17 |
+| Land (%, hard) | 28.7 / 30.2 / 23.1 / 28.2 | 26.5 / 26.0 / **15.8** / 27.2 | 28.1 / 27.5 / 21.2 / 28.5 | 28.6 / 27.9 / 22.1 / 26.2 | 29.1 |
+| Mean land elevation (m) | 720 / 865 / 506 / 869 | 743 / 591 / 807 / 755 | 816 / 1022 / 794 / 1045 | 911 / 843 / 787 / 715 | 790 |
+| Land ≥ 1 km (%) | 22.1 / 25.0 / 14.5 / 25.2 | 21.5 / 14.4 / 31.1 / 21.3 | 25.8 / 32.9 / 28.5 / 35.4 | 29.8 / 25.3 / 26.0 / 23.8 | 25.5 |
+| Largest eustatic anomaly (m) | 83.7 / 93.6 / 496 / 63.9 | 141 / 124 / 805 / 103 | 115 / 84.7 / 496 / 127 | 127 / 140 / 805 / 140 | ≈ 250 (Cretaceous) |
+
+- Means: aggregate 0.841 → 0.826 (400 Myr) and 0.835 → 0.893 (2000 Myr).
+- One hard failure: kepler's land at 400 Myr (15.8 %, fail edge 17.1 %). Its high stand after
+  the initial breakup grows from 496 to 805 m as the mean ocean-floor age falls to ≈ 31 Myr;
+  the collapse also happens with the dispersal flow switched off (research note §10.4).
+  Follow-up: ridge production right after a breakup.
+
+Relief gate (`PREVIEW_TERRAIN_ONLY=1`, first `[profile]` line, 0.16.5): coast 0–100 km 275 /
+196 / 291 / 302 m, land ≥ 2000 m 10.3 / 5.5 / 15.3 / 8.2 %, peaks 8.10 / 7.03 / 7.68 / 8.51 km,
+interior above the coast on all seeds. Alpha (196 m) misses the 250–350 m coast band low;
+kepler and beta, which missed at 0.16.4, now pass. The full-pipeline `[final]` line was not run.

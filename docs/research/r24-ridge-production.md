@@ -358,22 +358,138 @@ assembled until its largest landmass falls below 65 %. Kepler's 330 Myr comes fr
 that lets a third plate weld the halves back; the dispersal push catches it only when the
 landmass holds ≥ 65 % of the crust. `tests/continent_shape.rs` passes (terraforge).
 
-## 10. Open
+## 10. The subduction girdle pulls supercontinents apart (owner decision, engine 0.16.5)
+
+The owner asked for the process by which the ring of subduction zones around a supercontinent
+pulls it apart, modelled physically and without timers, and integrated with §9's insulation
+warming and upwelling push so nothing is counted twice.
+
+### 10.1 Earth reference
+- A supercontinent is ringed by subduction: the ocean it displaced is consumed all around it
+  (Panthalassa's margins around Pangaea). Slab pull and rollback at that girdle pull every
+  margin outward; with trenches on opposite coasts the pulls cancel in the plate's motion and
+  load the continent in tension (Collins 2003, *Tectonophysics* 375; Schellart et al. 2008:
+  trenches retreat ≈ 1–4 cm/yr).
+- The girdle's slabs sink as a ring of downwelling whose return flow rises under the
+  supercontinent (Gurnis 1988, *Nature* 332; Zhong et al. 2007, *EPSL* 261, degree-1 then
+  degree-2 convection; Yoshida 2013, *G³*). Insulation alone warms the mantle less (Lenardic et
+  al. 2005; Heron & Lowman 2011 find the girdle's flow dominates); Coltice et al. 2007 give
+  ≈ 100 K of warming over ≈ 100–200 Myr.
+- Rifts reopen old sutures (Wilson cycle: the Atlantic along the Caledonian–Appalachian belt),
+  and fragments drift outward from the upwelling, across the old girdle, toward the far side
+  where the next assembly gathers (extroversion; Murphy & Nance 2003, *Geology* 31).
+
+### 10.2 Model (`tectonics/sim.rs`)
+- **Girdle share** (`landmass_girdle`), per connected landmass, each step: the share of its
+  coast within 400 km (mesh hops) of a trench (subducting cell, or an overriding cell of a
+  non-collisional convergent boundary) whose outward pulls balance, `(Σ|τ| − |Στ|) / coast`
+  with τ the torque of a unit outward pull at each girdled coast cell. Assembled
+  supercontinents go from 0 to 0.5–0.8 within ≈ 100 Myr of assembly; dispersed continents
+  read 0.3–0.6 (the model's continents carry more trenches than Africa or South America).
+- **Rifting rate.** The post-ramp warming term of §9 grows at `(0.35 + 0.65 × girdle)` of its
+  old slope: insulation keeps 35 %, the girdle's return flow supplies the rest. This replaces
+  the insulation-only term rather than adding to it. Rollback extension multiplies the rate by
+  `1 + girdle`. Plates holding part of a supercontinent (≥ 65 % of the continental crust) use
+  its assembly time when that is older than their own clock, so rift halves keep rifting on
+  the warmed mantle (Pangaea's successive rifts were 20–50 Myr apart).
+- **Rift location.** Under girdle tension weak belts (orogens, i.e. old sutures, arcs, rifts,
+  crust thicker than 40 km) weigh `0.7 × (1 + girdle)` in a cut's score instead of 0.7.
+- **Dispersal flow** (replaces §9's one-off push). A mantle upwelling warms under the current
+  supercontinent toward `0.35 + 0.65 × girdle` over 100 Myr and cools as slowly after it
+  disperses, staying where the supercontinent last stood. Each plate's continental crust
+  moves away from it at `2 cm/yr × strength × sin θ` (θ: angle from the upwelling to the
+  plate's continental centroid), the surface flow of a degree-1 cell. A plate carrying the
+  whole landmass straddles the upwelling and barely moves (it is stretched instead, via the
+  rifting rate); its fragments keep moving apart after they separate, which the 35 Myr push
+  did not do. The kinematic share of rollback is this flow: the existing trench-suction force
+  is unchanged and nothing else was added.
+
+### 10.3 Variants tried (8 seeds, 3 Gyr)
+| Variant | assemblies/Gyr | mean tenure (max) | share assembled | initial tenure α / κ / β / γ / ζ |
+|---|---|---|---|---|
+| 0.16.4 (before) | 0.96 | 159 (650) | 0.152 | 250 / 330 / 280 / 180 / 120 |
+| hazard only (girdle warming + rollback gain), §9 push kept | 1.12 | 241 (1240) | 0.271 | 250 / 330 / 260 / 180 / 120 |
+| + continuous outward flow while the landmass is connected | 1.58 | 131 (550) | 0.206 | 270 / 180 / 260 / 180 / 120 |
+| same, flow ramped up over 100 Myr after assembly | 1.29 | 156 (490) | 0.201 | 250 / 290 / 330 / 180 / 420 |
+| mantle-anchored upwelling, flow ∝ sin 2θ (rest over the girdle) | 1.17 | 103 (250) | 0.120 | 250 / 190 / 190 / 180 / 120 |
+| mantle-anchored upwelling, flow ∝ sin θ (degree-1), 400 km distance field | 1.25 | 151 (620) | 0.188 | 120 / 190 / 180 / 190 / 120 |
+| **final** (same, girdle reach in mesh hops) | **1.08** | **165 (740)** | **0.178** | **110 / 240 / 200 / 180 / 120** |
+| final + keel drag on the flow, 2 cm/yr | 1.08 | 155 (780) | 0.167 | 300 / 260 / 180 / 230 / 190 |
+| final + keel drag on the flow, 3 cm/yr | 1.04 | 176 (960) | 0.182 | 180 / 240 / 210 / 180 / 150 |
+
+- The hazard alone left the long tail: traces showed supercontinents rifting every ≈ 20 Myr
+  and re-welding 6–40 Myr later (zeta 2140–2760 Myr). The rate was not the bottleneck; the
+  halves did not separate.
+- Flow tied to the connected landmass stopped once the halves were separated by one ocean
+  cell, and fragments recollided (beta 160–320 Myr). Anchoring the upwelling in the mantle
+  fixed that. Stopping fragments 90° out (sin 2θ) cut assembly; letting them converge on the
+  far side (sin θ) kept it.
+- Comparing the instantaneous colliding length with the spreading length in the weld rule
+  (instead of the accumulated contact area) stopped real collisions from welding (0.5
+  assemblies/Gyr) and was dropped. Faster flow (3 cm/yr) or rollback gain 2 lowered the
+  share; insulation share 0.5 gave 1.46/Gyr, tenure 130, share 0.19, within noise of 0.35.
+- The two degree-1 rows differ only in how the 400 km reach is measured (the hop count is
+  ≈ 10 % cheaper per step than the distance field). The runs are chaotic, so the spread of the
+  last four rows (share 0.167–0.188, tenure 151–176, max 620–960) is the noise level of an
+  8-seed, 3 Gyr cadence.
+- Slowing the flow by continental keel drag, like the mantle drive, was tried to temper
+  kepler's sea stand (below). It did not change kepler's ocean age (the collapse happens with
+  the flow switched off too), delayed alpha's initial breakup at 2 cm/yr, and at 3 cm/yr
+  failed `continent_shape`'s thin-strip bound (0.0427 against 0.042 at 1000 Myr), so it was
+  dropped.
+
+### 10.4 Results (final, engine 0.16.5)
+| 8 seeds, 0–3 Gyr | 0.16.4 | 0.16.5 | Earth |
+|---|---|---|---|
+| initial supercontinent tenure α / κ / β / γ / ζ | 250 / 330 / 280 / 180 / 120 Myr | **110 / 240 / 200 / 180 / 120 Myr** | 100–250 Myr |
+| mean tenure (max) | 159 (650) Myr | 165 (740: delta) Myr | 100–250 Myr |
+| assemblies per Gyr per seed | 0.96 | 1.08 | ≈ 1.5–1.7 |
+| mean spacing (min) | 825 (300) Myr | 804 (170) Myr | ≈ 600–650 Myr |
+| share of time assembled | 0.152 | 0.178 | ≈ 0.25–0.4 |
+| fatness while dispersed, min | 0.341 | 0.296 | – |
+
+Per seed (0.16.5): terraforge 0.13, alpha 0.06, kepler 0.23, beta 0.09, gamma 0.11, delta
+0.43, omega 0.05, zeta 0.32 of the time assembled. Delta's 740 Myr tenure is a thin, sprawling
+supercontinent (fatness 0.27) that breaks to 0.52–0.53 of the crust twice for under 100 Myr
+and re-gathers, which the measure counts as one episode. `tests/continent_shape.rs` passes.
+
+**R7 scorecard, 0.16.4 → 0.16.5** (Standard, terraforge / alpha / kepler / beta; per-seed
+table in `docs/scorecard.md`): aggregate mean 0.841 → 0.826 at 400 Myr and 0.835 → 0.893 at
+2000 Myr. One hard failure: kepler's land at 400 Myr, 23.1 → 15.8 % (fail edge 17.1 %). Its
+eustatic high stand after the initial breakup grows from 496 to 805 m: the mean ocean-floor
+age drops from 60 to ≈ 31–35 Myr between 120 and 200 Myr, and the same collapse happens with
+the dispersal flow switched off and with the supercontinent clock off, so it comes from the
+breakup's ridge production under the water-volume sea level (§8), now triggered sooner.
+Earth's mean age stayed ≈ 50–60 Myr through Pangaea's breakup (Müller et al. 2008), so this
+is a production-rate question for a follow-up. At 2000 Myr kepler has 22.1 % land.
+
+**Relief gate** (`PREVIEW_TERRAIN_ONLY=1`, first `[profile]` line; 0.16.4 → 0.16.5): coast
+0–100 km terraforge 253 → 275, alpha 345 → 196, kepler 243 → 291, beta 421 → 302 m (band
+250–350); land ≥ 2000 m 10.3 / 5.5 / 15.3 / 8.2 %; peaks 8.10 / 7.03 / 7.68 / 8.51 km; the
+interior stands above the coast on all four. Kepler and beta now pass the coast band and alpha
+misses it low. Kepler's preview has 14.6 % land (the high stand above).
+
+## 11. Open
 - **Ocean depth (≈ 0.7 km deep at 2000 Myr).** Neither sea-level route closes it (§8). The
   missing process is wide, hyperextended passive margins that stay continental (Earth's
   slopes and rises on ≈ 10 km crust), which would also let Earth's 41 % crust fraction work.
-- **Relief gate at 0.16.4.** Coast 0–100 km: terraforge 253, alpha 345, kepler 243, beta
-  421 m (band 250–350). Kepler's coast sits low under its high sea stand (21.6 % land). Beta's
-  coast rose mostly with the tectonic changes: the scorecard's 0–150 km belt reads 384 m at
-  0.16.2, 446–508 m with the new tectonics and the area-pinned rule, and 547 m at 0.16.4.
-  Land ≥ 2000 m and peaks pass on all four.
+- **Relief gate at 0.16.5.** Coast 0–100 km: terraforge 275, alpha 196, kepler 291, beta
+  302 m (band 250–350): alpha now misses it low (at 0.16.4 kepler and beta missed). Land
+  ≥ 2000 m and peaks pass on all four.
+- **Kepler's high stand after its initial breakup (§10.4).** 805 m above the starting level
+  and 15.8 % land at 400 Myr (a hard failure of the R7 land metric); the ocean-floor mean age
+  falls to ≈ 31 Myr. Earth's stayed ≈ 50–60 Myr through Pangaea's breakup, so ridge
+  production right after a breakup is too high. Follow-up.
 - **Sea-level drift on long runs.** Sediment filling the basins raises sea level slowly
   (at 2000 Myr six of eight seeds are within 2 points of the setting; zeta is 3 and kepler
   8 points below). On Earth, orogeny and continental
   growth keep freeboard roughly constant; the model's freeboard balance is worth a look once
   R23 (crust recycling) lands.
-- **Initial breakup.** Alpha, beta and kepler break up at 250–330 Myr by the cadence measure,
-  above the 100–250 Myr target; beta physically splits at ≈ 160 Myr (0.66 / 0.33).
+- **Supercontinent cadence (§10).** Initial breakups are now 110–240 Myr. Assembly is still
+  rarer than Earth's (1.1 vs 1.5–1.7 per Gyr) and the share assembled 0.18 (Earth 0.25–0.4);
+  some supercontinents re-gather within 100 Myr of breaking up, giving long episodes (delta
+  740 Myr). What gathers continents after dispersal (slab pull toward the old girdle, closure
+  of the interior or exterior ocean) is the next missing process.
 - p99 age at 2000 Myr reaches 271–551 Myr. Some old floor survives in enclosed basins with
   no subduction. A follow-up could revisit passive-margin subduction initiation (≥ 90 Myr
   margins) or add an age-dependent subduction probability (Coltice et al. 2012); this PR

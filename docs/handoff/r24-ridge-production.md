@@ -1,6 +1,6 @@
 # R24: ocean-floor production and seafloor age (`feature/r24-ridge-production`)
 
-Status: done, PR #16 open against `master` (R24 + R8 + water-volume sea level + initial supercontinent breakup, engine **0.16.4**; R25 holds 0.16.3 on `feature/r25-subduction-initiation`, stacked on this branch). It is a research PR, so it waits for the owner's review and is never merged by an agent.
+Status: done, PR #16 open against `master` (R24 + R8 + water-volume sea level + initial supercontinent breakup + subduction-girdle breakup, engine **0.16.5**; R25 holds 0.16.3 on `feature/r25-subduction-initiation`, stacked on this branch). It is a research PR, so it waits for the owner's review and is never merged by an agent.
 Design note: `docs/research/r24-ridge-production.md`. ENGINE_VERSION 0.15.26, goldens re-blessed, SPEC v0.4.26.
 
 ## What
@@ -54,12 +54,44 @@ Results (research note §8–9, `docs/scorecard.md` last section):
 - Checks: fmt, clippy, `cargo test --workspace --release` (230 passed), `pnpm typecheck`,
   `pnpm test:ui` (49), `pnpm test:wasm-parity` — see the PR body for the final state.
 
+## Subduction girdle pulls supercontinents apart (2026-12-20, engine 0.16.5)
+Owner decision: add the process by which the ring of subduction around a supercontinent pulls
+it apart (Collins 2003; Gurnis 1988; Zhong et al. 2007; Yoshida 2013), physically, no timers,
+integrated with `02bed72` without double counting. Commits on top of `6bbedc9` (no history
+rewritten, so R25 can rebase):
+1. `tectonics: the subduction girdle pulls supercontinents apart` — per-landmass girdle share
+   (coast within 400 km of trenches whose outward pulls balance); post-ramp warming split into
+   insulation 35 % + girdle return flow 65 % (replaces the insulation-only term); rollback
+   extension ×(1 + girdle); plates of a supercontinent use its assembly clock; weak belts
+   (sutures) favored under girdle tension; the one-off push at a supercontinent rift replaced
+   by a continuous degree-1 dispersal flow away from a mantle-anchored upwelling that warms
+   under the supercontinent and cools after it disperses (2 cm/yr × strength × sin θ).
+2. Goldens re-blessed for 0.16.5; docs (SPEC changelog and §6.2, research note §10, scorecard
+   section, this note).
+Results (research note §10, `docs/scorecard.md` last section):
+- Cadence, 8 seeds × 3 Gyr, 0.16.4 → 0.16.5: initial breakups alpha / kepler / beta / gamma /
+  zeta 250 / 330 / 280 / 180 / 120 → 110 / 240 / 200 / 180 / 120 Myr; assemblies 0.96 → 1.08
+  per Gyr; mean tenure 159 → 165 Myr (max 650 → 740, delta); spacing 825 → 804 Myr (min 300 →
+  170); share assembled 0.152 → 0.178; dispersed fatness min 0.341 → 0.296. Realizations are
+  chaotic: variants within noise gave share 0.167–0.188 and max tenure 620–960.
+- R7 scorecard (4 seeds): aggregate 0.841 → 0.826 (400 Myr), 0.835 → 0.893 (2000 Myr); one hard
+  failure, kepler land 15.8 % at 400 Myr (high stand 805 m after its initial breakup).
+- Relief gate: coast 275 / 196 / 291 / 302 m; alpha misses low, kepler and beta now pass.
+- Checks: fmt, clippy, `cargo test --workspace --release` (230 passed), `pnpm typecheck`,
+  `pnpm test:ui` (49), `pnpm test:wasm-parity` (50/50, engine 0.16.5) all pass; `continent_shape`
+  passes.
+
 ## Left / open
 - Ocean depth ≈ 0.7 km too deep at 2000 Myr; needs wide hyperextended margins that stay
   continental (then Earth's 41 % crust fraction could work too).
-- Relief gate coast band on kepler (high sea stand) and beta (tectonic trajectory).
+- Relief gate coast band on alpha (196 m, low) at 0.16.5.
+- Kepler's post-breakup high stand (805 m, 15.8 % land at 400 Myr, R7 hard fail): the mean
+  ocean-floor age falls to ≈ 31 Myr right after the breakup; ridge production after a breakup
+  is too high (follow-up).
+- Supercontinent cadence: assembly 1.1/Gyr (Earth 1.5–1.7), share assembled 0.18 (Earth
+  0.25–0.4); some supercontinents re-gather within 100 Myr (long episodes up to 740–960 Myr).
+  Next missing process: what gathers dispersed continents (slab pull toward the old girdle).
 - Slow upward sea-level drift on long runs (sediment fill); revisit freeboard after R23.
-- Alpha, beta, kepler initial breakups at 250–330 Myr by the cadence measure (target ≤ 250).
 - p99 old-floor issue: follow-up (owner). R13 REFs: recalibrate after the open PRs merge.
 - R10 (PR #12) re-tunes initial ages: it will conflict with the steady-state starting floor
   in `tectonics/init.rs`; keep the steady-state distribution when resolving.
@@ -67,6 +99,7 @@ Results (research note §8–9, `docs/scorecard.md` last section):
 ## Commands
 ```
 cargo run -p terraforge-worldcore --release --example ridge_diag -- terraforge 400 100
+cargo run -p terraforge-worldcore --release --example supercontinent_cycle   # 8 seeds, 3 Gyr; CYCLE_TRACE=1 prints girdle and upwelling
 cargo run -p terraforge-worldcore --release --example scorecard -- terraforge,alpha,kepler,beta standard 400 out.md
 PREVIEW_TERRAIN_ONLY=1 cargo run -p terraforge-worldcore --release --example preview -- out/<seed> <seed> standard
 ```
