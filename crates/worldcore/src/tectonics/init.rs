@@ -355,6 +355,7 @@ pub fn initial_state(config: &WorldConfig, mesh: &SphereMesh, key: Key) -> SimSt
             w,
             alive: true,
             born_myr: 0.0,
+            rift_prior_myr: None,
             drive: w,
             boost: [0.0; 3],
         });

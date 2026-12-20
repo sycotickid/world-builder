@@ -31,6 +31,15 @@ use super::{
     is_cont, rad_per_myr_to_cm_per_yr,
 };
 
+/// Continental collision between two plates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Contact {
+    /// Accumulated collision area (steradians, decaying).
+    pub area: f64,
+    /// When the two plates' continents first met in this collision (Myr).
+    pub since_myr: f64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EventKind {
     Rift,
@@ -70,8 +79,8 @@ pub struct SimState {
     pub plates: Vec<PlateState>,
     pub hotspots: Vec<Vec3>,
     pub co2_ppm: f64,
-    /// Accumulated collision area between plate pairs (steradians, decaying).
-    pub contact: BTreeMap<(u16, u16), f64>,
+    /// Continental collision between plate pairs.
+    pub contact: BTreeMap<(u16, u16), Contact>,
     pub events: Vec<TectonicEvent>,
     /// Lagrangian reference crust (state at the last resample). Current crust is looked up
     /// through each plate's accumulated rotation, so sub-cell motion accumulates exactly.
@@ -849,7 +858,14 @@ impl SimState {
             };
             self.src[c] = cell.src;
             if let Some((a, b)) = cell.collision {
-                *self.contact.entry((a.min(b), a.max(b))).or_insert(0.0) += mesh.area[c];
+                let since_myr = self.time_myr;
+                self.contact
+                    .entry((a.min(b), a.max(b)))
+                    .or_insert(Contact {
+                        area: 0.0,
+                        since_myr,
+                    })
+                    .area += mesh.area[c];
             }
         }
     }
@@ -1529,6 +1545,7 @@ impl SimState {
             w,
             alive: true,
             born_myr: self.time_myr,
+            rift_prior_myr: None,
             drive,
             boost,
         };
@@ -1567,12 +1584,15 @@ impl SimState {
         let ready: Vec<(u16, u16)> = self
             .contact
             .iter()
-            .filter(|(_, v)| **v > merge_area)
+            .filter(|(_, v)| v.area > merge_area)
             .map(|(k, _)| *k)
             .collect();
         let spreading = self.spreading_between(mesh, &ready);
         for (a, b) in ready {
-            let contact = self.contact.get(&(a, b)).copied().unwrap_or(0.0);
+            let (contact, met_myr) = self
+                .contact
+                .get(&(a, b))
+                .map_or((0.0, self.time_myr), |v| (v.area, v.since_myr));
             let spreading_area = spreading.get(&(a, b)).copied().unwrap_or(0.0);
             let (a, b) = (a as usize, b as usize);
             if !self.plates[a].alive || !self.plates[b].alive {
@@ -1605,13 +1625,26 @@ impl SimState {
                     mix(self.plates[keep].boost, self.plates[gone].boost)
                 };
             // The rifting clock belongs to the larger continent, whichever plate keeps the
-            // id; a major assembly partly restarts it (thermal blanketing).
+            // id. A major assembly restarts it from when the two continents met: the mantle
+            // under the joined continent warms from then on (thermal blanketing), so
+            // continents that touched from the start keep their clock. Halves of a rift
+            // whose continents collide again within a failed rift's lifetime never opened
+            // an ocean between them or vented that heat: they keep the clock they had
+            // before the rift.
+            let failed_rift = self.plates[keep].born_myr == self.plates[gone].born_myr
+                && met_myr - self.plates[keep].born_myr < FAILED_RIFT_MYR
+                && self.plates[keep].rift_prior_myr.is_some()
+                && self.plates[keep].rift_prior_myr == self.plates[gone].rift_prior_myr;
             if stats.cont_area[gone] > stats.cont_area[keep] {
                 self.plates[keep].born_myr = self.plates[gone].born_myr;
             }
-            if stats.cont_area[gone].min(stats.cont_area[keep]) > 0.03 * sphere {
+            if failed_rift {
+                if let Some(prior) = self.plates[keep].rift_prior_myr {
+                    self.plates[keep].born_myr = prior;
+                }
+            } else if stats.cont_area[gone].min(stats.cont_area[keep]) > 0.03 * sphere {
                 let b = &mut self.plates[keep].born_myr;
-                *b = b.max(self.time_myr - 40.0);
+                *b = b.max(met_myr);
             }
             let mut loc = [0.0; 3];
             for c in 0..mesh.len() {
@@ -1641,9 +1674,9 @@ impl SimState {
             changed = true;
         }
         for v in self.contact.values_mut() {
-            *v *= 0.85;
+            v.area *= 0.85;
         }
-        self.contact.retain(|_, v| *v > 1e-9);
+        self.contact.retain(|_, v| v.area > 1e-9);
 
         // Rifting: large continental plates break up after a randomised incubation
         // (supercontinent instability); big oceanic plates split when plates are scarce.
@@ -1671,7 +1704,10 @@ impl SimState {
                 let pk = Key(0x7269_6674 ^ (p as u64) ^ self.plates[p].born_myr.to_bits());
                 let t0 = 20.0 + 80.0 * pk.unit(0, 0, 0);
                 let ramp = math::smoothstep(t0, t0 + 60.0, age);
-                let prob = dt / 220.0 * mh * (stats.cont_area[p] / a_min).min(4.0) * ramp;
+                // The mantle under the continent keeps warming while it stays whole
+                // (thermal insulation), so the rifting rate grows past the ramp.
+                let warming = 1.0 + (age - t0 - 60.0).max(0.0) / INSULATION_WARMING_MYR;
+                let prob = dt / 220.0 * mh * (stats.cont_area[p] / a_min).min(4.0) * ramp * warming;
                 if key.unit(p as u64, 21, 0) < prob {
                     did = self.rift_continent(mesh, params, key, p, &stats);
                 }
@@ -2027,7 +2063,9 @@ impl SimState {
             * params.mantle_heat;
         let w_old = self.plates[p].w;
         let drive = self.plates[p].drive;
+        let rift_prior = Some(self.plates[p].born_myr);
         self.plates[p].born_myr = self.time_myr;
+        self.plates[p].rift_prior_myr = rift_prior;
         let three = key.unit(pu, 53, 0) < 0.3;
         let mut arms_ok = false;
         let mut new_id = p as u16;
@@ -2094,6 +2132,7 @@ impl SimState {
                     } else {
                         *id =
                             self.new_plate(math::add(w_old, boost), math::add(drive, boost), boost);
+                        self.plates[*id as usize].rift_prior_myr = rift_prior;
                         new_id = *id;
                     }
                 }
@@ -2109,6 +2148,7 @@ impl SimState {
             self.plates[p].boost = math::sub(self.plates[p].boost, r);
             self.plates[p].drive = math::sub(drive, r);
             let id = self.new_plate(math::add(w_old, r), math::add(drive, r), r);
+            self.plates[id as usize].rift_prior_myr = rift_prior;
             new_id = id;
             for &c in &cells {
                 let q = mesh.points[c];
@@ -2117,6 +2157,7 @@ impl SimState {
                 }
             }
         }
+        self.disperse_supercontinent(mesh, &cont_cells, 0.5 * s);
         // Other continental blocks of the plate stay whole, with the plate most of them
         // fell on.
         for (i, comp) in comps.iter().enumerate() {
@@ -2145,6 +2186,52 @@ impl SimState {
             plates: (p as u16, new_id),
         });
         true
+    }
+
+    /// When a rift opens in a supercontinent, the upwelling under it (insulated, warmed
+    /// mantle) pushes every plate carrying part of the landmass, the rift's halves included,
+    /// outward from its center at `speed` (rad/Myr). The whole assembly disperses, instead of
+    /// the halves pivoting about a pole on the landmass or welding back through a third
+    /// plate still in contact with both (Gurnis 1988; Zhong et al. 2007).
+    fn disperse_supercontinent(&mut self, mesh: &SphereMesh, block: &[usize], speed: f64) {
+        let Some(&inside) = block.first() else {
+            return;
+        };
+        let (component, components) = graph::components(mesh, |c| is_cont(self.crust[c]));
+        let total: f64 = (0..mesh.len())
+            .filter(|&c| is_cont(self.crust[c]))
+            .map(|c| mesh.area[c])
+            .sum();
+        let landmass = &components[component[inside] as usize];
+        let area: f64 = landmass.iter().map(|&c| mesh.area[c as usize]).sum();
+        if area < SUPERCONTINENT_SHARE * total {
+            return;
+        }
+        let mut center = [0.0; 3];
+        let mut per_plate: BTreeMap<u16, (f64, Vec3)> = BTreeMap::new();
+        for &c in landmass {
+            let c = c as usize;
+            let weighted = math::scale(mesh.points[c], mesh.area[c]);
+            center = math::add(center, weighted);
+            let entry = per_plate.entry(self.plate[c]).or_insert((0.0, [0.0; 3]));
+            entry.0 += mesh.area[c];
+            entry.1 = math::add(entry.1, weighted);
+        }
+        let center = math::normalize(center);
+        for (plate, (plate_area, sum)) in per_plate {
+            if plate_area < 0.05 * area {
+                continue;
+            }
+            let axis = math::cross(center, math::normalize(sum));
+            if math::len(axis) < 1e-6 {
+                continue;
+            }
+            let push = math::scale(math::normalize(axis), speed);
+            let state = &mut self.plates[plate as usize];
+            state.w = math::add(state.w, push);
+            state.boost = math::add(state.boost, push);
+            state.drive = math::add(state.drive, push);
+        }
     }
 
     /// Splits a large oceanic plate along a noisy great circle through its centroid.
@@ -2338,6 +2425,36 @@ fn fill_source(mesh: &SphereMesh, st: &SimState, c: usize, plate: u16) -> Option
 
 /// Largest offset of a continental rift from its great circle (radians).
 const RIFT_WOBBLE: f64 = 0.05;
+/// Lifetime (Myr) of a failed continental rift: halves whose continents meet again sooner
+/// never opened an ocean between them (the Midcontinent Rift was active ≈ 25 Myr, Stein et
+/// al. 2018).
+const FAILED_RIFT_MYR: f64 = 50.0;
+/// Time (Myr) over which insulation adds the base rifting rate again once a continent's
+/// incubation ramp is complete: the mantle under a supercontinent warms by ≈ 100 K over
+/// ≈ 100–200 Myr (Coltice et al. 2007, *Geology* 35).
+const INSULATION_WARMING_MYR: f64 = 100.0;
+/// Share of the continental crust a connected landmass must hold for the mantle under it to
+/// drive dispersal of the whole assembly when it rifts (the cadence measure's breakup level).
+const SUPERCONTINENT_SHARE: f64 = 0.65;
+
+/// Angular distance (radians) from a rift's Euler pole within which the crossing opens
+/// too slowly to part before the rift's drift decays: the halves pivot there, stay joined
+/// and weld back.
+const RIFT_PIVOT_RAD: f64 = 0.35;
+
+/// Continental area of a crossing (angle along the cut, area) on its opening side within
+/// the pivot distance of the pole at angle `pole` or of its antipode.
+fn pivoting(crossing: &[(f64, f64)], pole: f64) -> f64 {
+    crossing
+        .iter()
+        .filter(|cell| {
+            let from_pole = (cell.0 - pole).rem_euclid(math::TAU);
+            from_pole < RIFT_PIVOT_RAD
+                || (from_pole > math::PI - RIFT_PIVOT_RAD && from_pole <= math::PI)
+        })
+        .map(|cell| cell.1)
+        .sum()
+}
 
 /// Distance (cells) between a rift's Euler pole and the continent's end along the rift.
 const RIFT_POLE_MARGIN_CELLS: f64 = 2.0;
@@ -2347,7 +2464,8 @@ const RIFT_POLE_MARGIN_CELLS: f64 = 2.0;
 /// 90° from `o` when the whole crossing opens about that point; otherwise just beyond one end
 /// of the crossing, so the rift opens like a zipper from the pole (South Atlantic, Red Sea)
 /// instead of closing scissor-like beyond it. A crossing longer than a half circle cannot open
-/// whole about any pole: the part past it closes.
+/// whole about any pole: the part past it closes. Crust near the pole or its antipode counts
+/// as closing too, since it pivots instead of parting (`pivoting`).
 fn rift_opening(
     mesh: &SphereMesh,
     cont_cells: &[usize],
@@ -2395,15 +2513,16 @@ fn rift_opening(
         // Pole angles that open the whole crossing, measured from `begin`; prefer 90° from `o`.
         let (from, to) = (extent - math::PI + margin, -margin);
         let preferred = (quarter_back - begin + math::PI).rem_euclid(math::TAU) - math::PI;
-        return (pole_at(begin + preferred.clamp(from, to)), 0.0);
+        let pole = begin + preferred.clamp(from, to);
+        return (pole_at(pole), pivoting(&crossing, pole));
     }
     let pole = begin - margin;
-    let closing = crossing
+    let closing: f64 = crossing
         .iter()
         .filter(|cell| (cell.0 - pole).rem_euclid(math::TAU) > math::PI)
         .map(|cell| cell.1)
         .sum();
-    (pole_at(pole), closing)
+    (pole_at(pole), closing + pivoting(&crossing, pole))
 }
 
 /// Depth of sediment-free oceanic basement below the ridge datum (m) for floor of
