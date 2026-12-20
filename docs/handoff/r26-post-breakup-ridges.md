@@ -1,9 +1,18 @@
 # R26: ocean-floor production after a breakup (`feature/r26-post-breakup-ridges`)
 
-Status: done, PR open against `feature/r24-ridge-production` (depends on #16). It is a research
-PR: it waits for the owner's review and is never merged by an agent. Engine tag `0.16.0-r26`
-(owner's version scheme; the release number is set at merge). Goldens re-blessed for the tag,
-SPEC changelog entry added. Design note: `docs/research/r26-post-breakup-ridges.md`.
+Status: rebased onto master after #16 (R24) and R23 merged; released as engine 0.16.3 (SPEC
+v0.4.12), goldens re-blessed, PR #22 retargeted to `master` and marked ready. Merging as is per
+the owner's merge-train decision; the coordinator merges after CI. Design note:
+`docs/research/r26-post-breakup-ridges.md` (its comparisons were measured on the pre-R23 base).
+
+On master (0.16.3), record only:
+- Flat-slab share (`examples/longrun`, 8 seeds, mean of 1–3 Gyr): 6.3 % of ocean–continent
+  margin length (5.5–7.4 %), down from R23's 11.5 % measured before R24 and R26. R23's rule
+  needs an overriding plate advancing on the trench; R26 slows plates. Earth ≈ 10 %.
+- R7 scorecard (terraforge / alpha / kepler / beta): 400 Myr 0.821 / 0.894 / 0.778 / 0.893
+  (mean 0.847, no hard failures, kepler land 23.0 %); 2000 Myr 0.816 / 0.811 / 0.794 / 0.869
+  (mean 0.823).
+- Relief gate coast 0–100 km: 252 / 309 / 218 / 290 m.
 
 ## What
 `tectonics/sim.rs::update_kinematics`:
