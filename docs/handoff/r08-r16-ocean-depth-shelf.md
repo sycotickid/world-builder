@@ -1,5 +1,10 @@
 # Handoff: R8 + R16 ocean depth, eustasy, shelf break
 
+> **Folded into R24 (PR #16, `feature/r24-ridge-production`, engine 0.16.2).** The diagnostics
+> and the GDH1/sediment/shelf commit land there; eustasy mode A (commit 3 below) is dropped and
+> the 0.40 crust fraction stays rejected. The margin profile is now stretched toward the coast.
+> See `docs/handoff/r24-ridge-production.md`. PR #6 is superseded and left open for the owner.
+
 Branch `feature/r08-r16-ocean-depth-shelf`, based on `feature/integration-master` (engine 0.14.1).
 Design note: `docs/research/r08-r16-eustasy-ocean-depth-shelf.md`. Research PR: **never merge**;
 the owner reviews.

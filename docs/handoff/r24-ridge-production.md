@@ -1,6 +1,6 @@
 # R24: ocean-floor production and seafloor age (`feature/r24-ridge-production`)
 
-Status: done, PR open against `master`. It is a research PR, so it waits for the owner's review and is never merged by an agent.
+Status: done, PR #16 open against `master` (now R24 + R8, engine 0.16.2). It is a research PR, so it waits for the owner's review and is never merged by an agent.
 Design note: `docs/research/r24-ridge-production.md`. ENGINE_VERSION 0.15.26, goldens re-blessed, SPEC v0.4.26.
 
 ## What
@@ -13,13 +13,28 @@ Design note: `docs/research/r24-ridge-production.md`. ENGINE_VERSION 0.15.26, go
 ## Why
 At 400 Myr production C₀ was 7–8.5 km²/yr against a net opening of 3.2–4.2. About half the excess was the age reset. The other half was churn: rounding holes, each paired with an overlap, along ragged transform and convergent boundaries. With the fix, C₀ is 3.3–3.7 km²/yr at 400 Myr and 3.2–3.8 at 2000 Myr. Mean seafloor age is 49–57 Myr at 400 Myr and 54–66 Myr at 2000 Myr.
 
+## R8 folded in, supercontinent cadence, stretched margins (2026-12-20)
+Owner decisions: supercontinent cycles wanted but not too often; R8 lands with R24; realism first.
+- Rebased onto master (R18 merged, 0.16.0). ENGINE **0.16.2** (R23 is reworked as 0.16.1;
+  renumber at merge if the order changes), goldens re-blessed, SPEC v0.4.11.
+- R8 commits 1, 2 and the docs commit are cherry-picked; mode A (commit 3) is dropped; the 0.40
+  crust fraction stays rejected (measured again: it raises sea level 400–500 m).
+- Cadence: see `docs/research/r24-ridge-production.md` §6. 8 seeds over 3 Gyr: mean tenure
+  363 → 210 Myr, spacing 587 → 750 Myr, share assembled 0.33 → 0.22. `tests/continent_shape.rs`
+  now tests the cycle (share < 0.45, spacing ≥ 200 Myr, tenure ≤ 600 Myr, dispersed fatness).
+- Depth: stretched passive-margin crust (§7). Mean ocean depth 4.8–5.1 → 4.1–4.5 km; W₁ ocean
+  fail → warn on all seeds. Scorecard and relief gate: `docs/scorecard.md` (R24 + R8 section).
+- Checks: fmt, clippy (workspace, all targets), `cargo test --workspace --release` (230 passed),
+  `pnpm typecheck`, `pnpm test:ui` (49), `pnpm test:wasm-parity` (50/50) all pass.
+
 ## Left / open
-- **`tests/continent_shape.rs` fails (required check).** terraforge's crust fatness at 1000 / 2000 / 3000 Myr is 0.63 / 0.28 / 0.31; the minimum is 0.42. On the four seeds (`longrun`, 1000/2000/3000) the values are terraforge 0.63 / 0.29 / 0.31, alpha 0.34 / 0.63 / 0.62, kepler 0.52 / 0.52 / 0.54 and beta 0.44 / 0.65 / 0.61. The continent-fix handoff recorded 0.45–0.70 for all. The low values come during supercontinent assembly: terraforge is one block (largest share 0.99, IPQ 0.03) at 1750–2000 and again at 3000 Myr. Likely cause: churn holes on convergent boundaries used to put fresh ocean floor right at the trenches, which kept oceans between converging continents open. Without the churn, oceans close as the plate motions dictate, so continents assemble more often into sprawling supercontinents. Owner decision: accept a supercontinent cycle, which R19 wants anyway, and re-baseline the fatness test (for example per-fragment fatness, or excluding assembly episodes). The alternative is to make sutured supercontinents compact or break up sooner, as continent-fix follow-up work.
-- Not run, because the shared disk was full (the linker died with a bus error at 2.8 MB free): workspace clippy and tests for the crates other than worldcore, and `pnpm test:wasm-parity`. worldcore clippy (`--all-targets -D warnings`) and all worldcore tests other than `continent_shape` pass.
-- **Mean ocean depth (hard metric) gets deeper.** It goes from ≈ 4.8 to ≈ 5.2 km at 400 Myr (warn). At 2000 Myr alpha reaches 5808 m, 94 m short of the 5.9 km fail edge. Older floor is deeper, and master's depth–age curve keeps subsiding past 80 Myr. R8 (PR #6, GDH1) is the fix. Land R8 before or together with this PR.
-- At 2000 Myr the p99 seafloor age is 271–551 Myr (fail on 3 seeds), because some old enclosed basins never subduct.
-- Advect now carries a `fill` index per gap cell. A filled gap takes its neighbour's strata column (read before the write loop). A persistent gap keeps its own column and volcanic record. This keeps `strata.total() == sed`, which `surface_processes_move_mass` checks.
-- R13 (PR #2) `*_REF` constants read ridge production, which halves here. R10 (PR #12) slab pull now sees true ridge-flank ages. Re-measure both after they land.
+- Remaining ≈ 0.3–0.5 km depth gap: only ≈ 8 % of the ocean lies on continental crust (Earth 17 %).
+  Closing it needs the sea-level solve to follow water volume, or Earth's 41 % crust fraction:
+  owner decisions (both change what the ocean/crust settings mean).
+- Land stands ≈ 200–250 m high at 2000 Myr (mean ≈ 1.0 km vs 790 m); R23 should bring it down.
+- A seed that starts as one block (alpha) can keep it ≈ 1 Gyr (initial layout).
+- p99 old-floor issue: follow-up (owner). R13 REFs: recalibrate after the open PRs merge.
+- R10 (PR #12) slab pull now sees true ridge-flank ages; re-measure after it lands.
 
 ## Commands
 ```

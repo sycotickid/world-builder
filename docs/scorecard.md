@@ -358,3 +358,30 @@ own that term.
 - Tarboton, D. G. (1996). Fractal river networks, Horton's laws and Tokunaga cyclicity. *J. Hydrol.* 187, 105–117.
 - UN Atlas of the Oceans: ≈ 40 % of people live within 100 km of the coast.
 - Wang, J. et al. (2018). Recent global decline in endorheic basin water storages. *Nat. Geosci.* 11, 926–932 (endorheic basins ≈ 20 % of land).
+
+## Results: R24 + R8 (engine 0.16.2, Standard, default config)
+
+Before = master (engine 0.16.0, R18 merged); after = R24 ridge production + R8 GDH1 depth,
+sediment and shelf + supercontinent cadence + stretched margins. Seeds terraforge / alpha /
+kepler / beta. The R8 + R16 section above measured R8 alone on engine 0.14.1.
+
+| Metric | 400 Myr before | 400 Myr after | 2000 Myr before | 2000 Myr after | Earth |
+|---|---|---|---|---|---|
+| Aggregate | 0.835 / 0.905 / 0.850 / 0.894 | 0.797 / 0.855 / 0.920 / 0.882 | 0.869 / 0.829 / 0.847 / 0.766 | 0.874 / 0.870 / 0.892 / 0.891 | – |
+| Mean ocean depth (m, hard) | 4831 / 4815 / 4900 / 4797 | 4210 / 4512 / 4159 / 4460 | 4837 / 5064 / 4827 / 4794 | 4271 / 4197 / 4088 / 4166 | 3689 |
+| W₁ ocean hypsometry (m) | 1143 / 1125 / 1211 / 1107 (fail) | 523 / 821 / 470 / 771 | 1149 / 1373 / 1137 / 1104 (fail) | 583 / 507 / 399 / 476 | 0 |
+| Ocean on continental crust | – | 8.2 / 7.7 / 8.6 / 8.0 % | – | 7.4 / 8.3 / 8.0 / 7.6 % | 17 % |
+| Mean depth over oceanic crust (m) | – | 4517 / 4819 / 4472 / 4774 | – | 4564 / 4517 / 4387 / 4457 | – |
+| Mean land elevation (m) | 666 / 765 / 570 / 673 | 849 / 853 / 821 / 837 | 639 / 999 / 931 / 1055 | 1031 / 1033 / 1072 / 1017 | 790 |
+| Land ≥ 1 km | 16.5 / 17.2 / 12.0 / 19.2 % | 34.6 / 24.8 / 24.2 / 26.4 % | 14.0 / 30.7 / 29.2 / 33.6 % | 38.1 / 35.7 / 41.2 / 36.5 % | 25.5 % |
+| Shelf share | 2.1 / 2.7 / 2.3 / 2.4 % | 1.9 / 1.8 / 1.8 / 1.9 % | 2.9 / 2.6 / 2.7 / 2.6 % | 2.7 / 2.7 / 2.7 / 2.6 % | 4.3 % |
+
+- Ocean depth improves by ≈ 0.4–0.9 km and W₁ ocean moves from fail to warn on every seed.
+- Land stands higher: the sea now cuts the continents lower, so the interior rises relative
+  to it (mean land ≈ 1.0 km at 2000 Myr, Earth 790 m). R23 (crust recycling) lowers long-run
+  land by ≈ 200 m; re-measure once both land.
+
+Relief gate (`PREVIEW_TERRAIN_ONLY=1`, before → after): coast 0–100 km 273 → 265, 264 → 294,
+254 → 292, 339 → 281 m; land ≥ 2000 m 7.8 → 6.3, 8.9 → 9.2, 5.0 → 8.0, 10.2 → 8.6 %; peaks
+8.87 → 7.68, 8.86 → 7.78, 7.90 → 8.15, 7.87 → 8.85 km; interior above the coast on all seeds.
+All pass.

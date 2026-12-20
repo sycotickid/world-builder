@@ -156,16 +156,98 @@ Seed order: terraforge / alpha / kepler / beta.
 - Other scorecard changes (Köppen shares, largest landmass at 400 Myr, …) are chaotic history
   divergence. A new history arranges the continents differently.
 
-## 6. Open
-- **Continent compactness.** `tests/continent_shape.rs` fails: terraforge's crust fatness at
-  2000 / 3000 Myr is 0.28 / 0.31, below the 0.42 minimum. `longrun` fatness at 1000 / 2000 /
-  3000 Myr is terraforge 0.63 / 0.29 / 0.31, alpha 0.34 / 0.63 / 0.62, kepler
-  0.52 / 0.52 / 0.54 and beta 0.44 / 0.65 / 0.61; the continent fix gave 0.45–0.70. The low
-  values are supercontinent episodes: one block, largest share 0.99, IPQ ≈ 0.03. Without the
-  boundary churn, which used to re-create ocean floor at trenches, oceans between converging
-  continents close and continents assemble more often. The owner must decide between
-  re-baselining the test for a supercontinent cycle (R19) and making assemblies compact.
-- Merge order with R8 (PR #6): depth needs GDH1 once floor ages are right.
+## 6. Supercontinent cadence (owner decision: cycles wanted, not too often)
+
+### 6.1 Earth reference
+- Nuna/Columbia assembled ≈ 1.8–1.6 Ga and broke up by ≈ 1.4–1.3 Ga, Rodinia ≈ 1.0–0.9 Ga
+  to ≈ 0.75 Ga, Pangaea ≈ 0.32 Ga to ≈ 0.18 Ga (Nance, Murphy & Santosh 2014, *Gondwana
+  Res.* 25; Mitchell et al. 2021, *Nat. Rev. Earth Environ.* 2). Successive assemblies sit
+  ≈ 600–650 Myr apart; each stayed whole ≈ 100–250 Myr (Nuna longer, ≤ 300–500 Myr). Over
+  the last 2 Gyr the continents spent roughly a quarter to two fifths of the time assembled.
+- A supercontinent holds about three quarters of the continental crust (Meert 2012,
+  *Gondwana Res.* 21).
+- Breakup is driven by the mantle under the supercontinent: insulation and the return flow
+  of the subduction girdle warm and lift it (Anderson 1982; Gurnis 1988, *Nature* 332;
+  Coltice et al. 2007, *Geology* 35; Zhong et al. 2007, *EPSL* 261). Rifts open about an
+  Euler pole at their tip and unzip (South Atlantic, Red Sea); the far end of a scissor rift
+  buckles into a fold belt instead of welding shut (Pyrenees as the Bay of Biscay opened).
+
+### 6.2 Measure
+`shape::SupercontinentCycle` samples the continental crust every 10 Myr. Assembled: largest
+connected landmass ≥ 75 % of the continental crust; broken up below 65 % (hysteresis); an
+assembly within 100 Myr of the last breakup is the same supercontinent (Pangaea's assembly
+took ≈ 100 Myr of collisions). `examples/supercontinent_cycle` prints per-seed episodes,
+spacing, share of time assembled and fatness while dispersed (largest share < 60 %).
+
+### 6.3 Diagnosis (R24 head, 8 seeds, 0–3 Gyr)
+Supercontinents formed every ≈ 590 Myr (fine) but lasted 363 Myr on average and up to 960 Myr
+(terraforge assembled 71 % of the time, zeta 66 %). Traces showed four causes, none a missing
+timer:
+1. **Scissor rifts.** The rift's relative rotation axis lay 90° from the rift point on the cut.
+   A sprawling supercontinent reaches past that pole, so the far end of every cut closed and
+   the halves re-welded 4–20 Myr after rifting, 70–105° from the rift.
+2. **Welding while spreading.** Contact anywhere sutured two plates even while most of their
+   shared boundary was a spreading ridge.
+3. **Rift clock reset by relabeling.** A suture keeps the larger plate's id and clock, often an
+   oceanic plate's, and ocean splits moved the continent onto a fresh plate, so the
+   incubation ramp restarted every few tens of Myr and a supercontinent went 300+ Myr without
+   a rift attempt.
+4. **Breakup drift died at the first terrane.** A rift's drift was a 35 Myr boost, zeroed when
+   any microplate docked, and both halves kept the same mantle drive.
+Sutures also welded plates into one spanning most of the globe (2–3 plates left), which any
+rift then had to cut around the whole sphere.
+
+### 6.4 Fix (`tectonics/sim.rs`)
+- `rift_opening`: the Euler pole sits beyond the end of the continental crossing, so the whole
+  cut opens like a zipper; cuts that cannot open whole score worse in proportion to the crust
+  that would close.
+- Plates whose shared divergent boundary is longer than their collision contact do not weld.
+- The rifting clock follows the larger continent through sutures and ocean splits; the side
+  of an ocean split carrying the continent keeps the plate.
+- Breakup offsets the halves' mantle drives apart (the upwelling's divergent flow, decaying with
+  the drive's 70 Myr memory); a docking terrane keeps the drift, a continental collision stops it.
+- Ocean floor carried by a continental plate splits off once it is as large as the largest
+  oceanic plates (0.22 of the sphere, as for oceanic plates).
+
+### 6.5 Results (8 seeds: terraforge, alpha, kepler, beta, gamma, delta, omega, zeta)
+
+| | Before (R24 head) | After (R24 + R8, engine 0.16.2) | Earth |
+|---|---|---|---|
+| Assemblies per Gyr per seed | 0.92 | 1.04 | ≈ 1.5–1.7 |
+| Mean tenure | 363 Myr (max 960) | 210 Myr (max 560 after t = 0; alpha's initial one 1050) | 100–250 Myr |
+| Mean spacing | 587 Myr (min 150) | 750 Myr (min 220) | ≈ 600–650 Myr |
+| Share of time assembled | 0.33 (terraforge 0.71, zeta 0.66) | 0.22 (max 0.52, delta) | ≈ 0.25–0.4 |
+| Fatness while dispersed, min / mean | 0.41 / ≈ 0.59 | 0.36 / ≈ 0.56 | – |
+
+`tests/continent_shape.rs` now checks terraforge over 3 Gyr: share assembled < 0.45, minimum
+spacing ≥ 200 Myr, every tenure ≤ 600 Myr, dispersed fatness mean > 0.45 and min > 0.30,
+plus the old area, core and thin-strip bounds (terraforge after: 0.10, 320 Myr, ≤ 210 Myr,
+0.63 / 0.43).
+
+## 7. Ocean depth with R8 (PR #6 folded in)
+- R8's GDH1 depth–age curve, water-loaded oceanic sediment, pelagic rain and prograding shelf
+  are included. R8's eustasy mode A (free ±300 m anomaly, 250 Myr re-anchor) is dropped, as
+  is a continental crust fraction of 0.40: with stretched margins 0.40 brings the ocean on
+  continental crust to Earth's 17 % but raises the area-pinned sea level 400–500 m, so mean
+  depth stays ≈ 4.3 km (terraforge, 200–1000 Myr).
+- Cause (R23's finding, measured): with the ocean area pinned, sea level sits where the
+  continents' lowest 6 % of the sphere ends. That was crust held at ≥ 30.8 km to the very
+  edge, carrying 1–3 km of shelf sediment, so the ridge datum stood 3.2–3.5 km below sea
+  level (Earth 2.6) and only 7–8 % of the ocean lay on continental crust (Earth 17 %,
+  Cogley 1984).
+- Fix: passive-margin crust is stretched toward the continent's edge (McKenzie 1978; β ≈ 1.3–1.6
+  across the necking zone, Péron-Pinvidic et al. 2013): `margin_target` 22 / 28 / 31.5 km at
+  hops 1–3, the old ramp moved one hop inland. Ridge datum 2.8–3.0 km below sea level, mean
+  depth 4.0–4.1 km at 400–1000 Myr on terraforge (was 4.3–4.6). Scorecard numbers below.
+
+## 8. Open
+- **Remaining depth gap (≈ 0.3 km).** With the area pinned and 35 % continental crust, only
+  ≈ 9 % of the ocean lies on continental crust; Earth's 3.7 km mean leans on 17 %. The
+  remaining fix is the sea-level solve itself (water volume rather than area) or Earth's 41 %
+  crust fraction together with deeper, sediment-starved slopes: both change user-facing
+  meaning (ocean fraction, crust fraction) and are owner decisions.
+- **Initial supercontinent.** Seeds that start as one block (alpha) can keep it ≈ 1 Gyr; the
+  initial layout is outside this change.
 - p99 age at 2000 Myr reaches 271–551 Myr. Some old floor survives in enclosed basins with
   no subduction. A follow-up could revisit passive-margin subduction initiation (≥ 90 Myr
   margins) or add an age-dependent subduction probability (Coltice et al. 2012); this PR
