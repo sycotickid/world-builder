@@ -15,6 +15,10 @@ use crate::Result;
 /// per-chunk state, is identical on every machine.
 pub const CHUNK_ROWS: u32 = 64;
 
+/// Largest raster side accepted by [`RasterSpec::validate`], the same limit the app's
+/// export dialog enforces. It bounds the row-chunk buffers of direct library callers.
+pub const MAX_SIDE: u32 = 65_536;
+
 /// How pixel indices map onto the projected image.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Registration {
@@ -208,8 +212,13 @@ impl RasterSpec {
         if self.width == 0 || self.height == 0 {
             return Err(crate::Error::Invalid("raster size must be non-zero".into()));
         }
+        if self.width > MAX_SIDE || self.height > MAX_SIDE {
+            return Err(crate::Error::Invalid(format!(
+                "raster sides are limited to {MAX_SIDE} pixels"
+            )));
+        }
         if let Some([x0, y0, x1, y1]) = self.crop
-            && !(x1 > x0 && y1 > y0 && x0.is_finite() && y0.is_finite())
+            && !(x1 > x0 && y1 > y0 && [x0, y0, x1, y1].iter().all(|v| v.is_finite()))
         {
             return Err(crate::Error::Invalid(
                 "crop must be [x0, y0, x1, y1] with x1 > x0, y1 > y0".into(),
@@ -292,12 +301,21 @@ pub fn render_spec(
 
 /// Renders a whole projected image into memory (convenience for small rasters).
 pub fn render_image(world: &World, layer: Layer, spec: &RasterSpec) -> Result<Vec<u8>> {
-    let mut out = Vec::with_capacity(spec.width as usize * spec.height as usize * 4);
+    let mut out = Vec::with_capacity(rgba_len(spec.width, spec.height)?);
     render_spec(world, layer, spec, |_, rows| {
         out.extend_from_slice(rows);
         Ok(())
     })?;
     Ok(out)
+}
+
+/// Byte length of a whole `width × height` RGBA image, or an error when it does not fit
+/// in memory addresses (32-bit wasm).
+pub fn rgba_len(width: u32, height: u32) -> Result<usize> {
+    (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| crate::Error::Invalid(format!("a {width} × {height} image is too large")))
 }
 
 /// Samples elevation rows `[y0, y1)` (metres, `Sampler::elevation`; NaN outside the domain).

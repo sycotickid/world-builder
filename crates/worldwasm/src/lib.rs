@@ -106,7 +106,8 @@ impl Job {
         {
             let mut l = worldhost::sync::MutexExt::lck(&self.last);
             let now = now_ms();
-            if l.0 == stage && fraction < 1.0 && now - l.1 < 50.0 {
+            // Wall-clock time can step backwards; a negative gap counts as time passed.
+            if l.0 == stage && fraction < 1.0 && (0.0..50.0).contains(&(now - l.1)) {
                 return;
             }
             *l = (stage.to_string(), now);
@@ -307,7 +308,8 @@ pub fn rerun_from(
     progress: Option<Function>,
 ) -> Result<String, JsError> {
     let t0 = now_ms();
-    let stage: Stage = parse(&format!("\"{stage}\""), "stage")?;
+    let stage: Stage = serde_json::from_value(serde_json::Value::from(stage))
+        .map_err(|e| err(format!("bad stage: {e}")))?;
     let cfg: WorldConfig = parse(config, "config")?;
     let job = Job::start(progress);
     let rep = |st: &str, f: f64, t: Option<f64>| job.send(st, f, t);

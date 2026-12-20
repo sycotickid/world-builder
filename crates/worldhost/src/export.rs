@@ -422,7 +422,11 @@ fn run_inner(
                 }
             }
             progress(0.9);
+            let _stale = worldexport::output::take_commit_error();
             write_collection(&out, &rel, &base, &more).map_err(s)?;
+            if let Some(e) = worldexport::output::take_commit_error() {
+                return Err(s(e.into()));
+            }
             progress(1.0);
             vec![rel]
         }

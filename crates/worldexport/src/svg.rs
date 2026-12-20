@@ -367,7 +367,7 @@ impl MapFrame {
     /// Projects `[lat, lon]` lines, breaking at invisible points and seam jumps.
     fn project(&self, lines: &[Polyline]) -> Vec<(Vec<[f64; 2]>, bool)> {
         let mut out = Vec::new();
-        for l in lines {
+        for l in lines.iter().filter(|l| !l.points.is_empty()) {
             let mut cur: Vec<[f64; 2]> = Vec::new();
             let mut broke = false;
             let n = l.points.len();
@@ -601,7 +601,7 @@ pub fn write_poster_svg<W: Write>(
         ((mh * rs).round() as u32).max(1),
     );
     let spec = RasterSpec::new(projection, rw, rh).with_crop(crop);
-    let mut rgba = Vec::with_capacity(rw as usize * rh as usize * 4);
+    let mut rgba = Vec::with_capacity(raster::rgba_len(rw, rh)?);
     let shade = opts
         .hillshade
         .then(|| crate::maps::hillshade_exaggeration(world, &spec));

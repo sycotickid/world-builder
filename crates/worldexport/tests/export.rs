@@ -483,3 +483,45 @@ fn run_export_from_json_request() {
     assert!(worldexport::run_export(world(), &bad, &dir, &no_progress).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn invalid_requests_are_rejected() {
+    let out = worldexport::Output::memory();
+    let rejected = [
+        r#"{"type":"heightmap","raster":{"width":16,"height":16},"format":"r16","options":{"scale":{"mode":"metres","offset":0,"scale":0}}}"#,
+        r#"{"type":"colorMap","layer":"elevation","raster":{"width":70000,"height":16}}"#,
+        r#"{"type":"demTiles","options":{"maxZoom":0,"tileSize":100000}}"#,
+    ];
+    for r in rejected {
+        let req: ExportRequest = serde_json::from_str(r).unwrap_or_else(|e| panic!("{r}: {e}"));
+        let result = worldexport::run_export_to(world(), &req, &out, &no_progress);
+        assert!(
+            matches!(result, Err(worldexport::Error::Invalid(_))),
+            "{r}: {result:?}"
+        );
+    }
+    let infinite_crop = RasterSpec::new(Projection::Equirectangular, 16, 16).with_crop(Some([
+        0.0,
+        0.0,
+        f64::INFINITY,
+        1.0,
+    ]));
+    assert!(infinite_crop.validate().is_err());
+    assert!(worldexport::tiff::TiffStream::new(Vec::new(), 16, 0, None).is_err());
+}
+
+#[test]
+fn run_export_fails_when_a_file_cannot_be_placed() {
+    let dir = std::env::temp_dir().join(format!("terraforge-export-place-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("cells.csv").join("inside")).unwrap();
+    let req: ExportRequest =
+        serde_json::from_str(r#"{"type":"dataCsv","fields":["elevation"]}"#).unwrap();
+    let result = worldexport::run_export(world(), &req, &dir, &no_progress);
+    assert!(
+        matches!(result, Err(worldexport::Error::Io(_))),
+        "{result:?}"
+    );
+    assert!(!dir.join("cells.csv.part").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
