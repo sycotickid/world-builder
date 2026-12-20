@@ -82,6 +82,9 @@ pub struct PlateState {
     pub alive: bool,
     /// Time of the plate's last birth, rift or assembly (drives rifting incubation).
     pub born_myr: f64,
+    /// Rifting clock (`born_myr`) of the continent before its last rift, while the plate
+    /// is one of that rift's halves.
+    pub rift_prior_myr: Option<f64>,
     /// Mantle-convection drive (rad/Myr rotation vector), a slowly wandering random walk
     /// redrawn at plate reorganisations.
     pub drive: Vec3,

@@ -31,6 +31,15 @@ use super::{
     is_cont, rad_per_myr_to_cm_per_yr,
 };
 
+/// Continental collision between two plates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Contact {
+    /// Accumulated collision area (steradians, decaying).
+    pub area: f64,
+    /// When the two plates' continents first met in this collision (Myr).
+    pub since_myr: f64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EventKind {
     Rift,
@@ -70,8 +79,8 @@ pub struct SimState {
     pub plates: Vec<PlateState>,
     pub hotspots: Vec<Vec3>,
     pub co2_ppm: f64,
-    /// Accumulated collision area between plate pairs (steradians, decaying).
-    pub contact: BTreeMap<(u16, u16), f64>,
+    /// Continental collision between plate pairs.
+    pub contact: BTreeMap<(u16, u16), Contact>,
     pub events: Vec<TectonicEvent>,
     /// Lagrangian reference crust (state at the last resample). Current crust is looked up
     /// through each plate's accumulated rotation, so sub-cell motion accumulates exactly.
@@ -95,7 +104,8 @@ pub struct SimState {
     pub upl: Vec<f32>,
     /// Sea level on the isostasy datum (m), from the conserved ocean water volume.
     pub sea_level: f32,
-    /// Ocean water volume (m·sr) that eustatic sea level conserves.
+    /// Ocean water volume (m·sr) that eustatic sea level conserves: the volume that fills the
+    /// starting basins to the configured ocean fraction.
     pub water_volume: f64,
     /// Seed of the drifting mantle swells (dynamic topography); fixed for the timeline.
     pub dyn_seed: u64,
@@ -112,6 +122,23 @@ pub struct SimState {
     pub basalt_pending: Vec<f32>,
     /// Continental mass budget since the start of the timeline (diagnostic only).
     pub ledger: super::ledger::Ledger,
+    /// When the current supercontinent (a landmass with ≥ `SUPERCONTINENT_SHARE` of the
+    /// continental crust) assembled, while there is one: the mantle under it warms from then.
+    pub supercontinent_since_myr: Option<f64>,
+    /// Where the upwelling under the current or last supercontinent stands (mantle frame).
+    pub upwelling_center: Vec3,
+    /// Strength of that upwelling (0…1).
+    pub upwelling: f64,
+}
+
+/// The subduction girdle of every connected landmass (`SimState::landmass_girdle`).
+pub struct LandmassGirdle {
+    /// Landmass of each cell (`u32::MAX` for ocean).
+    pub component: Vec<u32>,
+    /// Area of each landmass (steradians).
+    pub area: Vec<f64>,
+    /// Share of each landmass's coast ringed by subduction (0…1).
+    pub share: Vec<f64>,
 }
 
 /// Per-plate area totals (steradians) and area-weighted centroid sums.
@@ -249,7 +276,6 @@ pub struct SimParams {
     pub mantle_heat: f64,
     pub co2_tectonic: bool,
     pub co2_base: f64,
-    pub ocean_fraction: f64,
 }
 
 impl SimParams {
@@ -261,7 +287,6 @@ impl SimParams {
             mantle_heat: cfg.tectonics.mantle_heat.clamp(0.1, 4.0),
             co2_tectonic: cfg.atmosphere.co2_evolution == crate::config::Co2Evolution::Tectonic,
             co2_base: cfg.atmosphere.co2_ppm,
-            ocean_fraction: cfg.planet.ocean_fraction,
         }
     }
 }
@@ -359,6 +384,9 @@ struct Cell {
     /// Collision between (winner, loser) plates, if any.
     collision: Option<(u16, u16)>,
     src: u32,
+    /// Gap cell whose stratigraphy and volcanic record it takes from the previous step's
+    /// state (itself when a gap persists, a neighbour when one fills it); `u32::MAX` if none.
+    fill: u32,
 }
 
 impl SimState {
@@ -389,8 +417,10 @@ impl SimState {
         super::surface::step(self, mesh, params);
         self.book(mesh, 4, &mut volume);
         self.write_back();
+        let girdle = self.landmass_girdle(mesh, params.radius_km);
+        self.track_supercontinent(mesh, &girdle, dt);
         self.update_kinematics(mesh, params, k);
-        let changed = self.plate_events(mesh, params, k);
+        let changed = self.plate_events(mesh, params, k, &girdle);
         self.since_resample += 1;
         if changed || self.since_resample >= RESAMPLE_EVERY {
             self.smooth_plate_boundaries(mesh);
@@ -641,6 +671,7 @@ impl SimState {
                     upl: rf.upl[s],
                     collision: None,
                     src: s as u32,
+                    fill: u32::MAX,
                 };
                 match nf {
                     0 => {
@@ -677,6 +708,7 @@ impl SimState {
                                 upl: st.upl[c],
                                 collision: None,
                                 src: u32::MAX,
+                                fill: u32::MAX,
                             }
                         } else if torn
                             && is_cont(st.crust[c])
@@ -695,20 +727,65 @@ impl SimState {
                                 upl: st.upl[c],
                                 collision: None,
                                 src: u32::MAX,
+                                fill: u32::MAX,
                             }
-                        } else {
+                        } else if st.src[c] == u32::MAX
+                            && st.plate[c] == plate
+                            && st.crust[c] == CrustType::Oceanic as u8
+                        {
+                            // Still a gap since the last step: the crust that filled it keeps
+                            // ageing until the next resample makes it part of the reference.
                             Cell {
                                 plate,
-                                crust: CrustType::Oceanic as u8,
-                                age: 0.0,
-                                thick: OCEAN_THICKNESS,
-                                uplift: 0.0,
-                                surf: ridge_surf,
-                                sed: 0.0,
-                                exhum: 0.0,
-                                upl: 0.0,
+                                crust: st.crust[c],
+                                age: st.age[c],
+                                thick: st.thick[c],
+                                uplift: st.uplift[c],
+                                surf: st.surf[c],
+                                sed: st.sed[c],
+                                exhum: st.exhum[c],
+                                upl: st.upl[c],
                                 collision: None,
                                 src: u32::MAX,
+                                fill: c as u32,
+                            }
+                        } else {
+                            // New ocean floor only where the plates around the gap move apart.
+                            // Along a transform or a convergent boundary the gap is a
+                            // cell-scale rounding hole (paired with an overlap nearby), and
+                            // the neighbouring ocean floor fills it.
+                            let fill = (gap_opening(mesh, st, c) <= 0.0)
+                                .then(|| fill_source(mesh, st, c, plate))
+                                .flatten();
+                            match fill {
+                                Some(f) => Cell {
+                                    plate,
+                                    crust: CrustType::Oceanic as u8,
+                                    age: st.age[f],
+                                    thick: st.thick[f],
+                                    uplift: 0.0,
+                                    surf: st.surf[f],
+                                    sed: st.sed[f],
+                                    exhum: 0.0,
+                                    upl: 0.0,
+                                    collision: None,
+                                    src: u32::MAX,
+                                    fill: f as u32,
+                                },
+                                None => Cell {
+                                    plate,
+                                    crust: CrustType::Oceanic as u8,
+                                    age: 0.0,
+                                    thick: OCEAN_THICKNESS,
+                                    uplift: 0.0,
+                                    surf: ridge_surf,
+                                    sed: 0.0,
+                                    exhum: 0.0,
+                                    upl: 0.0,
+                                    collision: None,
+                                    src: u32::MAX,
+                                    fill: u32::MAX,
+                                },
                             }
                         }
                     }
@@ -747,6 +824,20 @@ impl SimState {
                 }
             })
             .collect();
+        // Columns of the cells that fill other gaps, read before any is overwritten.
+        let filled: Vec<(usize, super::strata::Column)> = cells
+            .iter()
+            .enumerate()
+            .filter(|(c, cell)| cell.fill != u32::MAX && cell.fill as usize != *c)
+            .map(|(c, cell)| {
+                let col = self
+                    .strata
+                    .get(cell.fill as usize)
+                    .copied()
+                    .unwrap_or_default();
+                (c, col)
+            })
+            .collect();
         for (c, cell) in cells.iter().enumerate() {
             self.plate[c] = cell.plate;
             self.crust[c] = cell.crust;
@@ -758,10 +849,14 @@ impl SimState {
             self.exhum[c] = cell.exhum;
             self.upl[c] = cell.upl;
             // Stratigraphy follows the parcel (looked up here rather than carried in `Cell`):
-            // copied crust takes its reference column, a rift keeps its own, new ocean
-            // floor starts bare.
+            // copied crust takes its reference column, a rift or a persisting gap keeps its
+            // own, a filled gap takes its neighbour's, new ocean floor starts bare.
             if self.strata.len() == n {
-                if cell.src != u32::MAX {
+                if cell.fill != u32::MAX {
+                    if let Ok(i) = filled.binary_search_by_key(&c, |x| x.0) {
+                        self.strata[c] = filled[i].1;
+                    }
+                } else if cell.src != u32::MAX {
                     self.strata[c] = self
                         .reference
                         .strata
@@ -775,13 +870,20 @@ impl SimState {
             // The volcanic record rides with the reference crust (kept out of `Cell` to keep
             // the advection pass lean): a rift gap keeps its own, new ocean floor has none.
             self.volc[c] = match cell.src {
-                u32::MAX if is_cont(cell.crust) => self.volc[c],
+                u32::MAX if cell.fill as usize == c || is_cont(cell.crust) => self.volc[c],
                 u32::MAX => Volc::NONE,
                 s => self.reference.volc[s as usize],
             };
             self.src[c] = cell.src;
             if let Some((a, b)) = cell.collision {
-                *self.contact.entry((a.min(b), a.max(b))).or_insert(0.0) += mesh.area[c];
+                let since_myr = self.time_myr;
+                self.contact
+                    .entry((a.min(b), a.max(b)))
+                    .or_insert(Contact {
+                        area: 0.0,
+                        since_myr,
+                    })
+                    .area += mesh.area[c];
             }
         }
     }
@@ -1326,6 +1428,7 @@ impl SimState {
         }
         let (k_slab, k_ridge, k_coll, k_suct) =
             (cm(4.5) * mh, cm(1.5) * mh, cm(20.0), cm(1.0) * mh);
+        let dispersal = self.dispersal_flow(mesh, cm(DISPERSAL_CM_PER_YR) * mh);
         let relax = 1.0 - math::exp(-dt / 8.0);
         let decay = math::exp(-dt / 35.0);
         let tau_d = 70.0;
@@ -1367,7 +1470,7 @@ impl SimState {
                     math::scale(force, 1.0 / drag),
                     math::scale(pl.drive, 1.0 / (1.0 + 1.5 * cf)),
                 ),
-                pl.boost,
+                math::add(pl.boost, dispersal[p]),
             );
             let w = math::add(pl.w, math::scale(math::sub(target, pl.w), relax));
             let om = math::len(w);
@@ -1415,6 +1518,229 @@ impl SimState {
         s
     }
 
+    /// Whether cell `c` lies on a trench: its floor sinks there, or another plate's slab
+    /// sinks beneath it (continental collisions excluded).
+    fn on_trench(&self, mesh: &SphereMesh, c: usize) -> bool {
+        let kind = self.boundary[c];
+        if kind == Boundary::Subduction as u8 {
+            return true;
+        }
+        kind == Boundary::Convergent as u8
+            && !(is_cont(self.crust[c])
+                && mesh.neighbors(c).iter().any(|&nb| {
+                    let nb = nb as usize;
+                    self.plate[nb] != self.plate[c] && is_cont(self.crust[nb])
+                }))
+    }
+
+    /// The subduction girdle of every connected landmass: the share of its coast (0…1) that
+    /// trenches within `GIRDLE_REACH_KM` (in mesh hops) pull outward in balanced, opposing
+    /// directions.
+    /// Rollback at a trench pulls the margin in front of it toward the trench, and pulls on
+    /// opposite coasts cancel in the landmass's motion and stretch it instead. A
+    /// supercontinent ringed by subduction scores near 1, one trench along one coast near 0
+    /// (Collins 2003; Yoshida 2013).
+    pub fn landmass_girdle(&self, mesh: &SphereMesh, radius_km: f64) -> LandmassGirdle {
+        let (component, components) = graph::components(mesh, |c| is_cont(self.crust[c]));
+        let area = components
+            .iter()
+            .map(|cells| cells.iter().map(|&c| mesh.area[c as usize]).sum())
+            .collect();
+        if self.boundary.len() != mesh.len() {
+            let share = vec![0.0; components.len()];
+            return LandmassGirdle {
+                component,
+                area,
+                share,
+            };
+        }
+        let reach = (GIRDLE_REACH_KM / (radius_km * mesh.spacing))
+            .round()
+            .max(1.0) as u8;
+        let mut frontier: Vec<usize> = (0..mesh.len())
+            .filter(|&c| self.on_trench(mesh, c))
+            .collect();
+        let mut trench_hops = vec![u8::MAX; mesh.len()];
+        for &c in &frontier {
+            trench_hops[c] = 0;
+        }
+        for hop in 1..=reach {
+            let mut next = Vec::new();
+            for &c in &frontier {
+                for &nb in mesh.neighbors(c) {
+                    let nb = nb as usize;
+                    if trench_hops[nb] == u8::MAX {
+                        trench_hops[nb] = hop;
+                        next.push(nb);
+                    }
+                }
+            }
+            frontier = next;
+        }
+        let share = components
+            .iter()
+            .map(|cells| {
+                let (mut coast, mut girdled) = (0.0, 0.0);
+                let mut net_pull = [0.0; 3];
+                for &c in cells {
+                    let c = c as usize;
+                    let point = mesh.points[c];
+                    let mut outward = [0.0; 3];
+                    for &nb in mesh.neighbors(c) {
+                        let nb = nb as usize;
+                        if !is_cont(self.crust[nb]) {
+                            outward = math::add(outward, tangent_to(point, mesh.points[nb]));
+                        }
+                    }
+                    if math::len(outward) < 1e-12 {
+                        continue;
+                    }
+                    let length = math::sqrt(mesh.area[c]);
+                    coast += length;
+                    if trench_hops[c] <= reach {
+                        girdled += length;
+                        let torque = math::cross(point, math::normalize(outward));
+                        net_pull = math::add(net_pull, math::scale(torque, length));
+                    }
+                }
+                if coast > 0.0 {
+                    ((girdled - math::len(net_pull)) / coast).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        LandmassGirdle {
+            component,
+            area,
+            share,
+        }
+    }
+
+    /// Records when the current supercontinent assembled (cleared once none remains) and
+    /// advances the upwelling under it: the mantle under the supercontinent warms toward
+    /// `INSULATION_SHARE + (1 − INSULATION_SHARE) × girdle` over `WARMING_MYR`, from
+    /// insulation and the return flow of its subduction girdle, and cools as slowly once it
+    /// has dispersed. The upwelling stays where the supercontinent last stood in the mantle.
+    fn track_supercontinent(&mut self, mesh: &SphereMesh, girdle: &LandmassGirdle, dt: f64) {
+        let total: f64 = girdle.area.iter().sum();
+        let supercontinent = (0..girdle.area.len())
+            .find(|&landmass| total > 0.0 && girdle.area[landmass] >= SUPERCONTINENT_SHARE * total);
+        let target = match supercontinent {
+            Some(landmass) => {
+                let mut center = [0.0; 3];
+                for (c, &component) in girdle.component.iter().enumerate() {
+                    if component as usize == landmass {
+                        center = math::add(center, math::scale(mesh.points[c], mesh.area[c]));
+                    }
+                }
+                self.upwelling_center = math::normalize(center);
+                self.supercontinent_since_myr.get_or_insert(self.time_myr);
+                INSULATION_SHARE + (1.0 - INSULATION_SHARE) * girdle.share[landmass]
+            }
+            None => {
+                self.supercontinent_since_myr = None;
+                0.0
+            }
+        };
+        let relax = 1.0 - math::exp(-dt / WARMING_MYR);
+        self.upwelling += (target - self.upwelling) * relax;
+    }
+
+    /// Per plate, the rotation (rad/Myr) that carries its continental crust away from the
+    /// upwelling under the current or last supercontinent: the upwelling spreads beneath the
+    /// landmass and rollback of the girdle's trenches pulls each margin toward its trench
+    /// (Gurnis 1988; Collins 2003; Zhong et al. 2007). The flow is the surface pattern of a
+    /// degree-1 cell, `speed` × the upwelling's strength × sin θ at angle θ from it: still
+    /// over the upwelling, fastest across the girdle, converging on the far side where the
+    /// next supercontinent can gather (extroversion; Murphy & Nance 2003). A plate carrying
+    /// the whole landmass straddles the upwelling and is stretched instead (the rifting
+    /// rate); once it rifts, its fragments drift apart.
+    fn dispersal_flow(&self, mesh: &SphereMesh, speed: f64) -> Vec<Vec3> {
+        let mut flow = vec![[0.0; 3]; self.plates.len()];
+        if self.upwelling < 1e-3 {
+            return flow;
+        }
+        let mut continental = vec![(0.0, [0.0; 3]); self.plates.len()];
+        for c in 0..mesh.len() {
+            if is_cont(self.crust[c]) {
+                let entry = &mut continental[self.plate[c] as usize];
+                entry.0 += mesh.area[c];
+                entry.1 = math::add(entry.1, math::scale(mesh.points[c], mesh.area[c]));
+            }
+        }
+        let minimum = 0.005 * 4.0 * math::PI;
+        for (plate, (area, sum)) in continental.into_iter().enumerate() {
+            if area < minimum {
+                continue;
+            }
+            let centroid = math::normalize(sum);
+            let axis = math::cross(self.upwelling_center, centroid);
+            if math::len(axis) < 1e-6 {
+                continue;
+            }
+            flow[plate] = math::scale(axis, speed * self.upwelling);
+        }
+        flow
+    }
+
+    /// Per plate, the subduction girdle of the landmass holding most of its continental
+    /// crust (`landmass_girdle`; 0 for plates without continental crust), and whether that
+    /// landmass is a supercontinent.
+    fn plate_girdle(
+        &self,
+        mesh: &SphereMesh,
+        landmass_girdle: &LandmassGirdle,
+    ) -> Vec<(f64, bool)> {
+        let total: f64 = landmass_girdle.area.iter().sum();
+        let mut share: BTreeMap<(u16, u32), f64> = BTreeMap::new();
+        for (c, &landmass) in landmass_girdle.component.iter().enumerate() {
+            if landmass != u32::MAX {
+                *share.entry((self.plate[c], landmass)).or_insert(0.0) += mesh.area[c];
+            }
+        }
+        let mut largest = vec![(0.0, 0.0, false); self.plates.len()];
+        for ((plate, landmass), area) in share {
+            let entry = &mut largest[plate as usize];
+            if area > entry.0 {
+                let landmass = landmass as usize;
+                let supercontinent = landmass_girdle.area[landmass] >= SUPERCONTINENT_SHARE * total;
+                *entry = (area, landmass_girdle.share[landmass], supercontinent);
+            }
+        }
+        largest
+            .into_iter()
+            .map(|(_, girdle, supercontinent)| (girdle, supercontinent))
+            .collect()
+    }
+
+    /// Area of the divergent boundary cells between each plate pair in `pairs`.
+    fn spreading_between(
+        &self,
+        mesh: &SphereMesh,
+        pairs: &[(u16, u16)],
+    ) -> BTreeMap<(u16, u16), f64> {
+        let mut spreading = BTreeMap::new();
+        if pairs.is_empty() || self.boundary.len() != mesh.len() {
+            return spreading;
+        }
+        for c in 0..mesh.len() {
+            if self.boundary[c] != Boundary::Divergent as u8 {
+                continue;
+            }
+            let own = self.plate[c];
+            let across = mesh
+                .neighbors(c)
+                .iter()
+                .map(|&nb| self.plate[nb as usize])
+                .find(|&q| q != own && pairs.contains(&(own.min(q), own.max(q))));
+            if let Some(q) = across {
+                *spreading.entry((own.min(q), own.max(q))).or_insert(0.0) += mesh.area[c];
+            }
+        }
+        spreading
+    }
+
     /// Relabels every cell of plate `gone` as `keep` and retires `gone`.
     fn merge_plate(&mut self, gone: usize, keep: usize) {
         for c in 0..self.plate.len() {
@@ -1434,6 +1760,7 @@ impl SimState {
             w,
             alive: true,
             born_myr: self.time_myr,
+            rift_prior_myr: None,
             drive,
             boost,
         };
@@ -1454,7 +1781,13 @@ impl SimState {
         (self.plates.len() - 1) as u16
     }
 
-    fn plate_events(&mut self, mesh: &SphereMesh, params: &SimParams, key: Key) -> bool {
+    fn plate_events(
+        &mut self,
+        mesh: &SphereMesh,
+        params: &SimParams,
+        key: Key,
+        landmass_girdle: &LandmassGirdle,
+    ) -> bool {
         let mut changed = false;
         let dt = params.dt;
         let mh = params.mantle_heat;
@@ -1472,13 +1805,25 @@ impl SimState {
         let ready: Vec<(u16, u16)> = self
             .contact
             .iter()
-            .filter(|(_, v)| **v > merge_area)
+            .filter(|(_, v)| v.area > merge_area)
             .map(|(k, _)| *k)
             .collect();
+        let spreading = self.spreading_between(mesh, &ready);
         for (a, b) in ready {
+            let (contact, met_myr) = self
+                .contact
+                .get(&(a, b))
+                .map_or((0.0, self.time_myr), |v| (v.area, v.since_myr));
+            let spreading_area = spreading.get(&(a, b)).copied().unwrap_or(0.0);
             let (a, b) = (a as usize, b as usize);
             if !self.plates[a].alive || !self.plates[b].alive {
                 self.contact.remove(&(a as u16, b as u16));
+                continue;
+            }
+            // Plates still spreading apart along more of their shared boundary than they
+            // collide on do not weld: the far end of a scissor-opening rift buckles into a
+            // fold belt (the Pyrenees as Biscay opened) while the rift keeps opening.
+            if spreading_area > contact {
                 continue;
             }
             let (keep, gone) = if stats.area[a] >= stats.area[b] {
@@ -1492,11 +1837,35 @@ impl SimState {
             let mix = |x: Vec3, y: Vec3| math::add(math::scale(x, fk), math::scale(y, fg));
             self.plates[keep].w = mix(self.plates[keep].w, self.plates[gone].w);
             self.plates[keep].drive = mix(self.plates[keep].drive, self.plates[gone].drive);
-            self.plates[keep].boost = [0.0; 3];
-            // A major assembly partly restarts the rifting clock (thermal blanketing).
-            if stats.cont_area[gone] > 0.03 * sphere {
+            // A docking terrane joins the drift a rift started; a continent-continent
+            // collision stops it.
+            self.plates[keep].boost =
+                if stats.cont_area[gone].min(stats.cont_area[keep]) > 0.03 * sphere {
+                    [0.0; 3]
+                } else {
+                    mix(self.plates[keep].boost, self.plates[gone].boost)
+                };
+            // The rifting clock belongs to the larger continent, whichever plate keeps the
+            // id. A major assembly restarts it from when the two continents met: the mantle
+            // under the joined continent warms from then on (thermal blanketing), so
+            // continents that touched from the start keep their clock. Halves of a rift
+            // whose continents collide again within a failed rift's lifetime never opened
+            // an ocean between them or vented that heat: they keep the clock they had
+            // before the rift.
+            let failed_rift = self.plates[keep].born_myr == self.plates[gone].born_myr
+                && met_myr - self.plates[keep].born_myr < FAILED_RIFT_MYR
+                && self.plates[keep].rift_prior_myr.is_some()
+                && self.plates[keep].rift_prior_myr == self.plates[gone].rift_prior_myr;
+            if stats.cont_area[gone] > stats.cont_area[keep] {
+                self.plates[keep].born_myr = self.plates[gone].born_myr;
+            }
+            if failed_rift {
+                if let Some(prior) = self.plates[keep].rift_prior_myr {
+                    self.plates[keep].born_myr = prior;
+                }
+            } else if stats.cont_area[gone].min(stats.cont_area[keep]) > 0.03 * sphere {
                 let b = &mut self.plates[keep].born_myr;
-                *b = b.max(self.time_myr - 40.0);
+                *b = b.max(met_myr);
             }
             let mut loc = [0.0; 3];
             for c in 0..mesh.len() {
@@ -1526,45 +1895,78 @@ impl SimState {
             changed = true;
         }
         for v in self.contact.values_mut() {
-            *v *= 0.85;
+            v.area *= 0.85;
         }
-        self.contact.retain(|_, v| *v > 1e-9);
+        self.contact.retain(|_, v| v.area > 1e-9);
 
         // Rifting: large continental plates break up after a randomised incubation
         // (supercontinent instability); big oceanic plates split when plates are scarce.
         let a_min = 0.03 * sphere;
         let alive_count = self.alive_plates();
         let starved = (alive_count as u32) < self.target_plates;
+        let plate_girdle = self.plate_girdle(mesh, landmass_girdle);
         for p in 0..self.plates.len() {
             if alive_count >= 40 || !self.plates[p].alive {
                 continue;
             }
             let age = self.time_myr - self.plates[p].born_myr;
+            let (girdle, in_supercontinent) = plate_girdle[p];
             let cont = stats.cont_area[p] >= a_min;
-            let ocean_big = stats.area[p] > if starved { 0.08 } else { 0.22 } * sphere
+            // The ocean floor a plate carries splits off once it is as large as the largest
+            // oceanic plates, whether or not the plate also carries a continent: sutures
+            // would otherwise weld plates into one spanning most of the globe.
+            let ocean_big = stats.area[p] - stats.cont_area[p]
+                > if starved { 0.08 } else { 0.22 } * sphere
                 && age > if starved { 10.0 } else { 50.0 };
             if !cont && !ocean_big {
                 continue;
             }
-            let prob = if cont {
+            let mut did = false;
+            if cont {
                 // Per-plate incubation time, stable for the plate's lifetime.
                 let pk = Key(0x7269_6674 ^ (p as u64) ^ self.plates[p].born_myr.to_bits());
                 let t0 = 20.0 + 80.0 * pk.unit(0, 0, 0);
+                // Every plate holding part of a supercontinent sits on the mantle that has
+                // warmed under it since it assembled, rift halves included.
+                let age = match self.supercontinent_since_myr {
+                    Some(since) if in_supercontinent => age.max(self.time_myr - since),
+                    _ => age,
+                };
                 let ramp = math::smoothstep(t0, t0 + 60.0, age);
-                dt / 220.0 * mh * (stats.cont_area[p] / a_min).min(4.0) * ramp
-            } else if starved {
-                dt / 20.0 * mh
-            } else {
-                dt / 250.0 * mh
-            };
-            if key.unit(p as u64, 21, 0) >= prob {
-                continue;
+                // The mantle under the continent keeps warming while it stays whole, so the
+                // rifting rate grows past the ramp. Part of the warming is insulation; the
+                // rest is the return flow of the subduction girdle, which rises under the
+                // landmass only as far as trenches ring it (Zhong et al. 2007; Heron &
+                // Lowman 2011). Rollback of the girdle's trenches also stretches the
+                // landmass directly, from the moment it is ringed (Collins 2003).
+                let upwelling = INSULATION_SHARE + (1.0 - INSULATION_SHARE) * girdle;
+                let warming = 1.0 + (age - t0 - 60.0).max(0.0) / WARMING_MYR * upwelling;
+                let rollback = 1.0 + ROLLBACK_GAIN * girdle;
+                let prob = dt / 220.0
+                    * mh
+                    * (stats.cont_area[p] / a_min).min(4.0)
+                    * ramp
+                    * warming
+                    * rollback;
+                if key.unit(p as u64, 21, 0) < prob {
+                    did = self.rift_continent(mesh, params, key, p, &stats, girdle);
+                }
             }
-            let did = if cont {
-                self.rift_continent(mesh, params, key, p, &stats)
-            } else {
-                self.rift_ocean(mesh, params, key, p, &stats)
-            };
+            if !did && ocean_big {
+                let prob = if starved {
+                    dt / 20.0 * mh
+                } else {
+                    dt / 250.0 * mh
+                };
+                if key.unit(p as u64, 24, 0) < prob {
+                    // Shedding ocean floor leaves a continent's rifting clock running.
+                    let born = self.plates[p].born_myr;
+                    did = self.rift_ocean(mesh, params, key, p, &stats);
+                    if cont {
+                        self.plates[p].born_myr = born;
+                    }
+                }
+            }
             if did {
                 changed = true;
                 if !starved {
@@ -1775,6 +2177,7 @@ impl SimState {
         key: Key,
         p: usize,
         stats: &PlateStats,
+        girdle: f64,
     ) -> bool {
         let pu = p as u64;
         let mut c0 = math::normalize(stats.cont_c[p]);
@@ -1875,7 +2278,13 @@ impl SimState {
                 }
             }
             let k_crat = 4.0;
-            let score = cross_a * (1.25 - bal) - 0.7 * weak + k_crat * crat;
+            // A cut that would close behind its pole re-welds the halves at once: weigh the
+            // closing crust like craton.
+            let (_, closing) = rift_opening(mesh, &cont_cells, o, m, band + RIFT_WOBBLE);
+            // Under girdle tension the landmass fails first along its weak belts: old
+            // sutures, arcs and earlier rifts (the Wilson cycle reopens old oceans).
+            let k_weak = 0.7 * (1.0 + girdle);
+            let score = cross_a * (1.25 - bal) - k_weak * weak + k_crat * (crat + closing);
             if best.as_ref().is_none_or(|b| score < b.0) {
                 best = Some((score, o, m, crat));
             }
@@ -1893,12 +2302,14 @@ impl SimState {
             return false;
         }
         let nseed = key.derive("rift-noise").child(pu).0;
-        let wobble = |q: Vec3| 0.05 * noise::fbm(nseed, math::scale(q, 2.5), 3, 2.0, 0.5);
+        let wobble = |q: Vec3| RIFT_WOBBLE * noise::fbm(nseed, math::scale(q, 2.5), 3, 2.0, 0.5);
         let s = cm_per_yr_to_rad_per_myr(2.0 + 3.0 * key.unit(pu, 23, 0), params.radius_km)
             * params.mantle_heat;
         let w_old = self.plates[p].w;
         let drive = self.plates[p].drive;
+        let rift_prior = Some(self.plates[p].born_myr);
         self.plates[p].born_myr = self.time_myr;
+        self.plates[p].rift_prior_myr = rift_prior;
         let three = key.unit(pu, 53, 0) < 0.3;
         let mut arms_ok = false;
         let mut new_id = p as u16;
@@ -1961,8 +2372,11 @@ impl SimState {
                     if k == 0 {
                         self.plates[p].w = math::add(w_old, boost);
                         self.plates[p].boost = math::add(self.plates[p].boost, boost);
+                        self.plates[p].drive = math::add(drive, boost);
                     } else {
-                        *id = self.new_plate(math::add(w_old, boost), drive, boost);
+                        *id =
+                            self.new_plate(math::add(w_old, boost), math::add(drive, boost), boost);
+                        self.plates[*id as usize].rift_prior_myr = rift_prior;
                         new_id = *id;
                     }
                 }
@@ -1972,10 +2386,13 @@ impl SimState {
             }
         }
         if !arms_ok {
-            let r = math::scale(math::cross(o, m), 0.5 * s);
+            let (pole, _) = rift_opening(mesh, &cont_cells, o, m, band + RIFT_WOBBLE);
+            let r = math::scale(pole, 0.5 * s);
             self.plates[p].w = math::sub(w_old, r);
             self.plates[p].boost = math::sub(self.plates[p].boost, r);
-            let id = self.new_plate(math::add(w_old, r), drive, r);
+            self.plates[p].drive = math::sub(drive, r);
+            let id = self.new_plate(math::add(w_old, r), math::add(drive, r), r);
+            self.plates[id as usize].rift_prior_myr = rift_prior;
             new_id = id;
             for &c in &cells {
                 let q = mesh.points[c];
@@ -2065,7 +2482,15 @@ impl SimState {
                     side[c as usize] = to;
                 }
             }
-            moved = (0..mesh.len()).filter(|&c| side[c]).collect();
+            // The side carrying most of the continental crust keeps the plate and its
+            // rifting clock.
+            let continental_moved: f64 = (0..mesh.len())
+                .filter(|&c| self.plate[c] as usize == p && is_cont(self.crust[c]))
+                .map(|c| if side[c] { mesh.area[c] } else { -mesh.area[c] })
+                .sum();
+            moved = (0..mesh.len())
+                .filter(|&c| self.plate[c] as usize == p && side[c] == (continental_moved <= 0.0))
+                .collect();
         }
         if moved.is_empty() {
             return false;
@@ -2103,13 +2528,7 @@ pub fn isostasy(crust: u8, thick: f32, age: f32, g_rel: f32) -> f32 {
     if is_cont(crust) {
         400.0 + (thick - CONT_THICKNESS) * lift
     } else {
-        let a = age.max(0.0);
-        let depth = if a <= 80.0 {
-            2600.0 + 345.0 * a.sqrt()
-        } else {
-            2600.0 + 345.0 * 80f32.sqrt() + (a - 80.0) * 4.0
-        };
-        -depth.min(6500.0) + (thick - OCEAN_THICKNESS).max(0.0) * lift
+        -ocean_depth_gdh1(age) + (thick - OCEAN_THICKNESS).max(0.0) * lift
     }
 }
 
@@ -2132,6 +2551,206 @@ pub fn relax_stable(th: f32, tgt: f32, hops: u8, ef: f32, ek: f32) -> f32 {
     } else {
         th
     }
+}
+
+/// Rate (rad/Myr) at which the plates around gap cell `c` move apart: the largest, over pairs
+/// of plates within two cells, of the rate of change of the distance between their local
+/// crust centroids. Positive at a spreading ridge, about zero along a transform, negative
+/// where plates converge.
+fn gap_opening(mesh: &SphereMesh, st: &SimState, c: usize) -> f64 {
+    let mut ids = [u16::MAX; 8];
+    let mut sums = [[0.0f64; 3]; 8];
+    let mut k = 0;
+    let mut add = |x: usize| {
+        if st.src[x] == u32::MAX {
+            return;
+        }
+        let p = st.plate[x];
+        let i = match ids[..k].iter().position(|&q| q == p) {
+            Some(i) => i,
+            None if k < ids.len() => {
+                ids[k] = p;
+                k += 1;
+                k - 1
+            }
+            None => return,
+        };
+        sums[i] = math::add(sums[i], mesh.points[x]);
+    };
+    let mut ring = [u32::MAX; 64];
+    let mut nr = 0;
+    for &a in mesh.neighbors(c) {
+        for &b in std::iter::once(&a).chain(mesh.neighbors(a as usize)) {
+            if b as usize != c && !ring[..nr].contains(&b) && nr < ring.len() {
+                ring[nr] = b;
+                nr += 1;
+            }
+        }
+    }
+    for &x in &ring[..nr] {
+        add(x as usize);
+    }
+    let mut best = f64::NEG_INFINITY;
+    for i in 0..k {
+        for j in i + 1..k {
+            let (xi, xj) = (math::normalize(sums[i]), math::normalize(sums[j]));
+            let d = math::sub(xj, xi);
+            let len = math::len(d);
+            if len < 1e-12 {
+                continue;
+            }
+            let rel = math::sub(
+                st.plates[ids[j] as usize].velocity(xj),
+                st.plates[ids[i] as usize].velocity(xi),
+            );
+            best = best.max(math::dot(rel, d) / len);
+        }
+    }
+    best
+}
+
+/// Oceanic crust next to gap cell `c` to fill it from where the plates are not moving apart:
+/// the same plate's first oceanic neighbour, else any oceanic neighbour (previous step).
+fn fill_source(mesh: &SphereMesh, st: &SimState, c: usize, plate: u16) -> Option<usize> {
+    let nbs = mesh.neighbors(c);
+    let ocean = |x: usize| st.crust[x] == CrustType::Oceanic as u8;
+    nbs.iter()
+        .map(|&x| x as usize)
+        .find(|&x| st.plate[x] == plate && ocean(x))
+        .or_else(|| nbs.iter().map(|&x| x as usize).find(|&x| ocean(x)))
+}
+
+/// Distance (km) from a coast within which a trench's rollback pulls that margin: trenches
+/// lie ≈ 100–300 km off an Andean margin and farther behind a back-arc basin.
+const GIRDLE_REACH_KM: f64 = 400.0;
+
+/// Largest offset of a continental rift from its great circle (radians).
+const RIFT_WOBBLE: f64 = 0.05;
+/// Lifetime (Myr) of a failed continental rift: halves whose continents meet again sooner
+/// never opened an ocean between them (the Midcontinent Rift was active ≈ 25 Myr, Stein et
+/// al. 2018).
+const FAILED_RIFT_MYR: f64 = 50.0;
+/// Time (Myr) over which the warming mantle adds the base rifting rate again once a
+/// continent's incubation ramp is complete, under a landmass fully ringed by subduction: the
+/// mantle under a supercontinent warms by ≈ 100 K over ≈ 100–200 Myr (Coltice et al. 2007,
+/// *Geology* 35).
+const WARMING_MYR: f64 = 100.0;
+/// Share of that warming due to continental insulation alone; the rest is the return flow
+/// of the subduction girdle (Lenardic et al. 2005; Heron & Lowman 2011).
+const INSULATION_SHARE: f64 = 0.35;
+/// Rifting-rate gain from the extension that rollback of a full subduction girdle puts on
+/// the landmass inside it.
+const ROLLBACK_GAIN: f64 = 1.0;
+/// Share of the continental crust a connected landmass must hold for the mantle under it to
+/// drive dispersal of the whole assembly (the cadence measure's breakup level).
+const SUPERCONTINENT_SHARE: f64 = 0.65;
+/// Speed (cm/yr) of the dispersal flow 90° from the upwelling of a warmed supercontinent
+/// fully ringed by subduction: trenches retreat ≈ 1–4 cm/yr (Schellart et al. 2008), and
+/// Pangaea's fragments first drifted apart at ≈ 1–3 cm/yr.
+const DISPERSAL_CM_PER_YR: f64 = 2.0;
+
+/// Angular distance (radians) from a rift's Euler pole within which the crossing opens
+/// too slowly to part before the rift's drift decays: the halves pivot there, stay joined
+/// and weld back.
+const RIFT_PIVOT_RAD: f64 = 0.35;
+
+/// Continental area of a crossing (angle along the cut, area) on its opening side within
+/// the pivot distance of the pole at angle `pole` or of its antipode.
+fn pivoting(crossing: &[(f64, f64)], pole: f64) -> f64 {
+    crossing
+        .iter()
+        .filter(|cell| {
+            let from_pole = (cell.0 - pole).rem_euclid(math::TAU);
+            from_pole < RIFT_PIVOT_RAD
+                || (from_pole > math::PI - RIFT_PIVOT_RAD && from_pole <= math::PI)
+        })
+        .map(|cell| cell.1)
+        .sum()
+}
+
+/// Distance (cells) between a rift's Euler pole and the continent's end along the rift.
+const RIFT_POLE_MARGIN_CELLS: f64 = 2.0;
+
+/// Euler pole of a two-armed rift through `o` with cut-plane normal `m`, and the
+/// continental area on the cut that it would close. The pole lies on the cut's great circle,
+/// 90° from `o` when the whole crossing opens about that point; otherwise just beyond one end
+/// of the crossing, so the rift opens like a zipper from the pole (South Atlantic, Red Sea)
+/// instead of closing scissor-like beyond it. A crossing longer than a half circle cannot open
+/// whole about any pole: the part past it closes. Crust near the pole or its antipode counts
+/// as closing too, since it pivots instead of parting (`pivoting`).
+fn rift_opening(
+    mesh: &SphereMesh,
+    cont_cells: &[usize],
+    o: Vec3,
+    m: Vec3,
+    band: f64,
+) -> (Vec3, f64) {
+    let along = math::cross(m, o);
+    let mut crossing: Vec<(f64, f64)> = cont_cells
+        .iter()
+        .filter(|&&c| math::dot(mesh.points[c], m).abs() < band)
+        .map(|&c| {
+            let q = mesh.points[c];
+            let angle = math::atan2(math::dot(q, along), math::dot(q, o));
+            (angle.rem_euclid(math::TAU), mesh.area[c])
+        })
+        .collect();
+    let pole_at = |angle: f64| {
+        math::add(
+            math::scale(o, math::cos(angle)),
+            math::scale(along, math::sin(angle)),
+        )
+    };
+    let quarter_back = 1.5 * math::PI;
+    if crossing.is_empty() {
+        return (pole_at(quarter_back), 0.0);
+    }
+    crossing.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // The continent starts after the widest empty arc of the circle.
+    let count = crossing.len();
+    let (mut gap, mut start) = (0.0, 0);
+    for index in 0..count {
+        let next = crossing[(index + 1) % count].0;
+        let width = (next - crossing[index].0).rem_euclid(math::TAU);
+        let width = if count == 1 { math::TAU } else { width };
+        if width > gap {
+            gap = width;
+            start = (index + 1) % count;
+        }
+    }
+    let begin = crossing[start].0;
+    let extent = math::TAU - gap;
+    let margin = RIFT_POLE_MARGIN_CELLS * mesh.spacing;
+    if extent <= math::PI - 2.0 * margin {
+        // Pole angles that open the whole crossing, measured from `begin`; prefer 90° from `o`.
+        let (from, to) = (extent - math::PI + margin, -margin);
+        let preferred = (quarter_back - begin + math::PI).rem_euclid(math::TAU) - math::PI;
+        let pole = begin + preferred.clamp(from, to);
+        return (pole_at(pole), pivoting(&crossing, pole));
+    }
+    let pole = begin - margin;
+    let closing: f64 = crossing
+        .iter()
+        .filter(|cell| (cell.0 - pole).rem_euclid(math::TAU) > math::PI)
+        .map(|cell| cell.1)
+        .sum();
+    (pole_at(pole), closing + pivoting(&crossing, pole))
+}
+
+/// Depth of sediment-free oceanic basement below the ridge datum (m) for floor of
+/// `age_myr`: the GDH1 plate model of Stein & Stein (1992), fitted jointly to depth and
+/// heat flow. Half-space √t subsidence while the plate is young, then an exponential
+/// approach to 5651 m once the 95 km plate has cooled through, so old floor flattens
+/// instead of deepening forever.
+#[inline]
+pub fn ocean_depth_gdh1(age_myr: f32) -> f32 {
+    let t = f64::from(age_myr.max(0.0));
+    let d = if t < 20.0 {
+        2600.0 + 365.0 * math::sqrt(t)
+    } else {
+        5651.0 - 2473.0 * math::exp(-0.0278 * t)
+    };
+    d as f32
 }
 
 /// Unit tangent at `p` pointing toward `q`.
@@ -2186,20 +2805,21 @@ pub fn margin_target(hops: u8, craton: bool) -> f32 {
     // A graded ramp keeps elevation monotonic in distance from the coast, so wherever the
     // sea-level solve lands it cuts the continent along a margin-parallel contour.
     let t = match hops {
-        0 | 1 => 30.8,
-        2 => 32.2,
-        3 => 33.4,
-        4 => 34.4,
-        5 => 34.9,
-        6 => 35.2,
-        7 => 35.5,
-        8 => 35.7,
-        9 => 35.9,
-        10 => 36.1,
-        11 => 36.3,
-        12 => 36.5,
-        13 => 36.7,
-        14 => 36.8,
+        0 | 1 => 22.0,
+        2 => 28.0,
+        3 => 31.5,
+        4 => 33.4,
+        5 => 34.4,
+        6 => 34.9,
+        7 => 35.2,
+        8 => 35.5,
+        9 => 35.7,
+        10 => 35.9,
+        11 => 36.1,
+        12 => 36.3,
+        13 => 36.5,
+        14 => 36.7,
+        15 => 36.8,
         _ => 36.9,
     };
     if craton && hops >= 6 { t - 0.3 } else { t }

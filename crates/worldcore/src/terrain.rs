@@ -272,8 +272,15 @@ pub fn synthesize(
     let key = Key::from_seed(&config.seed).derive("terrain");
     let seeds = Seeds::new(key);
     let f = fields(mesh, g, r);
-    let of = config.planet.ocean_fraction;
-    let relief = smooth_flats(mesh, simulated_relief(config, mesh, g), r);
+    let simulated = simulated_relief(config, mesh, g);
+    // Simulated relief is measured from the history's own sea level, so the detailed surface
+    // keeps the ocean area the history ended with.
+    let of = if g.relief_m.len() == n {
+        sealevel::ocean_fraction(&simulated, &mesh.area)
+    } else {
+        config.planet.ocean_fraction
+    };
+    let relief = smooth_flats(mesh, simulated, r);
     // Broad slope of the simulated surface (m per km), at the history mesh's scale.
     let slope: Vec<f32> = (0..n)
         .into_par_iter()
@@ -339,8 +346,9 @@ fn cell_terms(
     if !f.land_like[c] {
         let mut b = b0;
         let dt = d(&f.trench);
+        // Trench trough ≈ 60 km wide (Earth's trenches are 50–100 km across).
         if dt.is_finite() {
-            b -= 2600.0 * math::exp(-(dt / 110.0) * (dt / 110.0));
+            b -= 2600.0 * math::exp(-(dt / 60.0) * (dt / 60.0));
         }
         detail += noise::fbm(s.abyss, math::scale(p, r / 150.0), 4, 2.0, 0.5) * 260.0;
         return Parts {

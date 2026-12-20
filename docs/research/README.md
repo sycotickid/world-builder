@@ -460,6 +460,15 @@ in climate-coupling.md §7.
 Marker-in-cell transport of continental crust, ≈ 80 k markers at ≈ 1–2 ms per step. This is the
 fallback if R2, R3 and R6 do not stop shape drift. See crust-and-cratons.md F6.
 
+### R24. Ocean-floor production that follows the plate motions — P1 / S
+- **What:** gap crust keeps ageing until the next resample; gaps on transform or convergent
+  boundaries (cell-scale rounding holes) are filled from neighbouring ocean floor, not
+  made as new ridge crust.
+- **Basis:** Parsons 1982; Rowley 2002; Cogné & Humler 2006. See r24-ridge-production.md.
+- **Improves:** *realism* of seafloor age and production. C₀ goes from 7–8 to 3–4 km²/yr and
+  equals the plates' net opening; mean age goes from ≈ 39 to ≈ 50 Myr.
+- **Status:** `feature/r24-ridge-production`, engine 0.15.26.
+
 ---
 
 ## Further candidates (P2–P3)

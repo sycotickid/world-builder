@@ -45,6 +45,8 @@ pub struct Frame {
     /// km.
     pub thick: Vec<u8>,
     pub boundary: Vec<u8>,
+    /// Euler vector of every plate id (rad/Myr), for the scorecard's plate-speed diagnostics.
+    pub plate_w: Vec<crate::math::Vec3>,
     pub metrics: Metrics,
     /// Continental mass budget at this frame (diagnostic).
     pub budget: tectonics::ledger::Budget,
@@ -416,10 +418,15 @@ fn thin_checkpoints(cps: &mut Vec<SimState>) {
     });
 }
 
-/// Sea-level-referenced elevation of a sim state on its mesh.
+/// Elevation of a sim state on its mesh above its own sea level (the configured ocean
+/// fraction when the state has no simulated surface).
 pub fn state_elevation(mesh: &SphereMesh, st: &SimState, config: &WorldConfig) -> Vec<f32> {
     let raw = st.raw_elevation(config.planet.g_rel());
-    let sl = sealevel::solve(&raw, &mesh.area, config.planet.ocean_fraction);
+    let sl = if st.surf.len() == raw.len() {
+        st.sea_level
+    } else {
+        sealevel::solve(&raw, &mesh.area, config.planet.ocean_fraction)
+    };
     raw.into_iter().map(|e| e - sl).collect()
 }
 
@@ -445,6 +452,7 @@ fn make_frame(mesh: &SphereMesh, st: &SimState, config: &WorldConfig) -> Frame {
             .map(|&t| t.clamp(0.0, 255.0).round() as u8)
             .collect(),
         boundary: st.boundary.clone(),
+        plate_w: st.plates.iter().map(|p| p.w).collect(),
         metrics,
         budget: tectonics::ledger::Budget::of(mesh, st),
     }

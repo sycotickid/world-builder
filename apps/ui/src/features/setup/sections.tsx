@@ -39,7 +39,7 @@ export function PlanetSection({ cfg, edit }: SectionProps) {
         step={0.01}
         value={p.oceanFraction}
         onChange={(v) => edit((c) => void (c.planet.oceanFraction = v))}
-        tip="Share of the surface under water. Sea level is solved each frame so this fraction holds."
+        tip="Share of the surface under water at the start; it sets how much water the planet has. Sea level then follows that water as ridges, sediment and collisions reshape the ocean basins, so the share drifts a few points over the history, as Earth's sea level rose and fell by about 200 m."
       />
       <Num
         label="Axial tilt"

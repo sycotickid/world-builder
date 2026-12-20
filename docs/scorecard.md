@@ -65,6 +65,10 @@ literature values (below).
 | | W₁ distance, ocean depth CDF (`w1_ocean_m`) | 0 | ≤ 250 m | ≥ 1000 m | |
 | | Shelf share of surface, 0 to −200 m (`shelf_pct`) | 4.31 % | ×/÷ 1.6 | ×/÷ 4 | |
 | | Mean shelf width = shelf area / coastline (`shelf_width_km`) | 58 km (on mesh) | ×/÷ 1.6 | ×/÷ 4 | |
+| Ocean (R8, R16) | Ocean on continental crust, share of ocean (`ocean_on_cont_pct`, weight ½) | 17 % (Cogley 1984: 41 % crust − 29 % land) | 12–22 % | 4 / 35 % | |
+| | Mean shelf width, passive margins (`shelf_width_passive_km`, weight ½) | 88 km (Harris et al. 2014) | ×/÷ 1.8 | ×/÷ 4 | |
+| | Mean shelf width, active margins: coastline ≤ 300 km × r/R⊕ from a convergent or subduction boundary (`shelf_width_active_km`, weight ½) | 31 km (Harris et al. 2014) | ×/÷ 2.5 | ×/÷ 6 | |
+| | Diagnostics, weight 0: mean ocean depth over oceanic / continental crust (`ocean_depth_oceanic_m`, `ocean_depth_cont_m`), seafloor age mean / median / 99th pct (`seafloor_age_*_myr`), mean sediment on oceanic crust (`ocean_sed_mean_m`) | – | any | – | |
 | Continents | Largest landmass share (`largest_share`) | 0.54 | 0.30–0.80 | 0.12 / 1.01 | ✓ |
 | | Top-3 share (`top3_share`) | 0.90 | ≥ 0.70 | ≤ 0.45 | |
 | | Landmasses ≥ 10⁴ km² (`n_landmasses`) | 43 on mesh (43 on grid) | ÷3 … ×2 | ÷9 … ×5 | |
@@ -98,6 +102,7 @@ literature values (below).
 | | Crust median distance to oceanic crust, end (`crust_median_km`) | R1 gate | ≥ 300 km | ≤ 180 km | ✓ |
 | | Crust 90th pct distance, end (`crust_p90_km`) | R1 gate | ≥ 800 km | ≤ 450 km | |
 | | Crust median distance, minimum over frames ≥ 100 Myr (`crust_min_median_km`) | R1 gate | ≥ 300 km | ≤ 150 km | |
+| | Diagnostics, weight 0: history sea level minus the configured-fraction level over checkpoints ≥ 100 Myr, range and largest magnitude (`sea_level_range_m`, `sea_level_max_abs_m`; since engine 0.16.4 sea level follows the conserved water volume, so these are the free eustatic swings) | – | any | – | |
 
 ### Method notes
 
@@ -267,6 +272,60 @@ percentile to 1294 / 1090 km. The clearest long-run regression is in **hypsometr
 | Land with neighbour relief > 1 km | 23 % | 28 % | 5.4 % |
 | Mean ocean depth | 5391 m | 5331 m | 3689 m |
 
+## Results: R8 + R16 (engine 0.15.8, Standard, default config)
+
+Each cell: **baseline (0.14.1) → commit 2 (physics, old eustasy) → head (+ eustasy mode A)**.
+Diagnostics come from commit 1, so the baseline is scored with the same code.
+
+### 400 Myr, four seeds
+
+| Metric | terraforge | alpha | kepler | beta |
+|---|---|---|---|---|
+| `mean_ocean_depth_m` (Earth 3689) | 4907 → **4768** → 4991 | 4856 → **4649** → 4937 | 4753 → **4625** → 4911 | 4796 → **4635** → 4736 |
+| `w1_ocean_m` (≤ 250 good, ≥ 1000 fail) | 1218 F → 1081 F → 1303 F | 1165 F → **958 w** → 1247 F | 1064 F → **936 w** → 1222 F | 1106 F → **945 w** → 1047 F |
+| `shelf_pct` (Earth 4.31 %) | 2.43 → **2.57** → 2.25 | 2.40 → **2.97 pass** → 2.53 | 1.84 → **2.17** → 1.77 | 2.29 → **2.48** → 2.19 |
+| `shelf_width_km` (Earth 58) | 39.8 → 43.8 → 42.5 | 40.4 → 50.6 → 42.6 | 36.6 → 42.4 → 40.1 | 33.0 → 37.8 → 32.5 |
+| `shelf_width_passive_km` (88) | 60.2 → 56.5 → 57.8 | 55.4 → 64.5 → 52.4 | 47.7 → 59.1 → 56.4 | 45.4 → 49.4 → 42.6 |
+| `shelf_width_active_km` (31) | 23.8 → 23.4 → 25.1 | 21.6 → 23.8 → 23.3 | 12.4 → 14.7 → 14.2 | 16.8 → 17.6 → 16.7 |
+| `ocean_on_cont_pct` (17 %) | 7.5 → 7.0 → 7.0 | 7.5 → 7.9 → 7.7 | 8.2 → 8.1 → 8.2 | 7.9 → 8.1 → 8.2 |
+| `ocean_depth_oceanic_m` | 5252 → 5088 → 5321 | 5198 → 5002 → 5297 | 5117 → 4977 → 5285 | 5148 → 4988 → 5098 |
+| `ocean_depth_cont_m` | 638 → 542 → 588 | 630 → 538 → 614 | 678 → 655 → 732 | 669 → 614 → 700 |
+| `seafloor_age_mean_myr` / p99 | 33/244 → 42/260 → 52/265 | 42/318 → 44/318 → 54/342 | 31/252 → 32/220 → 31/149 | 42/246 → 43/238 → 38/247 |
+| `ocean_sed_mean_m` | 130 → 283 → 237 | 116 → 253 → 236 | 98 → 206 → 128 | 174 → 312 → 211 |
+| `land_pct` (hard) | 30.0 → 30.2 → 30.2 | 29.9 → 29.7 → 29.8 | 29.4 → 29.5 → 29.4 | 29.4 → 29.6 → 29.2 |
+| `mean_land_m` | 686 → 677 → 669 | 723 → 721 → 665 | 577 → 578 → 614 | 728 → 659 → 700 |
+| `w1_land_m` | 130 → 189 → 175 | 96 → 95 → 146 | 220 → 215 → 189 | 68 → 132 → 108 |
+| `sea_level_range_m` / max | 127/68 → 133/76 → 273/238 | 128/75 → 105/74 → 321/296 | 78/78 → 46/47 → 238/258 | 121/74 → 127/71 → 151/166 |
+| aggregate | 0.848 → 0.776 → 0.843 | 0.914 → 0.913 → 0.915 | 0.823 → 0.824 → 0.861 | 0.890 → 0.912 → 0.887 |
+
+terraforge's aggregate drop at commit 2 is the climate group (desert BW 5.6 → 3.9 %, a continent
+position change), not the ocean metrics. No hard failures in any run.
+
+### 2000 Myr, terraforge
+
+| Metric | baseline → commit 2 → head |
+|---|---|
+| `mean_ocean_depth_m` | 5263 → 5237 → **5081** |
+| `w1_ocean_m` | 1575 → 1549 → **1393** (all fail) |
+| `shelf_pct` | 2.55 → 2.63 → **2.81 pass** |
+| `shelf_width_km` / passive | 29.0/38.4 → 35.1/60.6 → 38.2/50.3 |
+| `mean_land_m` (Earth 790) | 968 → 897 → **809** |
+| `w1_land_m` | 200 → 139 → 134 |
+| `ocean_depth_oceanic_m` | 5649 → 5594 → 5451 |
+| `sea_level_range_m` / max | 156/78 → 129/73 → 360/238 (bound 300 not reached) |
+| aggregate | 0.772 → 0.828 → 0.817 |
+
+### Measured depth budget (history head, terraforge, 400 Myr, head state)
+The history's sea level stands **≈ 1030 m above the ridge datum** (raw), so ridge crests sit
+≈ 3.6 km below sea level instead of Earth's 2.6 km. Over oceanic crust: GDH1 basement 4327 m,
+sediment lift −112 m, plateaus −78 m, swells +51 m, sea-level offset +1026 m → 5112 m. The offset
+grows from +214 m at 2 Myr to ≈ +1000 m by 250 Myr while mean continental thickness grows from
+35.4 to 37.8 km: the area-pinned sea level follows the rising continental columns. That term,
+not the depth–age curve, keeps the ocean ≈ 1 km too deep, and it also drowns the margins
+(mean depth over continental crust ≈ 600 m, only a third of it in the 0–200 m shelf band).
+R18 (crust regrowth and sediment lift on continents) and R9 (+260 m mean swell on continents)
+own that term.
+
 ## Limits and next steps
 
 - Default worlds run 400 Myr of history. The spaghetti regression appears beyond 1000 Myr;
@@ -299,3 +358,87 @@ percentile to 1294 / 1090 km. The clearest long-run regression is in **hypsometr
 - Tarboton, D. G. (1996). Fractal river networks, Horton's laws and Tokunaga cyclicity. *J. Hydrol.* 187, 105–117.
 - UN Atlas of the Oceans: ≈ 40 % of people live within 100 km of the coast.
 - Wang, J. et al. (2018). Recent global decline in endorheic basin water storages. *Nat. Geosci.* 11, 926–932 (endorheic basins ≈ 20 % of land).
+
+## Results: R24 + R8 (engine 0.16.2, Standard, default config)
+
+Before = master (engine 0.16.0, R18 merged); after = R24 ridge production + R8 GDH1 depth,
+sediment and shelf + supercontinent cadence + stretched margins. Seeds terraforge / alpha /
+kepler / beta. The R8 + R16 section above measured R8 alone on engine 0.14.1.
+
+| Metric | 400 Myr before | 400 Myr after | 2000 Myr before | 2000 Myr after | Earth |
+|---|---|---|---|---|---|
+| Aggregate | 0.835 / 0.905 / 0.850 / 0.894 | 0.797 / 0.855 / 0.920 / 0.882 | 0.869 / 0.829 / 0.847 / 0.766 | 0.874 / 0.870 / 0.892 / 0.891 | – |
+| Mean ocean depth (m, hard) | 4831 / 4815 / 4900 / 4797 | 4210 / 4512 / 4159 / 4460 | 4837 / 5064 / 4827 / 4794 | 4271 / 4197 / 4088 / 4166 | 3689 |
+| W₁ ocean hypsometry (m) | 1143 / 1125 / 1211 / 1107 (fail) | 523 / 821 / 470 / 771 | 1149 / 1373 / 1137 / 1104 (fail) | 583 / 507 / 399 / 476 | 0 |
+| Ocean on continental crust | – | 8.2 / 7.7 / 8.6 / 8.0 % | – | 7.4 / 8.3 / 8.0 / 7.6 % | 17 % |
+| Mean depth over oceanic crust (m) | – | 4517 / 4819 / 4472 / 4774 | – | 4564 / 4517 / 4387 / 4457 | – |
+| Mean land elevation (m) | 666 / 765 / 570 / 673 | 849 / 853 / 821 / 837 | 639 / 999 / 931 / 1055 | 1031 / 1033 / 1072 / 1017 | 790 |
+| Land ≥ 1 km | 16.5 / 17.2 / 12.0 / 19.2 % | 34.6 / 24.8 / 24.2 / 26.4 % | 14.0 / 30.7 / 29.2 / 33.6 % | 38.1 / 35.7 / 41.2 / 36.5 % | 25.5 % |
+| Shelf share | 2.1 / 2.7 / 2.3 / 2.4 % | 1.9 / 1.8 / 1.8 / 1.9 % | 2.9 / 2.6 / 2.7 / 2.6 % | 2.7 / 2.7 / 2.7 / 2.6 % | 4.3 % |
+
+- Ocean depth improves by ≈ 0.4–0.9 km and W₁ ocean moves from fail to warn on every seed.
+- Land stands higher: the sea now cuts the continents lower, so the interior rises relative
+  to it (mean land ≈ 1.0 km at 2000 Myr, Earth 790 m). R23 (crust recycling) lowers long-run
+  land by ≈ 200 m; re-measure once both land.
+
+Relief gate (`PREVIEW_TERRAIN_ONLY=1`, before → after): coast 0–100 km 273 → 265, 264 → 294,
+254 → 292, 339 → 281 m; land ≥ 2000 m 7.8 → 6.3, 8.9 → 9.2, 5.0 → 8.0, 10.2 → 8.6 %; peaks
+8.87 → 7.68, 8.86 → 7.78, 7.90 → 8.15, 7.87 → 8.85 km; interior above the coast on all seeds.
+All pass.
+
+## Results: water-volume sea level and supercontinent breakup (engine 0.16.4)
+
+Before = engine 0.16.2 (R24 + R8, area-pinned sea level); after = engine 0.16.4. Seeds
+terraforge / alpha / kepler / beta, Standard, default config. Means over 8 seeds and the
+route comparison: `docs/research/r24-ridge-production.md` §8.
+
+| Metric | 400 Myr before | 400 Myr after | 2000 Myr before | 2000 Myr after | Earth |
+|---|---|---|---|---|---|
+| Aggregate | 0.797 / 0.855 / 0.920 / 0.882 | 0.831 / 0.823 / 0.841 / 0.869 | 0.874 / 0.870 / 0.892 / 0.891 | 0.857 / 0.846 / 0.811 / 0.827 | – |
+| Mean ocean depth (m, hard) | 4210 / 4512 / 4159 / 4460 | 4515 / 4603 / 4611 / 4484 | 4271 / 4197 / 4088 / 4166 | 4483 / 4434 / 4442 / 4499 | 3689 |
+| W₁ ocean hypsometry (m) | 523 / 821 / 470 / 771 | 826 / 913 / 922 / 795 | 583 / 507 / 399 / 476 | 795 / 744 / 846 / 809 | 0 |
+| Ocean on continental crust (%) | 8.23 / 7.66 / 8.58 / 8.00 | 8.87 / 7.09 / 15.7 / 9.60 | 7.44 / 8.29 / 7.97 / 7.58 | 10.00 / 10.8 / 17.8 / 9.31 | 17 |
+| Land (%, hard) | 29.5 / 29.8 / 29.4 / 29.5 | 28.7 / 30.2 / 23.1 / 28.2 | 30.1 / 29.9 / 30.0 / 29.9 | 28.1 / 27.5 / 21.2 / 28.5 | 29.1 |
+| Mean land elevation (m) | 849 / 853 / 821 / 837 | 720 / 865 / 506 / 869 | 1031 / 1033 / 1072 / 1017 | 816 / 1022 / 794 / 1045 | 790 |
+| Land ≥ 1 km (%) | 34.6 / 24.8 / 24.2 / 26.4 | 22.1 / 25.0 / 14.5 / 25.2 | 38.1 / 35.7 / 41.2 / 36.5 | 25.8 / 32.9 / 28.5 / 35.4 | 25.5 |
+| Largest eustatic anomaly (m) | 74.5 / 74.9 / 75.5 / 64.3 | 83.7 / 93.6 / 496 / 63.9 | 73.3 / 77.9 / 75.5 / 64.3 | 115 / 84.7 / 496 / 127 | ≈ 250 (Cretaceous) |
+
+- Means over 8 seeds: aggregate 0.875 → 0.852 (400 Myr) and 0.861 → 0.848 (2000 Myr), no hard
+  failures. Mean land, land ≥ 1 km and ocean on continental crust move toward Earth; ocean
+  depth and W₁ ocean move away (the shore now sits where the water puts it, and long runs
+  drift slowly upward as sediment fills the basins).
+- Kepler stands ≈ 500 m high after its initial supercontinent breaks up (young ridges), with
+  21–23 % land: the largest swing on the 8 seeds; the others swing 40–140 m.
+
+Relief gate (`PREVIEW_TERRAIN_ONLY=1`, first `[profile]` line, 0.16.4): coast 0–100 km 253 /
+345 / 243 / 421 m, land ≥ 2000 m 5.8 / 7.8 / 7.6 / 12.5 %, peaks 6.79 / 7.51 / 7.29 / 8.49 km,
+interior above the coast on all seeds. Kepler (243 m, high sea stand) and beta (421 m) miss
+the 250–350 m coast band; the rest passes. The full-pipeline `[final]` line was not run.
+
+## Results: subduction-girdle breakup (engine 0.16.5)
+
+Before = engine 0.16.4; after = engine 0.16.5 (the subduction girdle pulls supercontinents
+apart, `docs/research/r24-ridge-production.md` §10). Seeds terraforge / alpha / kepler / beta,
+Standard, default config.
+
+| Metric | 400 Myr before | 400 Myr after | 2000 Myr before | 2000 Myr after | Earth |
+|---|---|---|---|---|---|
+| Aggregate | 0.831 / 0.823 / 0.841 / 0.869 | 0.879 / 0.827 / 0.705 / 0.892 | 0.857 / 0.846 / 0.811 / 0.827 | 0.940 / 0.861 / 0.863 / 0.908 | – |
+| Mean ocean depth (m, hard) | 4515 / 4603 / 4611 / 4484 | 4386 / 4353 / 4175 / 4423 | 4483 / 4434 / 4442 / 4499 | 4474 / 4442 / 4498 / 4385 | 3689 |
+| W₁ ocean hypsometry (m) | 826 / 913 / 922 / 795 | 699 / 663 / 747 / 734 | 795 / 744 / 846 / 809 | 786 / 752 / 883 / 696 | 0 |
+| Ocean on continental crust (%) | 8.87 / 7.09 / 15.7 / 9.60 | 11.7 / 12.4 / 23.2 / 10.9 | 10.00 / 10.8 / 17.8 / 9.31 | 9.01 / 10.2 / 17.2 / 12.0 | 17 |
+| Land (%, hard) | 28.7 / 30.2 / 23.1 / 28.2 | 26.5 / 26.0 / **15.8** / 27.2 | 28.1 / 27.5 / 21.2 / 28.5 | 28.6 / 27.9 / 22.1 / 26.2 | 29.1 |
+| Mean land elevation (m) | 720 / 865 / 506 / 869 | 743 / 591 / 807 / 755 | 816 / 1022 / 794 / 1045 | 911 / 843 / 787 / 715 | 790 |
+| Land ≥ 1 km (%) | 22.1 / 25.0 / 14.5 / 25.2 | 21.5 / 14.4 / 31.1 / 21.3 | 25.8 / 32.9 / 28.5 / 35.4 | 29.8 / 25.3 / 26.0 / 23.8 | 25.5 |
+| Largest eustatic anomaly (m) | 83.7 / 93.6 / 496 / 63.9 | 141 / 124 / 805 / 103 | 115 / 84.7 / 496 / 127 | 127 / 140 / 805 / 140 | ≈ 250 (Cretaceous) |
+
+- Means: aggregate 0.841 → 0.826 (400 Myr) and 0.835 → 0.893 (2000 Myr).
+- One hard failure: kepler's land at 400 Myr (15.8 %, fail edge 17.1 %). Its high stand after
+  the initial breakup grows from 496 to 805 m as the mean ocean-floor age falls to ≈ 31 Myr;
+  the collapse also happens with the dispersal flow switched off (research note §10.4).
+  Follow-up: ridge production right after a breakup.
+
+Relief gate (`PREVIEW_TERRAIN_ONLY=1`, first `[profile]` line, 0.16.5): coast 0–100 km 275 /
+196 / 291 / 302 m, land ≥ 2000 m 10.3 / 5.5 / 15.3 / 8.2 %, peaks 8.10 / 7.03 / 7.68 / 8.51 km,
+interior above the coast on all seeds. Alpha (196 m) misses the 250–350 m coast band low;
+kepler and beta, which missed at 0.16.4, now pass. The full-pipeline `[final]` line was not run.
