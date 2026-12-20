@@ -1,7 +1,6 @@
 //! XYZ DEM tile pyramids (Terrarium or Mapbox Terrain-RGB) for web map 3D terrain.
 
 use std::io::{Seek, Write};
-use std::path::{Path, PathBuf};
 
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -98,47 +97,35 @@ pub fn dem_tile_png(world: &World, opts: &TileOptions, z: u8, x: u32, y: u32) ->
     pngio::encode(size, size, PngKind::Rgba8, &rows.concat())
 }
 
-fn tile_list(opts: &TileOptions) -> Vec<(u8, u32, u32)> {
-    let mut v = Vec::new();
-    for z in opts.min_zoom..=opts.max_zoom {
+/// Largest accepted tile edge in pixels.
+pub const MAX_TILE_SIZE: u32 = 4096;
+
+/// Every `(z, x, y)` of the pyramid in write order, generated lazily so a deep pyramid
+/// is not listed in memory up front.
+fn tile_list(opts: &TileOptions) -> impl Iterator<Item = (u8, u32, u32)> {
+    (opts.min_zoom..=opts.max_zoom).flat_map(|z| {
         let n = 1u32 << z;
-        for x in 0..n {
-            for y in 0..n {
-                v.push((z, x, y));
-            }
-        }
-    }
-    v
+        (0..n).flat_map(move |x| (0..n).map(move |y| (z, x, y)))
+    })
+}
+
+fn tile_count(opts: &TileOptions) -> u64 {
+    (opts.min_zoom..=opts.max_zoom)
+        .map(|z| 1u64 << (2 * u32::from(z)))
+        .sum()
 }
 
 fn check(opts: &TileOptions) -> Result<()> {
-    if opts.max_zoom > 12 || opts.min_zoom > opts.max_zoom || opts.tile_size == 0 {
-        return Err(crate::Error::Invalid(
-            "tile pyramid needs min_zoom <= max_zoom <= 12 and a non-zero tile size".into(),
-        ));
+    if opts.max_zoom > 12
+        || opts.min_zoom > opts.max_zoom
+        || opts.tile_size == 0
+        || opts.tile_size > MAX_TILE_SIZE
+    {
+        return Err(crate::Error::Invalid(format!(
+            "tile pyramid needs min_zoom <= max_zoom <= 12 and a tile size of 1..={MAX_TILE_SIZE}"
+        )));
     }
     Ok(())
-}
-
-/// Writes `{dir}/{z}/{x}/{y}.png`. Returns the written paths.
-pub fn write_tiles_dir(
-    world: &World,
-    opts: &TileOptions,
-    dir: &Path,
-    progress: Progress,
-) -> Result<Vec<PathBuf>> {
-    check(opts)?;
-    let list = tile_list(opts);
-    let mut paths = Vec::with_capacity(list.len());
-    for (i, &(z, x, y)) in list.iter().enumerate() {
-        let d = dir.join(z.to_string()).join(x.to_string());
-        std::fs::create_dir_all(&d)?;
-        let p = d.join(format!("{y}.png"));
-        std::fs::write(&p, dem_tile_png(world, opts, z, x, y)?)?;
-        paths.push(p);
-        progress((i + 1) as f64 / list.len() as f64);
-    }
-    Ok(paths)
 }
 
 /// Writes `{prefix}/{z}/{x}/{y}.png` into an [`Output`]. Returns the relative names.
@@ -150,13 +137,13 @@ pub fn write_tiles_to(
     progress: Progress,
 ) -> Result<Vec<String>> {
     check(opts)?;
-    let list = tile_list(opts);
-    let mut names = Vec::with_capacity(list.len());
-    for (i, &(z, x, y)) in list.iter().enumerate() {
+    let total = tile_count(opts) as f64;
+    let mut names = Vec::new();
+    for (i, (z, x, y)) in tile_list(opts).enumerate() {
         let rel = format!("{prefix}/{z}/{x}/{y}.png");
         out.write(&rel, &dem_tile_png(world, opts, z, x, y)?)?;
         names.push(rel);
-        progress((i + 1) as f64 / list.len() as f64);
+        progress((i + 1) as f64 / total);
     }
     Ok(names)
 }
@@ -169,16 +156,16 @@ pub fn write_tiles_zip<W: Write + Seek>(
     progress: Progress,
 ) -> Result<W> {
     check(opts)?;
-    let list = tile_list(opts);
+    let total = tile_count(opts) as f64;
     let mut zip = zip::ZipWriter::new(out);
     let fo = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Stored)
         .last_modified_time(zip::DateTime::default())
         .unix_permissions(0o644);
-    for (i, &(z, x, y)) in list.iter().enumerate() {
+    for (i, (z, x, y)) in tile_list(opts).enumerate() {
         zip.start_file(format!("{z}/{x}/{y}.png"), fo)?;
         zip.write_all(&dem_tile_png(world, opts, z, x, y)?)?;
-        progress((i + 1) as f64 / list.len() as f64);
+        progress((i + 1) as f64 / total);
     }
     let mut w = zip.finish()?;
     w.flush()?;

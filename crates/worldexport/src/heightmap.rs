@@ -151,6 +151,13 @@ fn encoded_rows(
 /// Resolves the encoding, sampling a range pass for [`HeightScale::Normalized`].
 pub fn encoding(world: &World, spec: &RasterSpec, opts: &HeightOptions) -> Result<HeightEncoding> {
     Ok(match opts.scale {
+        HeightScale::Metres { offset, scale }
+            if !(offset.is_finite() && scale.is_finite() && scale > 0.0) =>
+        {
+            return Err(crate::Error::Invalid(
+                "metres height scale needs a finite offset and a finite scale above 0".into(),
+            ));
+        }
         HeightScale::Metres { offset, scale } => HeightEncoding {
             min_m: -offset,
             max_m: 65535.0 / scale - offset,

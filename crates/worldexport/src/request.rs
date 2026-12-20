@@ -371,8 +371,23 @@ fn valid_name(name: &str) -> bool {
 }
 
 /// Runs an export into any [`Output`] (disk or memory), returning the relative names of
-/// every file written, in order.
+/// every file written, in order. A disk file that cannot be moved into place fails the
+/// export (see [`crate::output::take_commit_error`]).
 pub fn run_export_to(
+    world: &World,
+    req: &ExportRequest,
+    out: &Output,
+    progress: Progress,
+) -> Result<Vec<String>> {
+    let _stale = crate::output::take_commit_error();
+    let written = dispatch(world, req, out, progress)?;
+    match crate::output::take_commit_error() {
+        Some(e) => Err(e.into()),
+        None => Ok(written),
+    }
+}
+
+fn dispatch(
     world: &World,
     req: &ExportRequest,
     out: &Output,

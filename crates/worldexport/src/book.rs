@@ -384,6 +384,12 @@ struct Proj {
 impl Proj {
     fn lon_in(&self, lon: f32) -> f32 {
         let mut l = lon;
+        // Far-off or non-finite values are returned as they are: stepping them by 360°
+        // would never reach the box.
+        let near_box = (l - self.bbox[1]).abs() < 1.0e6;
+        if !near_box {
+            return l;
+        }
         while l < self.bbox[1] - 1e-3 {
             l += 360.0;
         }
@@ -841,6 +847,16 @@ mod tests {
         };
         let a = p.at(5.0, -170.0).unwrap(); // = 190°E
         assert!((a[0] - 200.0).abs() < 1e-3 && (a[1] - 50.0).abs() < 1e-3);
+        assert!(p.lon_in(f32::NAN).is_nan());
+        assert_eq!(p.lon_in(f32::INFINITY), f32::INFINITY);
+        let unbounded = Proj {
+            bbox: [0.0, f32::INFINITY, 10.0, f32::INFINITY],
+            x: 0.0,
+            y: 0.0,
+            w: 300.0,
+            h: 100.0,
+        };
+        assert_eq!(unbounded.lon_in(5.0), 5.0);
         assert!(p.at(5.0, 0.0).is_none());
     }
 }

@@ -23,6 +23,26 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+thread_local! {
+    /// First disk file on this thread that finished cleanly but could not be moved into
+    /// place (see [`take_commit_error`]).
+    static COMMIT_ERROR: std::cell::RefCell<Option<io::Error>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Takes the error of the first disk file on this thread whose final sync or rename
+/// failed since the last call. A [`DiskFile`] commits when it is dropped, where the error
+/// cannot be returned, so exporters check this after their writers are gone.
+pub fn take_commit_error() -> Option<io::Error> {
+    COMMIT_ERROR.with(|e| e.borrow_mut().take())
+}
+
+fn record_commit_error(error: io::Error) {
+    COMMIT_ERROR.with(|e| {
+        e.borrow_mut().get_or_insert(error);
+    });
+}
+
 /// Message of the I/O error returned by writes after cancellation.
 pub const CANCELLED: &str = "export cancelled";
 
@@ -192,18 +212,21 @@ impl Drop for DiskFile {
     fn drop(&mut self) {
         let Some(w) = self.w.take() else { return };
         let commit = self.clean && !std::thread::panicking();
-        let synced = commit
-            && match w.into_inner() {
-                Ok(f) => f.sync_all().is_ok(),
-                Err(_) => false,
-            };
-        if synced {
-            if let Err(e) = std::fs::rename(&self.tmp, &self.path) {
-                eprintln!("export: cannot move {} into place: {e}", self.tmp.display());
-                let _ = std::fs::remove_file(&self.tmp);
-            }
-        } else {
+        if !commit {
             let _ = std::fs::remove_file(&self.tmp);
+            return;
+        }
+        let moved = w
+            .into_inner()
+            .map_err(|e| e.into_error())
+            .and_then(|f| f.sync_all())
+            .and_then(|()| std::fs::rename(&self.tmp, &self.path));
+        if let Err(e) = moved {
+            let _ = std::fs::remove_file(&self.tmp);
+            record_commit_error(io::Error::new(
+                e.kind(),
+                format!("cannot move {} into place: {e}", self.path.display()),
+            ));
         }
     }
 }
@@ -342,6 +365,24 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().ends_with(".part"))
             .collect();
         assert!(leftovers.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_commits_are_reported() {
+        let dir = temp_dir("commit");
+        let out = Output::disk(&dir);
+        std::fs::create_dir_all(dir.join("taken.txt").join("inside")).unwrap();
+        let _ = take_commit_error();
+        {
+            let mut f = out.create("taken.txt").unwrap();
+            f.write_all(b"hello").unwrap();
+            f.flush().unwrap();
+        }
+        let error = take_commit_error().expect("the failed rename was swallowed");
+        assert!(error.to_string().contains("taken.txt"), "{error}");
+        assert!(take_commit_error().is_none());
+        assert!(!dir.join("taken.txt.part").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

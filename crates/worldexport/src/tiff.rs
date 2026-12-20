@@ -86,6 +86,9 @@ pub struct TiffStream<W: Write> {
 
 impl<W: Write> TiffStream<W> {
     pub fn new(mut w: W, width: u32, height: u32, geo: Option<GeoRef>) -> Result<Self> {
+        if width == 0 || height == 0 {
+            return Err(Error::Invalid("TIFF size must be non-zero".into()));
+        }
         let row_bytes = u64::from(width) * 4;
         let rows_per_strip = ((1u64 << 20) / row_bytes.max(1)).clamp(1, u64::from(height)) as u32;
         let strips = height.div_ceil(rows_per_strip);
