@@ -49,13 +49,20 @@ fn main() {
             let metrics = shape::shape_metrics(&history.mesh, &state.crust);
             cycle.record(state.time_myr, every, &metrics);
             if verbose {
+                let girdle = state.landmass_girdle(&history.mesh, params.radius_km);
+                let big = (0..girdle.area.len())
+                    .max_by(|a, b| girdle.area[*a].total_cmp(&girdle.area[*b]))
+                    .unwrap_or(0);
+                let largest = girdle.share.get(big).copied().unwrap_or(0.0);
                 println!(
-                    "{seed} t {:>5.0} big {:.2} major {} fat {:.3} plates {}",
+                    "{seed} t {:>5.0} big {:.2} major {} fat {:.3} plates {} girdle {:.2} upwelling {:.2}",
                     state.time_myr,
                     metrics.largest_share,
                     metrics.major,
                     metrics.fatness,
-                    state.alive_plates()
+                    state.alive_plates(),
+                    largest,
+                    state.upwelling
                 );
             }
             time += every;

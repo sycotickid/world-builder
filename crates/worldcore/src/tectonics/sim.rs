@@ -122,6 +122,23 @@ pub struct SimState {
     pub basalt_pending: Vec<f32>,
     /// Continental mass budget since the start of the timeline (diagnostic only).
     pub ledger: super::ledger::Ledger,
+    /// When the current supercontinent (a landmass with ≥ `SUPERCONTINENT_SHARE` of the
+    /// continental crust) assembled, while there is one: the mantle under it warms from then.
+    pub supercontinent_since_myr: Option<f64>,
+    /// Where the upwelling under the current or last supercontinent stands (mantle frame).
+    pub upwelling_center: Vec3,
+    /// Strength of that upwelling (0…1).
+    pub upwelling: f64,
+}
+
+/// The subduction girdle of every connected landmass (`SimState::landmass_girdle`).
+pub struct LandmassGirdle {
+    /// Landmass of each cell (`u32::MAX` for ocean).
+    pub component: Vec<u32>,
+    /// Area of each landmass (steradians).
+    pub area: Vec<f64>,
+    /// Share of each landmass's coast ringed by subduction (0…1).
+    pub share: Vec<f64>,
 }
 
 /// Per-plate area totals (steradians) and area-weighted centroid sums.
@@ -400,8 +417,10 @@ impl SimState {
         super::surface::step(self, mesh, params);
         self.book(mesh, 4, &mut volume);
         self.write_back();
+        let girdle = self.landmass_girdle(mesh, params.radius_km);
+        self.track_supercontinent(mesh, &girdle, dt);
         self.update_kinematics(mesh, params, k);
-        let changed = self.plate_events(mesh, params, k);
+        let changed = self.plate_events(mesh, params, k, &girdle);
         self.since_resample += 1;
         if changed || self.since_resample >= RESAMPLE_EVERY {
             self.smooth_plate_boundaries(mesh);
@@ -1409,6 +1428,7 @@ impl SimState {
         }
         let (k_slab, k_ridge, k_coll, k_suct) =
             (cm(4.5) * mh, cm(1.5) * mh, cm(20.0), cm(1.0) * mh);
+        let dispersal = self.dispersal_flow(mesh, cm(DISPERSAL_CM_PER_YR) * mh);
         let relax = 1.0 - math::exp(-dt / 8.0);
         let decay = math::exp(-dt / 35.0);
         let tau_d = 70.0;
@@ -1450,7 +1470,7 @@ impl SimState {
                     math::scale(force, 1.0 / drag),
                     math::scale(pl.drive, 1.0 / (1.0 + 1.5 * cf)),
                 ),
-                pl.boost,
+                math::add(pl.boost, dispersal[p]),
             );
             let w = math::add(pl.w, math::scale(math::sub(target, pl.w), relax));
             let om = math::len(w);
@@ -1496,6 +1516,202 @@ impl SimState {
             }
         }
         s
+    }
+
+    /// Whether cell `c` lies on a trench: its floor sinks there, or another plate's slab
+    /// sinks beneath it (continental collisions excluded).
+    fn on_trench(&self, mesh: &SphereMesh, c: usize) -> bool {
+        let kind = self.boundary[c];
+        if kind == Boundary::Subduction as u8 {
+            return true;
+        }
+        kind == Boundary::Convergent as u8
+            && !(is_cont(self.crust[c])
+                && mesh.neighbors(c).iter().any(|&nb| {
+                    let nb = nb as usize;
+                    self.plate[nb] != self.plate[c] && is_cont(self.crust[nb])
+                }))
+    }
+
+    /// The subduction girdle of every connected landmass: the share of its coast (0…1) that
+    /// trenches within `GIRDLE_REACH_KM` (in mesh hops) pull outward in balanced, opposing
+    /// directions.
+    /// Rollback at a trench pulls the margin in front of it toward the trench, and pulls on
+    /// opposite coasts cancel in the landmass's motion and stretch it instead. A
+    /// supercontinent ringed by subduction scores near 1, one trench along one coast near 0
+    /// (Collins 2003; Yoshida 2013).
+    pub fn landmass_girdle(&self, mesh: &SphereMesh, radius_km: f64) -> LandmassGirdle {
+        let (component, components) = graph::components(mesh, |c| is_cont(self.crust[c]));
+        let area = components
+            .iter()
+            .map(|cells| cells.iter().map(|&c| mesh.area[c as usize]).sum())
+            .collect();
+        if self.boundary.len() != mesh.len() {
+            let share = vec![0.0; components.len()];
+            return LandmassGirdle {
+                component,
+                area,
+                share,
+            };
+        }
+        let reach = (GIRDLE_REACH_KM / (radius_km * mesh.spacing))
+            .round()
+            .max(1.0) as u8;
+        let mut frontier: Vec<usize> = (0..mesh.len())
+            .filter(|&c| self.on_trench(mesh, c))
+            .collect();
+        let mut trench_hops = vec![u8::MAX; mesh.len()];
+        for &c in &frontier {
+            trench_hops[c] = 0;
+        }
+        for hop in 1..=reach {
+            let mut next = Vec::new();
+            for &c in &frontier {
+                for &nb in mesh.neighbors(c) {
+                    let nb = nb as usize;
+                    if trench_hops[nb] == u8::MAX {
+                        trench_hops[nb] = hop;
+                        next.push(nb);
+                    }
+                }
+            }
+            frontier = next;
+        }
+        let share = components
+            .iter()
+            .map(|cells| {
+                let (mut coast, mut girdled) = (0.0, 0.0);
+                let mut net_pull = [0.0; 3];
+                for &c in cells {
+                    let c = c as usize;
+                    let point = mesh.points[c];
+                    let mut outward = [0.0; 3];
+                    for &nb in mesh.neighbors(c) {
+                        let nb = nb as usize;
+                        if !is_cont(self.crust[nb]) {
+                            outward = math::add(outward, tangent_to(point, mesh.points[nb]));
+                        }
+                    }
+                    if math::len(outward) < 1e-12 {
+                        continue;
+                    }
+                    let length = math::sqrt(mesh.area[c]);
+                    coast += length;
+                    if trench_hops[c] <= reach {
+                        girdled += length;
+                        let torque = math::cross(point, math::normalize(outward));
+                        net_pull = math::add(net_pull, math::scale(torque, length));
+                    }
+                }
+                if coast > 0.0 {
+                    ((girdled - math::len(net_pull)) / coast).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        LandmassGirdle {
+            component,
+            area,
+            share,
+        }
+    }
+
+    /// Records when the current supercontinent assembled (cleared once none remains) and
+    /// advances the upwelling under it: the mantle under the supercontinent warms toward
+    /// `INSULATION_SHARE + (1 − INSULATION_SHARE) × girdle` over `WARMING_MYR`, from
+    /// insulation and the return flow of its subduction girdle, and cools as slowly once it
+    /// has dispersed. The upwelling stays where the supercontinent last stood in the mantle.
+    fn track_supercontinent(&mut self, mesh: &SphereMesh, girdle: &LandmassGirdle, dt: f64) {
+        let total: f64 = girdle.area.iter().sum();
+        let supercontinent = (0..girdle.area.len())
+            .find(|&landmass| total > 0.0 && girdle.area[landmass] >= SUPERCONTINENT_SHARE * total);
+        let target = match supercontinent {
+            Some(landmass) => {
+                let mut center = [0.0; 3];
+                for (c, &component) in girdle.component.iter().enumerate() {
+                    if component as usize == landmass {
+                        center = math::add(center, math::scale(mesh.points[c], mesh.area[c]));
+                    }
+                }
+                self.upwelling_center = math::normalize(center);
+                self.supercontinent_since_myr.get_or_insert(self.time_myr);
+                INSULATION_SHARE + (1.0 - INSULATION_SHARE) * girdle.share[landmass]
+            }
+            None => {
+                self.supercontinent_since_myr = None;
+                0.0
+            }
+        };
+        let relax = 1.0 - math::exp(-dt / WARMING_MYR);
+        self.upwelling += (target - self.upwelling) * relax;
+    }
+
+    /// Per plate, the rotation (rad/Myr) that carries its continental crust away from the
+    /// upwelling under the current or last supercontinent: the upwelling spreads beneath the
+    /// landmass and rollback of the girdle's trenches pulls each margin toward its trench
+    /// (Gurnis 1988; Collins 2003; Zhong et al. 2007). The flow is the surface pattern of a
+    /// degree-1 cell, `speed` × the upwelling's strength × sin θ at angle θ from it: still
+    /// over the upwelling, fastest across the girdle, converging on the far side where the
+    /// next supercontinent can gather (extroversion; Murphy & Nance 2003). A plate carrying
+    /// the whole landmass straddles the upwelling and is stretched instead (the rifting
+    /// rate); once it rifts, its fragments drift apart.
+    fn dispersal_flow(&self, mesh: &SphereMesh, speed: f64) -> Vec<Vec3> {
+        let mut flow = vec![[0.0; 3]; self.plates.len()];
+        if self.upwelling < 1e-3 {
+            return flow;
+        }
+        let mut continental = vec![(0.0, [0.0; 3]); self.plates.len()];
+        for c in 0..mesh.len() {
+            if is_cont(self.crust[c]) {
+                let entry = &mut continental[self.plate[c] as usize];
+                entry.0 += mesh.area[c];
+                entry.1 = math::add(entry.1, math::scale(mesh.points[c], mesh.area[c]));
+            }
+        }
+        let minimum = 0.005 * 4.0 * math::PI;
+        for (plate, (area, sum)) in continental.into_iter().enumerate() {
+            if area < minimum {
+                continue;
+            }
+            let centroid = math::normalize(sum);
+            let axis = math::cross(self.upwelling_center, centroid);
+            if math::len(axis) < 1e-6 {
+                continue;
+            }
+            flow[plate] = math::scale(axis, speed * self.upwelling);
+        }
+        flow
+    }
+
+    /// Per plate, the subduction girdle of the landmass holding most of its continental
+    /// crust (`landmass_girdle`; 0 for plates without continental crust), and whether that
+    /// landmass is a supercontinent.
+    fn plate_girdle(
+        &self,
+        mesh: &SphereMesh,
+        landmass_girdle: &LandmassGirdle,
+    ) -> Vec<(f64, bool)> {
+        let total: f64 = landmass_girdle.area.iter().sum();
+        let mut share: BTreeMap<(u16, u32), f64> = BTreeMap::new();
+        for (c, &landmass) in landmass_girdle.component.iter().enumerate() {
+            if landmass != u32::MAX {
+                *share.entry((self.plate[c], landmass)).or_insert(0.0) += mesh.area[c];
+            }
+        }
+        let mut largest = vec![(0.0, 0.0, false); self.plates.len()];
+        for ((plate, landmass), area) in share {
+            let entry = &mut largest[plate as usize];
+            if area > entry.0 {
+                let landmass = landmass as usize;
+                let supercontinent = landmass_girdle.area[landmass] >= SUPERCONTINENT_SHARE * total;
+                *entry = (area, landmass_girdle.share[landmass], supercontinent);
+            }
+        }
+        largest
+            .into_iter()
+            .map(|(_, girdle, supercontinent)| (girdle, supercontinent))
+            .collect()
     }
 
     /// Area of the divergent boundary cells between each plate pair in `pairs`.
@@ -1565,7 +1781,13 @@ impl SimState {
         (self.plates.len() - 1) as u16
     }
 
-    fn plate_events(&mut self, mesh: &SphereMesh, params: &SimParams, key: Key) -> bool {
+    fn plate_events(
+        &mut self,
+        mesh: &SphereMesh,
+        params: &SimParams,
+        key: Key,
+        landmass_girdle: &LandmassGirdle,
+    ) -> bool {
         let mut changed = false;
         let dt = params.dt;
         let mh = params.mantle_heat;
@@ -1682,11 +1904,13 @@ impl SimState {
         let a_min = 0.03 * sphere;
         let alive_count = self.alive_plates();
         let starved = (alive_count as u32) < self.target_plates;
+        let plate_girdle = self.plate_girdle(mesh, landmass_girdle);
         for p in 0..self.plates.len() {
             if alive_count >= 40 || !self.plates[p].alive {
                 continue;
             }
             let age = self.time_myr - self.plates[p].born_myr;
+            let (girdle, in_supercontinent) = plate_girdle[p];
             let cont = stats.cont_area[p] >= a_min;
             // The ocean floor a plate carries splits off once it is as large as the largest
             // oceanic plates, whether or not the plate also carries a continent: sutures
@@ -1702,13 +1926,30 @@ impl SimState {
                 // Per-plate incubation time, stable for the plate's lifetime.
                 let pk = Key(0x7269_6674 ^ (p as u64) ^ self.plates[p].born_myr.to_bits());
                 let t0 = 20.0 + 80.0 * pk.unit(0, 0, 0);
+                // Every plate holding part of a supercontinent sits on the mantle that has
+                // warmed under it since it assembled, rift halves included.
+                let age = match self.supercontinent_since_myr {
+                    Some(since) if in_supercontinent => age.max(self.time_myr - since),
+                    _ => age,
+                };
                 let ramp = math::smoothstep(t0, t0 + 60.0, age);
-                // The mantle under the continent keeps warming while it stays whole
-                // (thermal insulation), so the rifting rate grows past the ramp.
-                let warming = 1.0 + (age - t0 - 60.0).max(0.0) / INSULATION_WARMING_MYR;
-                let prob = dt / 220.0 * mh * (stats.cont_area[p] / a_min).min(4.0) * ramp * warming;
+                // The mantle under the continent keeps warming while it stays whole, so the
+                // rifting rate grows past the ramp. Part of the warming is insulation; the
+                // rest is the return flow of the subduction girdle, which rises under the
+                // landmass only as far as trenches ring it (Zhong et al. 2007; Heron &
+                // Lowman 2011). Rollback of the girdle's trenches also stretches the
+                // landmass directly, from the moment it is ringed (Collins 2003).
+                let upwelling = INSULATION_SHARE + (1.0 - INSULATION_SHARE) * girdle;
+                let warming = 1.0 + (age - t0 - 60.0).max(0.0) / WARMING_MYR * upwelling;
+                let rollback = 1.0 + ROLLBACK_GAIN * girdle;
+                let prob = dt / 220.0
+                    * mh
+                    * (stats.cont_area[p] / a_min).min(4.0)
+                    * ramp
+                    * warming
+                    * rollback;
                 if key.unit(p as u64, 21, 0) < prob {
-                    did = self.rift_continent(mesh, params, key, p, &stats);
+                    did = self.rift_continent(mesh, params, key, p, &stats, girdle);
                 }
             }
             if !did && ocean_big {
@@ -1936,6 +2177,7 @@ impl SimState {
         key: Key,
         p: usize,
         stats: &PlateStats,
+        girdle: f64,
     ) -> bool {
         let pu = p as u64;
         let mut c0 = math::normalize(stats.cont_c[p]);
@@ -2039,7 +2281,10 @@ impl SimState {
             // A cut that would close behind its pole re-welds the halves at once: weigh the
             // closing crust like craton.
             let (_, closing) = rift_opening(mesh, &cont_cells, o, m, band + RIFT_WOBBLE);
-            let score = cross_a * (1.25 - bal) - 0.7 * weak + k_crat * (crat + closing);
+            // Under girdle tension the landmass fails first along its weak belts: old
+            // sutures, arcs and earlier rifts (the Wilson cycle reopens old oceans).
+            let k_weak = 0.7 * (1.0 + girdle);
+            let score = cross_a * (1.25 - bal) - k_weak * weak + k_crat * (crat + closing);
             if best.as_ref().is_none_or(|b| score < b.0) {
                 best = Some((score, o, m, crat));
             }
@@ -2156,7 +2401,6 @@ impl SimState {
                 }
             }
         }
-        self.disperse_supercontinent(mesh, &cont_cells, 0.5 * s);
         // Other continental blocks of the plate stay whole, with the plate most of them
         // fell on.
         for (i, comp) in comps.iter().enumerate() {
@@ -2185,52 +2429,6 @@ impl SimState {
             plates: (p as u16, new_id),
         });
         true
-    }
-
-    /// When a rift opens in a supercontinent, the upwelling under it (insulated, warmed
-    /// mantle) pushes every plate carrying part of the landmass, the rift's halves included,
-    /// outward from its center at `speed` (rad/Myr). The whole assembly disperses, instead of
-    /// the halves pivoting about a pole on the landmass or welding back through a third
-    /// plate still in contact with both (Gurnis 1988; Zhong et al. 2007).
-    fn disperse_supercontinent(&mut self, mesh: &SphereMesh, block: &[usize], speed: f64) {
-        let Some(&inside) = block.first() else {
-            return;
-        };
-        let (component, components) = graph::components(mesh, |c| is_cont(self.crust[c]));
-        let total: f64 = (0..mesh.len())
-            .filter(|&c| is_cont(self.crust[c]))
-            .map(|c| mesh.area[c])
-            .sum();
-        let landmass = &components[component[inside] as usize];
-        let area: f64 = landmass.iter().map(|&c| mesh.area[c as usize]).sum();
-        if area < SUPERCONTINENT_SHARE * total {
-            return;
-        }
-        let mut center = [0.0; 3];
-        let mut per_plate: BTreeMap<u16, (f64, Vec3)> = BTreeMap::new();
-        for &c in landmass {
-            let c = c as usize;
-            let weighted = math::scale(mesh.points[c], mesh.area[c]);
-            center = math::add(center, weighted);
-            let entry = per_plate.entry(self.plate[c]).or_insert((0.0, [0.0; 3]));
-            entry.0 += mesh.area[c];
-            entry.1 = math::add(entry.1, weighted);
-        }
-        let center = math::normalize(center);
-        for (plate, (plate_area, sum)) in per_plate {
-            if plate_area < 0.05 * area {
-                continue;
-            }
-            let axis = math::cross(center, math::normalize(sum));
-            if math::len(axis) < 1e-6 {
-                continue;
-            }
-            let push = math::scale(math::normalize(axis), speed);
-            let state = &mut self.plates[plate as usize];
-            state.w = math::add(state.w, push);
-            state.boost = math::add(state.boost, push);
-            state.drive = math::add(state.drive, push);
-        }
     }
 
     /// Splits a large oceanic plate along a noisy great circle through its centroid.
@@ -2422,19 +2620,34 @@ fn fill_source(mesh: &SphereMesh, st: &SimState, c: usize, plate: u16) -> Option
         .or_else(|| nbs.iter().map(|&x| x as usize).find(|&x| ocean(x)))
 }
 
+/// Distance (km) from a coast within which a trench's rollback pulls that margin: trenches
+/// lie ≈ 100–300 km off an Andean margin and farther behind a back-arc basin.
+const GIRDLE_REACH_KM: f64 = 400.0;
+
 /// Largest offset of a continental rift from its great circle (radians).
 const RIFT_WOBBLE: f64 = 0.05;
 /// Lifetime (Myr) of a failed continental rift: halves whose continents meet again sooner
 /// never opened an ocean between them (the Midcontinent Rift was active ≈ 25 Myr, Stein et
 /// al. 2018).
 const FAILED_RIFT_MYR: f64 = 50.0;
-/// Time (Myr) over which insulation adds the base rifting rate again once a continent's
-/// incubation ramp is complete: the mantle under a supercontinent warms by ≈ 100 K over
-/// ≈ 100–200 Myr (Coltice et al. 2007, *Geology* 35).
-const INSULATION_WARMING_MYR: f64 = 100.0;
+/// Time (Myr) over which the warming mantle adds the base rifting rate again once a
+/// continent's incubation ramp is complete, under a landmass fully ringed by subduction: the
+/// mantle under a supercontinent warms by ≈ 100 K over ≈ 100–200 Myr (Coltice et al. 2007,
+/// *Geology* 35).
+const WARMING_MYR: f64 = 100.0;
+/// Share of that warming due to continental insulation alone; the rest is the return flow
+/// of the subduction girdle (Lenardic et al. 2005; Heron & Lowman 2011).
+const INSULATION_SHARE: f64 = 0.35;
+/// Rifting-rate gain from the extension that rollback of a full subduction girdle puts on
+/// the landmass inside it.
+const ROLLBACK_GAIN: f64 = 1.0;
 /// Share of the continental crust a connected landmass must hold for the mantle under it to
-/// drive dispersal of the whole assembly when it rifts (the cadence measure's breakup level).
+/// drive dispersal of the whole assembly (the cadence measure's breakup level).
 const SUPERCONTINENT_SHARE: f64 = 0.65;
+/// Speed (cm/yr) of the dispersal flow 90° from the upwelling of a warmed supercontinent
+/// fully ringed by subduction: trenches retreat ≈ 1–4 cm/yr (Schellart et al. 2008), and
+/// Pangaea's fragments first drifted apart at ≈ 1–3 cm/yr.
+const DISPERSAL_CM_PER_YR: f64 = 2.0;
 
 /// Angular distance (radians) from a rift's Euler pole within which the crossing opens
 /// too slowly to part before the rift's drift decays: the halves pivot there, stay joined

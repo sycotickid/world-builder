@@ -469,6 +469,9 @@ pub fn initial_state(config: &WorldConfig, mesh: &SphereMesh, key: Key) -> SimSt
         volc: vec![super::volcanism::Volc::NONE; n],
         basalt_pending: Vec::new(),
         ledger: Default::default(),
+        supercontinent_since_myr: None,
+        upwelling_center: [0.0, 0.0, 1.0],
+        upwelling: 0.0,
     };
     super::surface::init(
         &mut st,
