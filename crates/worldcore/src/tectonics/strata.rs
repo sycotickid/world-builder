@@ -195,6 +195,30 @@ impl Column {
         }
     }
 
+    /// Removes `m` metres from the bottom of the stack (the oldest strata, turned to crust
+    /// by deep burial).
+    pub fn bury(&mut self, mut m: f32) {
+        let mut gone = 0;
+        while m > 0.0 && gone < self.n as usize {
+            if self.th[gone] > m {
+                self.th[gone] -= m;
+                break;
+            }
+            m -= self.th[gone];
+            gone += 1;
+        }
+        if gone > 0 {
+            let n = self.n as usize;
+            self.kind.copy_within(gone..n, 0);
+            self.th.copy_within(gone..n, 0);
+            for i in n - gone..n {
+                self.kind[i] = 0;
+                self.th[i] = 0.0;
+            }
+            self.n -= gone as u8;
+        }
+    }
+
     /// Diagenesis: sand buried under `LITHIFY_M` of younger strata is cemented into
     /// sandstone.
     pub fn lithify(&mut self) {
@@ -273,6 +297,24 @@ mod tests {
         c.fit(50.0);
         assert!((c.total() - 50.0).abs() < 1e-3);
         c.erode(1e9);
+        assert_eq!(c.top(), Lith::Basement);
+    }
+
+    #[test]
+    fn burial_removes_the_oldest_units() {
+        let mut c = Column::of(Lith::Shale, 300.0);
+        c.deposit(Lith::Sand, 200.0);
+        c.deposit(Lith::Carbonate, 50.0);
+        c.bury(100.0);
+        assert_eq!(c.n, 3);
+        assert!((c.th[0] - 200.0).abs() < 1e-3);
+        c.bury(350.0);
+        assert_eq!(c.n, 2);
+        assert_eq!(c.kind[0], Lith::Sand as u8);
+        assert!((c.total() - 100.0).abs() < 1e-3);
+        assert_eq!(c.top(), Lith::Carbonate);
+        c.bury(1e9);
+        assert_eq!(c.n, 0);
         assert_eq!(c.top(), Lith::Basement);
     }
 }

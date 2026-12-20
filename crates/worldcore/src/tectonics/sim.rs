@@ -110,6 +110,8 @@ pub struct SimState {
     /// Continental flood basalt erupted this step (m), laid into `strata` by the surface
     /// pass of the same step.
     pub basalt_pending: Vec<f32>,
+    /// Continental mass budget since the start of the timeline (diagnostic only).
+    pub ledger: super::ledger::Ledger,
 }
 
 /// Per-plate area totals (steradians) and area-weighted centroid sums.
@@ -134,8 +136,9 @@ const LOWER_CRUST_FLOW_MYR: f64 = 250.0;
 /// a belt whose collision or subduction has stopped collapses and is planed down within a
 /// few hundred Myr (old orogens such as the Appalachians or Urals keep only modest roots).
 /// With the 250 Myr flow alone, mean continental thickness crept from 36 to 46 km over
-/// 3 Gyr and long timelines ended with half the land above 1 km.
-const IDLE_BELT_FLOW_MYR: f64 = 80.0;
+/// 3 Gyr and long timelines ended with half the land above 1 km. 70 Myr (80 before the
+/// R18 calibration) keeps post-orogenic relief decaying with a 30–100 Myr half-life.
+const IDLE_BELT_FLOW_MYR: f64 = 70.0;
 /// Relaxation time (Myr) of an arc's thick crust once subduction beneath it has stopped.
 const RELIC_ARC_MYR: f64 = 45.0;
 /// Crust thicker than this (km) spreads under its own weight even while convergence goes
@@ -811,7 +814,6 @@ impl SimState {
         let ec = (1.0 - math::exp(-dt / COLLAPSE_MYR)) as f32;
         let ef = (1.0 - math::exp(-dt / 18.0)) as f32;
         let er = (1.0 - math::exp(-dt / RELIC_ARC_MYR)) as f32;
-        let esl = (1.0 - math::exp(-dt / 250.0)) as f32;
         let es = (1.0 - math::exp(-dt / 60.0)) as f32;
         for c in 0..n {
             let ct = CrustType::from_u8(self.crust[c]);
@@ -836,18 +838,14 @@ impl SimState {
                             th + (tgt - th) * ef
                         }
                     }
-                    _ => {
-                        // Passive margins (and anything thinner than the profile) relax
-                        // to the stretched-margin profile: low coastal plains and shelves.
-                        if th < tgt - 2.0 || hops[c] <= 5 {
-                            th + (tgt - th) * ef
-                        } else if th > tgt {
-                            th - (th - tgt) * ek
-                        } else {
-                            th + (tgt - th) * esl
-                        }
-                    }
+                    _ => relax_stable(th, tgt, hops[c], ef, ek),
                 };
+                let relaxed = f64::from(self.thick[c] - th) * mesh.area[c];
+                if relaxed > 0.0 {
+                    self.ledger.relax_added += relaxed;
+                } else {
+                    self.ledger.relax_removed -= relaxed;
+                }
                 if ct == CrustType::VolcanicArc
                     && hop[c] == u8::MAX
                     && self.thick[c] < 38.0
@@ -1878,6 +1876,27 @@ pub fn isostasy(crust: u8, thick: f32, age: f32, g_rel: f32) -> f32 {
     }
 }
 
+/// Coast hops of the stretched-margin strip (≈ 200 km on the Draft mesh) whose crust keeps
+/// the margin profile in both directions: its thickness is set by rifting and thermal
+/// subsidence of the margin, not by the erosion history of the coast.
+const MARGIN_STRIP_HOPS: u8 = 2;
+
+/// One relaxation step of stable continental crust (`Continental`, `Craton`) of thickness
+/// `th` toward the margin profile `tgt`, `hops` cells from the coast, with step fractions
+/// `ef` (18 Myr, margin stretching) and `ek` (lower-crustal flow). Inland, crust only thins
+/// toward the profile: crust that erosion thinned stays thin, so eroded rock is not
+/// regrown (crust is added by convergence, magmatism and buried sediment).
+#[inline]
+pub fn relax_stable(th: f32, tgt: f32, hops: u8, ef: f32, ek: f32) -> f32 {
+    if th > tgt {
+        th - (th - tgt) * if hops <= 5 { ef } else { ek }
+    } else if hops <= MARGIN_STRIP_HOPS {
+        th + (tgt - th) * ef
+    } else {
+        th
+    }
+}
+
 /// Unit tangent at `p` pointing toward `q`.
 #[inline]
 fn tangent_to(p: Vec3, q: Vec3) -> Vec3 {
@@ -1947,4 +1966,37 @@ pub fn margin_target(hops: u8, craton: bool) -> f32 {
         _ => 36.9,
     };
     if craton && hops >= 6 { t - 0.3 } else { t }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eroded_interior_crust_is_not_regrown() {
+        let (ef, ek) = (
+            (1.0 - math::exp(-1.0 / 18.0)) as f32,
+            (1.0 - math::exp(-1.0 / LOWER_CRUST_FLOW_MYR)) as f32,
+        );
+        let tgt = margin_target(10, false);
+        // An interior cell thinned 3 km by erosion stays thinned after 100 Myr.
+        let mut th = tgt - 3.0;
+        for _ in 0..100 {
+            th = relax_stable(th, tgt, 10, ef, ek);
+        }
+        assert!(tgt - th >= 2.5, "regrown to {th} (target {tgt})");
+        // Thickened interior crust still flows back toward the profile.
+        let mut thick = tgt + 6.0;
+        for _ in 0..250 {
+            thick = relax_stable(thick, tgt, 10, ef, ek);
+        }
+        assert!(thick - tgt < 6.0 * 0.4, "thickened crust stuck at {thick}");
+        // The stretched-margin strip keeps its profile.
+        let coast = margin_target(1, false);
+        let mut strip = coast - 3.0;
+        for _ in 0..100 {
+            strip = relax_stable(strip, coast, 1, ef, ek);
+        }
+        assert!((strip - coast).abs() < 0.1);
+    }
 }

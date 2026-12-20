@@ -445,6 +445,7 @@ pub fn initial_state(config: &WorldConfig, mesh: &SphereMesh, key: Key) -> SimSt
         strata: Vec::new(),
         volc: vec![super::volcanism::Volc::NONE; n],
         basalt_pending: Vec::new(),
+        ledger: Default::default(),
     };
     super::surface::init(
         &mut st,

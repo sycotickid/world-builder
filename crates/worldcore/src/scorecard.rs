@@ -228,6 +228,8 @@ pub struct Report {
     pub cells: usize,
     pub time_myr: f64,
     pub metrics: Vec<Metric>,
+    /// Continental mass-budget table of the history (Markdown; empty without a history).
+    pub budget: String,
 }
 
 impl Report {
@@ -298,6 +300,10 @@ impl Report {
                 },
                 m.status.label()
             );
+        }
+        if !self.budget.is_empty() {
+            s.push('\n');
+            s.push_str(&self.budget);
         }
         s
     }
@@ -1055,6 +1061,11 @@ pub struct CrustFrame {
     /// Median / 90th percentile distance from continental crust to oceanic crust (km).
     pub median_km: f64,
     pub p90_km: f64,
+    /// Continental mass budget of the frame (history mesh, sediment and ledger).
+    pub budget: crate::tectonics::ledger::Budget,
+    /// Mean elevation of land (m) and share of land at or above 1 km on the history mesh.
+    pub land_mean_m: f64,
+    pub land_1km_frac: f64,
 }
 
 /// History frames before this time are skipped by the trend and minimum metrics.
@@ -1064,6 +1075,8 @@ pub const SETTLE_MYR: f64 = 100.0;
 #[derive(Clone, Debug, Default)]
 pub struct HistoryTrace {
     pub frames: Vec<CrustFrame>,
+    /// Planet radius (km) of the history.
+    pub radius_km: f64,
 }
 
 fn is_continental(crust: u8, thick_km: f64) -> bool {
@@ -1130,7 +1143,21 @@ impl HistoryTrace {
                 .filter(|&c| cont[c])
                 .map(|c| (d[c] * r, mesh.area[c]))
                 .collect();
+            let (mut la, mut le, mut hi) = (0.0, 0.0, 0.0);
+            for c in 0..n {
+                let e = f64::from(f.elevation[c]);
+                if e >= 0.0 {
+                    la += mesh.area[c];
+                    le += e * mesh.area[c];
+                    if e >= 1000.0 {
+                        hi += mesh.area[c];
+                    }
+                }
+            }
             out.push(CrustFrame {
+                budget: f.budget,
+                land_mean_m: le / la.max(1e-12),
+                land_1km_frac: hi / la.max(1e-12),
                 time_myr: f.time_myr,
                 crust_pct: 100.0 * ca / total,
                 fragments: areas.iter().filter(|&&a| a >= frag_min_km2).count() as u32,
@@ -1139,7 +1166,59 @@ impl HistoryTrace {
                 p90_km: weighted_quantile(&pairs, 0.9),
             });
         }
-        Self { frames: out }
+        Self {
+            frames: out,
+            radius_km: r,
+        }
+    }
+
+    /// Markdown table of the continental mass budget every ≈ `every_myr` (rates over the
+    /// preceding interval, km³/Myr; denudation in m/Myr).
+    pub fn budget_markdown(&self, every_myr: f64) -> String {
+        use std::fmt::Write as _;
+        let mut s = String::from(
+            "#### Continental mass budget (history mesh)\n\n| t (Myr) | land mean (m) | land ≥ 1 km | crust (km) | sediment (m) | < 100 m cover | rock eroded | sed deposited | sed to ocean | relax + | relax − | buried | land den. | craton den. | active den. |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n",
+        );
+        let mut prev: Option<&CrustFrame> = None;
+        let last = self.frames.len().saturating_sub(1);
+        for (i, f) in self.frames.iter().enumerate() {
+            if let Some(p) = prev
+                && f.time_myr - p.time_myr < every_myr - 1e-6
+                && i != last
+            {
+                continue;
+            }
+            let r = prev.map_or_else(Default::default, |p| {
+                crate::tectonics::ledger::Rates::between(
+                    &p.budget.ledger,
+                    &f.budget.ledger,
+                    f.time_myr - p.time_myr,
+                    self.radius_km,
+                )
+            });
+            let b = &f.budget;
+            let _ = writeln!(
+                s,
+                "| {:.0} | {:.0} | {:.1} % | {:.2} | {:.0} | {:.1} % | {:.0} | {:.0} | {:.0} | {:.0} | {:.0} | {:.0} | {:.1} | {:.1} | {:.0} |",
+                f.time_myr,
+                f.land_mean_m,
+                100.0 * f.land_1km_frac,
+                b.mean_thick_km,
+                b.mean_sed_m,
+                100.0 * b.bare_frac,
+                r.rock_eroded,
+                r.sed_deposited,
+                r.sed_to_ocean,
+                r.relax_added,
+                r.relax_removed,
+                r.buried,
+                r.land_denudation,
+                r.craton_denudation,
+                r.active_denudation
+            );
+            prev = Some(f);
+        }
+        s
     }
 
     /// OLS trend of continental area, relative to its mean, in % per Gyr. Frames before
@@ -1940,6 +2019,7 @@ pub fn evaluate(world: &World, earth: Option<&Shape>, history: Option<&HistoryTr
         cells: world.mesh.len(),
         time_myr: world.time_myr,
         metrics: m,
+        budget: history.map_or_else(String::new, |h| h.budget_markdown(250.0)),
     }
 }
 

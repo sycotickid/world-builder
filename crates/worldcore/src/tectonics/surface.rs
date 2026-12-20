@@ -47,15 +47,29 @@ pub const ROCK_LIFT: f32 = 0.15;
 const SHELF_DEPTH: f32 = 80.0;
 /// E-folding time of the recent-uplift memory (Myr).
 const RECENT_MYR: f64 = 20.0;
-/// Fluvial erodibility (per Myr per √(cell-equivalent discharge)) at erodibility 1, for a
-/// drop of `DROP_REF` to the receiver.
-const K_FLUVIAL: f64 = 0.05;
+/// Fluvial erodibility in physical units (1/Myr) at erodibility 1, for the n = 2 stream
+/// power law E [m/Myr] = K · k · √A [m²] · S². On the history mesh (spacing Δx) this is
+/// E = F · k · √(A/ā) · d² / `DROP_REF` per step with F = K · `DROP_REF` / Δx [m], so the
+/// same physical erosion holds at any planet radius. 7.25 gives F = 0.065 at Earth's
+/// radius (0.05 before the R18 calibration).
+const K_PHYS: f64 = 7.25;
 /// Slope exponent n = 2: erosion per unit drop grows with the drop (≈ slope at the
 /// history mesh's spacing), so steep ranges wear fast while plains and old, worn-down
 /// belts linger.
 const DROP_REF: f64 = 1000.0;
-/// Hillslope diffusion (fraction of neighbour differences per Myr).
-const KAPPA: f32 = 0.006;
+/// Hillslope diffusivity (m²/yr) standing in for landsliding at the history mesh scale;
+/// the mesh diffusion per Myr is κ · 10⁶ / Δx² of the neighbour differences (0.006 at
+/// Earth's radius).
+const KAPPA_M2_PER_YR: f64 = 74.7128;
+/// Depth (m) below which continental sediment cover starts to compact and cement into crust:
+/// porosity is ≈ 37 % at 1 km and ≈ 12 % by ≈ 3 km (Sclater & Christie 1980), which the slow
+/// conversion below spreads over.
+const BURIAL_DEPTH_M: f32 = 1000.0;
+/// E-folding time (Myr) of the conversion of cover below `BURIAL_DEPTH_M` into crust.
+const BURIAL_MYR: f64 = 150.0;
+/// Mass of buried, compacted sediment per unit volume relative to crustal rock
+/// (≈ 2500 / 2800 kg/m³): a metre of it becomes this many metres of crust.
+const BURIED_ROCK: f32 = 0.893;
 /// Graded slope of an alluvial plain (m/m): rivers aggrade no higher above their outlet.
 const GRADE: f64 = 0.0002;
 /// Wave planation of coastal land: share of its height above sea level cut per Myr at
@@ -558,6 +572,7 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
     let in_dep = |c: usize| fill[c] > h[c] + 0.5;
     let mut hn = h.clone();
     let mut erosion = vec![0.0f32; n];
+    let k_fluvial = fluvial_k(mesh.spacing, p.radius_km);
     for &c in &stack {
         let c = c as usize;
         let r = rcv[c] as usize;
@@ -574,7 +589,7 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
         // n = 2: E = F·d²/D₀ for the drop d to the receiver. Implicit in the new drop d′:
         // d′ + (F/D₀)·d′² = d  ⇒  d′ = (√(1 + 4Gd) − 1) / 2G.
         let k = erod(st, c);
-        let gq = K_FLUVIAL * k * math::sqrt(q[c]) * dt / DROP_REF;
+        let gq = k_fluvial * k * math::sqrt(q[c]) * dt / DROP_REF;
         let d = f64::from(h[c] - base);
         let dn = (math::sqrt(1.0 + 4.0 * gq * d) - 1.0) / (2.0 * gq);
         hn[c] = base + dn as f32;
@@ -582,7 +597,7 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
     }
 
     // Hillslope diffusion between land parcels (symmetric, mass-conserving).
-    let kd = KAPPA * dt as f32;
+    let kd = diffusion_k(mesh.spacing, p.radius_km) * dt as f32;
     let diff: Vec<f32> = (0..n)
         .into_par_iter()
         .map(|c| {
@@ -741,13 +756,15 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
     // seas, erupts flood basalt over plumes and dissolves exposed carbonate (removed in
     // solution, not routed as sediment).
     let rock_lift = ROCK_LIFT / g;
+    let burial = (1.0 - math::exp(-dt / BURIAL_MYR)) as f32;
     if st.volc.len() != n {
         st.volc = vec![Volc::NONE; n];
     }
     // Continental basalt erupted this step (`volcanism`) is laid down as a strata unit.
     let basalt_in = std::mem::take(&mut st.basalt_pending);
     let crust = &st.crust;
-    st.sed
+    let exchange: Vec<[f32; 5]> = st
+        .sed
         .par_iter_mut()
         .zip(st.volc.par_iter_mut())
         .zip(st.thick.par_iter_mut())
@@ -755,7 +772,7 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
         .zip(h.par_iter_mut())
         .zip(st.strata.par_iter_mut())
         .enumerate()
-        .for_each(|(c, (((((sed, volc), thick), exhum), hc), col))| {
+        .map(|(c, (((((sed, volc), thick), exhum), hc), col))| {
             let land = *hc >= sl;
             let (carb, basalt, diss) = if is_cont(crust[c]) {
                 strata_sources(
@@ -776,12 +793,15 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
             let d = dep[c] + carb + basalt;
             let sed0 = *sed;
             let mut dz = 0.0f32;
+            let mut ex = [r.max(0.0), 0.0, 0.0, d.max(0.0), 0.0];
             if r > 0.0 {
                 let from_sed = r.min(*sed);
                 *sed -= from_sed;
                 // Then the volcanic pile, then the crust beneath.
                 let from_pile = volcanism::erode(volc, r - from_sed);
                 let from_rock = r - from_sed - from_pile;
+                ex[1] = from_rock;
+                ex[2] = from_sed;
                 *thick = (*thick - from_rock / 1000.0).max(OCEAN_THICKNESS);
                 *exhum += from_rock;
                 dz -= from_sed * sed_lift + from_pile * VOLC_LIFT + from_rock * rock_lift;
@@ -790,10 +810,18 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
                 *sed += d;
                 dz += d * sed_lift;
             }
+            if is_cont(crust[c]) {
+                let x = lithify_deep_cover(sed, thick, burial);
+                if x > 0.0 {
+                    dz -= x * (sed_lift - rock_lift * BURIED_ROCK);
+                    col.bury(x);
+                    ex[4] = x;
+                }
+            }
             *hc += dz;
             if col.n == 0 && d <= 0.0 {
                 col.exposed_myr = 0.0;
-                return;
+                return ex;
             }
             if r > 0.0 || d > 0.0 {
                 col.erode(r.min(sed0));
@@ -821,9 +849,53 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
             } else {
                 col.exposed_myr = 0.0;
             }
-        });
+            ex
+        })
+        .collect();
+    for (c, ex) in exchange.iter().enumerate() {
+        super::ledger::record_surface(
+            &mut st.ledger,
+            st.crust[c],
+            h[c] >= sl,
+            st.uplift[c],
+            mesh.area[c],
+            dt,
+            ex[0],
+            ex[1],
+            ex[2],
+            ex[3],
+            ex[4],
+        );
+    }
     st.surf = h;
     st.sea_level = sl;
+}
+
+/// Converts continental cover deeper than `BURIAL_DEPTH_M` into crust of the same mass
+/// (step fraction `rate`); returns the metres of sediment converted. The lithified rock
+/// lifts the surface like crust rather than like loose sediment.
+pub fn lithify_deep_cover(sed: &mut f32, thick: &mut f32, rate: f32) -> f32 {
+    if *sed <= BURIAL_DEPTH_M {
+        return 0.0;
+    }
+    let x = (*sed - BURIAL_DEPTH_M) * rate;
+    *sed -= x;
+    *thick += x * BURIED_ROCK / 1000.0;
+    x
+}
+
+/// Fluvial erodibility per history step (per Myr per √(cell-equivalent discharge), for a
+/// drop of `DROP_REF`) that gives the physical erosion of `K_PHYS` on a mesh of angular
+/// spacing `spacing` (radians) at `radius_km`.
+pub fn fluvial_k(spacing: f64, radius_km: f64) -> f64 {
+    K_PHYS * DROP_REF / (spacing * radius_km * 1000.0)
+}
+
+/// Hillslope diffusion (fraction of neighbour differences per Myr) for the physical
+/// diffusivity `KAPPA_M2_PER_YR` on a mesh of angular spacing `spacing` at `radius_km`.
+pub fn diffusion_k(spacing: f64, radius_km: f64) -> f32 {
+    let dx = spacing * radius_km * 1000.0;
+    (KAPPA_M2_PER_YR * 1.0e6 / (dx * dx)) as f32
 }
 
 /// Precipitation proxy below which land deposits are dry-climate facies.
@@ -933,6 +1005,48 @@ mod tests {
         assert!(has(Lith::Shale) && has(Lith::Carbonate) && has(Lith::Sand));
         // Carbonate grows on warm shallow continental seas, not on land.
         assert!((0..n).any(|i| !land(i) && st.strata[i].top() == Lith::Carbonate));
+    }
+
+    #[test]
+    fn erosion_constants_are_physical() {
+        let spacing = math::sqrt(4.0 * math::PI / 40_962.0);
+        let earth = crate::config::EARTH_RADIUS_KM;
+        // At Earth's radius on the history mesh the per-step constants are the calibrated
+        // values (fluvial 0.065, diffusion 0.006 per Myr).
+        assert!((fluvial_k(spacing, earth) / 0.065 - 1.0).abs() < 1e-3);
+        assert!((f64::from(diffusion_k(spacing, earth)) / 0.006 - 1.0).abs() < 1e-5);
+        // On a planet twice as large the mesh cells are twice as wide: the per-step
+        // constants shrink so the physical erodibility and diffusivity stay the same.
+        let dx = |r: f64| spacing * r * 1000.0;
+        let k_phys = |r: f64| fluvial_k(spacing, r) * dx(r) / DROP_REF;
+        let kappa = |r: f64| f64::from(diffusion_k(spacing, r)) * dx(r) * dx(r) / 1.0e6;
+        assert!((k_phys(2.0 * earth) / k_phys(earth) - 1.0).abs() < 1e-12);
+        assert!((kappa(2.0 * earth) / kappa(earth) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn deep_cover_lithifies_with_mass_conserved() {
+        let (mut sed, mut thick) = (3000.0f32, 36.0f32);
+        let mass = |sed: f32, thick: f32| {
+            f64::from(sed) * f64::from(BURIED_ROCK) + f64::from(thick) * 1000.0
+        };
+        let m0 = mass(sed, thick);
+        let mut surface = 0.0f64;
+        for _ in 0..1000 {
+            let x = lithify_deep_cover(&mut sed, &mut thick, 0.01);
+            surface -= f64::from(x * (SED_LIFT - ROCK_LIFT * BURIED_ROCK));
+        }
+        assert!((mass(sed, thick) / m0 - 1.0).abs() < 1e-4);
+        assert!((sed - BURIAL_DEPTH_M).abs() < 1.0, "cover left {sed}");
+        // ≈ 2 km of loose cover turned to 1.8 km of crust: the surface drops ≈ 330 m.
+        assert!(
+            (-360.0..-300.0).contains(&surface),
+            "surface change {surface}"
+        );
+        // Shallow cover is untouched.
+        let (mut s, mut t) = (BURIAL_DEPTH_M - 1.0, 35.0f32);
+        assert_eq!(lithify_deep_cover(&mut s, &mut t, 1.0), 0.0);
+        assert_eq!((s, t), (BURIAL_DEPTH_M - 1.0, 35.0));
     }
 
     #[test]

@@ -414,6 +414,11 @@ in climate-coupling.md §7.
 - **Cost:** none.
 - **Determinism:** unchanged.
 - **Validation:** the denudation and decay numbers above.
+- **Status:** implemented in PR #8 (engine 0.16.0); results in
+  [r18-erosion-calibration-uplift-decay.md](r18-erosion-calibration-uplift-decay.md) §9. Its
+  mass ledger found that tectonic thickening (≈ 8 km³/yr), not regrowth, is the largest
+  continental crust flux. R23's split shows this is mostly flat-slab far-field shortening
+  (5–9 km³/yr) and continental arcs (≈ 3 km³/yr); continental collisions add only 0.1–0.2 km³/yr.
 
 ### R19. Degree-1/degree-2 mantle mode for an emergent supercontinent cycle — P1 / M
 - **What:** a slowly evolving low-order mantle flow pattern. One upwelling with a downwelling

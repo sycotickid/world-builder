@@ -37,7 +37,7 @@ None of these PRs should be merged until you have reviewed it.
 | #4 | Thalweg within 1 cell of the trunk axis at 1 km: 30 → 85 % (site 0) and 16 → 97 % (site 1). λ/W p50 11.4 (target 10–14), bend radius / W p50 2.7 (2–3). Level-0 mean-constraint error 61 → 87 m and 24 → 59 m. |
 | #5 | Earth: zonal RMSE T land 1.95 → **1.67 K**; Greenland ice 91 → 75 %; ice elsewhere 1.15 → 0.23 %; Köppen D 23.6 → 24.6. Seeds: terraforge E 27.9 → **15.1 %**, beta polar ice N 62 → 7 %. |
 | #6 | At 400 Myr: mean ocean depth 4907 / 4856 / 4753 / 4796 → (commit 2) 4768 / 4649 / 4625 / 4635 → (head, mode A) 4991 / 4937 / 4911 / 4736 m (Earth 3689). Aggregate at head 0.843 / 0.915 / 0.861 / 0.887 (mean ≈ 0.877). At 2000 Myr (terraforge): depth 5263 → 5081 m, mean land 968 → 809 m, shelf 2.81 % (pass). Measured: the history sea level sits ≈ 1030 m above the ridge datum, and that offset, not the depth–age curve, keeps the ocean ≈ 1 km too deep. |
-| #8 | Long-run (1000–3000 Myr) continental cover 1662–2262 → **964–1083 m**. Sea-level offset 1000–3000 Myr mean 818–1346 → 604–792 m. 400 Myr aggregate 0.835 / 0.905 / 0.850 / 0.894 (mean ≈ 0.871). 2000 Myr terraforge 0.775 → 0.869. Finding: collisional thickening (≈ 8 km³/yr) is the dominant flux, not regrowth. |
+| #8 | Long-run (1000–3000 Myr) continental cover 1662–2262 → **964–1083 m**. Sea-level offset 1000–3000 Myr mean 818–1346 → 604–792 m. 400 Myr aggregate 0.835 / 0.905 / 0.850 / 0.894 (mean ≈ 0.871). 2000 Myr terraforge 0.775 → 0.869. Finding: tectonic thickening (≈ 8 km³/yr) is the dominant flux, not regrowth. R23's split shows it is mostly flat-slab far-field shortening (5–9 km³/yr) and arcs (≈ 3), not collisions (0.1–0.2). |
 | #9 | LIPs 4.25–7.5 per 100 Myr (Earth ≈ 5); 163–183 LIPs per 3 Gyr (before: 3–5 in total). Active plumes median 7–10 over 1000–3000 Myr. 400 Myr aggregate mean 0.872 → **0.835**, argued to be realization noise (controls ±0.05–0.09 per seed; untuned seeds 0.845 → 0.855). R13's plume source mean 0.219 → **0.514**. |
 | #11 | 2000 Myr terraforge: aggregate 0.772 → **0.862**, fails 3 → 1, mean land 968 → 723 m (Earth 790), W₁ land 200 → 69 m. At 400 Myr: aggregate 0.831 / 0.923 / 0.769 / 0.876 (mean ≈ 0.850); `elev_coast_500_m` −100 to −219 m. Ocean 15–73 m **deeper**. |
 | #12 | 400 Myr aggregate mean 0.857 → **0.867** (baseline re-run with the new diagnostics). Median plate speed mean 4.91 → 3.87 cm/yr (Earth 4). Mean seafloor age 37–44 Myr (Earth 64.2). Production 7–8 km²/yr (Earth 3). 2000 Myr aggregate 0.757 / 0.852 → 0.840 / 0.856. |
@@ -92,7 +92,7 @@ Decisions D1–D27 are numbered across all PRs. The "Recommendation" column give
 | D9 | #8 | Keep burial (step 2)? | Keep: cover halves to ≈ 1 km and the offset drops 140–550 m, at the cost of +50–150 m of land on some seeds. |
 | D10 | #8 | The 2-cell margin strip (deviates from the note). | Keep as a stopgap until R21 (rift history). |
 | D11 | #8 | K beyond the note's ±30 %. | No: ×2 broke alpha's coastal gate. |
-| D12 | #8 | Collisional thickening (≈ 8 km³/yr) as a follow-up item. | Yes; it is now **R23**, in progress. |
+| D12 | #8 | The ≈ 8 km³/yr thickening flux (first labeled collisional; mostly flat-slab far-field shortening) as a follow-up item. | Yes; it is now **R23**, in progress. |
 | D13 | #9 | Cadence 18 Myr (shipped) or the note's 22 / 20 Myr. | 18 Myr (7–15 active plumes). 20 Myr gives a median of ≈ 6–8. |
 | D14 | #9 | Mantle-heat scaling: flux ∝ √heat, births ∝ heat, so total ∝ heat^1.5 (was heat²). | Shipped as described. |
 | D15 | #9 | Show a `lip` marker for every head (≈ 20 per 400 Myr, ≈ 150 per 3 Gyr) or hide them like microplates. | Shown (shipped). |
@@ -160,7 +160,7 @@ Since #2 leaves default output bit-identical, recalibrating it is cheap: run `ca
 
 Four PRs, plus R23 and R24, move the same quantities.
 
-- **The ≈ 1 km sea-level offset is the common root.** R8 measured the history sea level ≈ 1030 m above the ridge datum. That puts ridge crests ≈ 3.6 km deep instead of 2.6 km, and it accounts for the ≈ 1 km excess ocean depth. R8 attributes the offset to rising continental columns. R9 confirms that swells are not the cause. R18 finds that collisional thickening (≈ 8 km³/yr) dominates at 250–400 Myr. **R23 is the PR aimed at that flux.**
+- **The ≈ 1 km sea-level offset is the common root.** R8 measured the history sea level ≈ 1030 m above the ridge datum. That puts ridge crests ≈ 3.6 km deep instead of 2.6 km, and it accounts for the ≈ 1 km excess ocean depth. R8 attributes the offset to rising continental columns. R9 confirms that swells are not the cause. R18 finds that tectonic thickening (≈ 8 km³/yr) dominates at 250–400 Myr; R23 shows it is mostly flat-slab far-field shortening, not collision. **R23 is the PR aimed at that flux.**
 - **Signs differ:**
   - R9 makes the finished ocean 15–73 m deeper (mean-zero swell);
   - R8 commit 2 makes it shallower (−134 m on average), but mode A deepens it again at 400 Myr;
