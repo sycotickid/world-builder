@@ -69,7 +69,10 @@ fn long_run_cycles_supercontinents_and_keeps_continents_compact() {
         "supercontinents assemble too often: {summary:?}"
     );
     assert!(
-        summary.tenures.iter().all(|&tenure| tenure <= TENURE_MAX_MYR),
+        summary
+            .tenures
+            .iter()
+            .all(|&tenure| tenure <= TENURE_MAX_MYR),
         "a supercontinent never broke up: {summary:?}"
     );
     assert!(
