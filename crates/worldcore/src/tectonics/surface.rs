@@ -61,8 +61,9 @@ const DROP_REF: f64 = 1000.0;
 /// the mesh diffusion per Myr is κ · 10⁶ / Δx² of the neighbour differences (0.006 at
 /// Earth's radius).
 const KAPPA_M2_PER_YR: f64 = 74.7128;
-/// Depth (m) below which continental sediment cover is compacted and cemented enough to
-/// count as crust (porosity ≲ 15 %, Sclater & Christie 1980).
+/// Depth (m) below which continental sediment cover starts to compact and cement into crust:
+/// porosity is ≈ 37 % at 1 km and ≈ 12 % by ≈ 3 km (Sclater & Christie 1980), which the slow
+/// conversion below spreads over.
 const BURIAL_DEPTH_M: f32 = 1000.0;
 /// E-folding time (Myr) of the conversion of cover below `BURIAL_DEPTH_M` into crust.
 const BURIAL_MYR: f64 = 150.0;

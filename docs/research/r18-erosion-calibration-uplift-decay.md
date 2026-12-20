@@ -195,7 +195,8 @@ low-gradient retention share (`vol·0.2` in the routing), and `GRADE`.
 
 ## 9. Implementation results (Dec 2026, branch `feature/r18-erosion-uplift-decay`)
 
-Base: integration master at engine 0.14.1 (continent fix + worldcore audit fixes). The design's
+Base: integration master at engine 0.14.1 (continent fix + worldcore audit fixes). Developed as
+engine 0.15.18; merged to master as engine 0.16.0 (same output). The design's
 "today" column was measured on 0.13.1; after the continent fix the long-run land height was already
 much lower, so the baseline below is 0.14.1.
 
@@ -235,7 +236,14 @@ much lower, so the baseline below is 0.14.1.
 - §2.1's regrowth term is real but small: ≈ 15–20 % of continental rock erosion, not the main
   source. The dominant flux is tectonic thickening (≈ 8 km³/yr) removed again by relaxation;
   erosion removes only ≈ 2 km³/yr. Long-run hypsometry is therefore set mostly by the balance of
-  collisional thickening and belt relaxation, i.e. by how many belts exist at the sampled time.
+  tectonic thickening and belt relaxation, i.e. by how many belts exist at the sampled time.
+- **Correction (from R23's split ledger, `docs/research/r23-collisional-thickening.md`).** An
+  earlier version of this note called the ≈ 8 km³/yr "collisional thickening". It is not
+  collisional. Splitting the thickening term by source gives, as means over 1–3 Gyr on 0.14.1:
+  flat-slab far-field shortening 5–9 km³/yr (rising over time), continental arcs ≈ 2.5–3.6 km³/yr,
+  and continent–continent collision (suture plus far field) only 0.1–0.2 km³/yr. The flux is
+  Andean-type, and most of it comes from flat slabs, which the model put under ≈ 52 % of
+  ocean–continent margins against Earth's ≈ 10 %. R23 addresses that.
 - §2.2 is confirmed for sediment thickness (cover halves) but burying sediment **raises** mean land
   height relative to sea level: it lowers basins and coastal plains (where the cover is) and not
   belts, so the hypsometric cut at the fixed ocean fraction moves down. Variant without burial
@@ -272,5 +280,43 @@ excess of ridge depth over Earth's 2.6 km (R8's "sea-level offset"); mean contin
 
 R18 lowers the offset by 50–140 m at 250 Myr, 0–190 m at 400 Myr and 140–550 m over 1–3 Gyr
 (burial removes the sediment lift on continents, which the area-pinned sea level followed). Most
-of the ≈ 0.5–0.9 km offset at 250–400 Myr remains: it comes from collisional thickening
-(35.3 → 37–38 km in 400 Myr), not from regrowth.
+of the ≈ 0.5–0.9 km offset at 250–400 Myr remains: it comes from crust thickening at
+ocean–continent margins, mostly flat-slab far-field shortening plus arc growth (35.3 → 37–38 km in
+400 Myr), not from regrowth or from continental collisions.
+
+### Decisions for the merge to master (engine 0.16.0)
+The owner asked for the most physically realistic option on each open question. No output
+changed for any of them; 0.16.0 is the 0.15.18 output.
+
+- **Burial: kept.** Sediment compacts and cements with depth: Sclater & Christie (1980) give
+  porosity ≈ 37 % at 1 km and ≈ 12 % by ≈ 3 km for shale and sandstone. At 12 % porosity, bulk
+  density is ≈ 2500 kg/m³ (`BURIED_ROCK`). Below 2–3 km sedimentary rock is lithified, and its
+  density and isostatic lift are those of upper crust. Without burial, 2–3 km of cover stays at
+  loose-fill density (≈ 2310 kg/m³, `SED_LIFT`) for billions of years. That is not a state found
+  on Earth, and it lifts the continental surface by ≈ 750–900 m. The conversion conserves mass.
+  The model moves eroded rock to sediment volume for volume, so mass is approximate across the
+  whole erosion–burial chain, but burial itself does not create or destroy rock. The 150 Myr
+  e-folding time stands for the time cover takes to reach 2–3 km under later deposits
+  (Bjørlykke & Høeg 1997, *Mar. Pet. Geol.* 14:267, chemical compaction below ≈ 2–3 km and
+  70–100 °C). The cost, +50–150 m of mean land on some seeds, is real physics: compaction removes
+  the sediment lift from basins, and the area-pinned sea level follows them down.
+- **Two-cell margin strip: kept, as the stand-in for margin support until R20/R21.** Earth's
+  passive coastal plains do not regrow eroded crust. They stay near sea level because of
+  processes this model lacks: rift-inherited crustal thinning and thermal subsidence (McKenzie
+  1978, *EPSL* 40:25), and flexural rebound of the onshore margin under offshore sediment loading
+  and onshore erosion (Pazzaglia & Gardner 1994, *JGR* 99(B6):12143; Watts 2001, *Isostasy and
+  Flexure of the Lithosphere*). Removing the strip without those processes lowers passive coasts
+  at 400 Myr from ≈ 160 m to ≈ 100–130 m and pulls the 0–100 km coastal mean below Earth's
+  250–350 m on kepler or alpha. The strip is a small crust source:
+  0.13–0.17 km³/yr, against ≈ 3 km³/yr of arc addition on Earth. It is confined to ≈ 200 km of
+  margin and does not touch the interior. R21 (rift history, McKenzie subsidence) and R20
+  (flexure) are the missing Earth processes and replace it.
+- **Erosion strength: K = 7.25 /Myr (+30 %), no further increase.** Global stream-power
+  compilations put K for n ≈ 2 over a spread of orders of magnitude around this value (Harel,
+  Mudd & Attal 2016). The deficit in denudation rate (land 20–26 m/Myr against 30–100) is a
+  resolution effect. Earth's rates are set by kilometre-scale hillslopes and channel steepness
+  near threshold slopes (Montgomery & Brandon 2002), which a 110 km history cell averages away.
+  Raising K to match the rates on that grid would make broad, km-high plateaus and old belts
+  wear down too fast; that is a compensating error, and ×2 already broke alpha's coastal gate.
+  The rates should come from sub-grid relief (Step 4, m/n = 0.5, and the Phase F detail
+  erosion), not from a larger K.
