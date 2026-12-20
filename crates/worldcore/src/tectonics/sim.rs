@@ -1483,6 +1483,33 @@ impl SimState {
         s
     }
 
+    /// Area of the divergent boundary cells between each plate pair in `pairs`.
+    fn spreading_between(
+        &self,
+        mesh: &SphereMesh,
+        pairs: &[(u16, u16)],
+    ) -> BTreeMap<(u16, u16), f64> {
+        let mut spreading = BTreeMap::new();
+        if pairs.is_empty() || self.boundary.len() != mesh.len() {
+            return spreading;
+        }
+        for c in 0..mesh.len() {
+            if self.boundary[c] != Boundary::Divergent as u8 {
+                continue;
+            }
+            let own = self.plate[c];
+            let across = mesh
+                .neighbors(c)
+                .iter()
+                .map(|&nb| self.plate[nb as usize])
+                .find(|&q| q != own && pairs.contains(&(own.min(q), own.max(q))));
+            if let Some(q) = across {
+                *spreading.entry((own.min(q), own.max(q))).or_insert(0.0) += mesh.area[c];
+            }
+        }
+        spreading
+    }
+
     /// Relabels every cell of plate `gone` as `keep` and retires `gone`.
     fn merge_plate(&mut self, gone: usize, keep: usize) {
         for c in 0..self.plate.len() {
@@ -1543,10 +1570,19 @@ impl SimState {
             .filter(|(_, v)| **v > merge_area)
             .map(|(k, _)| *k)
             .collect();
+        let spreading = self.spreading_between(mesh, &ready);
         for (a, b) in ready {
+            let contact = self.contact.get(&(a, b)).copied().unwrap_or(0.0);
+            let spreading_area = spreading.get(&(a, b)).copied().unwrap_or(0.0);
             let (a, b) = (a as usize, b as usize);
             if !self.plates[a].alive || !self.plates[b].alive {
                 self.contact.remove(&(a as u16, b as u16));
+                continue;
+            }
+            // Plates still spreading apart along more of their shared boundary than they
+            // collide on do not weld: the far end of a scissor-opening rift buckles into a
+            // fold belt (the Pyrenees as Biscay opened) while the rift keeps opening.
+            if spreading_area > contact {
                 continue;
             }
             let (keep, gone) = if stats.area[a] >= stats.area[b] {
@@ -1560,9 +1596,20 @@ impl SimState {
             let mix = |x: Vec3, y: Vec3| math::add(math::scale(x, fk), math::scale(y, fg));
             self.plates[keep].w = mix(self.plates[keep].w, self.plates[gone].w);
             self.plates[keep].drive = mix(self.plates[keep].drive, self.plates[gone].drive);
-            self.plates[keep].boost = [0.0; 3];
-            // A major assembly partly restarts the rifting clock (thermal blanketing).
-            if stats.cont_area[gone] > 0.03 * sphere {
+            // A docking terrane joins the drift a rift started; a continent-continent
+            // collision stops it.
+            self.plates[keep].boost =
+                if stats.cont_area[gone].min(stats.cont_area[keep]) > 0.03 * sphere {
+                    [0.0; 3]
+                } else {
+                    mix(self.plates[keep].boost, self.plates[gone].boost)
+                };
+            // The rifting clock belongs to the larger continent, whichever plate keeps the
+            // id; a major assembly partly restarts it (thermal blanketing).
+            if stats.cont_area[gone] > stats.cont_area[keep] {
+                self.plates[keep].born_myr = self.plates[gone].born_myr;
+            }
+            if stats.cont_area[gone].min(stats.cont_area[keep]) > 0.03 * sphere {
                 let b = &mut self.plates[keep].born_myr;
                 *b = b.max(self.time_myr - 40.0);
             }
@@ -1609,30 +1656,41 @@ impl SimState {
             }
             let age = self.time_myr - self.plates[p].born_myr;
             let cont = stats.cont_area[p] >= a_min;
-            let ocean_big = stats.area[p] > if starved { 0.08 } else { 0.22 } * sphere
+            // The ocean floor a plate carries splits off once it is as large as the largest
+            // oceanic plates, whether or not the plate also carries a continent: sutures
+            // would otherwise weld plates into one spanning most of the globe.
+            let ocean_big = stats.area[p] - stats.cont_area[p]
+                > if starved { 0.08 } else { 0.22 } * sphere
                 && age > if starved { 10.0 } else { 50.0 };
             if !cont && !ocean_big {
                 continue;
             }
-            let prob = if cont {
+            let mut did = false;
+            if cont {
                 // Per-plate incubation time, stable for the plate's lifetime.
                 let pk = Key(0x7269_6674 ^ (p as u64) ^ self.plates[p].born_myr.to_bits());
                 let t0 = 20.0 + 80.0 * pk.unit(0, 0, 0);
                 let ramp = math::smoothstep(t0, t0 + 60.0, age);
-                dt / 220.0 * mh * (stats.cont_area[p] / a_min).min(4.0) * ramp
-            } else if starved {
-                dt / 20.0 * mh
-            } else {
-                dt / 250.0 * mh
-            };
-            if key.unit(p as u64, 21, 0) >= prob {
-                continue;
+                let prob = dt / 220.0 * mh * (stats.cont_area[p] / a_min).min(4.0) * ramp;
+                if key.unit(p as u64, 21, 0) < prob {
+                    did = self.rift_continent(mesh, params, key, p, &stats);
+                }
             }
-            let did = if cont {
-                self.rift_continent(mesh, params, key, p, &stats)
-            } else {
-                self.rift_ocean(mesh, params, key, p, &stats)
-            };
+            if !did && ocean_big {
+                let prob = if starved {
+                    dt / 20.0 * mh
+                } else {
+                    dt / 250.0 * mh
+                };
+                if key.unit(p as u64, 24, 0) < prob {
+                    // Shedding ocean floor leaves a continent's rifting clock running.
+                    let born = self.plates[p].born_myr;
+                    did = self.rift_ocean(mesh, params, key, p, &stats);
+                    if cont {
+                        self.plates[p].born_myr = born;
+                    }
+                }
+            }
             if did {
                 changed = true;
                 if !starved {
@@ -1943,7 +2001,10 @@ impl SimState {
                 }
             }
             let k_crat = 4.0;
-            let score = cross_a * (1.25 - bal) - 0.7 * weak + k_crat * crat;
+            // A cut that would close behind its pole re-welds the halves at once: weigh the
+            // closing crust like craton.
+            let (_, closing) = rift_opening(mesh, &cont_cells, o, m, band + RIFT_WOBBLE);
+            let score = cross_a * (1.25 - bal) - 0.7 * weak + k_crat * (crat + closing);
             if best.as_ref().is_none_or(|b| score < b.0) {
                 best = Some((score, o, m, crat));
             }
@@ -1961,7 +2022,7 @@ impl SimState {
             return false;
         }
         let nseed = key.derive("rift-noise").child(pu).0;
-        let wobble = |q: Vec3| 0.05 * noise::fbm(nseed, math::scale(q, 2.5), 3, 2.0, 0.5);
+        let wobble = |q: Vec3| RIFT_WOBBLE * noise::fbm(nseed, math::scale(q, 2.5), 3, 2.0, 0.5);
         let s = cm_per_yr_to_rad_per_myr(2.0 + 3.0 * key.unit(pu, 23, 0), params.radius_km)
             * params.mantle_heat;
         let w_old = self.plates[p].w;
@@ -2029,8 +2090,10 @@ impl SimState {
                     if k == 0 {
                         self.plates[p].w = math::add(w_old, boost);
                         self.plates[p].boost = math::add(self.plates[p].boost, boost);
+                        self.plates[p].drive = math::add(drive, boost);
                     } else {
-                        *id = self.new_plate(math::add(w_old, boost), drive, boost);
+                        *id =
+                            self.new_plate(math::add(w_old, boost), math::add(drive, boost), boost);
                         new_id = *id;
                     }
                 }
@@ -2040,10 +2103,12 @@ impl SimState {
             }
         }
         if !arms_ok {
-            let r = math::scale(math::cross(o, m), 0.5 * s);
+            let (pole, _) = rift_opening(mesh, &cont_cells, o, m, band + RIFT_WOBBLE);
+            let r = math::scale(pole, 0.5 * s);
             self.plates[p].w = math::sub(w_old, r);
             self.plates[p].boost = math::sub(self.plates[p].boost, r);
-            let id = self.new_plate(math::add(w_old, r), drive, r);
+            self.plates[p].drive = math::sub(drive, r);
+            let id = self.new_plate(math::add(w_old, r), math::add(drive, r), r);
             new_id = id;
             for &c in &cells {
                 let q = mesh.points[c];
@@ -2133,7 +2198,15 @@ impl SimState {
                     side[c as usize] = to;
                 }
             }
-            moved = (0..mesh.len()).filter(|&c| side[c]).collect();
+            // The side carrying most of the continental crust keeps the plate and its
+            // rifting clock.
+            let continental_moved: f64 = (0..mesh.len())
+                .filter(|&c| self.plate[c] as usize == p && is_cont(self.crust[c]))
+                .map(|c| if side[c] { mesh.area[c] } else { -mesh.area[c] })
+                .sum();
+            moved = (0..mesh.len())
+                .filter(|&c| self.plate[c] as usize == p && side[c] == (continental_moved <= 0.0))
+                .collect();
         }
         if moved.is_empty() {
             return false;
@@ -2267,6 +2340,76 @@ fn fill_source(mesh: &SphereMesh, st: &SimState, c: usize, plate: u16) -> Option
         .map(|&x| x as usize)
         .find(|&x| st.plate[x] == plate && ocean(x))
         .or_else(|| nbs.iter().map(|&x| x as usize).find(|&x| ocean(x)))
+}
+
+/// Largest offset of a continental rift from its great circle (radians).
+const RIFT_WOBBLE: f64 = 0.05;
+
+/// Distance (cells) between a rift's Euler pole and the continent's end along the rift.
+const RIFT_POLE_MARGIN_CELLS: f64 = 2.0;
+
+/// Euler pole of a two-armed rift through `o` with cut-plane normal `m`, and the
+/// continental area on the cut that it would close. The pole lies on the cut's great circle,
+/// 90° from `o` when the whole crossing opens about that point; otherwise just beyond one end
+/// of the crossing, so the rift opens like a zipper from the pole (South Atlantic, Red Sea)
+/// instead of closing scissor-like beyond it. A crossing longer than a half circle cannot open
+/// whole about any pole: the part past it closes.
+fn rift_opening(
+    mesh: &SphereMesh,
+    cont_cells: &[usize],
+    o: Vec3,
+    m: Vec3,
+    band: f64,
+) -> (Vec3, f64) {
+    let along = math::cross(m, o);
+    let mut crossing: Vec<(f64, f64)> = cont_cells
+        .iter()
+        .filter(|&&c| math::dot(mesh.points[c], m).abs() < band)
+        .map(|&c| {
+            let q = mesh.points[c];
+            let angle = math::atan2(math::dot(q, along), math::dot(q, o));
+            (angle.rem_euclid(math::TAU), mesh.area[c])
+        })
+        .collect();
+    let pole_at = |angle: f64| {
+        math::add(
+            math::scale(o, math::cos(angle)),
+            math::scale(along, math::sin(angle)),
+        )
+    };
+    let quarter_back = 1.5 * math::PI;
+    if crossing.is_empty() {
+        return (pole_at(quarter_back), 0.0);
+    }
+    crossing.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // The continent starts after the widest empty arc of the circle.
+    let count = crossing.len();
+    let (mut gap, mut start) = (0.0, 0);
+    for index in 0..count {
+        let next = crossing[(index + 1) % count].0;
+        let width = (next - crossing[index].0).rem_euclid(math::TAU);
+        let width = if count == 1 { math::TAU } else { width };
+        if width > gap {
+            gap = width;
+            start = (index + 1) % count;
+        }
+    }
+    let begin = crossing[start].0;
+    let extent = math::TAU - gap;
+    let margin = RIFT_POLE_MARGIN_CELLS * mesh.spacing;
+    if extent <= math::PI - 2.0 * margin {
+        // Pole angles that open the whole crossing, measured from `begin`; prefer 90° from `o`.
+        let (from, to) = (extent - math::PI + margin, -margin);
+        let preferred = (quarter_back - begin + math::PI).rem_euclid(math::TAU) - math::PI;
+        return (pole_at(begin + preferred.clamp(from, to)), 0.0);
+    }
+    let pole = begin - margin;
+    let closing = crossing
+        .iter()
+        .filter(|cell| (cell.0 - pole).rem_euclid(math::TAU) > math::PI)
+        .map(|cell| cell.1)
+        .sum();
+    (pole_at(pole), closing)
 }
 
 /// Unit tangent at `p` pointing toward `q`.

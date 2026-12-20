@@ -175,3 +175,96 @@ pub fn shape_metrics_by(mesh: &SphereMesh, cont: impl Fn(usize) -> bool) -> Shap
 pub fn shape_metrics(mesh: &SphereMesh, crust: &[u8]) -> ShapeMetrics {
     shape_metrics_by(mesh, |c| is_cont(crust[c]))
 }
+
+/// Largest-landmass share of the continental crust at which a supercontinent counts as
+/// assembled: about three quarters of the continental crust (Meert 2012).
+pub const ASSEMBLED_SHARE: f64 = 0.75;
+/// Share below which an assembled supercontinent counts as broken up. The gap to
+/// [`ASSEMBLED_SHARE`] keeps a sliver rifting off and re-docking from counting as a new cycle.
+pub const BROKEN_UP_SHARE: f64 = 0.65;
+/// Gap (Myr) within which a supercontinent that broke up and re-assembled counts as the
+/// same one: assembling Pangaea took ≈ 100 Myr of successive collisions.
+pub const REDOCKING_MYR: f64 = 100.0;
+/// Largest-landmass share below which the continents count as dispersed for the shape check.
+pub const DISPERSED_SHARE: f64 = 0.6;
+
+/// Supercontinent episodes along a sampled timeline.
+#[derive(Clone, Debug, Default)]
+pub struct SupercontinentCycle {
+    episodes: Vec<(f64, f64)>,
+    open: Option<f64>,
+    sampled_myr: f64,
+    dispersed_fatness: Vec<f64>,
+}
+
+/// Cadence statistics of a [`SupercontinentCycle`].
+#[derive(Clone, Debug, Default)]
+pub struct CycleSummary {
+    pub assemblies: usize,
+    /// Assembly times (Myr).
+    pub starts: Vec<f64>,
+    /// Time each supercontinent stayed assembled (Myr; the last one may be cut by the end).
+    pub tenures: Vec<f64>,
+    /// Shortest time between two successive assemblies (Myr; infinite with fewer than two).
+    pub min_spacing: f64,
+    /// Share of the sampled time spent assembled.
+    pub assembled_share: f64,
+    pub dispersed_fatness_min: f64,
+    pub dispersed_fatness_mean: f64,
+}
+
+impl CycleSummary {
+    /// Times between successive assemblies (Myr).
+    pub fn spacings(&self) -> Vec<f64> {
+        self.starts.windows(2).map(|w| w[1] - w[0]).collect()
+    }
+}
+
+impl SupercontinentCycle {
+    /// Records the shape at `time_myr`, standing for the next `interval_myr`.
+    pub fn record(&mut self, time_myr: f64, interval_myr: f64, metrics: &ShapeMetrics) {
+        let share = metrics.largest_share;
+        match self.open {
+            None if share >= ASSEMBLED_SHARE => self.open = Some(time_myr),
+            Some(start) if share < BROKEN_UP_SHARE => {
+                self.episodes.push((start, time_myr));
+                self.open = None;
+            }
+            _ => {}
+        }
+        if self.open.is_none() && share < DISPERSED_SHARE {
+            self.dispersed_fatness.push(metrics.fatness);
+        }
+        self.sampled_myr = time_myr + interval_myr;
+    }
+
+    pub fn summary(&self) -> CycleSummary {
+        let mut closed = self.episodes.clone();
+        if let Some(start) = self.open {
+            closed.push((start, self.sampled_myr));
+        }
+        let mut episodes: Vec<(f64, f64)> = Vec::new();
+        for episode in closed {
+            match episodes.last_mut() {
+                Some(last) if episode.0 - last.1 < REDOCKING_MYR => last.1 = episode.1,
+                _ => episodes.push(episode),
+            }
+        }
+        let starts: Vec<f64> = episodes.iter().map(|e| e.0).collect();
+        let tenures: Vec<f64> = episodes.iter().map(|e| e.1 - e.0).collect();
+        let min_spacing = starts
+            .windows(2)
+            .map(|w| w[1] - w[0])
+            .fold(f64::INFINITY, f64::min);
+        let fatness = &self.dispersed_fatness;
+        CycleSummary {
+            assemblies: episodes.len(),
+            assembled_share: tenures.iter().sum::<f64>() / self.sampled_myr.max(1e-9),
+            starts,
+            tenures,
+            min_spacing,
+            dispersed_fatness_min: fatness.iter().copied().fold(f64::INFINITY, f64::min),
+            dispersed_fatness_mean: fatness.iter().sum::<f64>() / fatness.len().max(1) as f64,
+        }
+    }
+}
