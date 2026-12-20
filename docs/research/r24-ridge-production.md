@@ -1,7 +1,7 @@
 # R24: ocean-floor production and seafloor age — diagnosis and fix
 
 Status: implemented on `feature/r24-ridge-production` (Dec 2026); R24 alone was `ENGINE_VERSION`
-0.15.26, with R8 0.16.2, with the water-volume sea level and supercontinent breakup 0.16.4. Research PR: never merged by an agent; the owner reviews.
+0.15.26, with R8 0.16.2, with the water-volume sea level and supercontinent breakup 0.16.4, with the girdle pull 0.16.5 (branch numbers, kept below as measured). Released on master as engine **0.16.2** after rebasing onto R23 (0.16.1); merged as is per the owner's merge-train decision.
 
 ## 1. Problem
 R10's scorecard diagnostics (PR #12; its diagnostics-only commit `21dff5b` is cherry-picked here

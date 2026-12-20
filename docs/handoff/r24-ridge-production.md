@@ -1,6 +1,6 @@
 # R24: ocean-floor production and seafloor age (`feature/r24-ridge-production`)
 
-Status: done, PR #16 open against `master` (R24 + R8 + water-volume sea level + initial supercontinent breakup + subduction-girdle breakup, engine **0.16.5**; R25 holds 0.16.3 on `feature/r25-subduction-initiation`, stacked on this branch). It is a research PR, so it waits for the owner's review and is never merged by an agent.
+Status: rebased onto master after R23 (0.16.1) and released as engine **0.16.2** (R24 + R8 + water-volume sea level + initial supercontinent breakup + subduction-girdle breakup; branch iterations were numbered 0.16.2–0.16.5). PR #16 merges as is per the owner's merge-train decision; scorecard and relief-gate shortfalls are reassessed once everything is on master. Stacked branches (R25 `feature/r25-subduction-initiation`, R26) rebase onto the new head.
 Design note: `docs/research/r24-ridge-production.md`. ENGINE_VERSION 0.15.26, goldens re-blessed, SPEC v0.4.26.
 
 ## What
