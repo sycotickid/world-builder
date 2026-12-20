@@ -1,7 +1,7 @@
 # R24: ocean-floor production and seafloor age — diagnosis and fix
 
-Status: implemented on `feature/r24-ridge-production` (Dec 2026), `ENGINE_VERSION` 0.15.26,
-SPEC v0.4.26. Research PR: never merged by an agent; the owner reviews.
+Status: implemented on `feature/r24-ridge-production` (Dec 2026); R24 alone was `ENGINE_VERSION`
+0.15.26, with R8 0.16.2, with the water-volume sea level and supercontinent breakup 0.16.4. Research PR: never merged by an agent; the owner reviews.
 
 ## 1. Problem
 R10's scorecard diagnostics (PR #12; its diagnostics-only commit `21dff5b` is cherry-picked here
@@ -240,14 +240,140 @@ plus the old area, core and thin-strip bounds (terraforge after: 0.10, 320 Myr, 
   hops 1–3, the old ramp moved one hop inland. Ridge datum 2.8–3.0 km below sea level, mean
   depth 4.0–4.1 km at 400–1000 Myr on terraforge (was 4.3–4.6). Scorecard numbers below.
 
-## 8. Open
-- **Remaining depth gap (≈ 0.3 km).** With the area pinned and 35 % continental crust, only
-  ≈ 9 % of the ocean lies on continental crust; Earth's 3.7 km mean leans on 17 %. The
-  remaining fix is the sea-level solve itself (water volume rather than area) or Earth's 41 %
-  crust fraction together with deeper, sediment-starved slopes: both change user-facing
-  meaning (ocean fraction, crust fraction) and are owner decisions.
-- **Initial supercontinent.** Seeds that start as one block (alpha) can keep it ≈ 1 Gyr; the
-  initial layout is outside this change.
+## 8. Sea level from water volume (owner decision, engine 0.16.4)
+
+The owner likes a sea level set by the ocean's water volume rather than the configured ocean
+area, but asked for whichever route is most likely to be realistic. Three routes were measured
+(8 seeds, Standard, full R7 scorecard at 400 and 2000 Myr, means over seeds):
+
+| Route | Myr | R7 agg. | land % | mean ocean depth (m) | ocean on cont. crust | W₁ ocean (m) | mean land (m) | land ≥ 1 km | largest eustatic anomaly (m) |
+|---|---|---|---|---|---|---|---|---|---|
+| Earth | – | – | 29.1 | 3689 | 17 % | 0 | 790 | 25.5 % | Phanerozoic ≈ ±200 |
+| A0 area-pinned, 35 % crust (0.16.2 rule) | 400 / 2000 | 0.880 / 0.877 | 29.7 / 30.0 | 4400 / 4170 | 7.7 / 7.5 % | 709 / 494 | 855 / 1080 | 28.0 / 42.1 % | 67 / 71 (bounded 80) |
+| A4 (a) water volume, old random 10–160 Myr starting floor | 400 | 0.839 | 24.8 | 4730 | 13.5 % | 1050 | 598 | 17.8 % | 396 |
+| A1 (a) water volume, steady-state starting floor | 400 / 2000 | 0.864 / 0.880 | 27.4 / 28.0 | 4420 / 4450 | 10.4 / 9.8 % | 740 / 758 | 752 / 892 | 22.6 / 31.6 % | 127 / 157 |
+| A2 (b) area-pinned, Earth's 41 % crust | 400 / 2000 | 0.828 / 0.844 | 30.4 / 30.5 | 4660 / 4610 | 15.2 / 15.2 % | 972 / 940 | 541 / 782 | 14.4 / 24.5 % | 68 / 74 |
+| A3 (a)+(b) water volume, steady floor, 41 % crust | 400 / 2000 | 0.817 / 0.827 | 28.3 / 27.4 | 4630 / 4590 | 17.5 / 18.8 % | 1010 / 1010 | 568 / 713 | 16.4 / 24.3 % | 192 / 230 |
+| A5 control: area-pinned, steady floor | 400 / 2000 | 0.885 / 0.850 | 29.8 / 29.9 | 4330 / 4170 | 7.6 / 7.5 % | 658 / 483 | 900 / 1100 | 30.3 / 42.2 % | 61 / 69 |
+
+(These runs used the tectonics of §9 before its last revision; the final numbers are below.)
+
+- **Sediment-starved slopes** were tried as hyperextended margin crust (14 / 22 / 28 km at hops
+  1–3, β ≈ 2.5 at the ocean–continent transition). The thin crust drowns as oceanic and the
+  continental crust collapsed to 2–21 % of the sphere (hard fails), so route (b) is the 41 %
+  crust fraction alone. Making that work needs crust-type rules for hyperextended crust: out of
+  scope here.
+- **(a) calibrated at the start floods the continents.** The old starting floor (random
+  10–160 Myr, mean ≈ 85) is older than the steady state the plates produce (≈ 50 Myr), so the
+  basins shoal by ≈ 300 m in the first 100–200 Myr and the conserved water floods 5–9 points
+  of land (A4). Starting the floor in steady state (Parsons' 1982 triangular age–area
+  distribution, oldest 180 Myr as on Earth today) removes that transient: most seeds then stay
+  within ±1 point of the setting at 400 Myr with 50–90 m swings (A1). The control A5 shows
+  the steady floor alone changes nothing else.
+- **(b) helps the land side but deepens the ocean.** 41 % crust gives Earth's share of ocean
+  on continental crust and a near-Earth land hypsometry at 2000 Myr, but with the area pinned
+  the shore climbs the continents and the ocean over oceanic crust deepens by ≈ 300–400 m.
+  The aggregate falls on both durations.
+- **The combination** gets the shelf and land metrics closest to Earth (17.5–18.8 % on
+  continental crust, 24 % of land ≥ 1 km) but has the worst ocean depth and aggregate.
+- No route closes the depth gap: depth follows from where the continents' hypsometry puts the
+  shore relative to the ridges, not from how sea level is solved. It needs the missing margin
+  process (wide hyperextended margins that stay continental), which is open.
+
+**Choice: (a) water volume with a steady-state starting floor.** It is how Earth's sea level
+works, the owner prefers it, it keeps the aggregate within noise of the area-pinned rule, and it
+moves mean land, land ≥ 1 km and the share of ocean on continental crust toward Earth. Eustasy
+becomes emergent: breakups raise sea level as young ridges displace water (kepler, after its
+initial supercontinent breaks up, stands ≈ 450–500 m high with 21–23 % land, like an extreme
+Cretaceous; Hays & Pitman 1973, Müller et al. 2008), and long runs drift slowly upward as
+sediment fills the basins.
+
+**What the user setting means now.** `planet.oceanFraction` is the ocean share **at the
+start**: the water volume is the volume that fills the starting basins to it. The share then
+evolves with the tectonics. The detailed terrain and timeline frames keep the history's own
+sea level. Without a simulated surface (noise worlds), the share is still met exactly.
+
+### Final results (engine 0.16.4, 8 seeds)
+
+| | 400 Myr 0.16.2 → 0.16.4 | 2000 Myr 0.16.2 → 0.16.4 | Earth |
+|---|---|---|---|
+| R7 aggregate (mean) | 0.875 → 0.852 | 0.861 → 0.848 | – |
+| hard failures | 0 → 0 | 0 → 0 | – |
+| land % (range) | 29.7 (29.4–30.0) → 27.9 (23.1–30.2) | 30.0 (29.8–30.1) → 27.4 (21.2–29.6) | 29.1 |
+| mean ocean depth (m) | 4350 → 4440 | 4130 → 4400 | 3689 |
+| ocean on continental crust | 7.7 → 9.9 % | 7.6 → 10.5 % | 17 % |
+| W₁ ocean (m) | 662 → 753 | 455 → 726 | 0 |
+| mean land (m) | 881 → 785 | 1070 → 963 | 790 |
+| land ≥ 1 km | 30.3 → 25.9 % | 42.8 → 34.4 % | 25.5 % |
+| largest eustatic anomaly (m, mean / max) | 70 / 76 → 138 / 496 | 72 / 78 → 162 / 496 | ≈ 250 Cretaceous |
+
+Per-seed land fraction at 2000 Myr: 28.1 / 27.5 / 21.2 / 28.5 / 29.6 / 29.2 / 29.4 / 25.8 %
+(terraforge, alpha, kepler, beta, gamma, delta, omega, zeta).
+
+## 9. Initial supercontinent breakup (owner decision, engine 0.16.4)
+
+A seed that starts as one block (alpha) kept it ≈ 1 Gyr; kepler, beta, gamma and zeta also
+start assembled (300 / 360 / 180 / 120 Myr). Earth's supercontinents broke up ≈ 100–200 Myr
+after assembly (Pangaea assembled ≈ 335 Ma and rifted ≈ 200–175 Ma). Traces of alpha (rift and
+suture events, rifting clock and the pair's contact) showed four causes, none of them a missing
+timer:
+
+1. **The initial layout was not treated as assembled.** The starting continents touch, but
+   each is its own plate; they weld one by one over 0–180 Myr, and every major weld restarted
+   the rifting clock 40 Myr back. Now a collision records when the two continents first met,
+   and a major weld restarts the clock from then. Continents that touched from the start keep
+   their clock; a later assembly starts its clock when the continents meet.
+2. **Failed rifts restarted the clock.** Alpha's first rift (238 Myr) welded back 84 Myr
+   later, having never opened an ocean, and the clock restarted at 238. Halves whose
+   continents collide again within 50 Myr of their rift (a failed rift; the Midcontinent Rift
+   was active ≈ 25 Myr) now keep the clock they had before it.
+3. **Pivoting rifts.** The rift's Euler pole sat on the continent, ≈ 10° from the crossing's
+   end: the halves rotated about it, stayed joined near the pole (rotation about a pole is slow
+   near it and a wobbly boundary converges there) and welded back. Crust within 20° of the pole
+   or its antipode now counts against a cut like crust that would close. When the rifted block
+   belongs to a landmass with ≥ 65 % of the continental crust, the upwelling under it pushes
+   every plate carrying part of the landmass outward from its center at the rift speed
+   (Gurnis 1988; Zhong et al. 2007), so kepler's supercontinent no longer re-welds through a
+   third plate still touching both halves.
+4. **A flat hazard has a long tail.** After the incubation ramp the rifting rate was constant,
+   so a supercontinent could wait 250+ Myr by chance. The insulated mantle keeps warming while
+   the continent stays whole (≈ 100 K in 100–200 Myr; Coltice et al. 2007), so the rate now
+   grows by its base value every 100 Myr past the ramp.
+
+A rift pole 90° from the middle of the crossing (both ends opening equally) was tried and
+dropped: it made terraforge flicker in and out of assembly (spacing 120 Myr) and fail the
+continent-shape test.
+
+| 8 seeds, 0–3 Gyr | 0.16.2 | 0.16.4 | Earth |
+|---|---|---|---|
+| initial supercontinent tenure: alpha / kepler / beta / gamma / zeta | 1050 / 300 / 360 / 180 / 120 Myr | **250 / 330 / 280 / 180 / 120 Myr** | 100–250 Myr |
+| mean tenure (max) | 210 (560 after t = 0) Myr | 159 (650: zeta, assembled at 2360 Myr) Myr | 100–250 Myr |
+| assemblies per Gyr per seed | 1.04 | 0.96 | ≈ 1.5–1.7 |
+| mean spacing (min) | 750 (220) Myr | 825 (300) Myr | ≈ 600–650 Myr |
+| share of time assembled | 0.22 | 0.15 | ≈ 0.25–0.4 |
+| fatness while dispersed, min | 0.36 | 0.34 | – |
+
+Beta's initial block actually splits 0.66 / 0.33 at ≈ 160 Myr; the measure counts it
+assembled until its largest landmass falls below 65 %. Kepler's 330 Myr comes from a rift
+that lets a third plate weld the halves back; the dispersal push catches it only when the
+landmass holds ≥ 65 % of the crust. `tests/continent_shape.rs` passes (terraforge).
+
+## 10. Open
+- **Ocean depth (≈ 0.7 km deep at 2000 Myr).** Neither sea-level route closes it (§8). The
+  missing process is wide, hyperextended passive margins that stay continental (Earth's
+  slopes and rises on ≈ 10 km crust), which would also let Earth's 41 % crust fraction work.
+- **Relief gate at 0.16.4.** Coast 0–100 km: terraforge 253, alpha 345, kepler 243, beta
+  421 m (band 250–350). Kepler's coast sits low under its high sea stand (21.6 % land). Beta's
+  coast rose mostly with the tectonic changes: the scorecard's 0–150 km belt reads 384 m at
+  0.16.2, 446–508 m with the new tectonics and the area-pinned rule, and 547 m at 0.16.4.
+  Land ≥ 2000 m and peaks pass on all four.
+- **Sea-level drift on long runs.** Sediment filling the basins raises sea level slowly
+  (at 2000 Myr six of eight seeds are within 2 points of the setting; zeta is 3 and kepler
+  8 points below). On Earth, orogeny and continental
+  growth keep freeboard roughly constant; the model's freeboard balance is worth a look once
+  R23 (crust recycling) lands.
+- **Initial breakup.** Alpha, beta and kepler break up at 250–330 Myr by the cadence measure,
+  above the 100–250 Myr target; beta physically splits at ≈ 160 Myr (0.66 / 0.33).
 - p99 age at 2000 Myr reaches 271–551 Myr. Some old floor survives in enclosed basins with
   no subduction. A follow-up could revisit passive-margin subduction initiation (≥ 90 Myr
   margins) or add an age-dependent subduction probability (Coltice et al. 2012); this PR

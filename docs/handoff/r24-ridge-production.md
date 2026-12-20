@@ -1,6 +1,6 @@
 # R24: ocean-floor production and seafloor age (`feature/r24-ridge-production`)
 
-Status: done, PR #16 open against `master` (now R24 + R8, engine 0.16.2). It is a research PR, so it waits for the owner's review and is never merged by an agent.
+Status: done, PR #16 open against `master` (R24 + R8 + water-volume sea level + initial supercontinent breakup, engine **0.16.4**; R25 holds 0.16.3 on `feature/r25-subduction-initiation`, stacked on this branch). It is a research PR, so it waits for the owner's review and is never merged by an agent.
 Design note: `docs/research/r24-ridge-production.md`. ENGINE_VERSION 0.15.26, goldens re-blessed, SPEC v0.4.26.
 
 ## What
@@ -27,14 +27,42 @@ Owner decisions: supercontinent cycles wanted but not too often; R8 lands with R
 - Checks: fmt, clippy (workspace, all targets), `cargo test --workspace --release` (230 passed),
   `pnpm typecheck`, `pnpm test:ui` (49), `pnpm test:wasm-parity` (50/50) all pass.
 
+## Water-volume sea level and initial breakup (2026-12-20, engine 0.16.4)
+Owner decisions: sea level from water volume if it is the more realistic route; the starting
+supercontinent should break up within ≈ 100–250 Myr, by a physical cause, not a timer.
+Commits on top of `454fd13` (no history rewritten, so R25 can rebase):
+1. `tectonics: supercontinents break up as the insulated mantle warms` — a collision records
+   when the continents first met and a major weld restarts the rifting clock from then (the
+   initial layout counts as assembled); failed-rift halves keep their pre-rift clock; crust
+   near a rift's Euler pole counts against a cut; the upwelling under a ≥ 65 % landmass pushes
+   all its plates outward when it rifts; the rifting rate grows while a continent stays whole.
+2. `sea level: follow the ocean's water volume` — water volume fixed at the start from the
+   ocean fraction, steady-state starting ocean floor (Parsons triangular, ≤ 180 Myr), terrain
+   and frames keep the history's sea level; UI tip rewritten.
+3. Goldens re-blessed for 0.16.4; docs (SPEC changelog and §6.2, scorecard section, research
+   note §8–10, this note).
+Results (research note §8–9, `docs/scorecard.md` last section):
+- Routes on 8 seeds: water volume (steady floor) keeps the aggregate within noise and moves
+  land metrics toward Earth; Earth's 41 % crust alone or combined lowers the aggregate; no
+  route closes the ocean-depth gap; hyperextended "starved" margins drowned the crust.
+- 0.16.2 → 0.16.4, 8-seed means: aggregate 0.875 → 0.852 (400), 0.861 → 0.848 (2000); land
+  29.7 → 27.9 % and 30.0 → 27.4 % (kepler 21–23 %); depth 4.35 → 4.44 and 4.13 → 4.40 km;
+  mean land 881 → 785 and 1070 → 963 m; land ≥ 1 km 30 → 26 % and 43 → 34 %.
+- Initial supercontinent tenure alpha / kepler / beta / gamma / zeta 1050 / 300 / 360 / 180 /
+  120 → 250 / 330 / 280 / 180 / 120 Myr; mean tenure 159 Myr, spacing 825 Myr, share 0.15.
+- Relief gate: kepler coast 243 m and beta 421 m miss the 250–350 m band (others pass).
+- Checks: fmt, clippy, `cargo test --workspace --release` (230 passed), `pnpm typecheck`,
+  `pnpm test:ui` (49), `pnpm test:wasm-parity` — see the PR body for the final state.
+
 ## Left / open
-- Remaining ≈ 0.3–0.5 km depth gap: only ≈ 8 % of the ocean lies on continental crust (Earth 17 %).
-  Closing it needs the sea-level solve to follow water volume, or Earth's 41 % crust fraction:
-  owner decisions (both change what the ocean/crust settings mean).
-- Land stands ≈ 200–250 m high at 2000 Myr (mean ≈ 1.0 km vs 790 m); R23 should bring it down.
-- A seed that starts as one block (alpha) can keep it ≈ 1 Gyr (initial layout).
+- Ocean depth ≈ 0.7 km too deep at 2000 Myr; needs wide hyperextended margins that stay
+  continental (then Earth's 41 % crust fraction could work too).
+- Relief gate coast band on kepler (high sea stand) and beta (tectonic trajectory).
+- Slow upward sea-level drift on long runs (sediment fill); revisit freeboard after R23.
+- Alpha, beta, kepler initial breakups at 250–330 Myr by the cadence measure (target ≤ 250).
 - p99 old-floor issue: follow-up (owner). R13 REFs: recalibrate after the open PRs merge.
-- R10 (PR #12) slab pull now sees true ridge-flank ages; re-measure after it lands.
+- R10 (PR #12) re-tunes initial ages: it will conflict with the steady-state starting floor
+  in `tectonics/init.rs`; keep the steady-state distribution when resolving.
 
 ## Commands
 ```

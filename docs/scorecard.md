@@ -102,7 +102,7 @@ literature values (below).
 | | Crust median distance to oceanic crust, end (`crust_median_km`) | R1 gate | ≥ 300 km | ≤ 180 km | ✓ |
 | | Crust 90th pct distance, end (`crust_p90_km`) | R1 gate | ≥ 800 km | ≤ 450 km | |
 | | Crust median distance, minimum over frames ≥ 100 Myr (`crust_min_median_km`) | R1 gate | ≥ 300 km | ≤ 150 km | |
-| | Diagnostics, weight 0: history sea level minus the configured-fraction level over checkpoints ≥ 100 Myr, range and largest magnitude (`sea_level_range_m`, `sea_level_max_abs_m`; the eustasy bound is 300 m) | – | any | – | |
+| | Diagnostics, weight 0: history sea level minus the configured-fraction level over checkpoints ≥ 100 Myr, range and largest magnitude (`sea_level_range_m`, `sea_level_max_abs_m`; since engine 0.16.4 sea level follows the conserved water volume, so these are the free eustatic swings) | – | any | – | |
 
 ### Method notes
 
@@ -385,3 +385,32 @@ Relief gate (`PREVIEW_TERRAIN_ONLY=1`, before → after): coast 0–100 km 273 �
 254 → 292, 339 → 281 m; land ≥ 2000 m 7.8 → 6.3, 8.9 → 9.2, 5.0 → 8.0, 10.2 → 8.6 %; peaks
 8.87 → 7.68, 8.86 → 7.78, 7.90 → 8.15, 7.87 → 8.85 km; interior above the coast on all seeds.
 All pass.
+
+## Results: water-volume sea level and supercontinent breakup (engine 0.16.4)
+
+Before = engine 0.16.2 (R24 + R8, area-pinned sea level); after = engine 0.16.4. Seeds
+terraforge / alpha / kepler / beta, Standard, default config. Means over 8 seeds and the
+route comparison: `docs/research/r24-ridge-production.md` §8.
+
+| Metric | 400 Myr before | 400 Myr after | 2000 Myr before | 2000 Myr after | Earth |
+|---|---|---|---|---|---|
+| Aggregate | 0.797 / 0.855 / 0.920 / 0.882 | 0.831 / 0.823 / 0.841 / 0.869 | 0.874 / 0.870 / 0.892 / 0.891 | 0.857 / 0.846 / 0.811 / 0.827 | – |
+| Mean ocean depth (m, hard) | 4210 / 4512 / 4159 / 4460 | 4515 / 4603 / 4611 / 4484 | 4271 / 4197 / 4088 / 4166 | 4483 / 4434 / 4442 / 4499 | 3689 |
+| W₁ ocean hypsometry (m) | 523 / 821 / 470 / 771 | 826 / 913 / 922 / 795 | 583 / 507 / 399 / 476 | 795 / 744 / 846 / 809 | 0 |
+| Ocean on continental crust (%) | 8.23 / 7.66 / 8.58 / 8.00 | 8.87 / 7.09 / 15.7 / 9.60 | 7.44 / 8.29 / 7.97 / 7.58 | 10.00 / 10.8 / 17.8 / 9.31 | 17 |
+| Land (%, hard) | 29.5 / 29.8 / 29.4 / 29.5 | 28.7 / 30.2 / 23.1 / 28.2 | 30.1 / 29.9 / 30.0 / 29.9 | 28.1 / 27.5 / 21.2 / 28.5 | 29.1 |
+| Mean land elevation (m) | 849 / 853 / 821 / 837 | 720 / 865 / 506 / 869 | 1031 / 1033 / 1072 / 1017 | 816 / 1022 / 794 / 1045 | 790 |
+| Land ≥ 1 km (%) | 34.6 / 24.8 / 24.2 / 26.4 | 22.1 / 25.0 / 14.5 / 25.2 | 38.1 / 35.7 / 41.2 / 36.5 | 25.8 / 32.9 / 28.5 / 35.4 | 25.5 |
+| Largest eustatic anomaly (m) | 74.5 / 74.9 / 75.5 / 64.3 | 83.7 / 93.6 / 496 / 63.9 | 73.3 / 77.9 / 75.5 / 64.3 | 115 / 84.7 / 496 / 127 | ≈ 250 (Cretaceous) |
+
+- Means over 8 seeds: aggregate 0.875 → 0.852 (400 Myr) and 0.861 → 0.848 (2000 Myr), no hard
+  failures. Mean land, land ≥ 1 km and ocean on continental crust move toward Earth; ocean
+  depth and W₁ ocean move away (the shore now sits where the water puts it, and long runs
+  drift slowly upward as sediment fills the basins).
+- Kepler stands ≈ 500 m high after its initial supercontinent breaks up (young ridges), with
+  21–23 % land: the largest swing on the 8 seeds; the others swing 40–140 m.
+
+Relief gate (`PREVIEW_TERRAIN_ONLY=1`, first `[profile]` line, 0.16.4): coast 0–100 km 253 /
+345 / 243 / 421 m, land ≥ 2000 m 5.8 / 7.8 / 7.6 / 12.5 %, peaks 6.79 / 7.51 / 7.29 / 8.49 km,
+interior above the coast on all seeds. Kepler (243 m, high sea stand) and beta (421 m) miss
+the 250–350 m coast band; the rest passes. The full-pipeline `[final]` line was not run.
