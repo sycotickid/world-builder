@@ -147,6 +147,49 @@ const RELIC_ARC_MYR: f64 = 45.0;
 const COLLAPSE_KM: f32 = 65.0;
 /// Relaxation time (Myr) of crust above `COLLAPSE_KM`.
 const COLLAPSE_MYR: f64 = 20.0;
+/// Forearc crust removed by subduction erosion (km³ per km of trench per Myr) at
+/// [`CONVERGENCE_REF_CM`]: about 36 at erosive margins (60 % of the ≈ 60 km³/km/Myr
+/// recycled at non-collisional margins, Scholl & von Huene 2009), which make up about
+/// three quarters of trench length (Clift & Vannucchi 2004).
+const SUBDUCTION_EROSION_KM3_PER_KM_MYR: f64 = 30.0;
+/// Subduction erosion acts on the margin cell and this many cells inland (≈ 100–200 km
+/// of forearc).
+const SUBDUCTION_EROSION_HOPS: u8 = 1;
+/// Convergence rate (cm/yr) at which subduction erosion runs at its reference flux; it
+/// scales linearly with convergence up to twice that.
+const CONVERGENCE_REF_CM: f32 = 5.0;
+/// Arc and orogen crust deeper than this (km, ≈ 1.4 GPa) turns to garnet pyroxenite or
+/// eclogite, denser than the mantle, and founders (arclogite and lower-crust
+/// delamination: Kay & Kay 1993, Ducea 2002, Jull & Kelemen 2001).
+const FOUNDER_KM: f32 = 52.0;
+/// E-folding time (Myr) of root foundering: eclogitization of dry lower crust is slow and
+/// roots drip off in episodes, so the root is removed over tens of Myr, not at once.
+const FOUNDER_MYR: f64 = 65.0;
+/// Slab age (Myr) below which subduction under a continent starts to flatten, and the age
+/// at which it is fully flat: young lithosphere is still buoyant.
+const FLAT_SLAB_AGE_MYR: f64 = 16.0;
+const FLAT_SLAB_FULL_AGE_MYR: f64 = 4.0;
+/// Trench-ward speed (cm/yr) of the overriding plate over the mantle at which a buoyant
+/// slab starts to flatten and at which it is fully flat. Flat slabs need a buoyant slab
+/// (young floor, plateau or ridge) and an overriding plate driven over it (van Hunen et
+/// al. 2002, 2004; Manea et al. 2012); with both they underlie ≈ 10 % of ocean–continent
+/// margins, as on Earth (Gutscher et al. 2000).
+const FLAT_SLAB_ADVANCE_CM: [f64; 2] = [0.0, 2.0];
+/// Trench-ward speed (cm/yr) of the overriding plate at which retroarc shortening starts
+/// and reaches full strength. Upper plates moving toward the trench are in compression
+/// behind the arc, retreating ones in extension (Lallemand et al. 2005; Heuret &
+/// Lallemand 2005); the Andes and the Altiplano grew as South America advanced on the
+/// trench (Oncken et al. 2006; Schellart 2008).
+const RETROARC_ADVANCE_CM: [f64; 2] = [0.0, 3.0];
+/// Reach of retroarc shortening (cells from the trench, ≈ 750 km on the Draft mesh) and its
+/// thickening rate (km/Myr at 5 cm/yr convergence) from hop 3 inland: fold-thrust belts
+/// behind the arc out to the Subandean front.
+const RETROARC_HOPS: u8 = 7;
+const RETROARC_PROFILE: [f32; 5] = [0.02, 0.10, 0.16, 0.14, 0.08];
+/// Share of an active belt's lower-crustal relaxation that flows sideways into thinner crust
+/// of the same plate (channel flow widening plateaus: Bird 1991, Clark & Royden 2000); the
+/// rest is lost from the column as before.
+const LATERAL_FLOW_SHARE: f32 = 0.5;
 /// Thickest continental crust (km): doubled crust under the greatest collisional
 /// plateaus (Tibet, ≈ 75–80 km).
 pub const MAX_THICKNESS: f32 = 80.0;
@@ -334,12 +377,17 @@ impl SimState {
             .map(PlateState::omega)
             .fold(0.0, f64::max);
         let nsub = ((max_w * dt) / (0.7 * mesh.spacing)).ceil().max(1.0) as u32;
+        let mut volume = self.cont_volume(mesh);
         for _ in 0..nsub {
             self.advect(mesh, dt / f64::from(nsub));
         }
+        self.book(mesh, 0, &mut volume);
         self.interact(mesh, params, k);
+        self.book(mesh, 2, &mut volume);
         self.regularize(mesh, params, k);
+        self.book(mesh, 3, &mut volume);
         super::surface::step(self, mesh, params);
+        self.book(mesh, 4, &mut volume);
         self.write_back();
         self.update_kinematics(mesh, params, k);
         let changed = self.plate_events(mesh, params, k);
@@ -348,8 +396,97 @@ impl SimState {
             self.smooth_plate_boundaries(mesh);
             self.resample();
         }
+        self.book(mesh, 6, &mut volume);
         self.step += 1;
         self.time_myr += dt;
+    }
+
+    /// Continental crust returned to the mantle. Subduction erosion grinds away the base of
+    /// the forearc at ocean–continent margins (the margin cell and the next one inland),
+    /// down to the stretched-margin profile, at a rate set by convergence speed; and
+    /// thickened arc and orogen roots below [`FOUNDER_KM`] turn to eclogite and founder.
+    fn lose_crust(
+        &mut self,
+        mesh: &SphereMesh,
+        params: &SimParams,
+        hop: &[u8],
+        collide: &[bool],
+        rate: &[f32],
+        coast: &[u8],
+    ) {
+        let dt = params.dt;
+        let width_km = mesh.spacing * params.radius_km;
+        let forearc_cells = f32::from(SUBDUCTION_EROSION_HOPS + 1);
+        let thin_ref = (SUBDUCTION_EROSION_KM3_PER_KM_MYR / width_km * dt) as f32;
+        let ef = (1.0 - math::exp(-dt / FOUNDER_MYR)) as f32;
+        for c in 0..mesh.len() {
+            let ct = CrustType::from_u8(self.crust[c]);
+            if !ct.is_continental() {
+                continue;
+            }
+            let th = self.thick[c];
+            let mut left = th;
+            if hop[c] <= SUBDUCTION_EROSION_HOPS && !collide[c] {
+                let floor = margin_target(coast[c], ct == CrustType::Craton);
+                let speed = (rate[c] / CONVERGENCE_REF_CM).min(2.0);
+                left -= (thin_ref * speed / forearc_cells).min((th - floor).max(0.0));
+                self.ledger.flux[super::ledger::SUBDUCTION_EROSION] +=
+                    f64::from(th - left) * mesh.area[c];
+            }
+            if matches!(ct, CrustType::VolcanicArc | CrustType::Orogen) && left > FOUNDER_KM {
+                let founder = (left - FOUNDER_KM) * ef;
+                left -= founder;
+                self.ledger.flux[super::ledger::FOUNDERING] += f64::from(founder) * mesh.area[c];
+            }
+            self.thick[c] = left;
+        }
+    }
+
+    /// Lower-crustal flow out of active belts (Bird 1991; Clark & Royden 2000): the
+    /// thickness `outflow` (km) leaving each cell goes to continental neighbours of the
+    /// same plate that are thinner, in proportion to the thickness step, so the volume is
+    /// kept and the belt's plateau widens. Crust with no thinner neighbour keeps nothing.
+    fn spread_lower_crust(&mut self, mesh: &SphereMesh, outflow: &[f32]) {
+        let mut gain = vec![0f64; mesh.len()];
+        for (c, &out) in outflow.iter().enumerate() {
+            if out <= 0.0 {
+                continue;
+            }
+            let th = self.thick[c];
+            let step = |j: usize| (th - self.thick[j]).max(0.0);
+            let receivers = || {
+                mesh.neighbors(c)
+                    .iter()
+                    .map(|&j| j as usize)
+                    .filter(|&j| self.plate[j] == self.plate[c] && is_cont(self.crust[j]))
+            };
+            let total: f32 = receivers().map(step).sum();
+            if total <= 0.0 {
+                continue;
+            }
+            let volume = f64::from(out) * mesh.area[c];
+            for j in receivers() {
+                gain[j] += volume * f64::from(step(j) / total);
+            }
+        }
+        for (c, g) in gain.into_iter().enumerate() {
+            if g > 0.0 {
+                let added = (g / mesh.area[c]) as f32;
+                self.thick[c] = (self.thick[c] + added).min(MAX_THICKNESS);
+                self.ledger.relax_added += g;
+            }
+        }
+    }
+
+    fn cont_volume(&self, mesh: &SphereMesh) -> f64 {
+        super::ledger::cont_volume(mesh, &self.crust, &self.thick)
+    }
+
+    /// Books the continental volume change since `volume` to ledger stage `stage`.
+    fn book(&mut self, mesh: &SphereMesh, stage: usize, volume: &mut f64) {
+        let now = self.cont_volume(mesh);
+        self.ledger.stage[stage] += now - *volume;
+        *volume = now;
     }
 
     /// Majority filter on plate ids: a cell almost surrounded by another plate joins it.
@@ -654,15 +791,20 @@ impl SimState {
         let n = mesh.len();
         let info = classify_boundaries(mesh, self, params.radius_km);
         let before = self.thick.clone();
+        let before_volume = self.cont_volume(mesh);
 
         // Arc and orogen growth: BFS (≤ 3 hops) into the overriding plate from convergent cells.
         let mut hop = vec![u8::MAX; n];
         let mut rate = vec![0f32; n];
         let mut collide = vec![false; n];
-        // Flat-slab strength (0…1): young, buoyant ocean floor subducting fast under a
-        // continent does not sink steeply but underplates it, so shortening steps far
-        // inland (Laramide, Sierras Pampeanas) and the arc shuts off.
+        // Flat-slab strength (0…1): buoyant ocean floor subducting fast under a continent
+        // that is driven over it does not sink steeply but underplates it, so shortening
+        // steps far inland (Laramide, Sierras Pampeanas) and the arc shuts off.
         let mut flat = vec![0f32; n];
+        // Retroarc shortening strength (0…1): an overriding plate driven toward the trench
+        // shortens and thickens its crust behind the arc (Andean retroarc fold-thrust
+        // belts and the Altiplano), while a retreating one does not.
+        let mut retro = vec![0f32; n];
         let mut frontier: Vec<usize> = Vec::new();
         for c in 0..n {
             if info.kind[c] == Boundary::Convergent as u8 && info.closing_cm[c] > 0.2 {
@@ -670,28 +812,77 @@ impl SimState {
                 rate[c] = info.closing_cm[c].min(15.0);
                 collide[c] = info.across_cont[c] && is_cont(self.crust[c]);
                 if !collide[c] && is_cont(self.crust[c]) {
-                    let slab_age = mesh
-                        .neighbors(c)
-                        .iter()
-                        .map(|&j| j as usize)
-                        .filter(|&j| self.plate[j] != self.plate[c] && !is_cont(self.crust[j]))
-                        .map(|j| self.age[j])
-                        .fold(f32::INFINITY, f32::min);
+                    let (mut slab_age, mut slab_thick) = (f32::INFINITY, 0f32);
+                    let mut advance = f64::NEG_INFINITY;
+                    let pc = mesh.points[c];
+                    let v_over = self.plates[self.plate[c] as usize].velocity(pc);
+                    for &j in mesh.neighbors(c) {
+                        let j = j as usize;
+                        if self.plate[j] != self.plate[c] && !is_cont(self.crust[j]) {
+                            slab_age = slab_age.min(self.age[j]);
+                            slab_thick = slab_thick.max(self.thick[j]);
+                            let to_j = math::sub(mesh.points[j], pc);
+                            let dir = math::normalize(math::sub(
+                                to_j,
+                                math::scale(pc, math::dot(to_j, pc)),
+                            ));
+                            advance = advance.max(rad_per_myr_to_cm_per_yr(
+                                math::dot(v_over, dir),
+                                params.radius_km,
+                            ));
+                        }
+                    }
                     if slab_age.is_finite() {
-                        flat[c] = (math::smoothstep(40.0, 12.0, f64::from(slab_age))
+                        // Buoyant slab: very young lithosphere, or an oceanic plateau or
+                        // hotspot track (thick plume crust) arriving at the trench.
+                        let young = math::smoothstep(
+                            FLAT_SLAB_AGE_MYR,
+                            FLAT_SLAB_FULL_AGE_MYR,
+                            f64::from(slab_age),
+                        );
+                        let plateau = math::smoothstep(9.0, 16.0, f64::from(slab_thick));
+                        let overriding = math::smoothstep(
+                            FLAT_SLAB_ADVANCE_CM[0],
+                            FLAT_SLAB_ADVANCE_CM[1],
+                            advance,
+                        );
+                        flat[c] = (young.max(plateau)
+                            * overriding
                             * math::smoothstep(2.0, 6.0, f64::from(rate[c])))
                             as f32;
+                        retro[c] = math::smoothstep(
+                            RETROARC_ADVANCE_CM[0],
+                            RETROARC_ADVANCE_CM[1],
+                            advance,
+                        ) as f32
+                            * (1.0 - flat[c]);
                     }
                 }
                 frontier.push(c);
             }
         }
-        // Arcs reach 4 cells inland; collision and flat-slab stress reach 8 (far-field
-        // intracontinental shortening, Tian Shan / Laramide style).
+        for c in 0..n {
+            if hop[c] == 0 && !collide[c] && is_cont(self.crust[c]) {
+                let at = mesh.area[c] * dt;
+                self.ledger.margin_area += at;
+                if flat[c] > 0.5 {
+                    self.ledger.flat_area += at;
+                }
+            }
+        }
+        // Arcs reach 4 cells inland, retroarc shortening 7; collision and flat-slab stress
+        // reach 8 (far-field intracontinental shortening, Tian Shan / Laramide style).
         for h in 1..=8u8 {
             let mut next = Vec::new();
             for &c in &frontier {
-                if h > 4 && !collide[c] && flat[c] < 0.05 {
+                let reach = if collide[c] || flat[c] >= 0.05 {
+                    8
+                } else if retro[c] >= 0.05 {
+                    RETROARC_HOPS
+                } else {
+                    4
+                };
+                if h > reach {
                     continue;
                 }
                 for &nb in mesh.neighbors(c) {
@@ -701,6 +892,7 @@ impl SimState {
                         rate[nb] = rate[c];
                         collide[nb] = collide[c];
                         flat[nb] = flat[c];
+                        retro[nb] = retro[c];
                         next.push(nb);
                     }
                 }
@@ -744,16 +936,21 @@ impl SimState {
             if far && !ct.is_continental() {
                 continue;
             }
-            let growth = if collide[c] && hop[c] > 3 {
-                [0.30, 0.27, 0.24, 0.20, 0.16][hop[c] as usize - 4] * weak()
+            let scale = r * mh * dt as f32;
+            // Growth (km) by ledger flux: index and amount of up to three parts.
+            let parts: [(usize, f32); 3] = if collide[c] && hop[c] > 3 {
+                let g = [0.30, 0.27, 0.24, 0.20, 0.16][hop[c] as usize - 4] * weak();
+                [(super::ledger::FAR_FIELD, g), (0, 0.0), (0, 0.0)]
             } else if collide[c] {
                 // Continental collision: broad thickening peaking near the suture.
-                [0.70, 0.55, 0.32, 0.12][hop[c] as usize]
+                let g = [0.70, 0.55, 0.32, 0.12][hop[c] as usize];
+                [(super::ledger::SUTURE, g), (0, 0.0), (0, 0.0)]
             } else if ct.is_continental() {
                 // Andean arc: volcanic belt 2–3 cells (≈ 150–350 km) inland of the trench
                 // behind a lower forearc. Great ranges need fast convergence; slow or
                 // oblique margins build only modest hills. A flat slab silences the arc
-                // and moves the shortening inland.
+                // and moves the shortening inland; an advancing overriding plate shortens
+                // the retroarc 3–6 cells inland.
                 let h = hop[c] as usize;
                 let arc = if h <= 4 {
                     [0.0, 0.05, 0.34, 0.32, 0.12][h]
@@ -766,16 +963,32 @@ impl SimState {
                 } else {
                     0.0
                 };
-                arc * (1.0 - 0.7 * flat[c]) + fs * flat[c]
+                let ra = if (3..=usize::from(RETROARC_HOPS)).contains(&h) {
+                    RETROARC_PROFILE[h - 3] * weak()
+                } else {
+                    0.0
+                };
+                [
+                    (super::ledger::ARC, arc * (1.0 - 0.7 * flat[c])),
+                    (super::ledger::FLAT_SLAB, fs * flat[c]),
+                    (super::ledger::RETROARC, ra * retro[c]),
+                ]
             } else if hop[c] <= 3 {
                 // Intra-oceanic arc: grows slowly, so island arcs need long-lived subduction.
-                [0.0, 0.10, 0.12, 0.03][hop[c] as usize]
+                let g = [0.0, 0.10, 0.12, 0.03][hop[c] as usize];
+                [(super::ledger::ARC, g), (0, 0.0), (0, 0.0)]
             } else {
-                0.0
-            } * r
-                * mh
-                * dt as f32;
-            self.thick[c] = (self.thick[c] + growth).min(MAX_THICKNESS);
+                [(0, 0.0); 3]
+            };
+            let growth: f32 = parts.iter().map(|&(_, g)| g).sum::<f32>() * scale;
+            let grown = (self.thick[c] + growth).min(MAX_THICKNESS);
+            if ct.is_continental() && growth > 0.0 {
+                let added = f64::from(grown - self.thick[c]) * mesh.area[c];
+                for (flux, g) in parts {
+                    self.ledger.flux[flux] += added * f64::from(g * scale / growth);
+                }
+            }
+            self.thick[c] = grown;
             if collide[c] {
                 if ct.is_continental() && self.thick[c] > 40.0 {
                     self.crust[c] = CrustType::Orogen as u8;
@@ -783,7 +996,7 @@ impl SimState {
             } else if ct == CrustType::Oceanic && self.thick[c] > 14.0 {
                 self.crust[c] = CrustType::VolcanicArc as u8; // island arc → accreted crust
             } else if ct.is_continental() && ct != CrustType::Orogen && self.thick[c] > 38.0 {
-                self.crust[c] = if far || flat[c] > 0.5 {
+                self.crust[c] = if far || flat[c] > 0.5 || (hop[c] >= 4 && retro[c] > 0.5) {
                     CrustType::Orogen as u8
                 } else {
                     CrustType::VolcanicArc as u8
@@ -806,15 +1019,24 @@ impl SimState {
         // Magmatism: arcs, plumes and rifts build volcanic piles on the parcels.
         volcanism::step(self, mesh, params, &arc_rate);
 
+        let grown = self.cont_volume(mesh);
+        self.ledger.stage[1] += grown - before_volume;
+        self.ledger.stage[2] -= grown - before_volume;
+        let hops = coast_hops(mesh, &self.crust);
+        self.lose_crust(mesh, params, &hop, &collide, &rate, &hops);
+        let lost = self.cont_volume(mesh);
+        self.ledger.stage[5] += lost - grown;
+        self.ledger.stage[2] -= lost - grown;
+
         // Continental crust relaxes toward a passive-margin profile (thinned, stretched
         // margins → shelves; thick, stable interiors), orogens erode, oceanic crust subsides.
-        let hops = coast_hops(mesh, &self.crust);
         let ek = (1.0 - math::exp(-dt / LOWER_CRUST_FLOW_MYR)) as f32;
         let ek_idle = (1.0 - math::exp(-dt / IDLE_BELT_FLOW_MYR)) as f32;
         let ec = (1.0 - math::exp(-dt / COLLAPSE_MYR)) as f32;
         let ef = (1.0 - math::exp(-dt / 18.0)) as f32;
         let er = (1.0 - math::exp(-dt / RELIC_ARC_MYR)) as f32;
         let es = (1.0 - math::exp(-dt / 60.0)) as f32;
+        let mut outflow = vec![0f32; n];
         for c in 0..n {
             let ct = CrustType::from_u8(self.crust[c]);
             if ct.is_continental() {
@@ -830,10 +1052,19 @@ impl SimState {
                         // subduction stops.
                         th + (tgt - th) * er
                     }
+                    CrustType::Orogen | CrustType::VolcanicArc if th > tgt && hop[c] != u8::MAX => {
+                        // Active belt: hot lower crust flows out sideways (above
+                        // `COLLAPSE_KM` fast, below it slowly) into thinner crust of the
+                        // same plate, so belts widen into plateaus.
+                        let collapsed = th - (th - COLLAPSE_KM).max(0.0) * ec;
+                        let left = collapsed - (collapsed - tgt) * ek;
+                        outflow[c] = (th - left) * LATERAL_FLOW_SHARE;
+                        left
+                    }
                     CrustType::Orogen | CrustType::VolcanicArc => {
                         if th > tgt {
                             let th = th - (th - COLLAPSE_KM).max(0.0) * ec;
-                            th - (th - tgt) * if hop[c] == u8::MAX { ek_idle } else { ek }
+                            th - (th - tgt) * ek_idle
                         } else {
                             th + (tgt - th) * ef
                         }
@@ -874,6 +1105,7 @@ impl SimState {
             let dthick = ((self.thick[c] - before[c]) / dt as f32).max(0.0);
             self.uplift[c] = 0.6 * self.uplift[c] + 0.4 * dthick * 150.0 / params.g_rel as f32;
         }
+        self.spread_lower_crust(mesh, &outflow);
         self.boundary = info.kind;
 
         // Carbon cycle: outgassing (ridges, arcs) vs. silicate weathering (mountains).
@@ -1006,6 +1238,8 @@ impl SimState {
                     self.crust[c] = CrustType::Continental as u8;
                     self.thick[c] = margin_target(1, false);
                     self.age[c] = a / k.max(1.0);
+                    self.ledger.flux[super::ledger::ACCRETE] +=
+                        f64::from(self.thick[c]) * mesh.area[c];
                 }
                 _ => {}
             }
@@ -1024,6 +1258,9 @@ impl SimState {
             }
         }
         for c in drown {
+            if is_cont(self.crust[c]) {
+                self.ledger.flux[super::ledger::DROWN] += f64::from(self.thick[c]) * mesh.area[c];
+            }
             self.crust[c] = CrustType::Oceanic as u8;
             self.thick[c] = OCEAN_THICKNESS;
             self.age[c] = 40.0;

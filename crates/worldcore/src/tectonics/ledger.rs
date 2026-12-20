@@ -37,6 +37,49 @@ pub struct Ledger {
     /// The same on land rising faster than [`ACTIVE_UPLIFT`].
     pub active_removed: f64,
     pub active_area: f64,
+    /// Net change of continental crust volume (km·sr) by stage of the step: plate motion
+    /// (overlap stacking, consumed and torn crust), convergent growth, the relaxation rule,
+    /// area regulation, surface processes, crust loss at margins and roots, and plate
+    /// events with resampling.
+    pub stage: [f64; STAGES],
+    /// Gross continental crust volume fluxes (km·sr, see [`FLUX_NAMES`]).
+    pub flux: [f64; FLUXES],
+    /// Area × time (sr·Myr) of ocean–continent subduction margins, and of those over a
+    /// flat slab.
+    pub margin_area: f64,
+    pub flat_area: f64,
+}
+
+/// Gross fluxes of [`Ledger::flux`]: thickening of continental crust at collision sutures
+/// and in their far field, by arcs, by flat-slab shortening and by retroarc shortening
+/// inland of ocean–continent margins; crust created and destroyed by area regulation;
+/// crust removed by subduction erosion and by root foundering.
+pub const FLUXES: usize = 9;
+pub const FLUX_NAMES: [&str; FLUXES] = [
+    "suture", "far", "arc", "flat", "accrete", "drown", "suberode", "founder", "retro",
+];
+pub const SUTURE: usize = 0;
+pub const FAR_FIELD: usize = 1;
+pub const ARC: usize = 2;
+pub const FLAT_SLAB: usize = 3;
+pub const ACCRETE: usize = 4;
+pub const DROWN: usize = 5;
+pub const SUBDUCTION_EROSION: usize = 6;
+pub const FOUNDERING: usize = 7;
+pub const RETROARC: usize = 8;
+
+/// Stages of [`Ledger::stage`].
+pub const STAGES: usize = 7;
+pub const STAGE_NAMES: [&str; STAGES] = [
+    "advect", "growth", "relax", "regular", "surface", "loss", "events",
+];
+
+/// Area-weighted continental crust volume of a state (km·sr).
+pub fn cont_volume(mesh: &SphereMesh, crust: &[u8], thick: &[f32]) -> f64 {
+    (0..mesh.len())
+        .filter(|&c| is_cont(crust[c]))
+        .map(|c| f64::from(thick[c]) * mesh.area[c])
+        .sum()
 }
 
 /// Continental column statistics of one state.
@@ -93,6 +136,12 @@ pub struct Rates {
     pub land_denudation: f64,
     pub craton_denudation: f64,
     pub active_denudation: f64,
+    /// Net continental crust volume change by stage (km³/Myr).
+    pub stage: [f64; STAGES],
+    /// Gross fluxes (km³/Myr).
+    pub flux: [f64; FLUXES],
+    /// Share of ocean–continent margin length over a flat slab.
+    pub flat_share: f64,
 }
 
 impl Rates {
@@ -116,6 +165,9 @@ impl Rates {
                 b.active_removed - a.active_removed,
                 b.active_area - a.active_area,
             ),
+            stage: std::array::from_fn(|i| (b.stage[i] - a.stage[i]) * 1000.0 * km3),
+            flux: std::array::from_fn(|i| (b.flux[i] - a.flux[i]) * 1000.0 * km3),
+            flat_share: rate(b.flat_area - a.flat_area, b.margin_area - a.margin_area),
         }
     }
 }
