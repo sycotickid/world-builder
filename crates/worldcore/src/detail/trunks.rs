@@ -90,6 +90,9 @@ pub struct Piece {
     /// a headwater piece).
     pub cell: u32,
     pub donor: u32,
+    /// Runoff-weighted area (m²) that reaches this piece's cell from lakes (lake cells are not
+    /// trunk nodes, so a trunk leaving a lake starts here); set on the node's main piece.
+    pub lake_in: f64,
     /// Downstream piece (`NONE` at a mouth) and the main upstream piece (`NONE` at a head).
     pub down: u32,
     pub up: u32,
@@ -258,6 +261,7 @@ impl Trunks {
             let mk = |donor: u32, b: [Vec3; 4], n0: u32| Piece {
                 cell: c as u32,
                 donor,
+                lake_in: 0.0,
                 down: NONE,
                 up: NONE,
                 n0,
@@ -290,6 +294,16 @@ impl Trunks {
                     let tail = if k == 0 { 1.0 } else { 0.3 };
                     pieces.push(mk(u, quad(start, pts[c], end, tail), node_of[u as usize]));
                 }
+            }
+        }
+        for c in 0..n {
+            let d = hy.flow_to[c];
+            if hy.lake[c] == 0 || d == crate::hydro::NO_FLOW || hy.lake[d as usize] != 0 {
+                continue;
+            }
+            let dn = node_of[d as usize];
+            if dn != NONE {
+                pieces[first_piece[dn as usize] as usize].lake_in += area_m2[c];
             }
         }
         // Links: down = the piece of the downstream node whose donor is this cell; up = the
@@ -906,6 +920,9 @@ impl Trunks {
                         if prev_in && !adjacent {
                             flush(&mut run, &mut claims, &mut claim_of, &mut out, false);
                         }
+                        if k == 0 && p.lake_in > 0.0 {
+                            out.inflow.push((ly as usize * nx + lx as usize, p.lake_in));
+                        }
                         if !prev_in && k > 0 && s > 0.0 {
                             // Enters through the boundary: inject the upstream area.
                             let c = ly as usize * nx + lx as usize;
@@ -929,6 +946,41 @@ impl Trunks {
                 }
             }
             flush(&mut run, &mut claims, &mut claim_of, &mut out, false);
+        }
+        // A run that stops inside the domain (the end of the short extension into the
+        // downstream piece, or a gap between samples) would leave a dead end there, a fixed
+        // base level swallowing the trunk: link it to the lowest claimed neighbour below it.
+        let exits: std::collections::HashSet<usize> =
+            out.crossings.iter().map(|&(c, _)| c).collect();
+        for c in 0..n {
+            let slot = claim_of[c];
+            if slot == NONE || claims[slot as usize].has_next || exits.contains(&c) {
+                continue;
+            }
+            let h = claims[slot as usize].h;
+            let (cx, cy) = ((c % nx) as i64, (c / nx) as i64);
+            let mut best: Option<(f32, usize)> = None;
+            for yy in cy - 1..=cy + 1 {
+                for xx in cx - 1..=cx + 1 {
+                    if !inside(xx, yy) || (xx == cx && yy == cy) {
+                        continue;
+                    }
+                    let k = yy as usize * nx + xx as usize;
+                    let sk = claim_of[k];
+                    if sk == NONE {
+                        continue;
+                    }
+                    let hk = claims[sk as usize].h;
+                    if hk < h && best.is_none_or(|(hb, kb)| (hk, k) < (hb, kb)) {
+                        best = Some((hk, k));
+                    }
+                }
+            }
+            if let Some((_, k)) = best {
+                let cl = &mut claims[slot as usize];
+                cl.next = k as u32;
+                cl.has_next = true;
+            }
         }
         for c in 0..n {
             let slot = claim_of[c];

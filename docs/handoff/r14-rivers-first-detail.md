@@ -1,6 +1,6 @@
 # Handoff: R14 rivers-first detail tiles (branch `feature/r14-rivers-first-detail`)
 
-**Status: done, PR #4 ready for review (engine 0.15.14). Never merge until the owner reviews it.**
+**Status: rebased onto master f6af5d4 and released as engine 0.16.4 (SPEC v0.4.13); merging as is per owner (merge train).**
 
 ## What and why
 Research-cycle feature R14 (`docs/research/README.md`, also hydrology.md HY-2 and
@@ -78,3 +78,15 @@ cargo build -p terraforge-worldcore --release --examples
 ```
 Before renders (pre-change binary) were in a local scratch dir and are not in the repo; to
 reproduce "before", set `rivers_first = false` (river_stats does both automatically).
+
+## Merge train (2026-12-21)
+- Rebased onto master `f6af5d4` (engine 0.16.3); ENGINE_VERSION 0.16.4, SPEC v0.4.13. Goldens
+  differ from master only in the engine header line (world output unchanged; no detail stages
+  in the goldens).
+- Re-running `river_stats` on the new world found trunks losing their area in patches (CHAN cells
+  integrated into ridges up to 2 km high; site 0 at 25 % / 0 %). Fixed three causes: dead-end
+  cells at the end of the upstream extension, trunks leaving lakes (`Piece::lake_in`), and
+  trunk cells whose path predecessors stayed out of the channel. Numbers and details:
+  `docs/design/detail-erosion.md`, "Re-check on engine 0.16.4".
+- Open: site 0 at 250 m (wide floodplain, channel floor 3–20 m above it); the coincidence
+  metric counts trunk axis samples over detail sea near mouths (sites 1 and 3).

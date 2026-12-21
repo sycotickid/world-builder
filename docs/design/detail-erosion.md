@@ -415,6 +415,37 @@ holds the trunk above the surrounding carved floor. The level-0 mean-constraint 
 because the trunk floors stay below the coarse surface along their whole length (deep
 valleys); the low-pass relief still matches (relief / target 1.07).
 
+**Re-check on engine 0.16.4 (after the tectonics, sea-level and hydrology changes on master).**
+The new `terraforge` world exposed three ways a trunk lost its area inside a patch, leaving
+CHAN cells with almost no drainage area that the u-band then integrated into ridges up to 2 km
+high along the channel (site 0 fell to 25 % at 1 km and 0 % at 250 m):
+1. The 2.5-cell extension of an upstream piece into its downstream piece could end on a cell the
+   downstream piece's own path skipped (a diagonal corner). That cell had no successor, so it
+   became a fixed base level in mid-patch swallowing the trunk. Now a run that stops inside the
+   domain links to its lowest claimed neighbour below it.
+2. Lake cells are not trunk nodes, so a trunk leaving a coarse lake starts as a head piece,
+   while the lake is a sink in the solver. The area draining from lake cells into a trunk node
+   (`Piece::lake_in`) is now injected where that piece starts inside a patch.
+3. A trunk cell whose upstream path cells all stayed out of the channel (detail lake cells, or
+   cells left free because a lake level sits above the profile) gets the trunk's area again.
+
+Results with the fixes (300 km window at 1 km, 60 km at 250 m; before → after):
+
+| site | location | thalweg within 1 cell, 1 km | 250 m |
+|---|---|---|---|
+| 0 | 36.9° S 119.9° W, Q ≈ 7 800 m³/s, sinuosity 1.77, floodplain ±8.2 km | 31 → 96 % | 17 → 33 % |
+| 1 | 52.0° N 157.1° W, Q ≈ 7 300 m³/s | 25 → 50 % | 7 → 30 % |
+| 2 | 2.8° S 60.1° E, Q ≈ 6 900 m³/s, braided | 22 → 85 % | 11 → 100 % |
+| 3 | 2.8° S 35.3° W, Q ≈ 6 400 m³/s | 22 → 75 % | 9 → 32 % |
+
+Site 1 and 3 misses are where the trunk axis runs over detail sea near its mouth (cross-section
+heights below 0 m: drowned lower valleys), so the window has no carved thalweg to find. Site 0 at
+250 m carries the trunk's area on the axis (98 %), but the channel floor sits 3–20 m above a wide
+low floodplain beside it (an open item; capping the channel slope at the floodplain cap did not
+help). Network planform: sinuosity p10 1.02 / p50 1.20 / p90 1.78 / p99 2.08; λ/W p10 9.2 /
+p50 11.5 / p90 14.4; bend radius / W p25 2.3 / p50 2.8; 10.9 % of trunk length braided
+(6 179 nodes, 6 736 pieces, 354 000 km of axis).
+
 **Cost.** `Coarse::new` +0.4–0.6 s per Standard world (once; the trunk profile samples the
 plain sampler every 2 km). Patch solve time within noise of before (rasterisation is
 O(path length × 4/cell)). River tiles: trunk planform adds the polyline evaluation of the

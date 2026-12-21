@@ -894,6 +894,25 @@ pub fn solve_patch_interruptible(
                 inflow[c] += a as f32;
             }
         }
+        // A trunk cell whose upstream path cells all stayed out of the channel (lakes, which
+        // are sinks in the solver, or cells left free) carries the trunk's area again.
+        let mut upstream = vec![0u8; n];
+        const FROM_CHAN: u8 = 1;
+        const FROM_OTHER: u8 = 2;
+        for &(c, _, next, _) in &chans.cells {
+            if next != trunks::NONE {
+                upstream[next as usize] |= if kind[c] == solver::CHAN {
+                    FROM_CHAN
+                } else {
+                    FROM_OTHER
+                };
+            }
+        }
+        for &(c, _, _, a) in &chans.cells {
+            if kind[c] == solver::CHAN && upstream[c] == FROM_OTHER {
+                inflow[c] += a as f32;
+            }
+        }
         for &(c, cap) in &chans.flood {
             if kind[c] == solver::FREE {
                 smax[c] = smax[c].min(cap);
