@@ -27,7 +27,7 @@ Owner decisions: supercontinent cycles wanted but not too often; R8 lands with R
 - Checks: fmt, clippy (workspace, all targets), `cargo test --workspace --release` (230 passed),
   `pnpm typecheck`, `pnpm test:ui` (49), `pnpm test:wasm-parity` (50/50) all pass.
 
-## Water-volume sea level and initial breakup (2026-12-20, engine 0.16.4)
+## Water-volume sea level and initial breakup (2026-12-20, 0.16.1-r24, water-volume iteration)
 Owner decisions: sea level from water volume if it is the more realistic route; the starting
 supercontinent should break up within ≈ 100–250 Myr, by a physical cause, not a timer.
 Commits on top of `454fd13` (no history rewritten, so R25 can rebase):
@@ -54,7 +54,7 @@ Results (research note §8–9, `docs/scorecard.md` last section):
 - Checks: fmt, clippy, `cargo test --workspace --release` (230 passed), `pnpm typecheck`,
   `pnpm test:ui` (49), `pnpm test:wasm-parity` — see the PR body for the final state.
 
-## Subduction girdle pulls supercontinents apart (2026-12-20, engine 0.16.5)
+## Subduction girdle pulls supercontinents apart (2026-12-20, 0.16.1-r24, girdle breakup iteration)
 Owner decision: add the process by which the ring of subduction around a supercontinent pulls
 it apart (Collins 2003; Gurnis 1988; Zhong et al. 2007; Yoshida 2013), physically, no timers,
 integrated with `02bed72` without double counting. Commits on top of `6bbedc9` (no history

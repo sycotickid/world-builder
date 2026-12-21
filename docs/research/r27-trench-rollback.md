@@ -2,8 +2,8 @@
 
 Owner-approved follow-up T7 to R25 (research note §9.3–10 on `feature/r25-subduction-initiation`).
 Branched from master at engine 0.16.3 (R23, R24 + R8, R26) and rebased onto 0.16.4 (R14,
-rivers-first detail tiles, which does not touch tectonics). Engine tag 0.16.4-r27; the release
-number is written at merge. The measurements in §4 compare master 0.16.3 with this branch on
+rivers-first detail tiles, which does not touch tectonics), then onto 0.16.5 (R13 carbon cycle) and
+released as engine 0.16.6. The measurements in §4 compare master 0.16.3 with this branch on
 0.16.3.
 
 ## 1. Problem

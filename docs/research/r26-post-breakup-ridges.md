@@ -16,7 +16,7 @@ Earth's mean ocean-floor age stayed ≈ 50–60 Myr through Pangaea's breakup (M
 present production is ≈ 3 km²/yr (Becker et al. 2009), and the median plate speed is ≈ 4 cm/yr
 (Zahirovic et al. 2015).
 
-## 2. Measurements (0.16.5)
+## 2. Measurements (0.16.1-r24, girdle breakup iteration)
 
 `examples/ridge_diag` now also prints:
 - `made`: new floor per Myr (cells aged ≤ one step);
@@ -27,7 +27,7 @@ present production is ≈ 3 km²/yr (Becker et al. 2009), and the median plate s
 
 Areas are scaled to Earth's radius, as means over each interval.
 
-### 2.1 Kepler through the breakup (0.16.5)
+### 2.1 Kepler through the breakup (0.16.1-r24, girdle breakup iteration)
 
 Means over 10-Myr intervals ending at t:
 
@@ -133,7 +133,7 @@ No caps, age resets or timers were added. The 11 cm/yr angular bound is still th
   - slab pull ∝ √(age/80) (R10's weighting): mean age at the breakup 35 instead of 32 Myr;
   - not adding the rift boost to the mantle drive: 38 instead of 32 Myr.
 
-## 4. Results (0.16.5 → 0.16.0-r26)
+## 4. Results (0.16.1-r24 girdle breakup iteration → 0.16.0-r26)
 
 ### 4.1 Kepler through the breakup (`ridge_diag kepler 400 20`)
 

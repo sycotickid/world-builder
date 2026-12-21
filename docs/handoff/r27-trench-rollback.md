@@ -1,8 +1,8 @@
 # R27: trench rollback and back-arc basins (`feature/r27-trench-rollback`)
 
-Status: research PR against `master`, rebased onto 0.16.4 (R14), engine tag 0.16.4-r27 with
-goldens blessed for it. It
-waits for the owner's review; agents never merge it. Design note and all numbers:
+Status: rebased onto master 1b08f25 (engine 0.16.5, R13) and released as engine 0.16.6 in the merge
+train (merging as is per owner). R13's carbon module reads the volcanism arc flux; R27 does not change
+that coupling, only the tectonics feeding it. Design note and all numbers:
 `docs/research/r27-trench-rollback.md`. Owner-approved follow-up T7 to R25 (its note §9.3–10).
 
 ## What
