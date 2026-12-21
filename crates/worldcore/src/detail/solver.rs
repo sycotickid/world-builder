@@ -44,6 +44,12 @@ pub const RIM_OUT: u8 = 3;
 /// Rim cell next to where a major river enters: fixed, but never a receiver (water
 /// entering there cannot leave straight back through the rim).
 pub const WALL: u8 = 4;
+/// Trunk channel cell (rivers first): always drains to its `chan_next` cell (a fixed path);
+/// its height is integrated with `u` held within 0.25–4× `u0` by the mean constraint, so
+/// the trunk is a gently graded valley floor that the carved valleys follow.
+pub const CHAN: u8 = 5;
+/// "No successor" in `PatchInput::chan_next` (the channel ends: a fixed base level).
+pub const NO_NEXT: u32 = u32::MAX;
 /// Runoff-weighted drainage area (m²) of a major river.
 pub const BIG_RIVER_M2: f32 = 1e9;
 
@@ -76,6 +82,8 @@ pub struct PatchInput {
     /// Per-cell hash from global grid coordinates: jitters the steepest-descent choice so
     /// channels do not lock onto the 8 grid directions (same in every patch).
     pub jitter: Vec<u32>,
+    /// Successor (cell index or [`NO_NEXT`]) of each [`CHAN`] cell; empty when there are none.
+    pub chan_next: Vec<u32>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -260,8 +268,9 @@ pub struct Solved {
 /// Peak memory (bytes) of [`solve`] for `cells` cells: the inputs plus its scratch
 /// (excluding the patch result kept afterwards, 9 bytes a cell).
 pub fn scratch_bytes(cells: usize) -> usize {
-    // Inputs: target, init, weight, inflow, smax, a_crit, sigma, jitter (4 B), kind (1 B).
-    let input = 7 * 4 + 4 + 1;
+    // Inputs: target, init, weight, inflow, smax, a_crit, sigma, jitter (4 B), kind (1 B),
+    // chan_next (4 B, when trunks cross the patch).
+    let input = 7 * 4 + 4 + 1 + 4;
     // h (8), u, smax, smin, a, hb, f1-f3, blur tmp (4 each), rcv, order, ndon, fillp,
     // donors (4 each), dir + fill's `seen` (1 each), the fill heap (≤ 16).
     let scratch = 8 + 9 * 4 + 5 * 4 + 2 + 16;
@@ -348,6 +357,22 @@ pub fn solve_interruptible(
         for y in 0..ny {
             for x in 0..nx {
                 let c = y * nx + x;
+                if inp.kind[c] == CHAN {
+                    let r = inp.chan_next[c];
+                    if r != NO_NEXT {
+                        let r = r as usize;
+                        let (ox, oy) = (
+                            (r % nx) as isize - x as isize,
+                            (r / nx) as isize - y as isize,
+                        );
+                        rcv[c] = r as u32;
+                        dir[c] = OFFS
+                            .iter()
+                            .position(|&o| o == (ox, oy))
+                            .map_or(NO_DIR, |k| k as u8);
+                    }
+                    continue;
+                }
                 if inp.kind[c] != FREE {
                     continue;
                 }
@@ -487,12 +512,16 @@ pub fn solve_interruptible(
             }
             bl.run(&f3, &mut f2, nx, ny, p.blur, 3);
             for c in 0..n {
-                if inp.kind[c] != FREE {
-                    continue;
-                }
+                // Trunk channels follow the constraint within a narrow band (a few times
+                // `u0`): graded, never steeper than the valleys they drain.
+                let (lo, hi) = match inp.kind[c] {
+                    FREE => (1e-3, 1e5),
+                    CHAN => (0.25 * p.u0, 4.0 * p.u0),
+                    _ => continue,
+                };
                 let ratio =
                     (f64::from(f1[c].max(5.0)) / f64::from(f2[c].max(5.0))).clamp(0.25, 4.0);
-                u[c] = (f64::from(u[c]) * math::pow(ratio, p.gain)).clamp(1e-3, 1e5) as f32;
+                u[c] = (f64::from(u[c]) * math::pow(ratio, p.gain)).clamp(lo, hi) as f32;
             }
         }
         // 5b. Relief constraint on the local standard deviation.
@@ -728,6 +757,7 @@ mod tests {
             a_crit: vec![0.0; n],
             sigma: vec![sigma; n],
             jitter: (0..n as u64).map(|c| crate::rng::mix64(c) as u32).collect(),
+            chan_next: Vec::new(),
         }
     }
 

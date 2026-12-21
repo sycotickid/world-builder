@@ -327,6 +327,137 @@ valleys following the coarse network (rim inflow work in `solver.rs` improves th
 detail line that exits the zone unmatched just ends; tiny gaps can appear at the zone boundary
 where the coarse polyline is far from the carved valley.
 
+## Rivers first: trunk channels and meanders (R14)
+
+Code: `crates/worldcore/src/detail/trunks.rs` (network, planform, rasterisation), `solver::CHAN`
+(fixed route in the solver), `detail_rivers` (drawing). Validation:
+`cargo run -p terraforge-worldcore --release --example river_stats -- <out> <seed> <site> [box_km]`
+(runs every check with `rivers_first` off and on).
+
+**Problem.** The cascade decided valleys by itself and the river lines were extracted from it
+afterwards, so the coarse network's big rivers and the carved valleys only agreed where the
+rim inflow happened to steer them: on a 300 km test window only 27–30 % of the trunk axis had
+the carved thalweg within one 1 km cell (15 % at 250 m). Big trunks also ran straight along
+grid axes at 250 m (open question above), and drawn rivers were jagged cell chains.
+
+**Approach (Génevaux et al. 2013; Schott et al. 2023; research L6/HY-2).** Lay the trunks down
+first, then solve around them:
+
+1. **Trunk network.** Coarse rivers whose runoff-weighted upstream area is ≥ 5 × 10⁴ km²
+   (≈ 635 m³/s; 6.8 k of the Standard `terraforge` world's coarse cells, ≈ 390 000 km of
+   axis). Each reach gets a cubic Bézier piece per upstream trunk donor, from edge midpoint
+   through the cell to the next edge midpoint, so pieces meet with equal tangents; a
+   tributary's last piece has a short end handle and pinches into the main stem. A valley
+   wander (wavelength ≈ 8 λ, amplitude 4.5 % of it) breaks the mesh geometry. A reference
+   profile (plain sampler every 2 km, breached downstream, minus a bankfull depth
+   `0.27 Q^0.39`, minimum gradient 2 × 10⁻⁵) gives the valley slope and a strict downstream
+   order. Built once per world in `Coarse::new` (sequential; 0.4–0.6 s on Standard).
+2. **Channels in the solver.** `Trunks::rasterize` walks every piece crossing a patch at ¼-cell
+   steps. Each cell on the path becomes `CHAN` and always drains to the next path cell (main
+   stem wins shared cells; a cell whose successor is not lower on the reference profile stays
+   free, which keeps the route acyclic). Its height is integrated by the solver with `u` held
+   within 0.25–4× `u0` by the mean constraint (free cells use the full range), so the trunk is
+   a gently graded floor that still follows the coarse mean, and everything else is carved
+   above it. Where the path leaves the domain it is a fixed base
+   level no higher than the reference profile and the rim around it. The trunk's upstream area
+   is injected where the path enters the domain; reaches of the level above that duplicate a
+   trunk crossing (within 12 cells at level 0, 3 parent cells below, area within 2×) are not
+   injected again and do not open `RIM_OUT` cells. Cells within the floodplain half-width get a
+   slope cap of `max(2 S, 5 × 10⁻⁴)`. Same path at every level and in every patch, so trunks
+   are continuous across seams and levels.
+3. **Planform** (drawing only). Sine-generated meanders (Langbein & Leopold 1966),
+   `θ = ω sin ψ`, in closed form with Bessel coefficients: along-axis shift
+   `(λ/2π)·Σ J₂ₖ sin 2kψ / k / J₀`, lateral offset `−(λ/2π)·2 Σ J₂ₖ₊₁ cos (2k+1)ψ / (2k+1) / J₀`,
+   so a point is a pure function of `(piece, ψ)`. Per node: `W = 7.2 Q^0.5` (Moody & Troutman
+   2002); `λ = 11 W` × U(0.7, 1.3) (Leopold & Wolman 1960); sinuosity
+   `1 + 1.2·e^(−1.2 r)·jitter·(1 − 0.75 b)/(1 + W/2500 m)` with `r = S / (0.013 Q^−0.44)`
+   (Leopold & Wolman 1957 meandering–braiding threshold) and `ω` from `1/J₀(ω)`; braiding
+   `b = smoothstep(1, 2.5, r) × smoothstep(5, 30, E)` (steep and sediment-rich: the
+   erosion-rate proxy), drawn as two extra threads splitting off the main channel around bars;
+   floodplain half-width `(belt + W/2)·(1 + 1.5·lowland) + W`, so it scales with `Q^0.5`.
+   Parameters interpolate along a piece (a tributary keeps its own until the last ~1.5
+   main-stem wavelengths), and the phase is integrated with the local wavelength from hashed
+   phases at each mouth, so the planform is continuous through confluences, patches and tiles.
+4. **Drawing.** At detail zooms, river tiles draw trunk pieces along their planform (vertices
+   at fixed phases per piece and zoom; meanders fade out below 4–10 px per wavelength, where the
+   formula reduces to the axis). It does not depend on patches, so trunks do not jump when
+   patches land. Detail channel cells within two cells of a trunk axis carrying ≥ 30 % of its
+   area are the trunk's own and are not drawn; tributaries reaching one end on the drawn
+   trunk; coarse polylines within half a spacing of a trunk that follows them are hidden.
+
+**Results** (`terraforge`, Standard; trunk site 0 at 38.4° N 161.2° E, Q ≈ 7 800 m³/s, braided,
+in 700 m coarse relief; 300 km window at 1 km, 60 km at 250 m):
+
+| | before | after |
+|---|---|---|
+| Thalweg within 1 cell of the trunk axis, 1 km | 30 % | 85 % |
+| … 250 m | 15 % | 100 % |
+| Trunk-sized drainage area within 1 cell, 1 km / 250 m | 19 % / 3 % | 78 % / 100 % |
+| Hack exponent, 1 km / 250 m (target 0.50–0.65) | 0.49 / 0.54 | 0.50 / 0.53 |
+| Level-0 rim leakage of major inflow | 0 % | 0 % |
+| Level-0 / level-1 mean-constraint error | 61 / 23 m | 87 / 34 m |
+
+Site 1 (46.3° N 68.8° W, Q ≈ 7 500 m³/s, meandering, 850 m relief): thalweg within 1 cell
+16 → 97 % at 1 km and 8 → 98 % at 250 m; Hack 0.50 / 0.49 → 0.50 / 0.49; level-0 / level-1
+mean-constraint error 24 / 16 → 59 / 22 m. With `u` fixed at `u0` on trunk cells (an earlier
+version) site 0 reached 90 % at 1 km but the level-0 error doubled (121 m) and the eroded
+land mean of the old-upland `spur_preview` site 3 dropped by ~300 m (3 618 → 3 322 m); the
+0.25–4× band gives 3 523 m.
+
+Planform over the whole network (measured on the drawn lines, 7 312 pieces): sinuosity p10
+1.02, p50 1.28, p90 1.82, p99 2.10 (30 % above 1.5); meander wavelength / width p10 9.3,
+p50 11.4, p90 14.1 (target 10–14); bend radius / width p25 2.2, p50 2.7 (target 2–3); 8.5 %
+of trunk length braided.
+
+The remaining 1 km misses are at one confluence (the tributary pinching in puts the
+cross-section's low point on the other channel) and upstream of a coarse lake whose fixed level
+holds the trunk above the surrounding carved floor. The level-0 mean-constraint error grows
+because the trunk floors stay below the coarse surface along their whole length (deep
+valleys); the low-pass relief still matches (relief / target 1.07).
+
+**Re-check on engine 0.16.4 (after the tectonics, sea-level and hydrology changes on master).**
+The new `terraforge` world exposed three ways a trunk lost its area inside a patch, leaving
+CHAN cells with almost no drainage area that the u-band then integrated into ridges up to 2 km
+high along the channel (site 0 fell to 25 % at 1 km and 0 % at 250 m):
+1. The 2.5-cell extension of an upstream piece into its downstream piece could end on a cell the
+   downstream piece's own path skipped (a diagonal corner). That cell had no successor, so it
+   became a fixed base level in mid-patch swallowing the trunk. Now a run that stops inside the
+   domain links to its lowest claimed neighbour below it.
+2. Lake cells are not trunk nodes, so a trunk leaving a coarse lake starts as a head piece,
+   while the lake is a sink in the solver. The area draining from lake cells into a trunk node
+   (`Piece::lake_in`) is now injected where that piece starts inside a patch.
+3. A trunk cell whose upstream path cells all stayed out of the channel (detail lake cells, or
+   cells left free because a lake level sits above the profile) gets the trunk's area again.
+
+Results with the fixes (300 km window at 1 km, 60 km at 250 m; before → after):
+
+| site | location | thalweg within 1 cell, 1 km | 250 m |
+|---|---|---|---|
+| 0 | 36.9° S 119.9° W, Q ≈ 7 800 m³/s, sinuosity 1.77, floodplain ±8.2 km | 31 → 96 % | 17 → 33 % |
+| 1 | 52.0° N 157.1° W, Q ≈ 7 300 m³/s | 25 → 50 % | 7 → 30 % |
+| 2 | 2.8° S 60.1° E, Q ≈ 6 900 m³/s, braided | 22 → 85 % | 11 → 100 % |
+| 3 | 2.8° S 35.3° W, Q ≈ 6 400 m³/s | 22 → 75 % | 9 → 32 % |
+
+Site 1 and 3 misses are where the trunk axis runs over detail sea near its mouth (cross-section
+heights below 0 m: drowned lower valleys), so the window has no carved thalweg to find. Site 0 at
+250 m carries the trunk's area on the axis (98 %), but the channel floor sits 3–20 m above a wide
+low floodplain beside it (an open item; capping the channel slope at the floodplain cap did not
+help). Network planform: sinuosity p10 1.02 / p50 1.20 / p90 1.78 / p99 2.08; λ/W p10 9.2 /
+p50 11.5 / p90 14.4; bend radius / W p25 2.3 / p50 2.8; 10.9 % of trunk length braided
+(6 179 nodes, 6 736 pieces, 354 000 km of axis).
+
+**Cost.** `Coarse::new` +0.4–0.6 s per Standard world (once; the trunk profile samples the
+plain sampler every 2 km). Patch solve time within noise of before (rasterisation is
+O(path length × 4/cell)). River tiles: trunk planform adds the polyline evaluation of the
+pieces touching the tile (see the PR for timings).
+
+**Determinism.** The trunk network is sequential and a pure function of the world; a patch
+reads only global piece geometry (`rasterize` is a pure function of the trunks and the domain);
+tile vertices are fixed per piece and zoom; trunk ownership of a detail cell is the nearest
+axis sample under a total order. `trunks_continuous_and_order_independent` checks continuity
+of axis, profile and planform at every joint and request-order independence of a cascade
+around the largest trunk. `rivers_first` is a `DetailParams` field, so persisted patches from
+before are not reused.
 ## Persisting solved patches
 
 **Question.** Patches live only in the per-process LRU. Is a disk cache worth it?
@@ -386,9 +517,8 @@ and inspector requests wait for it. Options considered:
 
 ## Open questions
 
-- **Straight trunks at 250 m.** Large, nearly flat trunk valleys still align with the grid.
-  Options: a meander/sinuosity term for `A` above ~10⁴ km², re-drawing the D∞ choice per
-  iteration on low-gradient cells, or MFD routing on the floodplain.
+- **Straight trunks at 250 m.** Solved for trunks (≥ 5 × 10⁴ km²) by rivers first (R14);
+  smaller rivers with nearly flat valleys can still align with the grid.
 - **Relief calibration.** `ReliefModel` is calibrated to this engine's net surface uplift
   (E p90 ≈ 60 m/Myr), not Earth rates; if tectonics changes its uplift scale, `e0` must
   follow. `crust_age` dates crust, not orogeny; an orogen-age field would make the

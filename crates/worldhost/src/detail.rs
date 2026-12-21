@@ -342,7 +342,18 @@ impl DetailService {
             return c.clone();
         }
         // Built outside `get_or_init` (it may run parallel work; racing threads agree).
-        let _ = wd.coarse.set(Arc::new(CoarseRivers::new(world)));
+        let trunks = wd
+            .cache
+            .read()
+            .expect("lock")
+            .coarse
+            .as_ref()
+            .map(|c| c.trunks.clone());
+        let rivers = match trunks {
+            Some(t) => CoarseRivers::with_trunks(world, t),
+            None => CoarseRivers::new(world),
+        };
+        let _ = wd.coarse.set(Arc::new(rivers));
         wd.coarse.get().expect("just set").clone()
     }
 

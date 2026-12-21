@@ -62,7 +62,10 @@ fn main() {
         .flat_map(|&(x, y)| tile_points(z, x, y, 24))
         .collect();
     ensure_cascade(&world, &cascade, level, &pts, &mut cache);
-    let coarse = CoarseRivers::new(&world);
+    let coarse = CoarseRivers::with_trunks(
+        &world,
+        cache.coarse.as_ref().expect("coarse").trunks.clone(),
+    );
     let mut feats: Vec<RiverFeature> = Vec::new();
     for &(x, y) in &tiles {
         loop {

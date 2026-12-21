@@ -28,7 +28,9 @@
 //! either fully detailed or fully coarse.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
+use crate::detail::trunks::{NONE, Trunks};
 use crate::detail::{CubeGrid, DetailParams, PatchId, PatchSet, patches_at, try_sample_area};
 use crate::math::{self, Vec3};
 use crate::render::DETAIL_RELIEF_M;
@@ -37,7 +39,7 @@ use crate::world::World;
 
 /// m³/s per km² of runoff-weighted drainage area. The solver weights area by
 /// `(runoff_mm + 50) / 400`, so one weighted km² carries ≈ 400 mm/yr.
-const Q_PER_KM2: f64 = 400.0 * 1e3 / 31_557_600.0;
+const Q_PER_KM2: f64 = crate::detail::trunks::Q_PER_KM2;
 /// Matching radius to the coarse network, in mesh spacings.
 const MATCH_SPACINGS: f64 = 0.6;
 /// A channel must carry this share of a coarse river's discharge to take its identity.
@@ -66,9 +68,62 @@ pub struct CoarseRivers {
     pub lines: Vec<CoarseLine>,
     /// Lower-quartile discharge of coarse river cells of order `k + 1`.
     order_q: Vec<f32>,
+    /// Rivers-first trunks (drawn with their meandering planform at detail zooms), the
+    /// coarse line each trunk piece follows, and the pieces of each line.
+    trunks: Option<Arc<Trunks>>,
+    piece_line: Vec<u32>,
+    line_pieces: Vec<Vec<u32>>,
 }
 
 impl CoarseRivers {
+    /// Coarse network plus the world's rivers-first trunks (`detail::Coarse::trunks`): at
+    /// detail zooms trunk rivers are drawn along their planform, exactly in the carved
+    /// valleys, and their coarse polylines are hidden.
+    pub fn with_trunks(world: &World, trunks: Arc<Trunks>) -> Self {
+        let mut s = Self::new(world);
+        let spacing = world.mesh.spacing;
+        let r2 = (0.35 * spacing) * (0.35 * spacing);
+        let mut node_line = vec![NONE; trunks.nodes.len()];
+        if let Some(hy) = world.hydro.as_ref() {
+            for (ni, nd) in trunks.nodes.iter().enumerate() {
+                let c = nd.cell as usize;
+                let p = world.mesh.points[c];
+                let qc = f64::from(hy.discharge[c]).max(1e-3);
+                let mut best: Option<(f64, u32)> = None;
+                for (li, l) in s.lines.iter().enumerate() {
+                    let q = f64::from(l.discharge);
+                    if q < 0.5 * qc || math::angle(l.centre, p) > l.radius + 0.4 * spacing {
+                        continue;
+                    }
+                    let near = l.pts.windows(2).any(|w| seg_dist2(p, w[0], w[1]).0 <= r2);
+                    if !near {
+                        continue;
+                    }
+                    let score = math::ln(q / qc).abs();
+                    if best.is_none_or(|(b, _)| score < b) {
+                        best = Some((score, li as u32));
+                    }
+                }
+                if let Some((_, li)) = best {
+                    node_line[ni] = li;
+                }
+            }
+        }
+        s.piece_line = trunks
+            .pieces
+            .iter()
+            .map(|p| node_line[p.n1 as usize])
+            .collect();
+        s.line_pieces = vec![Vec::new(); s.lines.len()];
+        for (pi, &li) in s.piece_line.iter().enumerate() {
+            if li != NONE {
+                s.line_pieces[li as usize].push(pi as u32);
+            }
+        }
+        s.trunks = Some(trunks);
+        s
+    }
+
     pub fn new(world: &World) -> Self {
         let thr = world.config.hydrology.river_threshold_m3s as f32;
         let lines = crate::hydro::river_polylines(world, thr)
@@ -111,7 +166,34 @@ impl CoarseRivers {
                 order_q.push(v.max(prev));
             }
         }
-        Self { lines, order_q }
+        Self {
+            lines,
+            order_q,
+            trunks: None,
+            piece_line: Vec::new(),
+            line_pieces: Vec::new(),
+        }
+    }
+
+    /// Whether point `p` of coarse line `li` is drawn by a trunk instead (within half a mesh
+    /// spacing of a trunk piece that follows this line).
+    fn trunk_covers(&self, li: u32, p: Vec3, r: f64) -> bool {
+        let (Some(t), Some(ps)) = (self.trunks.as_ref(), self.line_pieces.get(li as usize)) else {
+            return false;
+        };
+        ps.iter().any(|&pi| {
+            let pc = &t.pieces[pi as usize];
+            if math::angle(pc.centre, p) > pc.radius + r {
+                return false;
+            }
+            let mut prev = t.axis(pi as usize, 0.0);
+            (1..=8).any(|k| {
+                let q = t.axis(pi as usize, f64::from(k) / 8.0);
+                let hit = seg_dist2(p, prev, q).0 <= r * r;
+                prev = q;
+                hit
+            })
+        })
     }
 
     /// Strahler-like order for a discharge (≥ 1).
@@ -264,6 +346,10 @@ struct Field<'a> {
     donors: HashMap<Cell, Vec<Cell>>,
     group: HashMap<Cell, (u8, Option<u32>, f32)>,
     missing: BTreeMap<PatchId, Vec3>,
+    /// Trunk axis sample nearest to each cell within ~2 cells: (piece, arc fraction, distance).
+    owners: HashMap<Cell, (u32, f64, f64)>,
+    /// Render pixel size (m) for the trunk planform.
+    px_m: f64,
 }
 
 impl Field<'_> {
@@ -332,7 +418,26 @@ impl Field<'_> {
     }
 
     fn channel(&mut self, c: Cell) -> bool {
-        f64::from(self.area(c)) >= self.amin
+        f64::from(self.area(c)) >= self.amin && !self.owned(c)
+    }
+
+    /// A detail channel cell that is a trunk's own channel (drawn by the trunk planform).
+    fn owned(&mut self, c: Cell) -> bool {
+        let Some(&(pi, s, _)) = self.owners.get(&c) else {
+            return false;
+        };
+        let Some(t) = self.coarse.trunks.as_ref() else {
+            return false;
+        };
+        let ta = t.params(pi as usize, s).area * 1e-6;
+        f64::from(self.area(c)) >= 0.3 * ta
+    }
+
+    /// Where a tributary reaching trunk-owned cell `c` joins the drawn trunk.
+    fn snap(&self, c: Cell) -> Vec3 {
+        let (pi, s, _) = self.owners[&c];
+        let t = self.coarse.trunks.as_ref().expect("trunks");
+        t.planform(pi as usize, t.psi_at(pi as usize, s), self.px_m)
     }
 
     /// Downstream cell: the zone neighbour with the largest area above `c`'s own.
@@ -457,9 +562,29 @@ pub fn tile_rivers(
         .map(|(i, _)| i as u32)
         .collect();
     let Some((prm, set, amin)) = detail else {
-        return (coarse_features(coarse, &near, &b, None), BTreeMap::new());
+        return (
+            coarse_features(coarse, &near, &b, None, None),
+            BTreeMap::new(),
+        );
     };
     let grid = CubeGrid::new(world.radius_km(), prm.res_km);
+    // Trunks: drawn along their planform whatever the patches (it does not depend on them).
+    let px_m = vector_pixel_m(world.radius_km(), z);
+    let trunk_feats = trunk_features(coarse, &b, px_m);
+    let fallback = |missing: BTreeMap<PatchId, Vec3>| {
+        let mut v = trunk_feats.clone();
+        v.extend(coarse_features(
+            coarse,
+            &near,
+            &b,
+            None,
+            Some(0.5 * spacing),
+        ));
+        (v, missing)
+    };
+    let owners = coarse.trunks.as_ref().map_or_else(HashMap::new, |t| {
+        build_owners(t, &grid, cap_c, cap_r, prm.res_km * 1000.0)
+    });
     let segs: Vec<(u32, Vec3, Vec3)> = near
         .iter()
         .flat_map(|&li| {
@@ -484,6 +609,8 @@ pub fn tile_rivers(
         donors: HashMap::new(),
         group: HashMap::new(),
         missing: BTreeMap::new(),
+        owners,
+        px_m,
     };
     let cells = tile_cells(&grid, &b);
     // Channel cells of the tile.
@@ -498,7 +625,7 @@ pub fn tile_rivers(
         .any(|c| f.zone.get(c).copied().unwrap_or(false));
     if !f.missing.is_empty() {
         let missing = std::mem::take(&mut f.missing);
-        return (coarse_features(coarse, &near, &b, None), missing);
+        return fallback(missing);
     }
     let in_tile: HashSet<Cell> = chan.iter().copied().collect();
     let mut out = Vec::new();
@@ -533,6 +660,11 @@ pub fn tile_rivers(
         loop {
             match f.recv(cur) {
                 Some(r) => {
+                    if f.owned(r) {
+                        // Joins a trunk: end on its drawn channel.
+                        pts.push(f.snap(r));
+                        break;
+                    }
                     pts.push(f.vertex(r));
                     let gr = f.group(r);
                     if !in_tile.contains(&r) || gr.0 != g.0 || gr.1 != g.1 || head.contains(&r) {
@@ -562,15 +694,125 @@ pub fn tile_rivers(
     if !f.missing.is_empty() {
         // A cell just outside the tile needed a patch that is not solved yet.
         let missing = std::mem::take(&mut f.missing);
-        return (coarse_features(coarse, &near, &b, None), missing);
+        return fallback(missing);
     }
     // Coarse network outside the zone.
     let mut hint = None;
     let mut zone_at = |p: Vec3| in_zone(world, p, &mut hint);
     let mask: Option<&mut dyn FnMut(Vec3) -> bool> =
         if any_zone { Some(&mut zone_at) } else { None };
-    out.extend(coarse_features(coarse, &near, &b, mask));
+    out.extend(trunk_feats);
+    out.extend(coarse_features(
+        coarse,
+        &near,
+        &b,
+        mask,
+        Some(0.5 * spacing),
+    ));
     (out, BTreeMap::new())
+}
+
+/// Ground size (m) of one pixel of a 512-px vector tile at zoom `z` (equator).
+pub fn vector_pixel_m(radius_km: f64, z: u8) -> f64 {
+    2.0 * math::PI * radius_km * 1000.0 / (512.0 * f64::from(1u32 << z.min(30)))
+}
+
+/// Trunk rivers of a tile along their planform (main channel and braid threads), clipped
+/// to the tile with a margin. Vertices are fixed per piece and zoom, so lines continue
+/// exactly across tiles.
+fn trunk_features(coarse: &CoarseRivers, b: &Bounds, px_m: f64) -> Vec<RiverFeature> {
+    let Some(t) = coarse.trunks.as_ref() else {
+        return Vec::new();
+    };
+    let (cc, cr) = b.cap();
+    let mut out = Vec::new();
+    for pi in t.near(cc, cr, 0.0) {
+        let pi = pi as usize;
+        let nd = &t.nodes[t.pieces[pi].n1 as usize];
+        let li = coarse.piece_line.get(pi).copied().unwrap_or(NONE);
+        let order = if li != NONE {
+            coarse.lines[li as usize].order
+        } else {
+            coarse.order_for(nd.q)
+        };
+        let river = (li != NONE).then_some(li);
+        let (main, braids) = t.polylines(pi, px_m);
+        let mut emit = |pts: &[Vec3], order: u8| {
+            let mut run: Vec<Vec3> = Vec::new();
+            for &p in pts {
+                if b.contains_loose(b.lonlat(p), 0.08) {
+                    run.push(p);
+                } else {
+                    if run.len() >= 2 {
+                        out.push(feature(b, &run, (order, river, nd.q as f32), true));
+                    }
+                    run.clear();
+                }
+            }
+            if run.len() >= 2 {
+                out.push(feature(b, &run, (order, river, nd.q as f32), true));
+            }
+        };
+        emit(&main, order);
+        for br in &braids {
+            emit(br, order.saturating_sub(1).max(1));
+        }
+    }
+    out
+}
+
+/// Canonical cell of `(face, i, j)`, which may lie past the face's edge.
+fn canon(grid: &CubeGrid, f: u8, i: i64, j: i64) -> Cell {
+    let n = i64::from(grid.n);
+    if (0..n).contains(&i) && (0..n).contains(&j) {
+        return (f, i as u32, j as u32);
+    }
+    grid.cell_of(grid.point(f, i as f64 + 0.5, j as f64 + 0.5))
+}
+
+/// For every grid cell within 2 cells of a trunk axis near the tile: the nearest axis sample
+/// `(piece, arc fraction, distance m)`. Samples are fixed per piece and level, so the owner of
+/// a cell does not depend on the tile.
+fn build_owners(
+    t: &Trunks,
+    grid: &CubeGrid,
+    cap_c: Vec3,
+    cap_r: f64,
+    res_m: f64,
+) -> HashMap<Cell, (u32, f64, f64)> {
+    let r_m = t.radius_m();
+    let reach = 2.0 * res_m;
+    let margin = 3.0 * res_m / r_m;
+    let mut own: HashMap<Cell, (u32, f64, f64)> = HashMap::new();
+    for pi in t.near(cap_c, cap_r, margin) {
+        let p = &t.pieces[pi as usize];
+        let steps = ((p.len_m / (0.5 * res_m)).ceil() as usize).max(2);
+        for k in 0..=steps {
+            let s = k as f64 / steps as f64;
+            let q = t.axis(pi as usize, s);
+            if math::angle(q, cap_c) > cap_r + margin {
+                continue;
+            }
+            let (f, i, j) = grid.cell_of(q);
+            for dj in -2..=2i64 {
+                for di in -2..=2i64 {
+                    let c = canon(grid, f, i64::from(i) + di, i64::from(j) + dj);
+                    let pc = grid.point(c.0, f64::from(c.1) + 0.5, f64::from(c.2) + 0.5);
+                    let d = math::angle(pc, q) * r_m;
+                    if d > reach {
+                        continue;
+                    }
+                    let better = own
+                        .get(&c)
+                        .is_none_or(|&(bp, bs, bd)| (d, pi, s) < (bd, bp, bs));
+                    if better {
+                        own.insert(c, (pi, s, d));
+                    }
+                }
+            }
+        }
+    }
+    own
 }
 
 fn feature(b: &Bounds, pts: &[Vec3], g: (u8, Option<u32>, f32), detail: bool) -> RiverFeature {
@@ -641,6 +883,7 @@ fn coarse_features(
     near: &[u32],
     b: &Bounds,
     mut zone: Option<&mut dyn FnMut(Vec3) -> bool>,
+    hide_trunks: Option<f64>,
 ) -> Vec<RiverFeature> {
     // Densify to ~1/48 of the tile so the zone mask and the clip are smooth.
     let (_, cap_r) = b.cap();
@@ -675,8 +918,9 @@ fn coarse_features(
             run.clear();
         };
         for &p in &dense {
-            let keep =
-                b.contains_loose(b.lonlat(p), 0.08) && !zone.as_mut().is_some_and(|z| (*z)(p));
+            let keep = b.contains_loose(b.lonlat(p), 0.08)
+                && !zone.as_mut().is_some_and(|z| (*z)(p))
+                && !hide_trunks.is_some_and(|r| coarse.trunk_covers(li, p, r));
             if keep {
                 run.push(p);
             } else {
