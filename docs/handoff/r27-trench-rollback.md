@@ -36,8 +36,16 @@ that coupling, only the tectonics feeding it. Design note and all numbers:
 - Supercontinents: 0.88 → 1.12 assemblies/Gyr, tenure 197 → 137 Myr, spacing 883 → 823 Myr,
   minimum 300 → 190 Myr, share assembled 0.17 → 0.15.
 
-## Checks
-See the PR description for the run on the final head (after rebasing onto the latest master).
+## Checks (release 0.16.6 on master 1b08f25)
+fmt, workspace clippy, `cargo test --workspace --release` (242 passed, 0 failed), `pnpm typecheck`,
+`pnpm test:ui` (49), `pnpm test:wasm-parity` (50/50, engine 0.16.6) and `cargo audit` all pass.
+
+Record only (merge train, non-blocking): relief gate coast 0–100 km terraforge / alpha / kepler /
+beta 208 / 275 / 217 / 311 m (unchanged from R27 on 0.16.4; R13's default output is unchanged),
+land ≥ 2000 m 3.3 / 11.1 / 8.8 / 10.6 %, peaks 6.70 / 7.49 / 6.95 / 8.42 km. R7 scorecard
+aggregate at 400 Myr 0.808 / 0.929 / 0.613 / 0.858 (mean 0.802), at 2000 Myr 0.918 / 0.911 /
+0.689 / 0.773 (mean 0.823), no hard failures. Tectonic-mode CO₂ after R27 is recorded in
+`docs/handoff/r13-carbon-cycle.md`.
 
 ## Left / open (owner decisions)
 - Overriding plates advance on their trenches at a median ≈ 3 cm/yr, so few margins extend.

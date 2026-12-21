@@ -20,6 +20,20 @@
 
 Raw source means on this world vs the current `*_REF`: ridge 0.00780 (REF 0.01331; R24's gap accounting brought it near Earth's ≈ 0.0067), arc 1.118 (1.078), plume 0.239 (0.219), rift 0.0267 (0.01237), orogen 0.00598 (0.00815), erosion 20.0 m/Myr (17.98), land weathering at 280 ppm 0.00662 (0.00635).
 
+## After R27 (engine 0.16.6, trench rollback and back-arc basins)
+
+Same `calibration` test on master + R27. Tectonic-mode CO₂ changes: the all-seed median moves 261 → 288 ppm and the mean 301 → 351, mostly kepler (median 359 → 498, peak 863 → 1236 ppm). R27's back-arc rifting adds rift crust, so the rift source rises (raw mean 0.0267 → 0.0642, 5× `RIFT_REF`); the arc source falls (1.118 → 0.916) and ridge production slightly (0.00780 → 0.00696).
+
+| seed | median CO₂ | mean | range | T range (°C) |
+|---|---|---|---|---|
+| terraforge | 282 | 274 | 183–361 | 8.9–13.4 |
+| alpha | 284 | 295 | 198–431 | 10.2–14.5 |
+| kepler | 498 | 582 | 195–1236 | 10.6–20.3 |
+| beta | 243 | 251 | 144–364 | 8.2–13.3 |
+| all 4 | 288 | 351 | 144–1236 | |
+
+Raw source means: ridge 0.00696, arc 0.916, plume 0.228, rift 0.0642, orogen 0.00661, erosion 21.5 m/Myr, land weathering at 280 ppm 0.00727.
+
 ## Recalibrating
 
 ```sh
