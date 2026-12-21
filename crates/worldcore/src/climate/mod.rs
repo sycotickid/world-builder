@@ -269,7 +269,7 @@ pub fn simulate_with(world: &World, ctx: &Ctx, opts: &Options) -> StageResult<Cl
     let orbit = solar::Orbit::new(&cfg.planet);
     let s = Setup {
         world,
-        rad: Radiative::new(cfg),
+        rad: Radiative::with_co2(cfg, world.co2_ppm()),
         radius_m: cfg.planet.radius_km() * 1000.0,
         omega: cfg.planet.omega(),
         decl: std::array::from_fn(|m| {

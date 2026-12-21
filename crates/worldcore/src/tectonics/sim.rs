@@ -79,6 +79,8 @@ pub struct SimState {
     pub plates: Vec<PlateState>,
     pub hotspots: Vec<Vec3>,
     pub co2_ppm: f64,
+    /// Global mean surface temperature (°C) at the last carbon-cycle solve (`carbon`).
+    pub global_temp_c: f64,
     /// Continental collision between plate pairs.
     pub contact: BTreeMap<(u16, u16), Contact>,
     pub events: Vec<TectonicEvent>,
@@ -276,6 +278,10 @@ pub struct SimParams {
     pub mantle_heat: f64,
     pub co2_tectonic: bool,
     pub co2_base: f64,
+    /// Mantle melt (CO₂ degassing) factor from secular cooling (`secular`; 1 = today).
+    pub degas: f64,
+    /// The run's config (carbon-cycle climate, secular cooling).
+    pub world: std::sync::Arc<crate::config::WorldConfig>,
 }
 
 impl SimParams {
@@ -287,6 +293,8 @@ impl SimParams {
             mantle_heat: cfg.tectonics.mantle_heat.clamp(0.1, 4.0),
             co2_tectonic: cfg.atmosphere.co2_evolution == crate::config::Co2Evolution::Tectonic,
             co2_base: cfg.atmosphere.co2_ppm,
+            degas: 1.0,
+            world: std::sync::Arc::new(cfg.clone()),
         }
     }
 }
@@ -396,6 +404,8 @@ impl SimState {
 
     /// Advances one full time step.
     pub fn step(&mut self, mesh: &SphereMesh, params: &SimParams, key: Key) {
+        let aged = super::secular::params_at(params, self.time_myr);
+        let params = aged.as_ref().unwrap_or(params);
         let dt = params.dt;
         let k = key.child(self.step);
         let max_w = self
@@ -1210,27 +1220,8 @@ impl SimState {
         self.spread_lower_crust(mesh, &outflow);
         self.boundary = info.kind;
 
-        // Carbon cycle: outgassing (ridges, arcs) vs. silicate weathering (mountains).
-        if params.co2_tectonic {
-            let (mut ridge, mut arc, mut mtn) = (0.0, 0.0, 0.0);
-            for c in 0..n {
-                match self.boundary[c] {
-                    b if b == Boundary::Divergent as u8 => ridge += 1.0,
-                    b if b == Boundary::Subduction as u8 => arc += 1.0,
-                    _ => {}
-                }
-                if is_cont(self.crust[c]) && self.thick[c] > 38.0 {
-                    mtn += f64::from(self.thick[c] - 38.0);
-                }
-            }
-            let nf = n as f64;
-            let outgas = 0.6 * ridge / (0.02 * nf) + 0.4 * arc / (0.01 * nf);
-            let weather = 0.4 + 0.6 * mtn / (0.01 * nf * 10.0);
-            let target = (params.co2_base * outgas / weather).clamp(100.0, 5000.0);
-            self.co2_ppm += (target - self.co2_ppm) * (1.0 - math::exp(-dt / 20.0));
-        } else {
-            self.co2_ppm = params.co2_base;
-        }
+        // Long-term carbon cycle (`carbon`): steady-state CO₂ from outgassing vs. weathering.
+        super::carbon::update(self, mesh, params);
     }
 
     /// Keeps continental crust coherent: removes one-cell spurs and tiny shards left by

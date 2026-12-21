@@ -44,6 +44,10 @@ export interface TectonicsConfig {
   mantleHeat: number;
   hotspotCount: number;
   quick: boolean;
+  /** Planet age (Gyr) at the end of the timeline; used by `secularCooling`. */
+  planetAgeGyr: number;
+  /** Mantle cooling over the run: off | sluggish (Korenaga) | conventional. */
+  secularCooling: "off" | "sluggish" | "conventional";
 }
 
 export interface TimelineConfig {
@@ -111,7 +115,7 @@ export interface WorldConfig {
 
 export function defaultConfig(): WorldConfig {
   return {
-    engineVersion: "0.16.4",
+    engineVersion: "0.16.5",
     seed: "terraforge",
     quality: "standard",
     planet: {
@@ -140,6 +144,8 @@ export function defaultConfig(): WorldConfig {
       mantleHeat: 1,
       hotspotCount: 8,
       quick: false,
+      planetAgeGyr: 4.5,
+      secularCooling: "off",
     },
     timeline: { durationMyr: 400, stepMyr: 2, frameIntervalMyr: 5, checkpointIntervalMyr: 25 },
     climate: { iceAgeCycles: true, variability: 0.5 },

@@ -192,7 +192,7 @@ pub(super) fn karst(s: &mut Sculpt<'_>, t: &mut Trace) {
     let w = s.w;
     let g = w.geology.as_ref().expect("checked");
     let n = s.n();
-    let co2 = math::cbrt(s.w.config.atmosphere.co2_ppm.max(1.0) / 280.0);
+    let co2 = math::cbrt(s.w.co2_ppm().max(1.0) / 280.0);
     for c in 0..n {
         if Lith::from_u8(g.lith_top[c]) != Lith::Carbonate
             || g.karst_myr[c] <= 0.0

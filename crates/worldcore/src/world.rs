@@ -67,6 +67,15 @@ impl World {
         }
     }
 
+    /// Atmospheric CO₂ (ppm) of this snapshot: the tectonic carbon cycle's value when it
+    /// ran (`co2Evolution: tectonic`), else the configured `co2Ppm`.
+    pub fn co2_ppm(&self) -> f64 {
+        self.geology
+            .as_ref()
+            .and_then(|g| g.co2_ppm)
+            .unwrap_or(self.config.atmosphere.co2_ppm)
+    }
+
     /// Local relief per cell: max elevation difference to any neighbour (m).
     pub fn relief(&self) -> &[f32] {
         if let Some(r) = self.relief.get() {

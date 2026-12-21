@@ -295,6 +295,25 @@ pub struct TectonicsConfig {
     pub hotspot_count: u32,
     /// "Quick tectonics" (static partition, no history).
     pub quick: bool,
+    /// Planet age (Gyr) at the end of the timeline ("today"); the history starts
+    /// `duration_myr` earlier. Only used when `secular_cooling` is on.
+    pub planet_age_gyr: f64,
+    /// Secular cooling of the mantle over the run (SPEC §6.2 step 9b).
+    pub secular_cooling: SecularCooling,
+}
+
+/// How mantle heat (and with it tectonic vigour) changes with planet age.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum SecularCooling {
+    /// Constant `mantle_heat` for the whole run.
+    #[default]
+    Off,
+    /// Korenaga 2006: a hotter young mantle makes thick, dry, stiff lithosphere, so plates
+    /// were *slower* in the past (×0.5 before 2 Gyr of age).
+    Sluggish,
+    /// Boundary-layer scaling: a hotter young mantle convects faster (up to ×3).
+    Conventional,
 }
 
 impl Default for TectonicsConfig {
@@ -306,6 +325,8 @@ impl Default for TectonicsConfig {
             mantle_heat: 1.0,
             hotspot_count: 8,
             quick: false,
+            planet_age_gyr: 4.5,
+            secular_cooling: SecularCooling::Off,
         }
     }
 }

@@ -382,8 +382,12 @@ impl History {
         } else {
             self.fine_mesh(config)
         };
-        let geology =
+        let mut geology =
             tectonics::upsample::upsample(&self.mesh, &st, &fine, config.planet.radius_km());
+        // The tectonic carbon cycle's CO₂ at this time drives the finished climate.
+        if config.atmosphere.co2_evolution == crate::config::Co2Evolution::Tectonic {
+            geology.co2_ppm = Some(st.co2_ppm);
+        }
         let elevation = crate::terrain::synthesize(config, &fine, &geology);
         let mut w = World::new(config.clone(), fine, elevation);
         w.time_myr = st.time_myr;
@@ -502,7 +506,13 @@ fn compute_metrics(
         mean_plate_speed_cm_yr: mean_speed,
         plate_count: st.alive_plates() as u32,
         co2_ppm: st.co2_ppm,
-        est_global_temp_c: 14.0 + 3.0 * math::log2(st.co2_ppm.max(1.0) / 280.0),
+        est_global_temp_c: if config.atmosphere.co2_evolution
+            == crate::config::Co2Evolution::Tectonic
+        {
+            st.global_temp_c
+        } else {
+            tectonics::carbon::temp_proxy_c(st.co2_ppm)
+        },
     }
 }
 
