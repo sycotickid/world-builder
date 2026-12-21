@@ -102,7 +102,7 @@ literature values (below).
 | | Crust median distance to oceanic crust, end (`crust_median_km`) | R1 gate | ≥ 300 km | ≤ 180 km | ✓ |
 | | Crust 90th pct distance, end (`crust_p90_km`) | R1 gate | ≥ 800 km | ≤ 450 km | |
 | | Crust median distance, minimum over frames ≥ 100 Myr (`crust_min_median_km`) | R1 gate | ≥ 300 km | ≤ 150 km | |
-| | Diagnostics, weight 0: history sea level minus the configured-fraction level over checkpoints ≥ 100 Myr, range and largest magnitude (`sea_level_range_m`, `sea_level_max_abs_m`; since engine 0.16.4 sea level follows the conserved water volume, so these are the free eustatic swings) | – | any | – | |
+| | Diagnostics, weight 0: history sea level minus the configured-fraction level over checkpoints ≥ 100 Myr, range and largest magnitude (`sea_level_range_m`, `sea_level_max_abs_m`; since R24 (released in 0.16.2) sea level follows the conserved water volume, so these are the free eustatic swings) | – | any | – | |
 
 ### Method notes
 
@@ -359,7 +359,7 @@ own that term.
 - UN Atlas of the Oceans: ≈ 40 % of people live within 100 km of the coast.
 - Wang, J. et al. (2018). Recent global decline in endorheic basin water storages. *Nat. Geosci.* 11, 926–932 (endorheic basins ≈ 20 % of land).
 
-## Results: R24 + R8 (engine 0.16.2, Standard, default config)
+## Results: R24 + R8 (0.16.1-r24, ridge-production iteration, Standard, default config)
 
 Before = master (engine 0.16.0, R18 merged); after = R24 ridge production + R8 GDH1 depth,
 sediment and shelf + supercontinent cadence + stretched margins. Seeds terraforge / alpha /
@@ -386,9 +386,9 @@ Relief gate (`PREVIEW_TERRAIN_ONLY=1`, before → after): coast 0–100 km 273 �
 8.87 → 7.68, 8.86 → 7.78, 7.90 → 8.15, 7.87 → 8.85 km; interior above the coast on all seeds.
 All pass.
 
-## Results: water-volume sea level and supercontinent breakup (engine 0.16.4)
+## Results: water-volume sea level and supercontinent breakup (0.16.1-r24, water-volume iteration)
 
-Before = engine 0.16.2 (R24 + R8, area-pinned sea level); after = engine 0.16.4. Seeds
+Before = the ridge-production iteration (R24 + R8, area-pinned sea level); after = the water-volume iteration. Seeds
 terraforge / alpha / kepler / beta, Standard, default config. Means over 8 seeds and the
 route comparison: `docs/research/r24-ridge-production.md` §8.
 
@@ -410,14 +410,14 @@ route comparison: `docs/research/r24-ridge-production.md` §8.
 - Kepler stands ≈ 500 m high after its initial supercontinent breaks up (young ridges), with
   21–23 % land: the largest swing on the 8 seeds; the others swing 40–140 m.
 
-Relief gate (`PREVIEW_TERRAIN_ONLY=1`, first `[profile]` line, 0.16.4): coast 0–100 km 253 /
+Relief gate (`PREVIEW_TERRAIN_ONLY=1`, first `[profile]` line, water-volume iteration): coast 0–100 km 253 /
 345 / 243 / 421 m, land ≥ 2000 m 5.8 / 7.8 / 7.6 / 12.5 %, peaks 6.79 / 7.51 / 7.29 / 8.49 km,
 interior above the coast on all seeds. Kepler (243 m, high sea stand) and beta (421 m) miss
 the 250–350 m coast band; the rest passes. The full-pipeline `[final]` line was not run.
 
-## Results: subduction-girdle breakup (engine 0.16.5)
+## Results: subduction-girdle breakup (0.16.1-r24, girdle breakup iteration)
 
-Before = engine 0.16.4; after = engine 0.16.5 (the subduction girdle pulls supercontinents
+Before = the water-volume iteration; after = the girdle breakup iteration (the subduction girdle pulls supercontinents
 apart, `docs/research/r24-ridge-production.md` §10). Seeds terraforge / alpha / kepler / beta,
 Standard, default config.
 
@@ -438,14 +438,14 @@ Standard, default config.
   the collapse also happens with the dispersal flow switched off (research note §10.4).
   Follow-up: ridge production right after a breakup.
 
-Relief gate (`PREVIEW_TERRAIN_ONLY=1`, first `[profile]` line, 0.16.5): coast 0–100 km 275 /
+Relief gate (`PREVIEW_TERRAIN_ONLY=1`, first `[profile]` line, girdle breakup iteration): coast 0–100 km 275 /
 196 / 291 / 302 m, land ≥ 2000 m 10.3 / 5.5 / 15.3 / 8.2 %, peaks 8.10 / 7.03 / 7.68 / 8.51 km,
 interior above the coast on all seeds. Alpha (196 m) misses the 250–350 m coast band low;
-kepler and beta, which missed at 0.16.4, now pass. The full-pipeline `[final]` line was not run.
+kepler and beta, which missed in the water-volume iteration, now pass. The full-pipeline `[final]` line was not run.
 
 ## Results: trench resistance and age-dependent ridge push (engine tag 0.16.0-r26)
 
-Before = engine 0.16.5; after = R26 (`docs/research/r26-post-breakup-ridges.md`). Seeds
+Before = the R24 girdle breakup iteration (0.16.1-r24); after = R26 (`docs/research/r26-post-breakup-ridges.md`). Seeds
 terraforge / alpha / kepler / beta, Standard, default config.
 
 | Metric | 400 Myr before | 400 Myr after | 2000 Myr before | 2000 Myr after | Earth |

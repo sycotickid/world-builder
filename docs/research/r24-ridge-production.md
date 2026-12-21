@@ -240,7 +240,7 @@ plus the old area, core and thin-strip bounds (terraforge after: 0.10, 320 Myr, 
   hops 1–3, the old ramp moved one hop inland. Ridge datum 2.8–3.0 km below sea level, mean
   depth 4.0–4.1 km at 400–1000 Myr on terraforge (was 4.3–4.6). Scorecard numbers below.
 
-## 8. Sea level from water volume (owner decision, engine 0.16.4)
+## 8. Sea level from water volume (owner decision, 0.16.1-r24, water-volume iteration)
 
 The owner likes a sea level set by the ocean's water volume rather than the configured ocean
 area, but asked for whichever route is most likely to be realistic. Three routes were measured
@@ -293,7 +293,7 @@ start**: the water volume is the volume that fills the starting basins to it. Th
 evolves with the tectonics. The detailed terrain and timeline frames keep the history's own
 sea level. Without a simulated surface (noise worlds), the share is still met exactly.
 
-### Final results (engine 0.16.4, 8 seeds)
+### Final results (0.16.1-r24, water-volume iteration, 8 seeds)
 
 | | 400 Myr 0.16.2 → 0.16.4 | 2000 Myr 0.16.2 → 0.16.4 | Earth |
 |---|---|---|---|
@@ -310,7 +310,7 @@ sea level. Without a simulated surface (noise worlds), the share is still met ex
 Per-seed land fraction at 2000 Myr: 28.1 / 27.5 / 21.2 / 28.5 / 29.6 / 29.2 / 29.4 / 25.8 %
 (terraforge, alpha, kepler, beta, gamma, delta, omega, zeta).
 
-## 9. Initial supercontinent breakup (owner decision, engine 0.16.4)
+## 9. Initial supercontinent breakup (owner decision, 0.16.1-r24, water-volume iteration)
 
 A seed that starts as one block (alpha) kept it ≈ 1 Gyr; kepler, beta, gamma and zeta also
 start assembled (300 / 360 / 180 / 120 Myr). Earth's supercontinents broke up ≈ 100–200 Myr
@@ -358,7 +358,7 @@ assembled until its largest landmass falls below 65 %. Kepler's 330 Myr comes fr
 that lets a third plate weld the halves back; the dispersal push catches it only when the
 landmass holds ≥ 65 % of the crust. `tests/continent_shape.rs` passes (terraforge).
 
-## 10. The subduction girdle pulls supercontinents apart (owner decision, engine 0.16.5)
+## 10. The subduction girdle pulls supercontinents apart (owner decision, 0.16.1-r24, girdle breakup iteration)
 
 The owner asked for the process by which the ring of subduction zones around a supercontinent
 pulls it apart, modelled physically and without timers, and integrated with §9's insulation
@@ -438,7 +438,7 @@ warming and upwelling push so nothing is counted twice.
   failed `continent_shape`'s thin-strip bound (0.0427 against 0.042 at 1000 Myr), so it was
   dropped.
 
-### 10.4 Results (final, engine 0.16.5)
+### 10.4 Results (final, 0.16.1-r24, girdle breakup iteration)
 | 8 seeds, 0–3 Gyr | 0.16.4 | 0.16.5 | Earth |
 |---|---|---|---|
 | initial supercontinent tenure α / κ / β / γ / ζ | 250 / 330 / 280 / 180 / 120 Myr | **110 / 240 / 200 / 180 / 120 Myr** | 100–250 Myr |

@@ -27,7 +27,8 @@ use worldcore::config::WorldConfig;
 use worldcore::history::History;
 use worldcore::math::{self, Vec3};
 use worldcore::mesh::SphereMesh;
-use worldcore::tectonics::sim::{SimParams, SimState};
+use worldcore::tectonics::ledger::Rates;
+use worldcore::tectonics::sim::{SimParams, SimState, back_arc_basins};
 use worldcore::tectonics::{is_cont, rad_per_myr_to_cm_per_yr};
 
 /// Opening rate (cm/yr) above which a boundary counts as a spreading ridge.
@@ -97,6 +98,7 @@ fn main() {
     let mut ocean_before = ocean_area(&st);
     let mut sums = Sums::default();
     let mut next_print = every;
+    let mut ledger_prev = st.ledger;
     while st.time_myr + 1e-9 < myr {
         st.step(&mesh, &params, key);
         sums.steps += 1.0;
@@ -176,6 +178,23 @@ fn main() {
             st.sea_level,
             u8::from(st.supercontinent_since_myr.is_some())
         );
+        let rates = Rates::between(&ledger_prev, &st.ledger, every, r);
+        let basins = back_arc_basins(&mesh, &st);
+        println!(
+            "      trench retreat {:.2} velocity {:+.2} cm/yr extending {:.2} shortening {:.2} flat {:.3} | back-arc basins {} ({} major, {} spreading) area {:.0} km2 floor {:.3} km2/yr thinned {:.0} km3/Myr",
+            rates.retreat_share,
+            rates.trench_velocity_cm,
+            rates.extending_share,
+            rates.shortening_share,
+            rates.flat_share,
+            basins.count,
+            basins.major,
+            basins.spreading,
+            km2(basins.area),
+            rates.backarc_floor * earth_len * earth_len,
+            rates.backarc_thinned * earth_len * earth_len,
+        );
+        ledger_prev = st.ledger;
         if std::env::var("EVENTS").is_ok() {
             let mut counts = std::collections::BTreeMap::<String, usize>::new();
             for e in st

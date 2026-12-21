@@ -131,6 +131,8 @@ pub struct SimState {
     pub upwelling_center: Vec3,
     /// Strength of that upwelling (0…1).
     pub upwelling: f64,
+    /// Back-arc extension rate (cm/yr) each cell took up in the last step (0 elsewhere).
+    pub backarc: Vec<f32>,
 }
 
 /// The subduction girdle of every connected landmass (`SimState::landmass_girdle`).
@@ -141,6 +143,63 @@ pub struct LandmassGirdle {
     pub area: Vec<f64>,
     /// Share of each landmass's coast ringed by subduction (0…1).
     pub share: Vec<f64>,
+}
+
+/// Kinematics of one trench (`SimState::trench_kinematics`); speeds in cm/yr, positive
+/// toward the overriding plate.
+struct Trench {
+    /// Youngest subducting floor (Myr) and thickest subducting crust (km) at the trench.
+    slab_age: f32,
+    slab_thick: f32,
+    /// Unit tangent from the trench into the overriding plate.
+    arcward: Vec3,
+    /// Velocity of a neutral trench, whose overriding plate neither shortens nor extends:
+    /// negative where the slab rolls back faster than the subducting plate drives it in.
+    neutral_cm: f64,
+    /// Trench velocity: negative where it retreats (rolls back) from the overriding plate.
+    velocity_cm: f64,
+    /// Shortening rate of the overriding plate: negative where it extends behind the arc.
+    shortening_cm: f64,
+}
+
+/// Trench motion from plate motions (cm/yr, positive toward the overriding plate).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TrenchMotion {
+    neutral_cm: f64,
+    velocity_cm: f64,
+    shortening_cm: f64,
+}
+
+impl TrenchMotion {
+    /// Motion of a trench where the subducting plate moves toward it at `subducting_cm`, the
+    /// overriding plate moves toward it at `advance_cm`, and the slab is `slab_age` Myr old.
+    fn of(subducting_cm: f64, advance_cm: f64, slab_age: f32) -> Self {
+        let rollback = TRENCH_ROLLBACK_CM
+            * math::sqrt((f64::from(slab_age) / TRENCH_ROLLBACK_MATURE_MYR).clamp(0.0, 1.0));
+        let neutral = TRENCH_SUBDUCTING_SHARE * subducting_cm - rollback;
+        let upper = -advance_cm;
+        Self {
+            neutral_cm: neutral,
+            velocity_cm: neutral + TRENCH_UPPER_PLATE_COUPLING * (upper - neutral),
+            shortening_cm: (1.0 - TRENCH_UPPER_PLATE_COUPLING) * (neutral - upper),
+        }
+    }
+}
+
+impl Trench {
+    /// Strength (0…1) of the slab's rollback, which sucks the overriding plate toward the
+    /// trench (Forsyth & Uyeda 1975; Elsasser 1971): none where the subducting plate drives
+    /// the trench forward.
+    fn rollback_share(&self) -> f64 {
+        (-self.neutral_cm / TRENCH_ROLLBACK_CM).clamp(0.0, 1.0)
+    }
+
+    /// Strength (0…1) of the push back on an overriding plate that shortens against its
+    /// trench: the thickened margin resists further convergence (Iaffaldano et al. 2006 for
+    /// the Andes), as continental collisions do at a larger scale.
+    fn shortening_share(&self) -> f64 {
+        (self.shortening_cm / RETROARC_SHORTENING_CM[1]).clamp(0.0, 1.0)
+    }
 }
 
 /// Per-plate area totals (steradians) and area-weighted centroid sums.
@@ -198,18 +257,43 @@ const FOUNDER_MYR: f64 = 65.0;
 /// at which it is fully flat: young lithosphere is still buoyant.
 const FLAT_SLAB_AGE_MYR: f64 = 16.0;
 const FLAT_SLAB_FULL_AGE_MYR: f64 = 4.0;
-/// Trench-ward speed (cm/yr) of the overriding plate over the mantle at which a buoyant
-/// slab starts to flatten and at which it is fully flat. Flat slabs need a buoyant slab
-/// (young floor, plateau or ridge) and an overriding plate driven over it (van Hunen et
-/// al. 2002, 2004; Manea et al. 2012); with both they underlie ≈ 10 % of ocean–continent
-/// margins, as on Earth (Gutscher et al. 2000).
-const FLAT_SLAB_ADVANCE_CM: [f64; 2] = [0.0, 2.0];
-/// Trench-ward speed (cm/yr) of the overriding plate at which retroarc shortening starts
-/// and reaches full strength. Upper plates moving toward the trench are in compression
-/// behind the arc, retreating ones in extension (Lallemand et al. 2005; Heuret &
-/// Lallemand 2005); the Andes and the Altiplano grew as South America advanced on the
-/// trench (Oncken et al. 2006; Schellart 2008).
-const RETROARC_ADVANCE_CM: [f64; 2] = [0.0, 3.0];
+/// Shortening rate (cm/yr) of the overriding plate, from the trench kinematics, at which a
+/// buoyant slab starts to flatten and at which it is fully flat. Flat slabs need a buoyant
+/// slab (young floor, plateau or ridge) and an overriding plate driven over it faster than
+/// the trench can roll back (van Hunen et al. 2002, 2004; Manea et al. 2012); they sit under
+/// the most strongly shortened Andean segments (Ramos & Folguera 2009) and underlie ≈ 10 %
+/// of ocean–continent margins (Gutscher et al. 2000).
+const FLAT_SLAB_SHORTENING_CM: [f64; 2] = [0.0, 2.0];
+/// Overriding-plate shortening rate (cm/yr, from the trench kinematics) at which retroarc
+/// shortening starts and reaches full strength. Upper plates moving toward the trench
+/// faster than it can migrate are in compression behind the arc, those above a rolling-back
+/// trench in extension (Lallemand et al. 2005; Heuret & Lallemand 2005); the Andes and the
+/// Altiplano grew as South America advanced on a trench whose wide, old slab barely
+/// migrates (Oncken et al. 2006; Schellart 2008), at ≈ 0.5–1.5 cm/yr of shortening.
+const RETROARC_SHORTENING_CM: [f64; 2] = [0.0, 1.5];
+/// Trench kinematics (all speeds in cm/yr, positive toward the overriding plate). A neutral
+/// trench, whose overriding plate neither shortens nor extends, moves at
+/// `TRENCH_SUBDUCTING_SHARE · v_sub − v_roll` (Lallemand et al. 2008: Vt = 0.5 Vsub − 2.3
+/// in HS3): a fast subducting plate drives its trench forward, while slab pull rolls it
+/// back. `TRENCH_ROLLBACK_CM` is the rollback of a mature slab; younger, thinner slabs pull
+/// less (negative buoyancy grows with plate thickness, ∝ √age, up to
+/// `TRENCH_ROLLBACK_MATURE_MYR`).
+const TRENCH_SUBDUCTING_SHARE: f64 = 0.5;
+const TRENCH_ROLLBACK_CM: f64 = 2.3;
+const TRENCH_ROLLBACK_MATURE_MYR: f64 = 50.0;
+/// Share of the departure from that neutral motion the trench takes up by following the
+/// overriding plate; the rest deforms the overriding plate (shortening when it advances on
+/// the trench, back-arc extension when the trench rolls back from it). Half matches the
+/// spread of back-arc rates against upper-plate motion (Heuret & Lallemand 2005).
+const TRENCH_UPPER_PLATE_COUPLING: f64 = 0.5;
+/// Back-arc extension acts this many cells behind the trench (≈ 300–650 km on the Draft
+/// mesh, behind the arc), with these shares of the opening per hop.
+const BACKARC_HOPS: [u8; 2] = [4, 6];
+const BACKARC_PROFILE: [f64; 3] = [0.3, 0.4, 0.3];
+/// Extension rate (cm/yr) the overriding plate's strength takes up before its back-arc
+/// rifts: slower departures leave the margin neutral (Heuret & Lallemand 2005 class
+/// slower back-arc deformation as neutral).
+const BACKARC_YIELD_CM: f64 = 0.5;
 /// Reach of retroarc shortening (cells from the trench, ≈ 750 km on the Draft mesh) and its
 /// thickening rate (km/Myr at 5 cm/yr convergence) from hop 3 inland: fold-thrust belts
 /// behind the arc out to the Subandean front.
@@ -917,55 +1001,55 @@ impl SimState {
         // shortens and thickens its crust behind the arc (Andean retroarc fold-thrust
         // belts and the Altiplano), while a retreating one does not.
         let mut retro = vec![0f32; n];
+        // Back-arc extension rate (cm/yr) of the overriding plate above a trench that rolls
+        // back from it.
+        let mut extension = vec![(0f32, [0.0; 3]); n];
         let mut frontier: Vec<usize> = Vec::new();
         for c in 0..n {
             if info.kind[c] == Boundary::Convergent as u8 && info.closing_cm[c] > 0.2 {
                 hop[c] = 0;
                 rate[c] = info.closing_cm[c].min(15.0);
                 collide[c] = info.across_cont[c] && is_cont(self.crust[c]);
-                if !collide[c] && is_cont(self.crust[c]) {
-                    let (mut slab_age, mut slab_thick) = (f32::INFINITY, 0f32);
-                    let mut advance = f64::NEG_INFINITY;
-                    let pc = mesh.points[c];
-                    let v_over = self.plates[self.plate[c] as usize].velocity(pc);
-                    for &j in mesh.neighbors(c) {
-                        let j = j as usize;
-                        if self.plate[j] != self.plate[c] && !is_cont(self.crust[j]) {
-                            slab_age = slab_age.min(self.age[j]);
-                            slab_thick = slab_thick.max(self.thick[j]);
-                            let to_j = math::sub(mesh.points[j], pc);
-                            let dir = math::normalize(math::sub(
-                                to_j,
-                                math::scale(pc, math::dot(to_j, pc)),
-                            ));
-                            advance = advance.max(rad_per_myr_to_cm_per_yr(
-                                math::dot(v_over, dir),
-                                params.radius_km,
-                            ));
-                        }
+                if !collide[c]
+                    && let Some(trench) = self.trench_kinematics(mesh, c, params.radius_km)
+                {
+                    let at = mesh.area[c] * dt;
+                    self.ledger.trench_area += at;
+                    self.ledger.trench_velocity += trench.velocity_cm * at;
+                    if trench.velocity_cm < 0.0 {
+                        self.ledger.retreat_area += at;
                     }
-                    if slab_age.is_finite() {
+                    if trench.shortening_cm < -BACKARC_YIELD_CM {
+                        self.ledger.extending_area += at;
+                        extension[c] = (
+                            (-trench.shortening_cm - BACKARC_YIELD_CM) as f32,
+                            trench.arcward,
+                        );
+                    } else if trench.shortening_cm > 0.0 {
+                        self.ledger.shortening_area += at;
+                    }
+                    if is_cont(self.crust[c]) {
                         // Buoyant slab: very young lithosphere, or an oceanic plateau or
                         // hotspot track (thick plume crust) arriving at the trench.
                         let young = math::smoothstep(
                             FLAT_SLAB_AGE_MYR,
                             FLAT_SLAB_FULL_AGE_MYR,
-                            f64::from(slab_age),
+                            f64::from(trench.slab_age),
                         );
-                        let plateau = math::smoothstep(9.0, 16.0, f64::from(slab_thick));
+                        let plateau = math::smoothstep(9.0, 16.0, f64::from(trench.slab_thick));
                         let overriding = math::smoothstep(
-                            FLAT_SLAB_ADVANCE_CM[0],
-                            FLAT_SLAB_ADVANCE_CM[1],
-                            advance,
+                            FLAT_SLAB_SHORTENING_CM[0],
+                            FLAT_SLAB_SHORTENING_CM[1],
+                            trench.shortening_cm,
                         );
                         flat[c] = (young.max(plateau)
                             * overriding
                             * math::smoothstep(2.0, 6.0, f64::from(rate[c])))
                             as f32;
                         retro[c] = math::smoothstep(
-                            RETROARC_ADVANCE_CM[0],
-                            RETROARC_ADVANCE_CM[1],
-                            advance,
+                            RETROARC_SHORTENING_CM[0],
+                            RETROARC_SHORTENING_CM[1],
+                            trench.shortening_cm,
                         ) as f32
                             * (1.0 - flat[c]);
                     }
@@ -1115,6 +1199,8 @@ impl SimState {
                 };
             }
         }
+
+        self.extend_back_arcs(mesh, params.radius_km, dt, &extension, key);
 
         // Plumes thicken the crust right above them: intrusions under a continent, and on
         // the ocean floor a thick igneous root (Iceland, Hawaii ≈ 20–30 km) that stays with
@@ -1362,7 +1448,8 @@ impl SimState {
 
     /// Force-balance plate kinematics. Each plate's rotation relaxes toward the velocity
     /// set by slab pull (trench length × slab age), ridge push, collision resistance and
-    /// trench suction, divided by basal drag (continental keels drag ~2.5× more), plus a
+    /// trench suction (the pull of a slab rolling back from its overriding plate), divided
+    /// by basal drag (continental keels drag ~2.5× more), plus a
     /// slowly wandering mantle-convection drive and decaying post-rift boosts. Occasional
     /// global reorganisations redraw the mantle drive.
     fn update_kinematics(&mut self, mesh: &SphereMesh, params: &SimParams, key: Key) {
@@ -1415,7 +1502,12 @@ impl SimState {
             } else if is_cont(self.crust[c]) && nb_cont {
                 coll[a] = math::sub(coll[a], t);
             } else {
-                suct[a] = math::add(suct[a], t);
+                let rollback = self
+                    .trench_kinematics(mesh, c, params.radius_km)
+                    .map_or(0.0, |trench| {
+                        trench.rollback_share() - trench.shortening_share()
+                    });
+                suct[a] = math::add(suct[a], math::scale(t, rollback));
             }
         }
         for c in 0..n {
@@ -1519,6 +1611,111 @@ impl SimState {
 
     /// Whether cell `c` lies on a trench: its floor sinks there, or another plate's slab
     /// sinks beneath it (continental collisions excluded).
+    /// Kinematics of the trench in front of convergent cell `c` on the overriding plate, if
+    /// oceanic floor of another plate subducts there.
+    fn trench_kinematics(&self, mesh: &SphereMesh, c: usize, radius_km: f64) -> Option<Trench> {
+        let pc = mesh.points[c];
+        let v_over = self.plates[self.plate[c] as usize].velocity(pc);
+        let mut slab_age = f32::INFINITY;
+        let mut slab_thick = 0f32;
+        let mut advance = f64::NEG_INFINITY;
+        let mut subducting = f64::NEG_INFINITY;
+        let mut toward_slab = [0.0; 3];
+        for &j in mesh.neighbors(c) {
+            let j = j as usize;
+            if self.plate[j] == self.plate[c] || is_cont(self.crust[j]) {
+                continue;
+            }
+            slab_age = slab_age.min(self.age[j]);
+            slab_thick = slab_thick.max(self.thick[j]);
+            let to_j = math::sub(mesh.points[j], pc);
+            let dir = math::normalize(math::sub(to_j, math::scale(pc, math::dot(to_j, pc))));
+            toward_slab = math::add(toward_slab, dir);
+            advance = advance.max(rad_per_myr_to_cm_per_yr(math::dot(v_over, dir), radius_km));
+            let v_slab = self.plates[self.plate[j] as usize].velocity(mesh.points[j]);
+            subducting =
+                subducting.max(rad_per_myr_to_cm_per_yr(-math::dot(v_slab, dir), radius_km));
+        }
+        if !slab_age.is_finite() {
+            return None;
+        }
+        let motion = TrenchMotion::of(subducting, advance, slab_age);
+        Some(Trench {
+            slab_age,
+            slab_thick,
+            arcward: math::scale(math::normalize(toward_slab), -1.0),
+            neutral_cm: motion.neutral_cm,
+            velocity_cm: motion.velocity_cm,
+            shortening_cm: motion.shortening_cm,
+        })
+    }
+
+    /// Back-arc extension behind trenches that roll back from their overriding plate. Each
+    /// trench cell's opening (cm/yr) is shared over the cells `BACKARC_HOPS` behind it on a
+    /// path that walks straight away from the trench (along its arcward normal), so the
+    /// area opened matches the opening rate times the trench length. Continental and arc
+    /// crust stretches and thins (and turns to ocean floor once thinned below 18 km, as the
+    /// Japan Sea and the Tyrrhenian opened); behind intra-oceanic arcs new ocean floor forms
+    /// by back-arc spreading (Mariana Trough, Lau Basin), on as much area as opened.
+    /// Cratons are too strong to stretch.
+    fn extend_back_arcs(
+        &mut self,
+        mesh: &SphereMesh,
+        radius_km: f64,
+        dt: f64,
+        extension: &[(f32, Vec3)],
+        key: Key,
+    ) {
+        let n = mesh.len();
+        let mut opening = vec![0f64; n];
+        for (seed, &(rate, arcward)) in extension.iter().enumerate() {
+            if rate <= 0.0 {
+                continue;
+            }
+            let progress =
+                |c: usize| math::dot(math::sub(mesh.points[c], mesh.points[seed]), arcward);
+            let mut at = seed;
+            for h in 1..=BACKARC_HOPS[1] {
+                let here = progress(at) + 0.5 * mesh.spacing;
+                let Some(next) = mesh
+                    .neighbors(at)
+                    .iter()
+                    .map(|&nb| nb as usize)
+                    .filter(|&nb| self.plate[nb] == self.plate[seed] && progress(nb) > here)
+                    .max_by(|&a, &b| progress(a).total_cmp(&progress(b)))
+                else {
+                    break;
+                };
+                at = next;
+                if h >= BACKARC_HOPS[0] {
+                    opening[at] +=
+                        f64::from(rate) * BACKARC_PROFILE[usize::from(h - BACKARC_HOPS[0])];
+                }
+            }
+        }
+        let cell_km = mesh.spacing * radius_km;
+        for c in 0..n {
+            self.backarc[c] = opening[c] as f32;
+            if opening[c] <= 0.0 {
+                continue;
+            }
+            let strain = opening[c] * 10.0 * dt / cell_km;
+            let ct = CrustType::from_u8(self.crust[c]);
+            if ct == CrustType::Oceanic {
+                if key.unit(c as u64, 14, 0) < strain {
+                    self.age[c] = 0.0;
+                    self.thick[c] = OCEAN_THICKNESS;
+                    self.ledger.backarc_floor += mesh.area[c];
+                }
+            } else if ct != CrustType::Craton {
+                let thinned = self.thick[c] / (1.0 + strain) as f32;
+                self.ledger.backarc_thinned += f64::from(self.thick[c] - thinned) * mesh.area[c];
+                self.thick[c] = thinned;
+                self.crust[c] = CrustType::Rift as u8;
+            }
+        }
+    }
+
     fn on_trench(&self, mesh: &SphereMesh, c: usize) -> bool {
         let kind = self.boundary[c];
         if kind == Boundary::Subduction as u8 {
@@ -2521,6 +2718,56 @@ impl SimState {
 }
 
 /// Isostatic elevation of a crust column (m, arbitrary datum; sea level is solved later).
+/// Active back-arc basins: regions of one plate that took up back-arc extension in the last
+/// step, joining extending cells up to two cells apart (the strips behind neighboring
+/// trench cells).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BackArcBasins {
+    pub count: usize,
+    /// Total area (sr).
+    pub area: f64,
+    /// Basins floored at least in part by ocean floor younger than 10 Myr.
+    pub spreading: usize,
+    /// Basins of at least `MAJOR_BASIN_CELLS` cells (≈ 60 000 km²): the rest are short
+    /// trench segments flickering into extension.
+    pub major: usize,
+}
+
+const MAJOR_BASIN_CELLS: usize = 5;
+
+pub fn back_arc_basins(mesh: &SphereMesh, st: &SimState) -> BackArcBasins {
+    let n = mesh.len();
+    let mut seen = vec![false; n];
+    let mut basins = BackArcBasins::default();
+    for start in 0..n {
+        if seen[start] || st.backarc[start] <= 0.0 {
+            continue;
+        }
+        seen[start] = true;
+        let mut stack = vec![start];
+        let mut spreading = false;
+        let mut cells = 0;
+        while let Some(c) = stack.pop() {
+            cells += 1;
+            basins.area += mesh.area[c];
+            spreading |= !is_cont(st.crust[c]) && st.age[c] < 10.0;
+            for &near in mesh.neighbors(c) {
+                for &nb in std::iter::once(&near).chain(mesh.neighbors(near as usize)) {
+                    let nb = nb as usize;
+                    if !seen[nb] && st.backarc[nb] > 0.0 && st.plate[nb] == st.plate[c] {
+                        seen[nb] = true;
+                        stack.push(nb);
+                    }
+                }
+            }
+        }
+        basins.count += 1;
+        basins.spreading += usize::from(spreading);
+        basins.major += usize::from(cells >= MAJOR_BASIN_CELLS);
+    }
+    basins
+}
+
 #[inline]
 pub fn isostasy(crust: u8, thick: f32, age: f32, g_rel: f32) -> f32 {
     let lift = 150.0 / g_rel; // m per km of extra crust (Airy, ρc/ρm ≈ 0.85)
@@ -2969,6 +3216,83 @@ mod tests {
                 "pole at {pole_lat_deg}°: new floor / opening flux = {ratio:.3}"
             );
         }
+    }
+
+    #[test]
+    fn trenches_roll_back_from_slow_plates_and_advance_under_fast_ones() {
+        let slow = TrenchMotion::of(2.0, 0.0, 120.0);
+        assert!(slow.velocity_cm < 0.0, "slow plate, old slab: {slow:?}");
+        assert!(slow.shortening_cm < 0.0, "back-arc extends: {slow:?}");
+        let andes = TrenchMotion::of(7.0, 3.0, 40.0);
+        assert!(
+            andes.velocity_cm < 0.0,
+            "Andean trench retreats slowly: {andes:?}"
+        );
+        assert!(
+            andes.shortening_cm > 1.0,
+            "Andean upper plate shortens: {andes:?}"
+        );
+        let fast = TrenchMotion::of(10.0, 0.0, 120.0);
+        assert!(
+            fast.velocity_cm > 0.0,
+            "fast old plate drives its trench: {fast:?}"
+        );
+        let young = TrenchMotion::of(2.0, 0.0, 5.0);
+        assert!(
+            young.neutral_cm > slow.neutral_cm,
+            "young slabs roll back less"
+        );
+        let following = TrenchMotion::of(2.0, -slow.neutral_cm, 120.0);
+        assert!(following.shortening_cm.abs() < 1e-9, "{following:?}");
+    }
+
+    #[test]
+    fn back_arcs_stretch_behind_the_arc_only() {
+        let mesh = draft_mesh();
+        let mut st = two_plate_ocean(&mesh, 0.0, 0.0);
+        for c in 0..mesh.len() {
+            if st.plate[c] == 0 {
+                st.crust[c] = if mesh.points[c][0] > 0.5 {
+                    CrustType::Craton as u8
+                } else {
+                    CrustType::Continental as u8
+                };
+                st.thick[c] = 35.0;
+            }
+        }
+        let trench: Vec<usize> = (0..mesh.len())
+            .filter(|&c| {
+                st.plate[c] == 0
+                    && mesh
+                        .neighbors(c)
+                        .iter()
+                        .any(|&nb| st.plate[nb as usize] == 1)
+            })
+            .collect();
+        let mut extension = vec![(0f32, [0.0; 3]); mesh.len()];
+        for &c in &trench {
+            extension[c] = (3.0, [0.0, 0.0, -1.0]);
+        }
+        let before = st.clone();
+        st.extend_back_arcs(&mesh, 6371.0, 2.0, &extension, Key::from_seed("back-arc"));
+        let depth = |c: usize| -math::asin(mesh.points[c][2]) / mesh.spacing;
+        let mut stretched = 0;
+        for c in 0..mesh.len() {
+            if st.thick[c] == before.thick[c] {
+                continue;
+            }
+            stretched += 1;
+            assert!(st.thick[c] < before.thick[c]);
+            assert_eq!(st.crust[c], CrustType::Rift as u8);
+            assert!(st.backarc[c] > 0.0);
+            assert!(
+                (2.5..9.0).contains(&depth(c)),
+                "cell {c} stretched {:.1} cells behind the trench",
+                depth(c)
+            );
+            assert!(mesh.points[c][0] <= 0.5, "cratons do not stretch");
+        }
+        assert!(stretched > trench.len(), "{stretched} cells stretched");
     }
 
     #[test]

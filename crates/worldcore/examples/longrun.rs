@@ -235,6 +235,20 @@ fn main() {
                     fluxes.join(" "),
                     r.flat_share
                 );
+                let basins = worldcore::tectonics::sim::back_arc_basins(&h.mesh, st);
+                println!(
+                    "   trench retreat {:.2} velocity {:+.2} cm/yr extending {:.2} shortening {:.2} | back-arc basins {} ({} major, {} spreading) area {:.4} sr floor {:.3} km2/yr thinned {:.0} km3/Myr",
+                    r.retreat_share,
+                    r.trench_velocity_cm,
+                    r.extending_share,
+                    r.shortening_share,
+                    basins.count,
+                    basins.major,
+                    basins.spreading,
+                    basins.area,
+                    r.backarc_floor,
+                    r.backarc_thinned
+                );
             }
             prev = Some((st.time_myr, st.ledger));
         }
