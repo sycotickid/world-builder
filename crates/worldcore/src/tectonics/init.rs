@@ -473,6 +473,7 @@ pub fn initial_state(config: &WorldConfig, mesh: &SphereMesh, key: Key) -> SimSt
         supercontinent_since_myr: None,
         upwelling_center: [0.0, 0.0, 1.0],
         upwelling: 0.0,
+        backarc: vec![0.0; n],
     };
     super::surface::init(
         &mut st,

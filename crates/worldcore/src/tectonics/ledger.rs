@@ -48,6 +48,20 @@ pub struct Ledger {
     /// flat slab.
     pub margin_area: f64,
     pub flat_area: f64,
+    /// Area × time (sr·Myr) of every non-collisional trench (overriding side), of those
+    /// whose trench retreats from the overriding plate, and the sum of trench velocity ×
+    /// area × time (cm/yr·sr·Myr, positive toward the overriding plate).
+    pub trench_area: f64,
+    pub retreat_area: f64,
+    pub trench_velocity: f64,
+    /// Area × time (sr·Myr) of trenches whose overriding plate extends, and of those whose
+    /// overriding plate shortens.
+    pub extending_area: f64,
+    pub shortening_area: f64,
+    /// Ocean floor made by back-arc spreading (sr) and continental crust stretched behind
+    /// arcs (km·sr of thickness removed).
+    pub backarc_floor: f64,
+    pub backarc_thinned: f64,
 }
 
 /// Gross fluxes of [`Ledger::flux`]: thickening of continental crust at collision sutures
@@ -142,6 +156,17 @@ pub struct Rates {
     pub flux: [f64; FLUXES],
     /// Share of ocean–continent margin length over a flat slab.
     pub flat_share: f64,
+    /// Share of trench length retreating from its overriding plate, the length-weighted mean
+    /// trench velocity (cm/yr, positive toward the overriding plate), and the shares of
+    /// trench length above an extending and a shortening overriding plate.
+    pub retreat_share: f64,
+    pub trench_velocity_cm: f64,
+    pub extending_share: f64,
+    pub shortening_share: f64,
+    /// Back-arc ocean floor made (km²/yr) and continental crust thinned behind arcs
+    /// (km³/Myr).
+    pub backarc_floor: f64,
+    pub backarc_thinned: f64,
 }
 
 impl Rates {
@@ -168,6 +193,24 @@ impl Rates {
             stage: std::array::from_fn(|i| (b.stage[i] - a.stage[i]) * 1000.0 * km3),
             flux: std::array::from_fn(|i| (b.flux[i] - a.flux[i]) * 1000.0 * km3),
             flat_share: rate(b.flat_area - a.flat_area, b.margin_area - a.margin_area),
+            retreat_share: rate(
+                b.retreat_area - a.retreat_area,
+                b.trench_area - a.trench_area,
+            ),
+            trench_velocity_cm: rate(
+                b.trench_velocity - a.trench_velocity,
+                b.trench_area - a.trench_area,
+            ),
+            extending_share: rate(
+                b.extending_area - a.extending_area,
+                b.trench_area - a.trench_area,
+            ),
+            shortening_share: rate(
+                b.shortening_area - a.shortening_area,
+                b.trench_area - a.trench_area,
+            ),
+            backarc_floor: (b.backarc_floor - a.backarc_floor) * km3 * 1e-3,
+            backarc_thinned: (b.backarc_thinned - a.backarc_thinned) * 1000.0 * km3,
         }
     }
 }
