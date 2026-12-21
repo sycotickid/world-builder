@@ -151,8 +151,6 @@ struct Trench {
     /// Youngest subducting floor (Myr) and thickest subducting crust (km) at the trench.
     slab_age: f32,
     slab_thick: f32,
-    /// Speed of the overriding plate toward the trench.
-    advance_cm: f64,
     /// Unit tangent from the trench into the overriding plate.
     arcward: Vec3,
     /// Velocity of a neutral trench, whose overriding plate neither shortens nor extends:
@@ -259,12 +257,13 @@ const FOUNDER_MYR: f64 = 65.0;
 /// at which it is fully flat: young lithosphere is still buoyant.
 const FLAT_SLAB_AGE_MYR: f64 = 16.0;
 const FLAT_SLAB_FULL_AGE_MYR: f64 = 4.0;
-/// Trench-ward speed (cm/yr) of the overriding plate over the mantle at which a buoyant
-/// slab starts to flatten and at which it is fully flat. Flat slabs need a buoyant slab
-/// (young floor, plateau or ridge) and an overriding plate driven over it (van Hunen et
-/// al. 2002, 2004; Manea et al. 2012); with both they underlie ≈ 10 % of ocean–continent
-/// margins, as on Earth (Gutscher et al. 2000).
-const FLAT_SLAB_ADVANCE_CM: [f64; 2] = [0.0, 2.0];
+/// Shortening rate (cm/yr) of the overriding plate, from the trench kinematics, at which a
+/// buoyant slab starts to flatten and at which it is fully flat. Flat slabs need a buoyant
+/// slab (young floor, plateau or ridge) and an overriding plate driven over it faster than
+/// the trench can roll back (van Hunen et al. 2002, 2004; Manea et al. 2012); they sit under
+/// the most strongly shortened Andean segments (Ramos & Folguera 2009) and underlie ≈ 10 %
+/// of ocean–continent margins (Gutscher et al. 2000).
+const FLAT_SLAB_SHORTENING_CM: [f64; 2] = [0.0, 2.0];
 /// Overriding-plate shortening rate (cm/yr, from the trench kinematics) at which retroarc
 /// shortening starts and reaches full strength. Upper plates moving toward the trench
 /// faster than it can migrate are in compression behind the arc, those above a rolling-back
@@ -1039,9 +1038,9 @@ impl SimState {
                         );
                         let plateau = math::smoothstep(9.0, 16.0, f64::from(trench.slab_thick));
                         let overriding = math::smoothstep(
-                            FLAT_SLAB_ADVANCE_CM[0],
-                            FLAT_SLAB_ADVANCE_CM[1],
-                            trench.advance_cm,
+                            FLAT_SLAB_SHORTENING_CM[0],
+                            FLAT_SLAB_SHORTENING_CM[1],
+                            trench.shortening_cm,
                         );
                         flat[c] = (young.max(plateau)
                             * overriding
@@ -1644,7 +1643,6 @@ impl SimState {
         Some(Trench {
             slab_age,
             slab_thick,
-            advance_cm: advance,
             arcward: math::scale(math::normalize(toward_slab), -1.0),
             neutral_cm: motion.neutral_cm,
             velocity_cm: motion.velocity_cm,
