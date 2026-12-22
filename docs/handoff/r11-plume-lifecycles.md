@@ -1,8 +1,9 @@
 # Handoff: R11 plume lifecycles (`feature/r11-plume-lifecycles`, PR #9)
 
 Status: rebased onto master 5490528 (engine 0.16.7) for the merge train as release **0.16.8**
-(goldens re-blessed, SPEC v0.4.17). **Blocked:** `landforms::tests::capped_and_local` fails on
-the rebased branch (see below); not ready to merge until that is resolved. Design and
+(goldens re-blessed, SPEC v0.4.17). The `landforms::tests::capped_and_local` failure is resolved
+per the owner's decision (test domain widened, physics unchanged); all required checks pass.
+Ready for the coordinator to merge after CI. Design and
 implementation notes: `docs/research/r11-plume-lifecycles.md` (§8 lists the departures from the
 design).
 
@@ -47,19 +48,46 @@ design).
   1001 Myr, min spacing 170 → 250 Myr, share assembled 0.120 → 0.133, dispersed fatness min
   0.301 → 0.317 (Earth: assembly every 500–700 Myr, assembled 100–200 Myr).
 
-## Blocking failure: `landforms::tests::capped_and_local`
-On the rebased branch (Draft world `ridge-9`) cell 22614 rises 542 → 567 m outside every
-process domain. Traced: `ice::run` aggrades outwash on the order-4 trunk cell 24321 by 24.6 m
-(541.98 → 566.57). That cell is the outlet of a tributary flat, nine cells long at ≈ 542 m
-(the base hydrology's pit fill, 0.05 m per cell). `basins::resolve` then fills the flat
-behind the new dam to the spill level. The test allows two cells of spill-over behind new
-dams, so the nine-cell back-fill fails it. The physics is plausible: valley-train outwash dams
-tributaries. The terrain change from R11 exposes the gap; nothing in R11 touches landforms.
-This needs a decision: either the test's domain includes back-fill behind a process dam, or
-outwash grading stops damming tributary flats. Neither was done here.
+## Resolved: `landforms::tests::capped_and_local`
+On the rebased branch (Draft world `ridge-9`) cell 22614 rose 542 → 567 m outside every
+process domain. `ice::run` aggrades outwash on the order-4 trunk cell 24321 by 24.6 m
+(541.98 → 566.57). That cell is the outlet of a nine-cell tributary flat at ≈ 542 m, and
+`basins::resolve` fills the flat behind the new dam to the spill level. The test allowed only
+two cells of spill-over behind new dams.
+
+Owner decision: the test's domain accepts basin fill behind any dam a process created, at any
+size; the physics stays. Implemented as:
+- `basins::resolve` returns `Depressions { lakes, fills }`. Each `BasinFill` is a cell the pass
+  filled plus the spill outlet of its basin (the first cell outside the depression on the flood
+  path). `Landforms::basin_fills` carries the record. Elevations are unchanged (goldens and
+  wasm parity match 0.16.8).
+- `capped_and_local` adds a filled cell to the allowed domain when its spill outlet was raised
+  (final elevation above the pre-stage elevation). The check is applied after the two-ring
+  spill-over expansion, so it doesn't widen anything else. On ridge-9 it accepts 71 of the 99
+  filled cells, among them the flat behind outlet 24321. Fills behind outlets that were not
+  raised, and every other change outside the process domains, still fail.
+
+## Record (0.16.8, non-blocking)
+Relief gate (`PREVIEW_TERRAIN_ONLY=1` first `[profile]` line; full-run `[final]`):
+
+| Seed | 0–100 km | 100–300 km | 300–700 km | > 1500 km | interior ≥ 1500 m | `[final]` land, median, max, ≥ 2000 m |
+|---|---|---|---|---|---|---|
+| terraforge | 269 m | 783 m | 887 m | 992 m | 6.5 % | 28.1 %, 581 m, 5806 m, 3.9 % |
+| alpha | 284 m | 1005 m | 1180 m | 705 m | 9.4 % | 25.5 %, 491 m, 5574 m, 10.7 % |
+| kepler | 180 m | 500 m | 625 m | 680 m | 3.6 % | 22.3 %, 302 m, 4527 m, 3.2 % |
+| beta | 261 m | 911 m | 1111 m | 724 m | 6.5 % | 26.4 %, 500 m, 6433 m, 7.6 % |
+
+Gate shortfalls: kepler coast band 180 m (< 250) and kepler, terraforge and alpha peaks under
+6 km (4.5, 5.8, 5.6 km).
+
+R7 scorecard (70 metrics, Standard), aggregate (pass/warn/fail), hard failures 0 everywhere:
+- 400 Myr: terraforge 0.831 (55/13/2), alpha 0.951 (59/11/0), kepler 0.790 (51/18/1),
+  beta 0.849 (52/17/1); mean 0.855. Fails: land ≥ 3 km on terraforge (0.97 %) and kepler
+  (0.51 %); ice-covered land on terraforge (35.1 %) and beta (38.2 %).
+- 2000 Myr: terraforge 0.808 (48/21/1, Köppen L1 57 pts), alpha 0.872 (53/17/0).
 
 ## Left / for the owner
-- Resolve the landforms failure above, then finish the merge-train steps (checks, CI, merge).
+- Coordinator: merge after CI.
 - Post-train recalibration: R13 `PLUME_REF` ≈ 0.55 (measured mean above).
 - R19 should replace `pgz_centres` with its degree-2 upwellings.
 
