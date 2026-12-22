@@ -58,6 +58,7 @@ mod rivers;
 #[cfg(test)]
 mod tests;
 
+pub use basins::BasinFill;
 use rayon::prelude::*;
 
 use crate::math;
@@ -272,6 +273,8 @@ pub struct Landforms {
     pub features: Vec<Landform>,
     /// Feature index + 1 per cell (0 = none); the first feature to claim a cell wins.
     pub cell_feature: Vec<u32>,
+    /// Cells the depression pass filled behind their spill outlets.
+    pub basin_fills: Vec<BasinFill>,
     /// Engine time spent (ms), for diagnostics only (not part of the fingerprint).
     pub elapsed_ms: f64,
 }
@@ -343,7 +346,7 @@ pub fn apply(world: &mut World, ctx: &Ctx) -> StageResult<Landforms> {
     ctx.report("landforms", 0.65);
     magma::calderas(&mut s);
     layered::karst(&mut s, &mut t);
-    let lakes = basins::resolve(&mut s, |_, cells, depth| {
+    let depressions = basins::resolve(&mut s, |_, cells, depth| {
         // Closed basins become lakes on former ice-sheet beds (overdeepenings, moraine
         // dams); elsewhere small process pits are filled, as hydrology breaches them.
         depth >= 15.0 && cells.iter().any(|&c| t.lgm_ice[c as usize])
@@ -352,7 +355,7 @@ pub fn apply(world: &mut World, ctx: &Ctx) -> StageResult<Landforms> {
     ctx.report("landforms", 0.8);
     s.finish();
     layered::sink_streams(&mut s, &mut t);
-    detect::run(&mut s, &t, &lakes);
+    detect::run(&mut s, &t, &depressions.lakes);
     let Sculpt {
         e, hy, features, ..
     } = s;
@@ -371,6 +374,7 @@ pub fn apply(world: &mut World, ctx: &Ctx) -> StageResult<Landforms> {
     Ok(Landforms {
         features,
         cell_feature,
+        basin_fills: depressions.fills,
         #[cfg(not(target_arch = "wasm32"))]
         elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
         #[cfg(target_arch = "wasm32")]
