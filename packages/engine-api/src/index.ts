@@ -371,6 +371,17 @@ export interface ExportRequest {
 export interface ExportResult {
   files: string[];
   millis: number;
+  /** What a detail-erosion raster really contains (absent without detail erosion). */
+  detail?: ExportDetail;
+}
+
+/**
+ * Detail resolutions in an exported raster, from a sample of its pixels: `km` is the coarsest any
+ * pixel has, `levels` each resolution present with its share of the pixels (finest first).
+ */
+export interface ExportDetail {
+  km: number;
+  levels: { km: number; share: number }[];
 }
 
 export interface SavedProject {
@@ -526,10 +537,12 @@ export interface DetailRegion {
   bounds: [number, number, number, number];
   /** Finest resolution inside the region (m). */
   resM: number;
-  state: "queued" | "solving" | "ready";
+  state: "queued" | "solving" | "ready" | "failed";
   /** Patches to solve over all levels, and how many are done. */
   total: number;
   done: number;
+  /** Why solving failed (state `failed`). */
+  error?: string;
 }
 
 /** What generating a high-detail region would take (`worldhost::detail::RegionPlan`). */

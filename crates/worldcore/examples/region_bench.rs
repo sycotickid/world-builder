@@ -66,9 +66,9 @@ fn main() {
             .sets
             .iter()
             .flat_map(|s| s.values())
-            .map(detail::Patch::bytes)
+            .map(|p| p.bytes())
             .sum();
-        let region: usize = cache.sets[level].values().map(detail::Patch::bytes).sum();
+        let region: usize = cache.sets[level].values().map(|p| p.bytes()).sum();
         let scratch = detail::solver::scratch_bytes(512 * 512) * threads;
         eprintln!(
             "[{seed}] region {size} km at {:.1} m: patches per level {counts:?} (total {}), {:.1?} on {threads} threads, held {:.0} MB (region level {:.0} MB), peak scratch {:.0} MB",

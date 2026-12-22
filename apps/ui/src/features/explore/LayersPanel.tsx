@@ -144,7 +144,7 @@ export function LayersPanel() {
               tip="When zoomed in (≤ ~2 km per pixel), mountains get ridges, side spurs and dendritic valleys from an erosion simulation, refined 4 km → 1 km → 250 m as you zoom (62.5 m inside high-detail areas). Solved in the background: tiles sharpen a few seconds after they first appear."
             />
             {s.detailRelief && s.detailPending > 0 && <p className="hint">Eroding mountains… {s.detailPending} patch(es) queued</p>}
-            {s.detailRelief && regionsSupported() && <RegionDetailControls />}
+            {regionsSupported() && <RegionDetailControls />}
           </>
         )}
       </Section>

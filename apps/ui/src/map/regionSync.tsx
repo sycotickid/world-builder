@@ -1,6 +1,6 @@
-import type { Map as MlMap, MapMouseEvent } from "maplibre-gl";
+import type { Map as MlMap } from "maplibre-gl";
 import { useEffect } from "react";
-import { boundsOf, proposeRegion } from "../features/explore/regionDetail";
+import { boundsOf, proposeRegion, refreshRegions } from "../features/explore/regionDetail";
 import { store, useStore } from "../store";
 import type { Bounds } from "../store/types";
 import { addLayerAt, ensureGeoJson, setGeoJson } from "./slots";
@@ -23,10 +23,14 @@ function outline(b: Bounds, kind: string): GeoJSON.Feature {
   return { type: "Feature", properties: { kind }, geometry: { type: "LineString", coordinates: boxRing(b) } };
 }
 
+/** Status poll while a region is solving (independent of the detail-relief setting and zoom). */
+const REGION_POLL_MILLISECONDS = 1000;
+
 /**
  * High-detail areas on the map: dashed outlines of the current world's regions (solid once
  * ready), the proposed area, and the rectangle being dragged with the "detail-area" tool.
- * Drawing: press, drag and release; the area is then proposed to the engine for an estimate.
+ * Drawing: press, drag and release (mouse, pen or touch); the area is then proposed to the
+ * engine for an estimate. Esc cancels the drawing wherever the focus is.
  */
 export function RegionSync({ map }: { map: MlMap }) {
   const worldId = useStore((s) => s.world?.id);
@@ -68,36 +72,74 @@ export function RegionSync({ map }: { map: MlMap }) {
     setGeoJson(map, SOURCE, { type: "FeatureCollection", features });
   }, [map, worldId, regions, candidate, drag]);
 
+  const solving = regions.some((r) => r.state === "queued" || r.state === "solving");
+  useEffect(() => {
+    if (!solving) return;
+    const timer = window.setInterval(() => void refreshRegions(), REGION_POLL_MILLISECONDS);
+    return () => window.clearInterval(timer);
+  }, [solving]);
+
+  useEffect(() => {
+    const s = store();
+    if (s.regionCandidate) s.setMap({ regionCandidate: null });
+  }, [worldId]);
+
   useEffect(() => {
     if (tool !== "detail-area") return;
+    const canvas = map.getCanvasContainer();
     let start: [number, number] | null = null;
-    const down = (e: MapMouseEvent) => {
-      e.preventDefault();
-      start = [e.lngLat.lng, e.lngLat.lat];
-      map.dragPan.disable();
+    let pointer: number | null = null;
+    const at = (e: PointerEvent): [number, number] => {
+      const rect = canvas.getBoundingClientRect();
+      const p = map.unproject([e.clientX - rect.left, e.clientY - rect.top]);
+      return [p.lng, Math.max(-89.9, Math.min(89.9, p.lat))];
     };
-    const move = (e: MapMouseEvent) => {
-      if (!start) return;
-      store().setMap({ regionDrag: boundsOf(start, [e.lngLat.lng, e.lngLat.lat]) });
-    };
-    const up = (e: MapMouseEvent) => {
-      if (!start) return;
-      const b = boundsOf(start, [e.lngLat.lng, e.lngLat.lat]);
+    const stop = () => {
       start = null;
-      map.dragPan.enable();
-      const s = store();
-      s.setMap({ regionDrag: null });
-      s.setTool("inspect");
+      if (pointer !== null && canvas.hasPointerCapture?.(pointer)) canvas.releasePointerCapture(pointer);
+      pointer = null;
+      store().setMap({ regionDrag: null });
+    };
+    const down = (e: PointerEvent) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      start = at(e);
+      pointer = e.pointerId;
+      canvas.setPointerCapture?.(e.pointerId);
+    };
+    const move = (e: PointerEvent) => {
+      if (!start || e.pointerId !== pointer) return;
+      store().setMap({ regionDrag: boundsOf(start, at(e)) });
+    };
+    const up = (e: PointerEvent) => {
+      if (!start || e.pointerId !== pointer) return;
+      const b = boundsOf(start, at(e));
+      stop();
+      store().setTool("inspect");
       if (b[2] > b[0] && b[3] > b[1]) void proposeRegion(b);
     };
-    map.on("mousedown", down);
-    map.on("mousemove", move);
-    map.on("mouseup", up);
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      stop();
+      store().setTool("inspect");
+    };
+    map.dragPan.disable();
+    map.touchZoomRotate.disable();
+    canvas.addEventListener("pointerdown", down, true);
+    canvas.addEventListener("pointermove", move);
+    canvas.addEventListener("pointerup", up);
+    canvas.addEventListener("pointercancel", stop);
+    window.addEventListener("keydown", key, true);
     return () => {
-      map.off("mousedown", down);
-      map.off("mousemove", move);
-      map.off("mouseup", up);
+      canvas.removeEventListener("pointerdown", down, true);
+      canvas.removeEventListener("pointermove", move);
+      canvas.removeEventListener("pointerup", up);
+      canvas.removeEventListener("pointercancel", stop);
+      window.removeEventListener("keydown", key, true);
       map.dragPan.enable();
+      map.touchZoomRotate.enable();
       store().setMap({ regionDrag: null });
     };
   }, [map, tool]);

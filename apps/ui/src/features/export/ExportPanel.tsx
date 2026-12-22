@@ -1,13 +1,12 @@
 import { CROPPABLE_PROJECTIONS, type ExportKind, type ProjectionId } from "@terraforge/engine-api";
 import { Num, ProgressBar, Section, Select, Toggle } from "../../components/controls";
 import { engineKind } from "../../engine";
-import { getMap, viewBounds } from "../../map/instance";
+import { getMap, viewCrop } from "../../map/instance";
 import { useShallow } from "zustand/react/shallow";
 import { useStore } from "../../store";
 import { chooseOutput, runExport } from "./actions";
-import { ExportRegionDetail } from "./ExportRegionDetail";
-import { regionsSupported } from "../explore/regionDetail";
-import { cropApplies, detailEstimate, exportPixelKm, EXPORT_VECTORS, REGION_MAX_PIXEL_KM, isCentered, KIND_GROUPS, KINDS, kindDefaults, projectionLabel, PROJECTIONS, RESOLUTIONS } from "./kinds";
+import { ExportRegionDetail, exportDetailText } from "./ExportRegionDetail";
+import { cropApplies, detailEstimate, EXPORT_VECTORS, isCentered, KIND_GROUPS, KINDS, kindDefaults, projectionLabel, PROJECTIONS, RESOLUTIONS } from "./kinds";
 
 export function ExportPanel() {
   const d = useStore((s) => s.exportDraft);
@@ -170,7 +169,7 @@ export function ExportPanel() {
                 label="Crop to current map view"
                 checked={cropOn && !!d.crop}
                 disabled={!cropOn}
-                onChange={(on) => set({ crop: on ? (viewBounds() ?? undefined) : undefined })}
+                onChange={(on) => set({ crop: on ? (viewCrop() ?? undefined) : undefined })}
               />
               {!cropOn && (
                 <p className="hint">
@@ -180,13 +179,14 @@ export function ExportPanel() {
               {cropOn && d.crop && (
                 <p className="hint">
                   W {d.crop[0]}° S {d.crop[1]}° E {d.crop[2]}° N {d.crop[3]}°{" "}
-                  <button className="link" onClick={() => set({ crop: viewBounds() ?? undefined })}>
+                  <button className="link" onClick={() => set({ crop: viewCrop() ?? undefined })}>
                     update from view
                   </button>
                 </p>
               )}
             </>
           )}
+          <ExportRegionDetail />
         </Section>
       )}
 
@@ -237,7 +237,6 @@ export function ExportPanel() {
                 tip="Ridge-and-spur mountains with dendritic valleys from a stream-power erosion solve (≤ 2 km per pixel only). Much slower than a plain export."
               />
               {d.detailErosion && <p className="hint">{detailEstimate(d, engineKind === "wasm").text}</p>}
-              {d.detailErosion && regionsSupported() && exportPixelKm(d) <= REGION_MAX_PIXEL_KM && <ExportRegionDetail bounds={cropOn && d.crop ? d.crop : null} />}
             </>
           )}
         </Section>
@@ -262,6 +261,7 @@ export function ExportPanel() {
             <p className="muted small">
               {result.files.length} file(s) · {(result.millis / 1000).toFixed(1)} s
             </p>
+            {result.detail && <p className="small">{exportDetailText(result.detail)}</p>}
             <ul className="files">
               {result.files.map((f) => (
                 <li key={f}>

@@ -1,18 +1,92 @@
-import type { DetailRegion, DetailRegionPlan } from "@terraforge/engine-api";
+import type { DetailRegion, DetailRegionPlan, ExportKind } from "@terraforge/engine-api";
 import { engine } from "../../engine";
 import { errorText } from "../../lib/errors";
 import { store } from "../../store";
 import type { Bounds } from "../../store/types";
+import { KINDS } from "../export/kinds";
+
+/** Finest resolution of a high-detail area (km), `worldcore::detail_view::REGION_FINEST_KM`. */
+export const REGION_KM = 0.0625;
+/** Largest export side (px) "Export this area" presets. */
+const EXPORT_MAX_SIDE = 8192;
 
 /** Whether the engine can generate high-detail regions. */
 export function regionsSupported(): boolean {
   return typeof engine.detailRegionGenerate === "function" && typeof engine.detailRegionPlan === "function";
 }
 
-/** `[west, south, east, north]` of two corner positions (lon, lat). */
+/** Longitude in [-180, 180). */
+export function wrapLon(lon: number): number {
+  return ((((lon + 180) % 360) + 360) % 360) - 180;
+}
+
+const round = (v: number, digits: number) => Math.round(v * 10 ** digits) / 10 ** digits;
+
+/**
+ * `[west, south, east, north]` with west in [-180, 180) and east = west + the box's width, so a
+ * box across the antimeridian keeps its width (east may exceed 180; the engine accepts both forms).
+ */
+export function normalizeBounds([w, s, e, n]: Bounds, digits = 4): Bounds {
+  let span = e - w;
+  if (span < 0) span += 360;
+  span = Math.min(360, span);
+  const west = round(wrapLon(w), digits);
+  return [west, round(Math.max(-89.9, Math.min(s, n)), digits), round(west + span, digits), round(Math.min(89.9, Math.max(s, n)), digits)];
+}
+
+/**
+ * `[west, south, east, north]` of two corner positions (lon, lat), in either order. Corners more
+ * than 180° apart in longitude are the two sides of the antimeridian.
+ */
 export function boundsOf(a: [number, number], b: [number, number]): Bounds {
-  const r = (v: number) => Math.round(v * 10000) / 10000;
-  return [r(Math.min(a[0], b[0])), r(Math.max(-89.9, Math.min(a[1], b[1]))), r(Math.max(a[0], b[0])), r(Math.min(89.9, Math.max(a[1], b[1])))];
+  let west = Math.min(a[0], b[0]);
+  let east = Math.max(a[0], b[0]);
+  if (east - west > 180) [west, east] = [east, west + 360];
+  return normalizeBounds([west, Math.min(a[1], b[1]), east, Math.max(a[1], b[1])]);
+}
+
+/** Ground size (km) of a box: width along its widest parallel, and height. */
+export function boxSizeKm([w, s, e, n]: Bounds, radiusKm = 6371): { widthKm: number; heightKm: number } {
+  const kmPerDeg = (Math.PI * radiusKm) / 180;
+  const widest = s <= 0 && n >= 0 ? 0 : Math.min(Math.abs(s), Math.abs(n));
+  const span = e < w ? e + 360 - w : e - w;
+  return { widthKm: span * kmPerDeg * Math.cos((widest * Math.PI) / 180), heightKm: (n - s) * kmPerDeg };
+}
+
+/** Whether (lon, lat) lies in a box (longitudes modulo 360°). */
+function inside([w, s, e, n]: Bounds, lon: number, lat: number): boolean {
+  if (lat < s || lat > n) return false;
+  const east = e < w ? e + 360 : e;
+  return [-360, 0, 360].some((shift) => lon + shift >= w && lon + shift <= east);
+}
+
+/** Share of `area` (sampled on a grid) inside any of `regions`. */
+export function coveredShare(regions: DetailRegion[], area: Bounds): number {
+  if (!regions.length) return 0;
+  const [w, s, e, n] = area;
+  const east = e < w ? e + 360 : e;
+  const k = 24;
+  let hit = 0;
+  for (let i = 0; i < k; i++) {
+    for (let j = 0; j < k; j++) {
+      const lon = w + ((east - w) * (j + 0.5)) / k;
+      const lat = s + ((n - s) * (i + 0.5)) / k;
+      if (regions.some((r) => inside(r.bounds, lon, lat))) hit++;
+    }
+  }
+  return hit / (k * k);
+}
+
+/** High-detail state of an area of the current world: ready share, and areas still solving over it. */
+export function areaDetail(regions: DetailRegion[], worldId: string | undefined, area: Bounds | null): { ready: number; solving: DetailRegion[] } {
+  if (!worldId || !area) return { ready: 0, solving: [] };
+  const mine = regions.filter((r) => r.worldId === worldId);
+  const ready = coveredShare(
+    mine.filter((r) => r.state === "ready"),
+    area,
+  );
+  const solving = mine.filter((r) => (r.state === "queued" || r.state === "solving") && coveredShare([r], area) > 0);
+  return { ready, solving };
 }
 
 /** Asks the engine what high detail for `bounds` would take; the panel shows the answer for confirmation. */
@@ -35,12 +109,13 @@ export function discardCandidate(): void {
   store().setMap({ regionCandidate: null });
 }
 
-/** Starts solving the proposed area. */
+/** Starts solving the proposed area (once: a second press while the engine starts it is ignored). */
 export async function generateCandidate(): Promise<DetailRegion | null> {
   const s = store();
   const candidate = s.regionCandidate;
   const worldId = s.world?.id;
-  if (!candidate || !worldId || !engine.detailRegionGenerate) return null;
+  if (!candidate || candidate.generating || !worldId || !engine.detailRegionGenerate) return null;
+  s.setMap({ regionCandidate: { ...candidate, generating: true } });
   try {
     const region = await engine.detailRegionGenerate(worldId, candidate.bounds);
     const now = store();
@@ -51,7 +126,7 @@ export async function generateCandidate(): Promise<DetailRegion | null> {
     void refreshRegions();
     return region;
   } catch (e) {
-    store().setMap({ regionCandidate: { ...candidate, error: errorText(e) } });
+    store().setMap({ regionCandidate: { ...candidate, generating: false, error: errorText(e) } });
     return null;
   }
 }
@@ -82,7 +157,7 @@ export async function refreshRegions(): Promise<void> {
     const st = await engine.detailStatus();
     setRegions(st.regions ?? []);
   } catch {
-    // engine busy or gone; the map's status poll retries
+    // engine busy or gone; the next status poll retries
   }
 }
 
@@ -90,6 +165,40 @@ export async function refreshRegions(): Promise<void> {
 export function setRegions(regions: DetailRegion[]): void {
   const s = store();
   if (JSON.stringify(s.detailRegions) !== JSON.stringify(regions)) s.setMap({ detailRegions: regions });
+}
+
+/**
+ * Export size (px) that puts one pixel on one 62.5 m cell of `bounds` at its centre (where the
+ * export dialog measures pixel size), capped at 8192 per side.
+ */
+export function regionExportSize([w, s, e, n]: Bounds, radiusKm = 6371): { width: number; height: number } {
+  const kmPerDeg = (Math.PI * radiusKm) / 180;
+  const span = e < w ? e + 360 - w : e - w;
+  const widthPx = (span * kmPerDeg * Math.cos((((s + n) / 2) * Math.PI) / 180)) / REGION_KM;
+  const heightPx = ((n - s) * kmPerDeg) / REGION_KM;
+  const scale = Math.min(1, EXPORT_MAX_SIDE / Math.max(widthPx, heightPx));
+  return { width: Math.max(16, Math.ceil(widthPx * scale)), height: Math.max(16, Math.ceil(heightPx * scale)) };
+}
+
+/**
+ * "Export this area": the Export tab with the area as the crop, detail erosion on and one pixel per
+ * 62.5 m cell. Keeps the chosen kind if it uses detail relief, else a 16-bit PNG heightmap.
+ */
+export function exportRegion(region: DetailRegion): void {
+  const s = store();
+  const current = s.exportDraft.kind;
+  const kind: ExportKind = KINDS[current].opts.includes("detail") ? current : "heightmapPng16";
+  const croppable = s.exportDraft.projection === "equirectangular" || s.exportDraft.projection === "mercator";
+  s.setExport({
+    kind,
+    projection: croppable ? s.exportDraft.projection : "equirectangular",
+    crop: region.bounds,
+    detailErosion: true,
+    ...regionExportSize(region.bounds),
+    outPath: kind === current ? s.exportDraft.outPath : "",
+  });
+  s.setExportResult(null);
+  s.setTab("export");
 }
 
 export function formatDuration(seconds: number): string {
@@ -107,12 +216,7 @@ export function planSummary(plan: DetailRegionPlan): string {
   return `${size}: ${solve} patch${solve === 1 ? "" : "es"} to solve, about ${formatDuration(plan.estimateSeconds)}, ${mb} MB.`;
 }
 
-/** Region of the current world containing `bounds` (or null). */
-export function regionCovering(regions: DetailRegion[], worldId: string | undefined, bounds: Bounds | undefined): DetailRegion | null {
-  if (!worldId || !bounds) return null;
-  return (
-    regions.find(
-      (r) => r.worldId === worldId && r.bounds[0] <= bounds[0] + 1e-6 && r.bounds[1] <= bounds[1] + 1e-6 && r.bounds[2] >= bounds[2] - 1e-6 && r.bounds[3] >= bounds[3] - 1e-6,
-    ) ?? null
-  );
+/** Text for a resolution in km ("62.5 m", "250 m", "1 km"). */
+export function resolutionText(km: number): string {
+  return km >= 1 ? `${km} km` : `${Math.round(km * 10000) / 10} m`;
 }

@@ -12,7 +12,21 @@ export function setMapInstance(m: MlMap | null): void {
 }
 
 /** Current view bounds as [west, south, east, north]. */
+/**
+ * The view as `[west, south, east, north]`: west in [-180, 180) and east = west + the view's width,
+ * so a view across the antimeridian keeps its true extent (east may exceed 180).
+ */
 export function viewBounds(): [number, number, number, number] | null {
+  const b = current?.getBounds();
+  if (!b) return null;
+  const r = (v: number) => Math.round(v * 1000) / 1000;
+  const span = Math.min(360, b.getEast() - b.getWest());
+  const west = ((((b.getWest() + 180) % 360) + 360) % 360) - 180;
+  return [r(west), r(Math.max(-90, b.getSouth())), r(west + span), r(Math.min(90, b.getNorth()))];
+}
+
+/** The view clamped to [-180, 180] longitude, for export crops (which cannot cross the antimeridian). */
+export function viewCrop(): [number, number, number, number] | null {
   const b = current?.getBounds();
   if (!b) return null;
   const r = (v: number) => Math.round(v * 1000) / 1000;

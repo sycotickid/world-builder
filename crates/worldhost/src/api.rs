@@ -113,6 +113,9 @@ pub struct Timeline {
 pub struct ExportResult {
     pub files: Vec<String>,
     pub millis: u64,
+    /// What the detail-erosion raster really contains (`None` without detail erosion).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<worldexport::raster::DetailReport>,
 }
 
 #[derive(Serialize)]

@@ -461,10 +461,11 @@ pub fn export_world(
     let req: UiExportRequest = parse(req, "export request")?;
     let job = Job::start(progress);
     let rep = |f: f64, t: Option<f64>| job.send("export", f, t);
-    let (names, out) = with_state(|s| {
+    let exported = with_state(|s| {
         worldhost::export::run_cancellable(s, world_id, &req, true, &rep, &job.flag)
     })
     .map_err(err)?;
+    let (names, out) = (exported.files, exported.out);
     let mut files = out.take_files();
     // Keep the order the exporter reported.
     files.sort_by_key(|(n, _)| names.iter().position(|x| x == n).unwrap_or(usize::MAX));
@@ -491,6 +492,14 @@ pub fn export_world(
     set(&result, "files", &list)?;
     set(&result, "millis", &JsValue::from_f64(elapsed(t0) as f64))?;
     set(&result, "download", &download)?;
+    if let Some(d) = &exported.detail {
+        let json = serde_json::to_string(d).map_err(err)?;
+        set(
+            &result,
+            "detail",
+            &js_sys::JSON::parse(&json).map_err(|_| err("detail JSON"))?,
+        )?;
+    }
     Ok(result.into())
 }
 

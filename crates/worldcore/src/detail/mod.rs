@@ -1027,14 +1027,29 @@ impl GeoBox {
         }
     }
 
-    /// East-west and north-south extent (km) through the box centre.
+    /// East-west extent (km) along the box's widest parallel (the edge nearest the
+    /// equator, or the equator itself), and north-south extent (km).
     pub fn size_km(&self, radius_km: f64) -> (f64, f64) {
         let km_deg = radius_km * math::PI / 180.0;
-        let mid = 0.5 * (self.lat_min + self.lat_max);
+        let widest = if self.lat_min <= 0.0 && self.lat_max >= 0.0 {
+            0.0
+        } else {
+            self.lat_min.abs().min(self.lat_max.abs())
+        };
         (
-            (self.lon_max - self.lon_min) * km_deg * math::cos(mid.to_radians()).max(0.0),
+            (self.lon_max - self.lon_min) * km_deg * math::cos(widest.to_radians()).max(0.0),
             (self.lat_max - self.lat_min) * km_deg,
         )
+    }
+
+    /// Whether `other` lies inside this box (longitudes compared modulo 360°).
+    pub fn contains_box(&self, other: &GeoBox) -> bool {
+        if other.lat_min < self.lat_min || other.lat_max > self.lat_max {
+            return false;
+        }
+        [-360.0, 0.0, 360.0].iter().any(|shift| {
+            other.lon_min + shift >= self.lon_min && other.lon_max + shift <= self.lon_max
+        })
     }
 
     /// Points covering the box every `step_km` or closer, edges and corners included, so
@@ -1067,8 +1082,9 @@ pub struct HeightGrid {
     pub patches: usize,
 }
 
-/// Solved patches by id. Callers may keep one across requests: entries never change.
-pub type PatchSet = BTreeMap<PatchId, Patch>;
+/// Solved patches by id. Callers may keep one across requests: entries never change, and
+/// are shared (`Arc`) so a host can hand its patches to an export without copying them.
+pub type PatchSet = BTreeMap<PatchId, std::sync::Arc<Patch>>;
 /// Solves the patches `ids` of one level that `cache` lacks (in parallel, in a fixed
 /// order) and inserts them. `parent` must already cover these patches' domains and
 /// parent rings (see [`ensure_cascade`]).
@@ -1093,7 +1109,7 @@ pub fn ensure_patches(
         .map(|&id| solve_patch(world, coarse, &grid, prm, parent, id))
         .collect();
     for p in solved {
-        cache.insert(p.id, p);
+        cache.insert(p.id, std::sync::Arc::new(p));
     }
 }
 

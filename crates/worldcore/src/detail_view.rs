@@ -129,43 +129,60 @@ impl ElevationDetail for PatchSource<'_> {
     }
 }
 
-/// Height from a finer level's solved patches where they cover `p`, cross-faded into
-/// `base` (the level below's height) over the finer level's patch blend band where only
-/// some of them exist. Where every finer patch with weight at `p` exists, the result is that
-/// level's height alone (identical to [`try_sample`]), and where none does it is `base`, so
-/// the surface is continuous across the edge of a high-detail region.
-pub fn blend_finer(
+/// One finer cascade level's parameters and solved patches (a high-detail region's level).
+pub type FinerLevel<'a> = (&'a DetailParams, &'a PatchSet);
+
+/// Height from finer levels' solved patches, finest first, each cross-faded into the next
+/// coarser one and the last into `base` (the source level's height) over that level's patch
+/// blend band where only some of its patches exist. Where every patch of a level with
+/// weight at `p` exists, the result is that level's height alone (identical to
+/// [`try_sample`]); where none does, the next level's. So the surface is continuous across
+/// the edge of a high-detail region, and a region solved only to 250 m keeps its 250 m
+/// next to a region solved to 62.5 m.
+pub fn blend_finer<'a>(
     world: &World,
-    prm: &DetailParams,
-    finer: &PatchSet,
+    mut finer: impl Iterator<Item = FinerLevel<'a>>,
     p: Vec3,
     base: impl FnOnce() -> Option<f32>,
 ) -> Option<f32> {
-    if finer.is_empty() {
+    let Some((prm, set)) = finer.next() else {
         return base();
+    };
+    if set.is_empty() {
+        return blend_finer(world, finer, p, base);
     }
-    let (h, missing) = partial_sample(world, prm, finer, p);
+    let (h, missing) = partial_sample(world, prm, set, p);
     if missing <= 0.0 {
         return Some(h as f32);
     }
+    let below = blend_finer(world, finer, p, base);
     if missing >= 1.0 - 1e-9 {
-        return base();
+        return below;
     }
-    base().map(|b| (h + missing * f64::from(b)) as f32)
+    below.map(|b| (h + missing * f64::from(b)) as f32)
 }
 
-/// Map-tile height source inside high-detail regions: the finer region level where its
+/// Index into `finer` (finest first) of the first level whose patches fully cover `p`, or
+/// `finer.len()` when none does (the source's own level supplies the height).
+pub fn covering_level(world: &World, finer: &[FinerLevel<'_>], p: Vec3) -> usize {
+    finer
+        .iter()
+        .position(|&(prm, set)| !set.is_empty() && partial_sample(world, prm, set, p).1 <= 1e-9)
+        .unwrap_or(finer.len())
+}
+
+/// Map-tile height source inside high-detail regions: the region levels where their
 /// patches exist ([`blend_finer`]), the tile level's [`PatchSource`] elsewhere. Region
 /// patches are never queued from tiles (only the base level's missing patches are).
 pub struct RegionSource<'a> {
     base: PatchSource<'a>,
-    prm: &'a DetailParams,
-    finer: &'a PatchSet,
+    finer: Vec<FinerLevel<'a>>,
 }
 
 impl<'a> RegionSource<'a> {
-    pub fn new(base: PatchSource<'a>, prm: &'a DetailParams, finer: &'a PatchSet) -> Self {
-        Self { base, prm, finer }
+    /// `finer`: the region levels to blend in, finest first.
+    pub fn new(base: PatchSource<'a>, finer: Vec<FinerLevel<'a>>) -> Self {
+        Self { base, finer }
     }
 
     /// Missing base-level patches, each with one point that needs it.
@@ -176,7 +193,7 @@ impl<'a> RegionSource<'a> {
 
 impl ElevationDetail for RegionSource<'_> {
     fn eroded(&self, world: &World, p: Vec3) -> Option<f32> {
-        blend_finer(world, self.prm, self.finer, p, || {
+        blend_finer(world, self.finer.iter().copied(), p, || {
             self.base.eroded(world, p)
         })
     }
@@ -184,7 +201,8 @@ impl ElevationDetail for RegionSource<'_> {
 
 /// Patches a host already holds, handed to an export so it neither re-solves them nor
 /// misses the high-detail regions the user generated: levels up to the export's level seed
-/// its cache, and a finer level is blended in where it exists (see [`blend_finer`]).
+/// its cache, and finer levels are blended in where they exist (see [`blend_finer`]).
+/// Patches are shared with the host (`Arc`), not copied.
 pub struct KnownPatches {
     /// The cascade that solved them ([`cascade`] in the product).
     pub cascade: Cascade,
@@ -193,11 +211,30 @@ pub struct KnownPatches {
 }
 
 impl KnownPatches {
-    /// Finest level with patches, at most `max_level`.
-    pub fn finest(&self, max_level: usize) -> Option<usize> {
-        (0..self.sets.len().min(max_level + 1))
+    /// Levels above `level` and at most `max_level` that have patches, finest first.
+    pub fn finer_levels(&self, level: usize, max_level: usize) -> Vec<usize> {
+        (level + 1..self.sets.len().min(max_level + 1))
             .rev()
-            .find(|&l| !self.sets[l].is_empty())
+            .filter(|&l| !self.sets[l].is_empty())
+            .collect()
+    }
+}
+
+/// Which detail resolutions an export's pixels really got: the share of sampled pixels
+/// whose relief comes from each level (finest first; shares sum to 1).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DetailCoverage {
+    pub levels: Vec<(f64, f64)>,
+}
+
+impl DetailCoverage {
+    /// The coarsest resolution (km) any sampled pixel has: what the whole raster is at least.
+    pub fn coarsest_km(&self) -> Option<f64> {
+        self.levels
+            .iter()
+            .filter(|l| l.1 > 0.0)
+            .map(|l| l.0)
+            .reduce(f64::max)
     }
 }
 
@@ -219,8 +256,9 @@ pub struct StreamingDetail {
     missing: Missing,
     /// Chunk counter and last chunk each patch was used in.
     stamps: Mutex<Stamps>,
-    /// A finer level's already-solved patches (high-detail regions) blended over `level`.
-    finer: Option<(usize, std::sync::Arc<KnownPatches>)>,
+    /// Finer levels' already-solved patches (high-detail regions) blended over `level`:
+    /// their levels, finest first, and the patches.
+    finer: Option<(Vec<usize>, std::sync::Arc<KnownPatches>)>,
 }
 
 impl StreamingDetail {
@@ -240,9 +278,9 @@ impl StreamingDetail {
 
     /// Seeds the cache with `known`'s patches of levels up to this source's level (patches
     /// are pure functions of the world, so seeding never changes output, only saves solves)
-    /// and blends in `known`'s patches of level `finer` where they exist (no-op unless
-    /// `finer` is above this source's level and has patches).
-    pub fn with_known(mut self, known: std::sync::Arc<KnownPatches>, finer: Option<usize>) -> Self {
+    /// and blends in `known`'s patches of the `finer` levels (finest first) where they
+    /// exist. Levels not above this source's level, or without patches, are ignored.
+    pub fn with_known(mut self, known: std::sync::Arc<KnownPatches>, finer: &[usize]) -> Self {
         if known.cascade.levels.len() == self.cascade.levels.len() {
             self.cascade = known.cascade.clone();
         }
@@ -257,13 +295,16 @@ impl StreamingDetail {
                 }
             }
         }
-        self.finer = finer
+        let levels: Vec<usize> = finer
+            .iter()
+            .copied()
             .filter(|&f| {
                 f > self.level
                     && f < self.cascade.levels.len()
                     && known.sets.get(f).is_some_and(|s| !s.is_empty())
             })
-            .map(|f| (f, known));
+            .collect();
+        self.finer = (!levels.is_empty()).then_some((levels, known));
         self
     }
 
@@ -271,13 +312,39 @@ impl StreamingDetail {
         self.level
     }
 
-    /// Level of the finest relief this source produces (the blended region level, if any).
-    pub fn finest_level(&self) -> usize {
-        self.finer.as_ref().map_or(self.level, |f| f.0)
+    /// Resolution (km) of the source's own level (what pixels outside every region get).
+    pub fn res_km(&self) -> f64 {
+        self.cascade.levels[self.level].res_km
     }
 
-    pub fn res_km(&self) -> f64 {
-        self.cascade.levels[self.finest_level()].res_km
+    fn finer_levels(&self) -> impl Iterator<Item = FinerLevel<'_>> + '_ {
+        self.finer.iter().flat_map(|(levels, known)| {
+            levels
+                .iter()
+                .map(|&f| (&self.cascade.levels[f], &known.sets[f]))
+        })
+    }
+
+    /// Which resolution the relief at `points` (a sample of an export's pixels) comes from.
+    pub fn coverage(&self, world: &World, points: &[Vec3]) -> DetailCoverage {
+        let finer: Vec<FinerLevel<'_>> = self.finer_levels().collect();
+        let mut counts = vec![0usize; finer.len() + 1];
+        for &p in points {
+            counts[covering_level(world, &finer, p)] += 1;
+        }
+        let n = points.len().max(1) as f64;
+        let mut levels: Vec<(f64, f64)> = finer
+            .iter()
+            .map(|(prm, _)| prm.res_km)
+            .chain(std::iter::once(self.res_km()))
+            .zip(counts)
+            .filter(|&(_, c)| c > 0)
+            .map(|(km, c)| (km, c as f64 / n))
+            .collect();
+        if levels.is_empty() {
+            levels.push((self.res_km(), 1.0));
+        }
+        DetailCoverage { levels }
     }
 
     /// Solved patches currently held, and their size in bytes.
@@ -403,14 +470,10 @@ impl StreamingDetail {
 
 impl ElevationDetail for StreamingDetail {
     fn eroded(&self, world: &World, p: Vec3) -> Option<f32> {
-        match &self.finer {
-            Some((f, known)) => {
-                blend_finer(world, &self.cascade.levels[*f], &known.sets[*f], p, || {
-                    self.base_eroded(world, p)
-                })
-            }
-            None => self.base_eroded(world, p),
+        if self.finer.is_none() {
+            return self.base_eroded(world, p);
         }
+        blend_finer(world, self.finer_levels(), p, || self.base_eroded(world, p))
     }
 }
 

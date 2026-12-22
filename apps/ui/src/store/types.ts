@@ -5,6 +5,7 @@ import type {
   EngineInfo,
   ExportKind,
   ExportRequest,
+  ExportResult,
   ProgressEvent,
   ProjectInfo,
   SunState,
@@ -36,6 +37,8 @@ export interface RegionCandidate {
   /** The engine's plan (`null` while it is being computed or after an error). */
   plan: DetailRegionPlan | null;
   error: string | null;
+  /** The engine is starting it (Generate pressed). */
+  generating?: boolean;
 }
 
 export type ToastKind = "error" | "info" | "success";
@@ -188,8 +191,8 @@ export type ExportDraft = Omit<ExportRequest, "outPath"> & { outPath: string };
 export interface ExportSlice {
   exportDraft: ExportDraft;
   setExport: (p: Partial<ExportDraft>) => void;
-  exportResult: { files: string[]; millis: number } | null;
-  setExportResult: (r: { files: string[]; millis: number } | null) => void;
+  exportResult: ExportResult | null;
+  setExportResult: (r: ExportResult | null) => void;
 }
 
 export type AppState = UiSlice & SetupSlice & ProjectSlice & MapSlice & InspectorSlice & LabelsSlice & ExportSlice;

@@ -330,6 +330,16 @@ pub fn run(
         rep,
         &Arc::new(AtomicBool::new(false)),
     )
+    .map(|e| (e.files, e.out))
+}
+
+/// A finished UI export.
+pub struct Exported {
+    /// Written file names (full paths on disk, relative names in memory).
+    pub files: Vec<String>,
+    pub out: Output,
+    /// What the export's detail-erosion raster really contains (`None` without detail).
+    pub detail: Option<worldexport::raster::DetailReport>,
 }
 
 /// [`run`] for a job: once `cancel` is set the export stops at its next write and returns
@@ -341,15 +351,16 @@ pub fn run_cancellable(
     memory: bool,
     rep: &(dyn Fn(f64, Option<f64>) + Sync),
     cancel: &Arc<AtomicBool>,
-) -> Result<(Vec<String>, Output), String> {
+) -> Result<Exported, String> {
+    let mut detail = None;
     let r = worldexport::with_cancel(cancel, || {
-        run_inner(state, world_id, req, memory, rep, cancel)
+        run_inner(state, world_id, req, memory, rep, cancel, &mut detail)
     });
     match r {
         Err(e) if cancel.load(Ordering::Relaxed) || e.contains(worldexport::output::CANCELLED) => {
             Err("cancelled".into())
         }
-        r => r,
+        r => r.map(|(files, out)| Exported { files, out, detail }),
     }
 }
 
@@ -360,6 +371,7 @@ fn run_inner(
     memory: bool,
     rep: &(dyn Fn(f64, Option<f64>) + Sync),
     cancel: &AtomicBool,
+    detail: &mut Option<worldexport::raster::DetailReport>,
 ) -> Result<(Vec<String>, Output), String> {
     let s = |e: worldexport::Error| e.to_string();
     if is_history_kind(&req.kind) {
@@ -439,10 +451,11 @@ fn run_inner(
                 .unwrap_or(false)
                 .then(|| state.detail.known_patches(world_id))
                 .flatten();
-            worldexport::raster::with_known_patches(known, || {
+            let (files, report) = worldexport::raster::with_known_patches(known, || {
                 worldexport::run_export_to(&w, &er, &out, &progress)
-            })
-            .map_err(s)?
+            });
+            *detail = report;
+            files.map_err(s)?
         }
     };
     let names = files.iter().map(|f| display(&out, f)).collect();
@@ -858,5 +871,61 @@ mod tests {
         assert!(run(&state, &id, &big, true, &|_, _| {}).is_err());
         let (svg, _) = translate(&req("stepMapSvg", "out/s.svg", serde_json::json!({}))).unwrap();
         assert!(matches!(svg.kind, ExportKind::StepMap { png: false, .. }));
+    }
+
+    /// The whole path on the host: generate a region, export its area as a heightmap with
+    /// detail erosion, and get a file at 62.5 m whose metadata and result say so; the same
+    /// export without the region is the plain 250 m file.
+    #[test]
+    fn region_export_writes_a_62_5_m_heightmap() {
+        use crate::detail::test_support::{rugged_bounds, small_service, world};
+        let export = |with_region: bool| {
+            let mut state = AppState::default();
+            state.detail = small_service();
+            let w = world();
+            let id = state.insert_world(
+                worldcore::world::World::clone(&w),
+                crate::state::WorldMeta {
+                    project: None,
+                    branch: 0,
+                    time_myr: 0.0,
+                    finished: true,
+                },
+            );
+            let w = state.get(&id).expect("world");
+            let bounds = rugged_bounds(&w, 3.0, 0.0);
+            if with_region {
+                state
+                    .detail
+                    .generate_region(&id, &w, bounds)
+                    .expect("region");
+                state.detail.drain();
+            }
+            let r = req(
+                "heightmapPng16",
+                "out/h.png",
+                serde_json::json!({ "width": 96, "height": 96, "crop": bounds, "detailErosion": true }),
+            );
+            let flag = Arc::new(AtomicBool::new(false));
+            let e = run_cancellable(&state, &id, &r, true, &|_, _| {}, &flag).expect("export");
+            let files = e.out.take_files();
+            let png = files
+                .iter()
+                .find(|f| f.0.ends_with(".png"))
+                .expect("png")
+                .1
+                .clone();
+            let json = files.iter().find(|f| f.0.ends_with(".json")).expect("json");
+            let meta: serde_json::Value = serde_json::from_slice(&json.1).expect("meta");
+            (png, meta, e.detail.expect("detail report"))
+        };
+        let (fine, meta, report) = export(true);
+        assert_eq!(meta["detailErosionKm"], serde_json::json!(0.0625), "{meta}");
+        assert!(meta.get("detailLevels").is_none(), "{meta}");
+        assert_eq!(report.km, 0.0625);
+        let (plain, meta, report) = export(false);
+        assert_eq!(meta["detailErosionKm"], serde_json::json!(0.25), "{meta}");
+        assert_eq!(report.km, 0.25);
+        assert_ne!(fine, plain, "the region made no difference to the file");
     }
 }

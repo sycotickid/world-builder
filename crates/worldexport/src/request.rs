@@ -430,6 +430,7 @@ fn dispatch(
                 maps::write_color_png(world, layer, &spec, out.create(&p)?, progress)?;
             }
             written.push(p);
+            spec.report_detail(world);
         }
         ExportKind::Heightmap {
             raster,
@@ -484,8 +485,13 @@ fn dispatch(
                 "seed": world.config.seed,
                 "engineVersion": worldcore::ENGINE_VERSION,
             });
-            if let Some(km) = detail_km {
-                meta["detailErosionKm"] = serde_json::json!(km);
+            if detail_km.is_some()
+                && let Some(report) = spec.report_detail(world)
+            {
+                meta["detailErosionKm"] = serde_json::json!(report.km);
+                if report.levels.len() > 1 {
+                    meta["detailLevels"] = serde_json::json!(report.levels);
+                }
             }
             write_json(out, &p, &meta)?;
             written.push(p);
@@ -495,6 +501,7 @@ fn dispatch(
             let p = file("png");
             maps::write_normal_map(world, &spec, *strength, out.create(&p)?, progress)?;
             written.push(p);
+            spec.report_detail(world);
         }
         ExportKind::SplatMaps { raster } => {
             let spec = raster.spec()?;

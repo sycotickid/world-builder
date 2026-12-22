@@ -18,7 +18,7 @@
 //!   engine version), so the cache key is effectively `(engine, world, level, patch)`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock, Weak};
 
 use rayon::prelude::*;
@@ -62,7 +62,7 @@ pub const REGION_CAP_BYTES: usize = if cfg!(target_arch = "wasm32") {
 } else {
     640 << 20
 };
-/// Most regions kept at once (oldest are removed first).
+/// Most regions kept at once (generating another is refused until one is removed).
 const MAX_REGIONS: usize = 8;
 /// Region solves go in batches of at most this many patches per pool thread, so progress
 /// and cancelling stay responsive and tile jobs can run between batches.
@@ -70,8 +70,9 @@ const REGION_BATCH_PER_THREAD: usize = 1;
 /// Single-core solve time (s) of one patch per level (measured with the `region_bench`
 /// example; see the design note), for the time estimate shown before generating.
 const PATCH_SECONDS: [f64; 4] = [2.4, 5.0, 5.5, 5.5];
-/// Slow-down of the wasm build against native code, for the web estimate.
-const WASM_SLOWDOWN: f64 = 1.6;
+/// Slow-down of the wasm build against native code, for the web estimate (a 95 × 50 km
+/// region took 17 s per patch in the web build against 5.5–6.7 s native on the same machine).
+const WASM_SLOWDOWN: f64 = 2.8;
 
 /// Progress of background detail solving, polled by the UI.
 #[derive(Clone, Debug, Default, Serialize)]
@@ -101,6 +102,8 @@ pub enum RegionState {
     Queued,
     Solving,
     Ready,
+    /// Solving failed (`RegionStatus::error` says why); nothing is pinned or exported.
+    Failed,
 }
 
 /// One high-detail region (`EngineAPI.detailStatus().regions`).
@@ -117,6 +120,9 @@ pub struct RegionStatus {
     /// Patches to solve (all levels), and how many are done.
     pub total: usize,
     pub done: usize,
+    /// Why solving failed (state `Failed`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// What generating a region would take (`EngineAPI.detailRegionPlan`).
@@ -140,6 +146,7 @@ pub struct RegionPlan {
 
 struct Region {
     status: RegionStatus,
+    world: Weak<World>,
     /// Every patch the region needs per level (whether or not already held): pinned
     /// against eviction while the region exists (all levels while it is being solved,
     /// levels finer than tiles afterwards), and handed to exports.
@@ -167,7 +174,7 @@ impl WorldDetail {
         c.sets
             .iter()
             .flat_map(|s| s.values())
-            .map(Patch::bytes)
+            .map(|p| p.bytes())
             .sum()
     }
 
@@ -250,6 +257,10 @@ struct Shared {
     /// High-detail regions, oldest first.
     regions: Mutex<Vec<Region>>,
     next_region: AtomicU64,
+    /// Budget for patches no region pins ([`CAP_BYTES`]), and for every patch regions pin
+    /// ([`REGION_CAP_BYTES`]); tests lower them.
+    patch_cap: AtomicUsize,
+    region_cap: AtomicUsize,
 }
 
 /// Background detail-erosion solver and patch cache shared by every world.
@@ -287,6 +298,8 @@ impl DetailService {
                 interrupts: AtomicU64::new(0),
                 regions: Mutex::default(),
                 next_region: AtomicU64::new(1),
+                patch_cap: AtomicUsize::new(CAP_BYTES),
+                region_cap: AtomicUsize::new(REGION_CAP_BYTES),
             }),
         }
     }
@@ -446,7 +459,7 @@ impl DetailService {
         let mut st = wd.stamps.lck();
         for p in got {
             st.insert((job.level, p.id), now);
-            c.sets[job.level].insert(p.id, p);
+            c.sets[job.level].insert(p.id, Arc::new(p));
         }
         drop((c, st));
         self.shared.version.fetch_add(1, Ordering::Relaxed);
@@ -564,21 +577,22 @@ impl DetailService {
         let (rgba, missing) = {
             let cache = wd.cache.rd();
             let base = PatchSource::new(prm, cache.sets.get(level));
-            // Inside high-detail regions: the finest region level the zoom calls for.
-            let finer = (level + 1..=want)
+            // Inside high-detail regions: every region level the zoom calls for, finest
+            // first, each falling back to the next where its patches end.
+            let finer: Vec<detail_view::FinerLevel<'_>> = (level + 1..=want)
                 .rev()
-                .find(|&l| cache.sets.get(l).is_some_and(|s| !s.is_empty()));
-            match finer {
-                Some(f) => {
-                    let src =
-                        RegionSource::new(base, &self.shared.cascade.levels[f], &cache.sets[f]);
-                    let rgba = render::render_tile_with(world, layer, z, x, y, size, Some(&src));
-                    (rgba, src.take_missing())
-                }
-                None => {
-                    let rgba = render::render_tile_with(world, layer, z, x, y, size, Some(&base));
-                    (rgba, base.take_missing())
-                }
+                .filter_map(|l| {
+                    let set = cache.sets.get(l).filter(|s| !s.is_empty())?;
+                    Some((&self.shared.cascade.levels[l], set))
+                })
+                .collect();
+            if finer.is_empty() {
+                let rgba = render::render_tile_with(world, layer, z, x, y, size, Some(&base));
+                (rgba, base.take_missing())
+            } else {
+                let src = RegionSource::new(base, finer);
+                let rgba = render::render_tile_with(world, layer, z, x, y, size, Some(&src));
+                (rgba, src.take_missing())
             }
         };
         // Mark the patches under this tile (and their parents' area) as recently used.
@@ -706,7 +720,7 @@ impl DetailService {
                         Ok(did) => did,
                         Err(e) => {
                             eprintln!("{e}");
-                            svc.drop_active();
+                            svc.drop_active(&e);
                             true
                         }
                     };
@@ -789,8 +803,16 @@ impl DetailService {
                     };
                     let Some(world) = job.world.upgrade() else {
                         Self::finish(&mut q, &job);
+                        if let Some(id) = job.region {
+                            drop(q);
+                            self.remove_region(id);
+                            q = self.shared.queue.lck();
+                        }
                         continue;
                     };
+                    if job.region.is_some_and(|id| !self.region_live(id)) {
+                        continue;
+                    }
                     let wd = self.world_detail(&job.world_id, &world);
                     // Disk reads and planning without the queue lock (tile requests keep
                     // enqueueing meanwhile).
@@ -816,12 +838,22 @@ impl DetailService {
                         // Cleared meanwhile (detail turned off) or the world was released.
                         // A region job only stops with its world (or `remove_region`).
                         Self::finish(&mut q, &job);
-                        if job.region.is_some() && !released {
-                            q.regions.insert(0, job);
+                        match job.region {
+                            Some(_) if !released => q.regions.insert(0, job),
+                            Some(id) => {
+                                drop(q);
+                                self.remove_region(id);
+                                q = self.shared.queue.lck();
+                            }
+                            None => {}
                         }
                         continue;
                     }
                     if job.region.is_some_and(|id| !self.region_live(id)) {
+                        // Removed while its patches were read: they go again.
+                        drop(q);
+                        self.prune_regions();
+                        q = self.shared.queue.lck();
                         continue;
                     }
                     q.active = Some(Active {
@@ -842,8 +874,14 @@ impl DetailService {
                 if a.level >= a.plan.len() || world.is_none() {
                     let a = q.active.take().expect("active");
                     Self::finish(&mut q, &a.job);
-                    if let (Some(id), true) = (a.job.region, world.is_some()) {
-                        self.region_ready(id);
+                    if let Some(id) = a.job.region {
+                        drop(q);
+                        if world.is_some() {
+                            self.region_ready(id);
+                        } else {
+                            self.remove_region(id);
+                        }
+                        q = self.shared.queue.lck();
                     }
                     continue;
                 }
@@ -921,7 +959,7 @@ impl DetailService {
             let mut st = wd.stamps.lck();
             for p in solved {
                 st.insert((level, p.id), now);
-                c.sets[level].insert(p.id, p);
+                c.sets[level].insert(p.id, Arc::new(p));
             }
         }
         // `solve_patch` runs only for patches the store did not have (step calls are serialised).
@@ -958,24 +996,40 @@ impl DetailService {
         if let Some(id) = region {
             self.region_progress(id, ids.len() - unsolved_count);
         }
+        if level > MAX_LEVEL {
+            // A region removed while this batch solved: its patches go now.
+            self.prune_regions();
+        }
         if n > 0 {
             self.shared.version.fetch_add(1, Ordering::Relaxed);
         }
         self.evict();
+        self.check_regions();
         true
     }
 
-    /// Abandons the job in progress (after a panic in its solve).
+    /// Abandons the job in progress (after a panic in its solve); a region it was solving
+    /// is marked failed with `error`, so the user sees why it stopped.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    fn drop_active(&self) {
+    fn drop_active(&self, error: &str) {
         let mut q = self.shared.queue.lck();
         if let Some(a) = q.active.take() {
             Self::finish(&mut q, &a.job);
             if let Some(id) = a.job.region {
                 drop(q);
-                self.remove_region(id);
+                self.region_failed(id, error);
             }
         }
+    }
+
+    fn region_failed(&self, id: u64, error: &str) {
+        eprintln!("High-detail region {id} failed: {error}");
+        self.with_region(id, |r| {
+            r.state = RegionState::Failed;
+            r.error = Some(format!("Solving failed: {error}"));
+        });
+        self.prune_regions();
+        self.shared.version.fetch_add(1, Ordering::Relaxed);
     }
 
     fn finish(q: &mut Queue, job: &Job) {
@@ -985,33 +1039,47 @@ impl DetailService {
     }
 
     /// Drops caches of discarded worlds, then least-recently-used patches above the cap
-    /// (never patches of the job in progress, which its next level may need).
+    /// (never patches of the job in progress, which its next level may need). Patches that
+    /// high-detail regions pin have their own budget ([`REGION_CAP_BYTES`], enforced when a
+    /// region is planned) and never count towards this cap or get evicted, and a world
+    /// with regions is never dropped whole.
     fn evict(&self) {
         let worlds: Vec<(String, Arc<WorldDetail>)> = {
             let mut m = self.shared.worlds.lck();
             m.retain(|_, wd| wd.world.strong_count() > 0);
             m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
         };
-        let mut total: usize = worlds
-            .iter()
-            .map(|(_, wd)| wd.patch_bytes() + wd.coarse_bytes())
-            .sum();
-        if total <= CAP_BYTES {
+        let cap = self.shared.patch_cap.load(Ordering::Relaxed);
+        let pins = self.pins();
+        let pinned = |id: &str, lvl: usize, pid: &PatchId| {
+            pins.get(&(id.to_string(), lvl))
+                .is_some_and(|p| p.contains(pid))
+        };
+        let unpinned_bytes = |id: &str, wd: &WorldDetail| -> usize {
+            let c = wd.cache.rd();
+            let patches: usize = c
+                .sets
+                .iter()
+                .enumerate()
+                .flat_map(|(lvl, set)| set.iter().map(move |(pid, p)| (lvl, pid, p)))
+                .filter(|(lvl, pid, _)| !pinned(id, *lvl, pid))
+                .map(|(_, _, p)| p.bytes())
+                .sum();
+            drop(c);
+            patches + wd.coarse_bytes()
+        };
+        let mut total: usize = worlds.iter().map(|(id, wd)| unpinned_bytes(id, wd)).sum();
+        if total <= cap {
             return;
         }
         let busy = {
             let q = self.shared.queue.lck();
             q.active.as_ref().map(|a| a.job.world_id.clone())
         };
-        let pins = self.pins();
         let mut cands: Vec<(u64, usize, usize, PatchId)> = Vec::new();
         for (k, (id, wd)) in worlds.iter().enumerate() {
             let c = wd.cache.rd();
             let st = wd.stamps.lck();
-            let pinned = |lvl: usize, pid: &PatchId| {
-                pins.get(&(id.clone(), lvl))
-                    .is_some_and(|p| p.contains(pid))
-            };
             // Keep the active world's coarser levels; its tile level may still go.
             let first = if busy.as_deref() == Some(id.as_str()) {
                 MAX_LEVEL
@@ -1019,7 +1087,7 @@ impl DetailService {
                 0
             };
             for (lvl, set) in c.sets.iter().enumerate().skip(first) {
-                for pid in set.keys().filter(|pid| !pinned(lvl, pid)) {
+                for pid in set.keys().filter(|pid| !pinned(id, lvl, pid)) {
                     cands.push((st.get(&(lvl, *pid)).copied().unwrap_or(0), k, lvl, *pid));
                 }
             }
@@ -1027,7 +1095,7 @@ impl DetailService {
         // Oldest first; among equals, finer levels first.
         cands.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(b.2.cmp(&a.2)).then(a.3.cmp(&b.3)));
         for (_, k, lvl, pid) in cands {
-            if total <= CAP_BYTES {
+            if total <= cap {
                 break;
             }
             let wd = &worlds[k].1;
@@ -1037,39 +1105,54 @@ impl DetailService {
                 wd.stamps.lck().remove(&(lvl, pid));
             }
         }
-        if total <= CAP_BYTES {
+        if total <= cap {
             return;
         }
-        // Still over: the coarse fields of idle worlds go too (rebuilt on their next deep
-        // tile), least recently used first.
+        // Still over: the coarse fields of idle worlds without regions go too (rebuilt on
+        // their next deep tile), least recently used first.
+        let with_regions: BTreeSet<String> = self
+            .shared
+            .regions
+            .lck()
+            .iter()
+            .map(|r| r.status.world_id.clone())
+            .collect();
         let mut idle: Vec<(u64, &String, &Arc<WorldDetail>)> = worlds
             .iter()
-            .filter(|(id, _)| busy.as_deref() != Some(id.as_str()))
+            .filter(|(id, _)| busy.as_deref() != Some(id.as_str()) && !with_regions.contains(id))
             .map(|(id, wd)| (wd.used.load(Ordering::Relaxed), id, wd))
             .collect();
         idle.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(b.1)));
+        let sizes: Vec<usize> = idle
+            .iter()
+            .map(|(_, id, wd)| unpinned_bytes(id, wd))
+            .collect();
         let mut m = self.shared.worlds.lck();
-        for (_, id, wd) in idle {
-            if total <= CAP_BYTES {
+        for ((_, id, wd), size) in idle.into_iter().zip(sizes) {
+            if total <= cap {
                 break;
             }
             if m.get(id).is_some_and(|cur| Arc::ptr_eq(cur, wd)) {
                 m.remove(id);
-                total = total.saturating_sub(wd.patch_bytes() + wd.coarse_bytes());
+                total = total.saturating_sub(size);
             }
         }
     }
 
     /// Patches pinned by high-detail regions, by `(world id, level)`: every level while a
     /// region is being solved (its next level needs them), afterwards the levels finer than
-    /// tiles solve (nothing else would bring them back).
+    /// tiles solve (nothing else would bring them back). Failed regions pin nothing.
     fn pins(&self) -> HashMap<(String, usize), BTreeSet<PatchId>> {
+        Self::pins_of(&self.shared.regions.lck())
+    }
+
+    fn pins_of(regions: &[Region]) -> HashMap<(String, usize), BTreeSet<PatchId>> {
         let mut out: HashMap<(String, usize), BTreeSet<PatchId>> = HashMap::new();
-        for r in self.shared.regions.lck().iter() {
-            let first = if r.status.state == RegionState::Ready {
-                MAX_LEVEL + 1
-            } else {
-                0
+        for r in regions {
+            let first = match r.status.state {
+                RegionState::Failed => continue,
+                RegionState::Ready => MAX_LEVEL + 1,
+                RegionState::Queued | RegionState::Solving => 0,
             };
             for (lvl, ids) in r.needs.iter().enumerate().skip(first) {
                 out.entry((r.status.world_id.clone(), lvl))
@@ -1078,6 +1161,13 @@ impl DetailService {
             }
         }
         out
+    }
+
+    /// Lowers the memory budgets (tests).
+    #[cfg(test)]
+    fn set_caps(&self, patches: usize, regions: usize) {
+        self.shared.patch_cap.store(patches, Ordering::Relaxed);
+        self.shared.region_cap.store(regions, Ordering::Relaxed);
     }
 
     fn region_live(&self, id: u64) -> bool {
@@ -1113,6 +1203,91 @@ impl DetailService {
             r.done = r.total;
         });
         self.shared.version.fetch_add(1, Ordering::Relaxed);
+        self.check_regions();
+    }
+
+    /// Keeps every region's state true to the cache: a region whose world is gone (or was
+    /// replaced under its id) is removed, and a ready region missing any of its pinned
+    /// patches is queued again, so `Ready` always means its patches are there.
+    fn check_regions(&self) {
+        let mut requeue: Vec<(u64, String, Weak<World>)> = Vec::new();
+        let mut gone: Vec<u64> = Vec::new();
+        let worlds = self.shared.worlds.lck().clone();
+        {
+            let mut regions = self.shared.regions.lck();
+            for r in regions.iter_mut() {
+                let Some(world) = r.world.upgrade() else {
+                    gone.push(r.status.id);
+                    continue;
+                };
+                let wd = worlds
+                    .get(&r.status.world_id)
+                    .filter(|wd| std::ptr::eq(wd.world.as_ptr(), Arc::as_ptr(&world)));
+                if r.status.state != RegionState::Ready {
+                    if wd.is_none() && worlds.contains_key(&r.status.world_id) {
+                        gone.push(r.status.id);
+                    }
+                    continue;
+                }
+                let complete = wd.is_some_and(|wd| {
+                    let c = wd.cache.rd();
+                    r.needs
+                        .iter()
+                        .enumerate()
+                        .skip(MAX_LEVEL + 1)
+                        .all(|(lvl, ids)| ids.iter().all(|id| c.sets[lvl].contains_key(id)))
+                });
+                if complete {
+                    continue;
+                }
+                if wd.is_none() && worlds.contains_key(&r.status.world_id) {
+                    gone.push(r.status.id);
+                    continue;
+                }
+                eprintln!(
+                    "High-detail region {} lost patches; solving it again.",
+                    r.status.id
+                );
+                r.status.state = RegionState::Queued;
+                r.status.done = 0;
+                requeue.push((r.status.id, r.status.world_id.clone(), r.world.clone()));
+            }
+        }
+        for id in gone {
+            eprintln!("High-detail region {id} belongs to a world that is gone; removing it.");
+            self.remove_region(id);
+        }
+        if requeue.is_empty() {
+            return;
+        }
+        let jobs: Vec<Job> = requeue
+            .into_iter()
+            .filter_map(|(id, world_id, weak)| {
+                let world = weak.upgrade()?;
+                let bbox = {
+                    let regions = self.shared.regions.lck();
+                    let r = regions.iter().find(|r| r.status.id == id)?;
+                    GeoBox::from_bounds(r.status.bounds)
+                };
+                let (points, _) = self.region_needs(&world, bbox);
+                Some(Job {
+                    world_id,
+                    world: weak,
+                    level: REGION_LEVEL,
+                    points,
+                    ids: Vec::new(),
+                    region: Some(id),
+                })
+            })
+            .collect();
+        let mut q = self.shared.queue.lck();
+        for job in jobs {
+            if !q.regions.iter().any(|j| j.region == job.region) {
+                q.regions.push(job);
+            }
+        }
+        self.start_worker(&mut q);
+        self.shared.wake.notify_one();
     }
 
     /// Every patch per level that a region over `bbox` needs, and the sample points that
@@ -1161,6 +1336,24 @@ impl DetailService {
             ));
             return plan;
         }
+        {
+            let regions = self.shared.regions.lck();
+            let mine = regions
+                .iter()
+                .filter(|r| r.status.state != RegionState::Failed && r.status.world_id == world_id);
+            for r in mine {
+                if GeoBox::from_bounds(r.status.bounds).contains_box(&bbox) {
+                    plan.refused = Some("This area already has high detail.".into());
+                    return plan;
+                }
+            }
+            if regions.len() >= MAX_REGIONS {
+                plan.refused = Some(format!(
+                    "At most {MAX_REGIONS} high-detail areas are kept. Remove one first."
+                ));
+                return plan;
+            }
+        }
         let (_, needs) = self.region_needs(world, bbox);
         let wd = self.world_detail(world_id, world);
         let store = self.store();
@@ -1195,29 +1388,40 @@ impl DetailService {
             / threads
                 .min(needs.iter().map(Vec::len).max().unwrap_or(1) as f64)
                 .max(1.0 / WASM_SLOWDOWN);
-        plan.bytes = needs[REGION_LEVEL].len() * patch_bytes(cascade, REGION_LEVEL);
-        let held = self.region_bytes();
-        if held + plan.bytes > REGION_CAP_BYTES {
+        let held = self.region_bytes(world_id, None);
+        let with = self.region_bytes(world_id, Some(&needs));
+        plan.bytes = with - held;
+        let cap = self.shared.region_cap.load(Ordering::Relaxed);
+        if with > cap {
             plan.refused = Some(format!(
-                "High-detail regions would hold {} MB (at most {} MB). Remove a region first.",
-                (held + plan.bytes) >> 20,
-                REGION_CAP_BYTES >> 20
+                "High-detail areas would hold {} MB (at most {} MB). Remove an area first.",
+                with >> 20,
+                cap >> 20
             ));
         }
         plan
     }
 
-    /// Memory the existing regions' own finest patches hold (bytes).
-    fn region_bytes(&self) -> usize {
-        let per = patch_bytes(&self.shared.cascade, REGION_LEVEL);
+    /// Memory every region's patches (all levels, overlaps counted once) hold, with
+    /// `extra` (a new region of `world_id`) added (bytes). Failed regions hold nothing.
+    fn region_bytes(&self, world_id: &str, extra: Option<&[Vec<PatchId>]>) -> usize {
+        let cascade = &self.shared.cascade;
         let regions = self.shared.regions.lck();
-        let mut ids: BTreeSet<(&str, PatchId)> = BTreeSet::new();
-        for r in regions.iter() {
-            for &id in &r.needs[REGION_LEVEL] {
-                ids.insert((r.status.world_id.as_str(), id));
+        let mut ids: BTreeSet<(&str, usize, PatchId)> = BTreeSet::new();
+        for r in regions
+            .iter()
+            .filter(|r| r.status.state != RegionState::Failed)
+        {
+            for (lvl, set) in r.needs.iter().enumerate() {
+                ids.extend(set.iter().map(|&id| (r.status.world_id.as_str(), lvl, id)));
             }
         }
-        ids.len() * per
+        for (lvl, set) in extra.into_iter().flatten().enumerate() {
+            ids.extend(set.iter().map(|&id| (world_id, lvl, id)));
+        }
+        ids.iter()
+            .map(|&(_, lvl, _)| patch_bytes(cascade, lvl))
+            .sum()
     }
 
     /// Queues a high-detail region over `bounds` (`[west, south, east, north]` degrees):
@@ -1245,18 +1449,20 @@ impl DetailService {
             state: RegionState::Queued,
             total: plan.patches.iter().sum(),
             done: 0,
+            error: None,
         };
-        let removed: Vec<u64> = {
+        {
             let mut regions = self.shared.regions.lck();
+            if regions.len() >= MAX_REGIONS {
+                return Err(format!(
+                    "At most {MAX_REGIONS} high-detail areas are kept. Remove one first."
+                ));
+            }
             regions.push(Region {
                 status: status.clone(),
+                world: Arc::downgrade(world),
                 needs: needs.into_iter().map(|v| v.into_iter().collect()).collect(),
             });
-            let extra = regions.len().saturating_sub(MAX_REGIONS);
-            regions.iter().take(extra).map(|r| r.status.id).collect()
-        };
-        for old in removed {
-            self.remove_region(old);
         }
         let mut q = self.shared.queue.lck();
         q.regions.push(Job {
@@ -1299,9 +1505,11 @@ impl DetailService {
         removed
     }
 
-    /// Drops patches finer than tiles solve that no region needs any more.
+    /// Drops patches finer than tiles solve that no region needs any more. Holds the region
+    /// list throughout, so a region added meanwhile never loses patches to an old snapshot.
     fn prune_regions(&self) {
-        let pins = self.pins();
+        let regions = self.shared.regions.lck();
+        let pins = Self::pins_of(&regions);
         let worlds: Vec<(String, Arc<WorldDetail>)> = self
             .shared
             .worlds
@@ -1316,16 +1524,23 @@ impl DetailService {
                 c.sets[lvl].retain(|pid, _| keep.is_some_and(|k| k.contains(pid)));
             }
         }
+        drop(regions);
     }
 
-    /// Patches held for the high-detail regions of `world_id` (all levels), for exports.
-    /// `None` when the world has no region.
+    /// Patches held for the ready high-detail regions of `world_id` (all levels, shared
+    /// with the cache, not copied), for exports. Regions still solving contribute nothing,
+    /// so an export never mixes a half-solved region into its file. `None` when the world
+    /// has no ready region.
     pub fn known_patches(&self, world_id: &str) -> Option<Arc<KnownPatches>> {
+        self.check_regions();
         let needs: Vec<BTreeSet<PatchId>> = {
             let regions = self.shared.regions.lck();
             let mut needs: Vec<BTreeSet<PatchId>> = vec![BTreeSet::new(); REGION_LEVEL + 1];
             let mut any = false;
-            for r in regions.iter().filter(|r| r.status.world_id == world_id) {
+            for r in regions
+                .iter()
+                .filter(|r| r.status.world_id == world_id && r.status.state == RegionState::Ready)
+            {
                 any = true;
                 for (lvl, ids) in r.needs.iter().enumerate() {
                     needs[lvl].extend(ids.iter().copied());
@@ -1343,7 +1558,7 @@ impl DetailService {
             .enumerate()
             .map(|(lvl, ids)| {
                 ids.iter()
-                    .filter_map(|id| c.sets.get(lvl)?.get(id).map(|p| (*id, p.clone())))
+                    .filter_map(|id| c.sets.get(lvl)?.get(id).map(|p| (*id, Arc::clone(p))))
                     .collect()
             })
             .collect();
@@ -1354,6 +1569,7 @@ impl DetailService {
     }
 
     pub fn status(&self) -> DetailStatus {
+        self.check_regions();
         let (patches, bytes) = {
             let m = self.shared.worlds.lck();
             m.values().fold((0, 0), |(n, b), wd| {
@@ -1414,14 +1630,13 @@ impl DetailService {
     }
 }
 
+/// Small cascades, services and worlds shared by the detail and export tests.
 #[cfg(test)]
-mod tests {
+pub(crate) mod test_support {
     use super::*;
-    use std::sync::atomic::AtomicUsize;
     use worldcore::config::{Quality, WorldConfig};
-    use worldcore::detail::solve_patch;
 
-    fn world() -> Arc<World> {
+    pub(crate) fn world() -> Arc<World> {
         let cfg = WorldConfig {
             seed: "detail-cache".into(),
             quality: Quality::Draft,
@@ -1429,6 +1644,45 @@ mod tests {
         };
         Arc::new(worldcore::terrain::noise_world(&cfg))
     }
+
+    /// The product's levels with small patches and few iterations, so whole regions solve
+    /// in well under a second. Level selection, planning and blending are the product's.
+    pub(crate) fn small_cascade() -> Cascade {
+        let mut c = detail_view::cascade();
+        for p in &mut c.levels {
+            (p.patch, p.margin, p.blend) = (40, 12, 8);
+            p.solver.iterations = 6;
+        }
+        c
+    }
+
+    /// A service without its background thread: `drain` solves on this thread.
+    pub(crate) fn small_service() -> DetailService {
+        let svc = DetailService::with_cascade(small_cascade());
+        svc.shared.queue.lck().worker = true;
+        svc
+    }
+
+    /// `[west, south, east, north]` of a `km` box around the most rugged land cell.
+    pub(crate) fn rugged_bounds(w: &World, km: f64, east_km: f64) -> [f64; 4] {
+        let relief = w.relief();
+        let c = (0..w.mesh.len())
+            .filter(|&c| w.elevation[c] > 300.0)
+            .max_by(|&a, &b| relief[a].total_cmp(&relief[b]).then(b.cmp(&a)))
+            .expect("land");
+        let (lat, lon) = math::to_lat_lon(w.mesh.points[c]);
+        let shift = east_km / (w.radius_km() * math::cos(lat.to_radians())) * 180.0 / math::PI;
+        let b = GeoBox::around(lat, lon + shift, km, w.radius_km());
+        [b.lon_min, b.lat_min, b.lon_max, b.lat_max]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::*;
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+    use worldcore::detail::solve_patch;
 
     /// z6 tile over the most rugged land cell.
     fn rugged_tile(w: &World) -> (u8, u32, u32) {
@@ -1448,7 +1702,10 @@ mod tests {
     fn patches(svc: &DetailService, id: &str) -> Vec<Patch> {
         let wd = svc.shared.worlds.lck()[id].clone();
         let c = wd.cache.rd();
-        c.sets.iter().flat_map(|s| s.values().cloned()).collect()
+        c.sets
+            .iter()
+            .flat_map(|s| s.values().map(|p| (**p).clone()))
+            .collect()
     }
 
     fn same(a: &Patch, b: &Patch) -> bool {
@@ -1655,37 +1912,6 @@ mod tests {
         assert!(t.windows(6).any(|s| s == b"rivers"));
     }
 
-    /// The product's levels with small patches and few iterations, so whole regions solve
-    /// in well under a second. Level selection, planning and blending are the product's.
-    fn small_cascade() -> Cascade {
-        let mut c = detail_view::cascade();
-        for p in &mut c.levels {
-            (p.patch, p.margin, p.blend) = (40, 12, 8);
-            p.solver.iterations = 6;
-        }
-        c
-    }
-
-    /// A service without its background thread: `drain` solves on this thread.
-    fn small_service() -> DetailService {
-        let svc = DetailService::with_cascade(small_cascade());
-        svc.shared.queue.lck().worker = true;
-        svc
-    }
-
-    /// `[west, south, east, north]` of a `km` box around the most rugged land cell.
-    fn rugged_bounds(w: &World, km: f64, east_km: f64) -> [f64; 4] {
-        let relief = w.relief();
-        let c = (0..w.mesh.len())
-            .filter(|&c| w.elevation[c] > 300.0)
-            .max_by(|&a, &b| relief[a].total_cmp(&relief[b]).then(b.cmp(&a)))
-            .expect("land");
-        let (lat, lon) = math::to_lat_lon(w.mesh.points[c]);
-        let shift = east_km / (w.radius_km() * math::cos(lat.to_radians())) * 180.0 / math::PI;
-        let b = GeoBox::around(lat, lon + shift, km, w.radius_km());
-        [b.lon_min, b.lat_min, b.lon_max, b.lat_max]
-    }
-
     fn level_set(svc: &DetailService, id: &str, level: usize) -> PatchSet {
         let wd = svc.shared.worlds.lck()[id].clone();
         let c = wd.cache.rd();
@@ -1808,7 +2034,7 @@ mod tests {
         worldcore::detail::ensure_cascade(&w, &cascade, 2, &pts, &mut base);
         let finer = level_set(&svc, "w1", REGION_LEVEL);
         let h = |p: Vec3| {
-            detail_view::blend_finer(&w, p3, &finer, p, || {
+            detail_view::blend_finer(&w, std::iter::once((p3, &finer)), p, || {
                 worldcore::detail::try_sample(&w, p2, &base.sets[2], p)
             })
             .expect("base solved") as f64
@@ -1914,12 +2140,13 @@ mod tests {
         );
     }
 
-    /// Exports at ≤ 87.5 m/px take the region level from the host's patches; coarser ones
-    /// keep their own level (seeded patches only save solves).
+    /// Exports at ≤ 87.5 m/px take the region level from the host's patches (shared, not
+    /// copied) and report what each raster really contains; coarser ones keep their own
+    /// level (seeded patches only save solves).
     #[test]
     fn exports_use_region_patches() {
         use worldcore::project::Projection;
-        use worldexport::raster::{RasterSpec, with_known_patches};
+        use worldexport::raster::{DetailShare, RasterSpec, with_known_patches};
         let w = world();
         let bounds = rugged_bounds(&w, 3.0, 0.0);
         let svc = small_service();
@@ -1931,12 +2158,31 @@ mod tests {
         svc.drain();
         let known = svc.known_patches("w1").expect("known");
         assert!(!known.sets[REGION_LEVEL].is_empty());
+        let held = level_set(&svc, "w1", REGION_LEVEL);
+        let (id, p) = known.sets[REGION_LEVEL].iter().next().expect("patch");
+        assert!(
+            Arc::ptr_eq(p, &held[id]),
+            "patches are shared with the cache"
+        );
         let crop = worldexport::raster::crop_from_bounds(Projection::Equirectangular, bounds)
             .expect("crop");
         let fine = RasterSpec::new(Projection::Equirectangular, 128, 128).with_crop(Some(crop));
         let mut spec = fine.clone();
-        let km = with_known_patches(Some(known.clone()), || spec.enable_detail(&w));
-        assert_eq!(km, Some(0.0625));
+        let (km, report) = with_known_patches(Some(known.clone()), || {
+            let km = spec.enable_detail(&w);
+            spec.report_detail(&w);
+            km
+        });
+        assert_eq!(km, Some(0.25), "the level the export solves itself");
+        let report = report.expect("report");
+        assert_eq!(report.km, 0.0625, "{report:?}");
+        assert_eq!(
+            report.levels,
+            vec![DetailShare {
+                km: 0.0625,
+                share: 1.0
+            }]
+        );
         let d = spec.detail.as_ref().expect("detail");
         let cascade = small_cascade();
         let p = spec.point(64.0, 64.0).expect("centre");
@@ -1950,8 +2196,368 @@ mod tests {
             worldcore::render::ElevationDetail::eroded(d.0.as_ref(), &w, p).map(f32::to_bits),
             want.map(f32::to_bits)
         );
+
+        // A raster reaching far past the region: both levels, reported as such.
+        let wide = [bounds[0] - 0.03, bounds[1], bounds[2] + 0.03, bounds[3]];
+        let wide_crop =
+            worldexport::raster::crop_from_bounds(Projection::Equirectangular, wide).expect("crop");
+        let mut spec =
+            RasterSpec::new(Projection::Equirectangular, 256, 128).with_crop(Some(wide_crop));
+        assert!(spec.pixel_km(&w).expect("px") < 0.0875);
+        let (_, report) = with_known_patches(Some(known.clone()), || {
+            spec.enable_detail(&w);
+            spec.report_detail(&w);
+        });
+        let report = report.expect("report");
+        assert_eq!(report.km, 0.25, "{report:?}");
+        assert_eq!(report.levels.len(), 2, "{report:?}");
+        assert!(report.levels[0].km == 0.0625 && report.levels[0].share > 0.05);
+
         let mut coarse = RasterSpec::new(Projection::Equirectangular, 16, 16).with_crop(Some(crop));
-        let km = with_known_patches(Some(known), || coarse.enable_detail(&w));
+        let km = with_known_patches(Some(known), || coarse.enable_detail(&w)).0;
         assert_eq!(km, Some(0.25), "{:?}", coarse.pixel_km(&w));
+    }
+
+    /// A region still solving gives exports nothing (no patchwork of levels in a file), and
+    /// the export says it is plain 250 m; once ready, the same export is at 62.5 m.
+    #[test]
+    fn partly_solved_regions_are_not_exported() {
+        use worldcore::project::Projection;
+        use worldexport::raster::{RasterSpec, with_known_patches};
+        let w = world();
+        let bounds = rugged_bounds(&w, 3.0, 0.0);
+        let svc = small_service();
+        svc.generate_region("w1", &w, bounds).expect("region");
+        while level_set(&svc, "w1", REGION_LEVEL).is_empty() {
+            assert!(svc.step_batch_with(1, false, false, &|| false));
+        }
+        let status = svc.status();
+        assert_eq!(status.regions[0].state, RegionState::Solving);
+        assert!(
+            svc.known_patches("w1").is_none(),
+            "nothing from a half-solved region"
+        );
+        let crop = worldexport::raster::crop_from_bounds(Projection::Equirectangular, bounds)
+            .expect("crop");
+        let mut spec = RasterSpec::new(Projection::Equirectangular, 96, 96).with_crop(Some(crop));
+        let (_, report) = with_known_patches(svc.known_patches("w1"), || {
+            spec.enable_detail(&w);
+            spec.report_detail(&w)
+        });
+        assert_eq!(report.expect("report").km, 0.25);
+        svc.drain();
+        let (_, report) = with_known_patches(svc.known_patches("w1"), || {
+            spec.enable_detail(&w);
+            spec.report_detail(&w)
+        });
+        assert_eq!(report.expect("report").km, 0.0625);
+
+        // Cancelled (removed) halfway: nothing is left to export either.
+        let other = rugged_bounds(&w, 3.0, 6.0);
+        let st = svc.generate_region("w1", &w, other).expect("second");
+        assert!(svc.step_batch_with(1, false, false, &|| false));
+        assert!(svc.remove_region(st.id));
+        let known = svc.known_patches("w1").expect("first region still ready");
+        let first = svc.status().regions[0].clone();
+        assert_eq!(first.state, RegionState::Ready);
+        assert!(known.sets[REGION_LEVEL].len() <= level_set(&svc, "w1", REGION_LEVEL).len());
+    }
+
+    /// With a tiny tile-patch budget, the region's pinned patches are never evicted, its
+    /// world is never dropped, and solving terminates instead of re-solving evicted patches.
+    #[test]
+    fn eviction_keeps_pinned_region_patches() {
+        let w = world();
+        let bounds = rugged_bounds(&w, 3.0, 0.0);
+        let svc = small_service();
+        svc.set_caps(1, usize::MAX);
+        let first = svc.generate_region("w1", &w, bounds).expect("region");
+        let mut steps = 0;
+        while svc.step_batch_with(usize::MAX, false, false, &|| false) {
+            steps += 1;
+            assert!(
+                steps < 200,
+                "solving never ends: evicted patches are solved again"
+            );
+        }
+        let status = svc.status();
+        assert_eq!(status.regions[0].state, RegionState::Ready);
+        let finest = level_set(&svc, "w1", REGION_LEVEL);
+        assert!(!finest.is_empty());
+
+        // Another world's tiles push the cache over the cap: the region stays whole.
+        let w2 = Arc::new(World::clone(&w));
+        let (z, x, y) = rugged_tile(&w2);
+        svc.render_tile("w2", &w2, Layer::Elevation, z, x, y, 64);
+        svc.drain();
+        // A second region started and cancelled must not drop the first one's world.
+        let second = svc
+            .generate_region("w1", &w, rugged_bounds(&w, 3.0, 6.0))
+            .expect("second");
+        assert!(svc.step_batch_with(1, false, false, &|| false));
+        assert!(svc.remove_region(second.id));
+        svc.evict();
+        let status = svc.status();
+        assert_eq!(status.regions.len(), 1);
+        assert_eq!(status.regions[0].id, first.id);
+        assert_eq!(status.regions[0].state, RegionState::Ready);
+        assert!(
+            svc.shared.worlds.lck().contains_key("w1"),
+            "world with a region dropped"
+        );
+        let known = svc.known_patches("w1").expect("known");
+        assert_eq!(
+            known.sets[REGION_LEVEL].keys().collect::<Vec<_>>(),
+            finest.keys().collect::<Vec<_>>()
+        );
+        let unpinned: usize = svc
+            .shared
+            .worlds
+            .lck()
+            .values()
+            .map(|wd| {
+                wd.cache.rd().sets[..=MAX_LEVEL]
+                    .iter()
+                    .map(PatchSet::len)
+                    .sum::<usize>()
+            })
+            .sum();
+        assert_eq!(unpinned, 0, "tile patches above the cap are evicted");
+    }
+
+    /// A ready region missing a patch (lost by any route) is queued and solved again.
+    #[test]
+    fn ready_regions_missing_patches_are_solved_again() {
+        let w = world();
+        let svc = small_service();
+        svc.generate_region("w1", &w, rugged_bounds(&w, 3.0, 0.0))
+            .expect("region");
+        svc.drain();
+        let before = level_set(&svc, "w1", REGION_LEVEL);
+        let wd = svc.shared.worlds.lck()["w1"].clone();
+        let lost = *before.keys().next().expect("patch");
+        wd.cache.wr().sets[REGION_LEVEL].remove(&lost);
+        assert_eq!(svc.status().regions[0].state, RegionState::Queued);
+        assert!(svc.known_patches("w1").is_none());
+        svc.drain();
+        assert_eq!(svc.status().regions[0].state, RegionState::Ready);
+        assert_eq!(level_set(&svc, "w1", REGION_LEVEL).len(), before.len());
+    }
+
+    /// Refusals: too large, already covered, over the memory budget (overlap counted
+    /// once), and more than the most regions kept. Nothing is evicted to make room.
+    #[test]
+    fn region_limits_are_refusals() {
+        let w = world();
+        let svc = small_service();
+        let big = rugged_bounds(&w, REGION_MAX_KM * 1.5, 0.0);
+        let refused = svc.plan_region("w1", &w, big).refused.expect("too large");
+        assert!(refused.contains("Zoom in further"), "{refused}");
+
+        let a = rugged_bounds(&w, 3.0, 0.0);
+        let plan_a = svc.plan_region("w1", &w, a);
+        assert!(plan_a.refused.is_none());
+        svc.generate_region("w1", &w, a).expect("first");
+        let inner = rugged_bounds(&w, 1.0, 0.0);
+        let dup = svc
+            .generate_region("w1", &w, inner)
+            .expect_err("inside the first");
+        assert!(dup.contains("already has high detail"), "{dup}");
+        assert!(
+            svc.plan_region("w2", &w, inner).refused.is_none(),
+            "other world"
+        );
+
+        let overlapping = rugged_bounds(&w, 3.0, 1.5);
+        let plan_o = svc.plan_region("w1", &w, overlapping);
+        let alone = small_service().plan_region("w1", &w, overlapping);
+        assert!(
+            plan_o.bytes < alone.bytes,
+            "shared patches counted twice: {} vs {}",
+            plan_o.bytes,
+            alone.bytes
+        );
+
+        let held = svc.region_bytes("w1", None);
+        svc.set_caps(CAP_BYTES, held + plan_o.bytes);
+        assert!(svc.plan_region("w1", &w, overlapping).refused.is_none());
+        svc.set_caps(CAP_BYTES, held + plan_o.bytes - 1);
+        let over = svc
+            .plan_region("w1", &w, overlapping)
+            .refused
+            .expect("over budget");
+        assert!(over.contains("Remove an area first"), "{over}");
+
+        svc.set_caps(CAP_BYTES, usize::MAX);
+        for k in 1..MAX_REGIONS {
+            svc.generate_region("w1", &w, rugged_bounds(&w, 1.0, 5.0 * k as f64))
+                .expect("within the limit");
+        }
+        let ninth = svc
+            .generate_region("w1", &w, rugged_bounds(&w, 1.0, -8.0))
+            .expect_err("ninth");
+        assert!(ninth.contains("Remove one first"), "{ninth}");
+        assert_eq!(svc.status().regions.len(), MAX_REGIONS, "nothing evicted");
+    }
+
+    /// Patches being read or solved for a region when it is removed are dropped once they
+    /// arrive (here the region is removed while its patches are read from the store).
+    #[test]
+    fn removing_a_region_mid_batch_leaves_no_patches() {
+        #[derive(Default)]
+        struct Store {
+            files: Mutex<HashMap<String, Vec<u8>>>,
+            on_load: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        }
+        impl PatchStore for Store {
+            fn load(&self, key: &str) -> Option<Vec<u8>> {
+                if let Some(f) = self.on_load.lck().take() {
+                    f();
+                }
+                self.files.lck().get(key).cloned()
+            }
+            fn save(&self, key: &str, bytes: &[u8]) {
+                self.files.lck().insert(key.to_string(), bytes.to_vec());
+            }
+        }
+        let w = world();
+        let bounds = rugged_bounds(&w, 3.0, 0.0);
+        let store = Arc::new(Store::default());
+        let first = small_service();
+        first.set_store(Some(store.clone()));
+        first.generate_region("w1", &w, bounds).expect("region");
+        first.drain();
+
+        let svc = Arc::new(small_service());
+        svc.set_store(Some(store.clone()));
+        let st = svc.generate_region("w1", &w, bounds).expect("region");
+        let weak = Arc::downgrade(&svc);
+        *store.on_load.lck() = Some(Box::new(move || {
+            if let Some(svc) = weak.upgrade() {
+                assert!(svc.remove_region(st.id));
+            }
+        }));
+        svc.drain();
+        assert!(svc.status().regions.is_empty());
+        assert!(
+            level_set(&svc, "w1", REGION_LEVEL).is_empty(),
+            "patches of a removed region stayed"
+        );
+    }
+
+    /// Releasing the world, or dropping it, removes its regions instead of leaving them
+    /// queued forever; a panicking solve marks the region failed with the reason.
+    #[test]
+    fn regions_end_with_their_world_and_report_failures() {
+        let w = world();
+        let svc = small_service();
+        svc.generate_region("w1", &w, rugged_bounds(&w, 3.0, 0.0))
+            .expect("region");
+        assert!(svc.step_batch_with(1, false, true, &|| false));
+        svc.release_world("w1");
+        svc.drain();
+        assert!(svc.status().regions.is_empty());
+
+        let gone = Arc::new(World::clone(&w));
+        svc.generate_region("w2", &gone, rugged_bounds(&w, 3.0, 0.0))
+            .expect("region");
+        drop(gone);
+        svc.drain();
+        assert!(svc.status().regions.is_empty(), "region of a dropped world");
+
+        svc.generate_region("w1", &w, rugged_bounds(&w, 3.0, 0.0))
+            .expect("region");
+        assert!(svc.step_batch_with(1, false, true, &|| false));
+        svc.drop_active("boom");
+        let r = svc.status().regions[0].clone();
+        assert_eq!(r.state, RegionState::Failed);
+        assert_eq!(r.error.as_deref(), Some("Solving failed: boom"));
+        assert!(svc.known_patches("w1").is_none());
+        assert!(svc.pins().is_empty(), "a failed region pins nothing");
+    }
+
+    /// Levels chain: a point covered only by a region's 250 m patches keeps them even
+    /// where another region has 62.5 m patches (it does not fall to the base level).
+    #[test]
+    fn region_levels_chain_finest_first() {
+        let w = world();
+        let svc = small_service();
+        let a = rugged_bounds(&w, 3.0, 0.0);
+        let b = rugged_bounds(&w, 3.0, 12.0);
+        svc.generate_region("w1", &w, a).expect("a");
+        svc.generate_region("w1", &w, b).expect("b");
+        svc.drain();
+        let cascade = small_cascade();
+        let (p1, p2, p3) = (
+            &cascade.levels[1],
+            &cascade.levels[2],
+            &cascade.levels[REGION_LEVEL],
+        );
+        let l3_a: PatchSet = {
+            let all = level_set(&svc, "w1", REGION_LEVEL);
+            let pa = GeoBox::from_bounds(a).cover_points(0.05, w.radius_km());
+            let ids: BTreeSet<PatchId> =
+                pa.iter().flat_map(|&p| patches_at(&w, p3, &[p])).collect();
+            all.into_iter().filter(|(id, _)| ids.contains(id)).collect()
+        };
+        let l2 = level_set(&svc, "w1", 2);
+        let l1 = level_set(&svc, "w1", 1);
+        let gb = GeoBox::from_bounds(b);
+        let centre = math::from_lat_lon(
+            0.5 * (gb.lat_min + gb.lat_max),
+            0.5 * (gb.lon_min + gb.lon_max),
+        );
+        assert!(worldcore::detail::partial_sample(&w, p3, &l3_a, centre).1 >= 1.0 - 1e-9);
+        let chained =
+            detail_view::blend_finer(&w, [(p3, &l3_a), (p2, &l2)].into_iter(), centre, || {
+                worldcore::detail::try_sample(&w, p1, &l1, centre)
+            });
+        assert_eq!(
+            chained.map(f32::to_bits),
+            worldcore::detail::try_sample(&w, p2, &l2, centre).map(f32::to_bits)
+        );
+        assert_ne!(
+            chained,
+            worldcore::detail::try_sample(&w, p1, &l1, centre),
+            "the test proves nothing"
+        );
+    }
+
+    /// Boxes across the antimeridian and near a pole are measured on their widest parallel
+    /// and are covered by their patches everywhere.
+    #[test]
+    fn antimeridian_and_polar_regions() {
+        let w = world();
+        let svc = small_service();
+        let across = svc.plan_region("w1", &w, [179.98, 10.0, -179.98, 10.04]);
+        assert!(across.refused.is_none(), "{:?}", across.refused);
+        assert!(
+            across.width_km < 6.0 && across.width_km > 3.0,
+            "{}",
+            across.width_km
+        );
+        let polar = GeoBox::from_bounds([10.0, 85.0, 30.0, 88.0]);
+        let (pw, _) = polar.size_km(w.radius_km());
+        assert!(
+            (pw - 20.0 * w.radius_km() * math::PI / 180.0 * math::cos(85f64.to_radians())).abs()
+                < 1e-6,
+            "{pw}"
+        );
+        assert!(
+            GeoBox::from_bounds([170.0, 0.0, -170.0, 5.0])
+                .contains_box(&GeoBox::from_bounds([-179.0, 1.0, -175.0, 2.0]))
+        );
+        assert!(
+            !GeoBox::from_bounds([170.0, 0.0, -170.0, 5.0])
+                .contains_box(&GeoBox::from_bounds([-169.0, 1.0, -165.0, 2.0]))
+        );
+        let bounds = [179.99, 10.0, -179.99, 10.02];
+        svc.generate_region("w1", &w, bounds).expect("across");
+        svc.drain();
+        let finest = level_set(&svc, "w1", REGION_LEVEL);
+        let p3 = &small_cascade().levels[REGION_LEVEL];
+        for p in GeoBox::from_bounds(bounds).cover_points(0.01, w.radius_km()) {
+            assert!(worldcore::detail::partial_sample(&w, p3, &finest, p).1 <= 1e-9);
+        }
     }
 }

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use worldcore::math::{self, Vec3};
 use worldcore::project::Projection;
 
-use worldcore::detail_view::{self, KnownPatches, StreamingDetail};
+use worldcore::detail_view::{self, DetailCoverage, KnownPatches, StreamingDetail};
 use worldcore::render::{ElevationDetail, Layer, Sampler};
 use worldcore::world::World;
 
@@ -72,24 +72,67 @@ pub const DETAIL_MAX_LEVEL: usize = if cfg!(target_arch = "wasm32") { 1 } else {
 
 thread_local! {
     static KNOWN: std::cell::RefCell<Option<Arc<KnownPatches>>> = const { std::cell::RefCell::new(None) };
+    static REPORT: std::cell::RefCell<Option<DetailReport>> = const { std::cell::RefCell::new(None) };
+}
+
+/// One detail resolution in an export and the share of its pixels that got it.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetailShare {
+    pub km: f64,
+    pub share: f64,
+}
+
+/// What a detail-erosion export really contains (from a sample of its pixels): `km` is the
+/// coarsest resolution any pixel has, `levels` every resolution present, finest first.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetailReport {
+    pub km: f64,
+    pub levels: Vec<DetailShare>,
+}
+
+impl DetailReport {
+    fn from_coverage(c: &DetailCoverage) -> Option<Self> {
+        Some(Self {
+            km: c.coarsest_km()?,
+            levels: c
+                .levels
+                .iter()
+                .map(|&(km, share)| DetailShare { km, share })
+                .collect(),
+        })
+    }
 }
 
 /// Runs `f` (an export) with the host's solved detail patches of the world being exported:
 /// detail-erosion rasters seed their patch cache with them and, where the pixel size calls
-/// for a level finer than [`DETAIL_MAX_LEVEL`], use a high-detail region's patches where
-/// they exist (SPEC §8). Output equals a fresh solve wherever no region applies.
-pub fn with_known_patches<T>(known: Option<Arc<KnownPatches>>, f: impl FnOnce() -> T) -> T {
+/// for a level finer than [`DETAIL_MAX_LEVEL`], use high-detail regions' patches where they
+/// exist (SPEC §8). Output equals a fresh solve wherever no region applies. Also returns
+/// what the export's detail raster really contains (`None` without detail erosion).
+pub fn with_known_patches<T>(
+    known: Option<Arc<KnownPatches>>,
+    f: impl FnOnce() -> T,
+) -> (T, Option<DetailReport>) {
     let prev = KNOWN.with(|k| std::mem::replace(&mut *k.borrow_mut(), known));
-    struct Restore(Option<Arc<KnownPatches>>);
+    let prev_report = REPORT.with(|r| r.borrow_mut().take());
+    struct Restore(Option<Arc<KnownPatches>>, Option<DetailReport>);
     impl Drop for Restore {
         fn drop(&mut self) {
             let prev = self.0.take();
             KNOWN.with(|k| *k.borrow_mut() = prev);
+            let report = self.1.take();
+            REPORT.with(|r| *r.borrow_mut() = report);
         }
     }
-    let _restore = Restore(prev);
-    f()
+    let _restore = Restore(prev, prev_report);
+    let out = f();
+    let report = REPORT.with(|r| r.borrow_mut().take());
+    (out, report)
 }
+
+/// Pixels sampled per side when measuring an export's detail coverage.
+const COVERAGE_SAMPLES: u32 = 128;
 
 impl RasterSpec {
     pub fn new(projection: Projection, width: u32, height: u32) -> Self {
@@ -125,13 +168,32 @@ impl RasterSpec {
         let mut d = StreamingDetail::new(level, DETAIL_CAP_BYTES);
         if let Some(known) = KNOWN.with(|k| k.borrow().clone()) {
             let finer = detail_view::level_for_pixel_km(px, detail_view::REGION_LEVEL)
-                .and_then(|want| known.finest(want))
-                .filter(|&f| f > level);
-            d = d.with_known(known, finer);
+                .map(|want| known.finer_levels(level, want))
+                .unwrap_or_default();
+            d = d.with_known(known, &finer);
         }
         let km = d.res_km();
         self.detail = Some(DetailRef(Arc::new(d)));
         Some(km)
+    }
+
+    /// Which detail resolutions this raster's pixels get (a grid of up to
+    /// [`COVERAGE_SAMPLES`]² pixels), recorded for the enclosing [`with_known_patches`] and
+    /// returned. `None` without detail erosion.
+    pub fn report_detail(&self, world: &World) -> Option<DetailReport> {
+        let d = self.detail.as_ref()?;
+        let step = |n: u32| (n / COVERAGE_SAMPLES).max(1) as usize;
+        let mut points = Vec::new();
+        for y in (0..self.height).step_by(step(self.height)) {
+            for x in (0..self.width).step_by(step(self.width)) {
+                if let Some(p) = self.point(f64::from(x), f64::from(y)) {
+                    points.push(p);
+                }
+            }
+        }
+        let report = DetailReport::from_coverage(&d.0.coverage(world, &points))?;
+        REPORT.with(|r| *r.borrow_mut() = Some(report.clone()));
+        Some(report)
     }
 
     /// Sampler for this raster (with its detail source, if any).

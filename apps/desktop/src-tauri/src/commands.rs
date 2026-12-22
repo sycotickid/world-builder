@@ -441,7 +441,7 @@ pub async fn export_world(
         let start = Instant::now();
         app.state::<PathGrants>().check(&req.out_path)?;
         let s = app.state::<AppState>();
-        let (files, _) = job(&s, on_progress, |rep, flag| {
+        let exported = job(&s, on_progress, |rep, flag| {
             worldhost::export::run_cancellable(
                 &s,
                 &world_id,
@@ -452,8 +452,9 @@ pub async fn export_world(
             )
         })?;
         Ok(ExportResult {
-            files,
+            files: exported.files,
             millis: millis(start),
+            detail: exported.detail,
         })
     })
     .await
