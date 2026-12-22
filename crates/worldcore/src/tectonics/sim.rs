@@ -219,6 +219,17 @@ struct PlateStats {
 }
 
 pub type Mat3 = [[f64; 3]; 3];
+
+/// The stages of [`SimState::step_observed`], in the order they run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepStage {
+    Advect,
+    Interact,
+    Regularize,
+    Surface,
+    PlateEvents,
+}
+
 pub const IDENTITY: Mat3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
 /// Resample the reference crust every this many steps (and after plate events).
@@ -237,6 +248,10 @@ const LOWER_CRUST_FLOW_MYR: f64 = 250.0;
 const IDLE_BELT_FLOW_MYR: f64 = 70.0;
 /// Relaxation time (Myr) of an arc's thick crust once subduction beneath it has stopped.
 const RELIC_ARC_MYR: f64 = 45.0;
+/// Share of distal (far-field, flat-slab, retroarc) shortening a craton takes compared with
+/// ordinary continental crust: the thick, cold, depleted keel is far stronger, so the strain
+/// localizes in the mobile belts around it (Lenardic et al. 2003).
+const CRATON_WEAKNESS: f32 = 0.1;
 /// Crust thicker than this (km) spreads under its own weight even while convergence goes
 /// on: the hot, weak lower crust of a doubled orogen flows out sideways (gravitational
 /// collapse, channel flow), so plateaus such as Tibet stall near 70 km.
@@ -599,6 +614,18 @@ impl SimState {
 
     /// Advances one full time step.
     pub fn step(&mut self, mesh: &SphereMesh, params: &SimParams, key: Key) {
+        self.step_observed(mesh, params, key, |_, _| {});
+    }
+
+    /// Advances one full time step and hands the state to `observe` after each stage, so
+    /// diagnostics can attribute changes in the crust to the process that made them.
+    pub fn step_observed(
+        &mut self,
+        mesh: &SphereMesh,
+        params: &SimParams,
+        key: Key,
+        mut observe: impl FnMut(StepStage, &SimState),
+    ) {
         self.mantle_heat = params.mantle_heat;
         self.mantle_clock = super::secular::Clock::of(&params.world);
         let aged = super::secular::params_at(params, self.time_myr);
@@ -617,12 +644,16 @@ impl SimState {
             self.advect(mesh, dt / f64::from(nsub));
         }
         self.book(mesh, 0, &mut volume);
+        observe(StepStage::Advect, self);
         self.interact(mesh, params, k);
         self.book(mesh, 2, &mut volume);
+        observe(StepStage::Interact, self);
         self.regularize(mesh, params, k);
         self.book(mesh, 3, &mut volume);
+        observe(StepStage::Regularize, self);
         super::surface::step(self, mesh, params);
         self.book(mesh, 4, &mut volume);
+        observe(StepStage::Surface, self);
         self.write_back();
         let girdle = self.landmass_girdle(mesh, params.radius_km);
         self.track_supercontinent(mesh, &girdle, dt);
@@ -634,6 +665,7 @@ impl SimState {
             self.resample();
         }
         self.book(mesh, 6, &mut volume);
+        observe(StepStage::PlateEvents, self);
         self.step += 1;
         self.time_myr += dt;
     }
@@ -1232,6 +1264,8 @@ impl SimState {
             let weak = || {
                 if ct == CrustType::Orogen || ct == CrustType::Rift {
                     1.0
+                } else if ct == CrustType::Craton {
+                    CRATON_WEAKNESS
                 } else {
                     let q = math::scale(mesh.points[c], 6.0);
                     math::smoothstep(
@@ -1298,14 +1332,22 @@ impl SimState {
                 }
             }
             self.thick[c] = grown;
+            // Distal shortening builds intracontinental belts; it does not rework a craton,
+            // whose keel survives (only an arc or a suture at its margin turns it into belt
+            // crust), so cratons last for billions of years (Pearson et al. 2021).
+            let distal = far || flat[c] > 0.5 || (hop[c] >= 4 && retro[c] > 0.5);
             if collide[c] {
                 if ct.is_continental() && self.thick[c] > 40.0 {
                     self.crust[c] = CrustType::Orogen as u8;
                 }
             } else if ct == CrustType::Oceanic && self.thick[c] > 14.0 {
                 self.crust[c] = CrustType::VolcanicArc as u8; // island arc → accreted crust
-            } else if ct.is_continental() && ct != CrustType::Orogen && self.thick[c] > 38.0 {
-                self.crust[c] = if far || flat[c] > 0.5 || (hop[c] >= 4 && retro[c] > 0.5) {
+            } else if ct.is_continental()
+                && ct != CrustType::Orogen
+                && self.thick[c] > 38.0
+                && !(ct == CrustType::Craton && distal)
+            {
+                self.crust[c] = if distal {
                     CrustType::Orogen as u8
                 } else {
                     CrustType::VolcanicArc as u8
