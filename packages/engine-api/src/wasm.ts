@@ -8,6 +8,7 @@ import type {
   DetailStatus,
   EngineAPI,
   EngineInfo,
+  ExportDetail,
   ExportRequest,
   ExportResult,
   LayerId,
@@ -56,6 +57,7 @@ interface ExportBundle {
   files: string[];
   millis: number;
   download: { name: string; bytes: Uint8Array };
+  detail?: ExportDetail;
 }
 
 interface ProjectFileJson {
@@ -447,7 +449,7 @@ export class WasmEngine implements EngineAPI {
   async export(worldId: string, req: ExportRequest, onProgress: (e: ProgressEvent) => void): Promise<ExportResult> {
     const r = await this.call<ExportBundle>("export_world", [worldId, JSON.stringify(req)], onProgress);
     download(r.download.name, r.download.bytes);
-    return { files: r.files.length > 1 ? [r.download.name, ...r.files] : r.files, millis: r.millis };
+    return { files: r.files.length > 1 ? [r.download.name, ...r.files] : r.files, millis: r.millis, ...(r.detail ? { detail: r.detail } : {}) };
   }
 
   // ---- library: IndexedDB -----------------------------------------------------------------

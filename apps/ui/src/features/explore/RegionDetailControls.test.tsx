@@ -250,6 +250,12 @@ describe("export dialog high-detail row", () => {
     expect(useStore.getState().exportDraft.projection).toBe("equirectangular");
   });
 
+  it("says that a crop across the antimeridian cannot be exported yet", () => {
+    useStore.getState().setExport({ ...fine, crop: [179.8, 10, 180.2, 10.2] });
+    act(() => root.render(<ExportRegionDetail />));
+    expect(container.textContent).toContain("cannot cross the 180° meridian");
+  });
+
   it("says what the exported file contains", () => {
     useStore.getState().setExport(fine);
     useStore.setState({ exportResult: { files: ["h.png", "h.json"], millis: 1200, detail: { km: 0.25, levels: [{ km: 0.0625, share: 0.8 }, { km: 0.25, share: 0.2 }] } } });

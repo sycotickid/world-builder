@@ -52,6 +52,12 @@ export function ExportRegionDetail() {
     );
   }
 
+  if (area[2] > 180 || area[2] < area[0])
+    return (
+      <p className="hint warn" role="status">
+        Export crops cannot cross the 180° meridian yet: this crop would cover the whole width of the map. Export each side separately.
+      </p>
+    );
   const { ready: share, solving } = areaDetail(s.regions, s.worldId, area);
   const usesDetail = meta.opts.includes("detail");
   const px = exportPixelKm(d);

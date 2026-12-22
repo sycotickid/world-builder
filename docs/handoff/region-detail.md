@@ -5,30 +5,34 @@ Owner request: "an option to generate a high detail terrain for just that area" 
 
 ## Status
 
-Implemented, PR open against `master` (not merged; the owner reviews it). Design and measurements:
-`docs/design/region-detail.md`; SPEC §7.4 ("High-detail regions"), §8 and the changelog entry
-`v0.4.17-region-detail`.
+PR #26 against `master`, rebased on 0.16.13, in review (two cold + warm cycles; the coordinator
+merges). Design and measurements: `docs/design/region-detail.md`; SPEC §7.4 ("High-detail
+regions"), §8 and changelog v0.4.23. No engine bump: world output, goldens and default exports
+are unchanged.
 
-- 62.5 m cascade level (`detail_view::REGION_LEVEL = 3`) solved only inside user-picked boxes;
-  levels 0–2 unchanged (no ENGINE bump: world output, goldens and default exports are unchanged).
+- 62.5 m cascade level (`detail_view::REGION_LEVEL = 3`) solved only inside user-picked boxes.
 - Host: `DetailService::{plan_region, generate_region, remove_region, known_patches}`, region
-  jobs in the detail queue (parked while tile jobs run), pinned patches, progress in
-  `detailStatus().regions`. EngineAPI `detailRegionPlan/Generate/Remove` on Tauri and wasm.
-- Tiles z ≥ 11 blend the region level into the 250 m level (continuous at the edge); detail
-  exports ≤ 87.5 m/px use it where generated.
-- UI: Layers → Relief & view (current view or drawn rectangle, estimate, progress, cancel,
-  remove), map outlines, export dialog row.
-- Web fix found on the way: detail status polls (every second) counted as waiting calls and
-  restarted every wasm patch solve longer than ~0.85 s; polls are now `quiet` calls.
+  jobs in the detail queue (parked while tile jobs run), pinned patches with their own budget,
+  `ready` checked against the cache (re-queued if a patch is missing), `failed` with a reason,
+  regions removed with their world. EngineAPI `detailRegionPlan/Generate/Remove` on Tauri and
+  wasm; `ExportResult.detail` says what a detail export really contains.
+- Tiles z ≥ 11 and detail exports ≤ 87.5 m/px chain the region levels finest first.
+- UI: Layers → Relief & view (current view or drawn rectangle with mouse/pen/touch, estimate,
+  progress, cancel, remove, *Export this area*), map outlines, export dialog row that explains
+  every case where a file would not get the 62.5 m relief and offers the fix.
+- Cold review 1: all 20 findings fixed or answered (see the PR); decisions in the
+  coordinator's decision log.
 
 ## Owner decisions (defaults chosen)
 
 - Finest resolution 62.5 m (alternative 31.25 m: same cost per patch, 4× per area).
-- Limits: 200 km desktop / 100 km web per side; 640 / 192 MB for all regions' 62.5 m patches;
-  8 regions; regions are session state (not saved in the project).
+- Limits: 200 km desktop / 100 km web per side; 640 / 192 MB for all regions' patches; 8 regions;
+  regions are session state (not saved in the project).
+- Exports use only ready regions; `detailErosionKm` is the coarsest resolution in the file.
 
 ## Left
 
-- Alluvial fans / debris-flow channels at the region level (deposition at mountain fronts).
+- Alluvial fans / debris-flow channels at the region level.
 - River vector tiles from the region level (they use 250 m).
 - Saving regions with the project; IndexedDB patch cache on the web.
+- Export crops across the antimeridian (existing export limitation; the dialog says so).
