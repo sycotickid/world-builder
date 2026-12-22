@@ -121,8 +121,9 @@ const UNDERPLATE_MAX: f32 = 10.0;
 const PILE_MAX: f32 = 7000.0;
 /// E-folding time of the recent-flux memory (Myr).
 const FLUX_MYR: f64 = 4.0;
-/// Least eruption in a step (m) that counts as activity.
-const ACTIVE_M: f32 = 10.0;
+/// Least eruption rate (m/Myr) over a step that counts as activity: 10 m in a default
+/// 2 Myr step, the same rate at any step length.
+const ACTIVE_RATE: f32 = 5.0;
 /// Time (Myr) over which an extinct pile on continental crust is absorbed into the crust
 /// column (buried, intruded, metamorphosed; its load relaxes to isostatic compensation).
 const MATURE_MYR: f64 = 60.0;
@@ -677,7 +678,7 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams, arc_rate: &[f32
         if add <= 0.0 {
             continue;
         }
-        if add >= ACTIVE_M {
+        if add >= ACTIVE_RATE * dtf {
             v.since = 0.0;
         }
         // The pile's source: whatever built most of it (new material dominates a thin pile).
@@ -726,20 +727,20 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams, arc_rate: &[f32
         let share = spill[c] / nb.len() as f32;
         let src = st.volc[c].source;
         for &j in nb {
-            shed_onto(&mut st.volc[j as usize], share, src);
+            shed_onto(&mut st.volc[j as usize], share, src, dtf);
         }
     }
 }
 
 /// Lays `m` metres of lava and debris shed off an erupting edifice onto a flank parcel.
-/// The spill comes from this step's eruption, so a flank buried by at least `ACTIVE_M`
-/// of it was resurfaced now and its eruption clock restarts like the edifice's.
-fn shed_onto(v: &mut Volc, m: f32, src: u8) {
+/// The spill comes from this step of `dt` Myr's eruption, so a flank buried at least at
+/// `ACTIVE_RATE` was resurfaced now and its eruption clock restarts like the edifice's.
+fn shed_onto(v: &mut Volc, m: f32, src: u8, dt: f32) {
     v.pile = (v.pile + m).min(PILE_MAX);
     if v.source == Source::None as u8 {
         v.source = src;
     }
-    if m >= ACTIVE_M {
+    if m >= ACTIVE_RATE * dt {
         v.since = 0.0;
     }
 }
@@ -978,8 +979,10 @@ mod tests {
     #[test]
     fn flank_buried_by_spill_erupted_now() {
         let hotspot = Source::Hotspot as u8;
+        let dt = 2.0;
+        let active = ACTIVE_RATE * dt;
         let mut flank = Volc::NONE;
-        shed_onto(&mut flank, 400.0, hotspot);
+        shed_onto(&mut flank, 400.0, hotspot, dt);
         assert_eq!(flank.pile, 400.0);
         assert_eq!(flank.source, hotspot);
         assert_eq!(flank.since, 0.0);
@@ -990,7 +993,7 @@ mod tests {
             source: Source::Arc as u8,
             ..Volc::NONE
         };
-        shed_onto(&mut old, ACTIVE_M, hotspot);
+        shed_onto(&mut old, active, hotspot, dt);
         assert_eq!(old.since, 0.0);
         assert_eq!(old.source, Source::Arc as u8);
 
@@ -999,9 +1002,9 @@ mod tests {
             since: 120.0,
             ..Volc::NONE
         };
-        shed_onto(&mut dusted, 0.5 * ACTIVE_M, hotspot);
+        shed_onto(&mut dusted, 0.5 * active, hotspot, dt);
         assert_eq!(dusted.since, 120.0);
-        assert_eq!(dusted.pile, 900.0 + 0.5 * ACTIVE_M);
+        assert_eq!(dusted.pile, 900.0 + 0.5 * active);
 
         let mut full = Volc {
             pile: PILE_MAX,
@@ -1009,9 +1012,27 @@ mod tests {
             source: hotspot,
             ..Volc::NONE
         };
-        shed_onto(&mut full, 600.0, hotspot);
+        shed_onto(&mut full, 600.0, hotspot, dt);
         assert_eq!(full.pile, PILE_MAX);
         assert_eq!(full.since, 0.0);
+    }
+
+    #[test]
+    fn activity_threshold_is_a_rate() {
+        let hotspot = Source::Hotspot as u8;
+        let since_after = |rate: f32, dt: f32| {
+            let mut v = Volc {
+                pile: 900.0,
+                since: 120.0,
+                ..Volc::NONE
+            };
+            shed_onto(&mut v, rate * dt, hotspot, dt);
+            v.since
+        };
+        for dt in [0.5, 1.0, 2.0, 5.0, 10.0] {
+            assert_eq!(since_after(0.8 * ACTIVE_RATE, dt), 120.0, "dt {dt}");
+            assert_eq!(since_after(1.2 * ACTIVE_RATE, dt), 0.0, "dt {dt}");
+        }
     }
 
     #[test]

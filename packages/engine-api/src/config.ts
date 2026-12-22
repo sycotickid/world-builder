@@ -115,7 +115,7 @@ export interface WorldConfig {
 
 export function defaultConfig(): WorldConfig {
   return {
-    engineVersion: "0.16.12",
+    engineVersion: "0.16.13",
     seed: "terraforge",
     quality: "standard",
     planet: {
