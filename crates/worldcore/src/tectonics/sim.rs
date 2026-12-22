@@ -311,6 +311,8 @@ const RETROARC_PROFILE: [f32; 5] = [0.02, 0.10, 0.16, 0.14, 0.08];
 /// of the same plate (channel flow widening plateaus: Bird 1991, Clark & Royden 2000); the
 /// rest is lost from the column as before.
 const LATERAL_FLOW_SHARE: f32 = 0.5;
+/// Share of the smoothed uplift rate (`SimState::uplift`) kept per 2 Myr.
+const UPLIFT_KEEP_PER_2MYR: f64 = 0.6;
 /// Thickest continental crust (km): doubled crust under the greatest collisional
 /// plateaus (Tibet, ≈ 75–80 km).
 pub const MAX_THICKNESS: f32 = 80.0;
@@ -1345,6 +1347,8 @@ impl SimState {
         let ef = (1.0 - math::exp(-dt / 18.0)) as f32;
         let er = (1.0 - math::exp(-dt / RELIC_ARC_MYR)) as f32;
         let es = (1.0 - math::exp(-dt / 60.0)) as f32;
+        let uplift_keep = math::pow(UPLIFT_KEEP_PER_2MYR, dt / 2.0);
+        let (uplift_old, uplift_new) = (uplift_keep as f32, (1.0 - uplift_keep) as f32);
         let mut outflow = vec![0f32; n];
         for c in 0..n {
             let ct = CrustType::from_u8(self.crust[c]);
@@ -1412,7 +1416,8 @@ impl SimState {
             }
             self.age[c] += dt as f32;
             let dthick = ((self.thick[c] - before[c]) / dt as f32).max(0.0);
-            self.uplift[c] = 0.6 * self.uplift[c] + 0.4 * dthick * 150.0 / params.g_rel as f32;
+            self.uplift[c] =
+                uplift_old * self.uplift[c] + uplift_new * dthick * 150.0 / params.g_rel as f32;
         }
         self.spread_lower_crust(mesh, &outflow);
         self.boundary = info.kind;
@@ -3299,6 +3304,18 @@ mod tests {
             0.5,
             1,
         )
+    }
+
+    #[test]
+    fn uplift_memory_is_set_in_myr() {
+        let after = |dt: f64, myr: f64| {
+            let keep = math::pow(UPLIFT_KEEP_PER_2MYR, dt / 2.0);
+            (0..(myr / dt).round() as u32).fold(1.0, |rate, _| rate * keep)
+        };
+        assert!((after(1.0, 20.0) - after(5.0, 20.0)).abs() < 1e-9);
+        // At the default 2 Myr step the weights are exactly the old 0.6 / 0.4.
+        let keep = math::pow(UPLIFT_KEEP_PER_2MYR, 1.0);
+        assert_eq!((keep as f32, (1.0 - keep) as f32), (0.6, 0.4));
     }
 
     #[test]

@@ -15,9 +15,7 @@ use crate::math::{self, lerp, smoothstep};
 
 /// Volumetric heat capacity of sea water (J m⁻³ K⁻¹).
 pub const RHO_CP_WATER: f64 = 4.18e6;
-/// Reference ocean mixed layer (40 m of water), sea ice, and land effective heat capacities
-/// (J m⁻² K⁻¹).
-pub const C_OCEAN: f64 = RHO_CP_WATER * 40.0;
+/// Sea-ice and land effective heat capacities (J m⁻² K⁻¹).
 pub const C_ICE: f64 = 1.2e7;
 pub const C_LAND: f64 = 5.0e6;
 /// Surface albedo of an ice sheet.
@@ -162,11 +160,6 @@ pub const SEA_ICE_THICKNESS: f64 = 1.5;
 pub fn sea_ice_latent(t: f64) -> f64 {
     let x = ((t + 1.0) / -8.0).clamp(0.0, 1.0);
     ICE_FUSION * SEA_ICE_THICKNESS * 6.0 * x * (1.0 - x) / 8.0
-}
-
-#[inline]
-pub fn heat_capacity(t: f64, land: f64) -> f64 {
-    lerp(lerp(C_OCEAN, C_ICE, sea_ice(t)), C_LAND, land)
 }
 
 /// Converged seasonal cycle. Each coarse cell carries two surface tiles, land and ocean,
