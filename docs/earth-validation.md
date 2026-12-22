@@ -27,7 +27,7 @@ EARTH_PNG_DIR=some/dir cargo test --release -p terraforge-worldcore --test earth
 
 ## Results (Standard)
 
-| Metric | Engine 0.9.0 | 0.12.1 | 0.13.1 | 0.15.12 (current) | Observed |
+| Metric | Engine 0.9.0 | 0.12.1 | 0.13.1–0.16.8 | 0.16.9 (current) | Observed |
 |---|---|---|---|---|---|
 | Global mean T / P | 15.5 °C / 965 mm | 15.1 °C / 1015 mm | 14.8 °C / 997 mm | 14.8 °C / 973 mm | 14.2 °C / 983 mm |
 | Land mean T / P | 7.7 °C / 623 mm | 8.2 °C / 721 mm | 8.7 °C / 770 mm | 8.7 °C / 704 mm | 9.4 °C / 725 mm |
@@ -113,7 +113,13 @@ Peel's E share (12.8 %) excludes most of Antarctica, which is part of "all land"
     lows.
 
 
-### 0.15.12 (R12)
+### 0.16.9 (R12)
+
+Re-run on the 0.16.7 base before release: the Earth harness gives the same numbers as
+before the rebase on both sides (master 0.16.7 matches the 0.13.1 column, the branch the
+current one). R11 (0.16.8) changes only the plate history, which the Earth harness does not
+use.
+
 
 14. **Marine-inversion cap** (Klein & Hartmann 1993; Wood & Bretherton 2006; Garreaud et al.
     2010). Over the subtropical sea an inversion-strength proxy combines the coldness of the
@@ -186,14 +192,11 @@ Tried and rejected in this round (Earth harness, no gain or a regression):
   Hindu Kush, Tibet and coastal Alaska. Greenland is 91 % iced against 80 %.
 - E Antarctica lacks a "coreless" winter: autumn cools too slowly. Its precipitation is now
   126 mm (obs 168): the barrier keeps eddy-mixed vapour off the high plateau.
-- Procedural worlds: alpha's northern polar land ice stays at ≈ 11 % (46 % before engine
-  0.13.1); the marine and barrier terms do not change its summer warmth. Ice sheets are
-  bistable, so a few tenths of a kelvin decide whether a sheet survives; the research note
-  suggests starting the ice from the history's glacial state (hysteresis) instead.
-  Engine 0.15.12 also lowers southern polar land ice on alpha (100 → 76 %, mountain
-  glaciers around a 49 % sheet that is unchanged), beta (93 → 89 %, N 68 → 62 %) and
-  terraforge (81 → 78 %), and kepler's southern polar precipitation (229 → 171 mm, ice
-  unchanged at 100 %): high polar terrain receives less eddy-mixed vapour.
+- Procedural worlds (engine 0.16.8 → 0.16.9, Standard, polar land ice > 60° N / S):
+  terraforge 100 / 100 %, kepler 100 / 100 % and beta 100 / 100 % unchanged, alpha 75 / 98 →
+  74 / 98 %. Ice sheets are bistable, so a few tenths of a kelvin decide
+  whether a sheet survives; the research note suggests starting the ice from the history's
+  glacial state (hysteresis) instead.
 
 See also `docs/scorecard.md`: the Earth-likeness scorecard scores *generated* worlds (shape,
 rivers, climate shares, continent health) against Earth, with shape references computed from

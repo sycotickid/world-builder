@@ -55,6 +55,31 @@ fn stats(world: &World) {
         tot(3),
         cl.global_mean_c
     );
+    // Area-weighted annual surface temperature over all cells, over land, and the
+    // equator–pole contrast (|lat| < 10° minus |lat| > 60°, land and sea together).
+    let band_mean = |lo: usize, hi: usize| {
+        let (a, t) = s[lo..hi].iter().fold((0.0, 0.0), |acc, v| {
+            (acc.0 + v[0] + v[3], acc.1 + v[2] + v[5])
+        });
+        t / a
+    };
+    let (mut ta, mut tl, mut al) = (0.0, 0.0, 0.0);
+    for v in &s {
+        ta += v[2] + v[5];
+        tl += v[2];
+        al += v[0];
+    }
+    let pole = 0.5 * (band_mean(0, 3) + band_mean(15, 18));
+    eprintln!(
+        "[metrics] T surface {:.2} C, land {:.2} C, equator {:.2} C, poles {:.2} C, equator-pole {:.2} K | P all {:.0} land {:.0} mm",
+        ta / ga,
+        tl / al,
+        band_mean(8, 10),
+        pole,
+        band_mean(8, 10) - pole,
+        gp / ga,
+        tot(0)
+    );
     eprintln!("band        landfrac  P_land  T_land   P_ocean T_ocean  z_land  Trange_land");
     for (b, v) in s.iter().enumerate().rev() {
         let d = |x: f64, w: f64| if w > 0.0 { x / w } else { f64::NAN };
