@@ -22,9 +22,10 @@ pub struct QuickClimate {
 
 const NB: usize = 90;
 /// Albedo offset (K) for the annual model: absorbed sunlight is dominated by the snow-free
-/// summer half-year, so albedo is evaluated slightly warmer than the annual mean. Calibrated
-/// against the seasonal model (Earth defaults).
-const ANNUAL_ALBEDO_OFFSET: f64 = 2.0;
+/// summer half-year, when the shallow summer mixed layer keeps the sea surface warm, so
+/// albedo is evaluated warmer than the annual mean. Calibrated against the seasonal model
+/// (Earth defaults).
+const ANNUAL_ALBEDO_OFFSET: f64 = 6.5;
 
 /// Zonal EBM in 2° bands: returns band temperatures (sea-level equivalent, °C).
 pub fn zonal_ebm(

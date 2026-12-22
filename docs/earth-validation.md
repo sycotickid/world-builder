@@ -27,32 +27,32 @@ EARTH_PNG_DIR=some/dir cargo test --release -p terraforge-worldcore --test earth
 
 ## Results (Standard)
 
-| Metric | Engine 0.9.0 | 0.12.1 | 0.13.1–0.16.8 | 0.16.9 | 0.16.10 (current) | Observed |
-|---|---|---|---|---|---|---|
-| Global mean T / P | 15.5 °C / 965 mm | 15.1 °C / 1015 mm | 14.8 °C / 997 mm | 14.8 °C / 973 mm | 15.1 °C / 980 mm | 14.2 °C / 983 mm |
-| Land mean T / P | 7.7 °C / 623 mm | 8.2 °C / 721 mm | 8.7 °C / 770 mm | 8.7 °C / 704 mm | 9.2 °C / 707 mm | 9.4 °C / 725 mm |
-| Zonal RMSE T (all / land) | 2.70 / 3.99 K | 1.75 / 1.97 K | 1.75 / 1.92 K | 1.74 / 1.95 K | 1.66 / 1.67 K | – |
-| Zonal RMSE P (all / land) | 432 / 221 mm | 398 / 245 mm | 335 / 215 mm | 328 / 183 mm | 334 / 178 mm | – |
-| Land P 40–50°N, ratio to obs | – | – | 1.81 | 1.49 | 1.46 | 1 |
-| Polar P >60°N / >60°S (all surfaces), ratio to obs | 0.39 / 0.37 | 0.58 / 0.55 | 0.51 / 0.49 | 0.52 / 0.54 | 0.51 / 0.53 | 1 |
-| Monsoon rain-peak lag, mean of 5 regions | +0.78 mo | −0.12 mo | −0.11 mo | −0.14 mo | −0.15 mo | 0 |
-| India / Amazon annual P | – | 521 / 1121 mm | 634 / 1269 mm | 615 / 1393 mm | 601 / 1386 mm | 1124 / 2303 mm |
-| Namib / Atacama annual P (coast boxes) | – | – | 508 / 458 mm | 81 / 153 mm | 99 / 169 mm | ≈ 100 / 30 mm |
-| SE China / SE USA / E Australia annual P | – | – | 393 / 471 / 360 mm | 391 / 399 / 353 mm | 398 / 447 / 381 mm | ≈ 1500 / 1300 / 1000 mm |
-| Siberia / Canada / Mediterranean annual P | – | – | 592 / 758 / 1070 mm | 513 / 688 / 1001 mm | 490 / 647 / 1008 mm | 384 / 458 / 678 mm |
-| Sahara annual P / Jul T | – | 162 mm / 25 °C | 165 mm / 29 °C | 153 mm / 29 °C | 153 mm / 29 °C | 39 mm / 33 °C |
-| Tibet Jan T / annual P | – | −19 °C / – | −14 °C / 373 mm | −14 °C / 202 mm | −13 °C / 218 mm | −14 °C / 336 mm |
-| W Europe Jan T | – | −4 °C | −5 °C | −5 °C | −5 °C | 1 °C |
-| Köppen A / B / C / D / E (% of all land) | 14.0 / 31.1 / 9.7 / 27.9 / 17.4 | 16.5 / 29.3 / 11.3 / 24.9 / 18.0 | 18.5 / 28.5 / 9.6 / 24.9 / 18.6 | 18.3 / 31.6 / 8.3 / 23.6 / 18.1 | 18.4 / 31.1 / 8.8 / 24.6 / 17.0 | 19.0 / 30.2 / 13.4 / 24.6 / 12.8 |
-| BW / BS / BWh / Cs | 18.8 / 12.3 / – / 1.0 | 15.1 / 14.2 / 13.2 / 1.5 | 15.9 / 12.6 / 15.3 / 2.4 | 18.7 / 12.9 / 17.0 / 2.1 | 17.8 / 13.3 / 16.4 / 2.1 | BWh 14.2 |
-| Antarctica / Greenland ice cover | 81.5 % / 70.8 % | 100 % / 91 % | 100 % / 91 % | 100 % / 91 % | 100 % / 75 % | 99.7 % / ≈ 80 % |
-| Ice outside Antarctica and Greenland | – | 1.38 % of land | 1.29 % of land | 1.15 % of land | 0.23 % of land | ≈ 0.3 % |
-| Land runoff (mm/yr) / runoff ratio | – | – | – | 296 / 0.42 (bucket: 256 / 0.36) | 294 / 0.42 | ≈ 270 / 0.35 |
-| SST anomaly: Gulf Stream / NE Atlantic / Peru / Benguela | – | ≈ 0 everywhere | +3.1 / +5.1 / −3.5 / −3.7 K | unchanged | +3.1 / +5.0 / −3.5 / −3.5 K | warm / warm / cold / cold |
-| Climate stage time (Standard) | ≈ 2.5–3.4 s | ≈ 2.9 s | ≈ 3.5–3.8 s | see PR (machine shared) | not measured (machine shared) | budget 8 s |
+| Metric | Engine 0.9.0 | 0.12.1 | 0.13.1–0.16.8 | 0.16.9 | 0.16.10 | 0.16.12 (current) | Observed |
+|---|---|---|---|---|---|---|---|
+| Global mean T / P | 15.5 °C / 965 mm | 15.1 °C / 1015 mm | 14.8 °C / 997 mm | 14.8 °C / 973 mm | 15.1 °C / 980 mm | 14.2 °C / 946 mm | 14.2 °C / 983 mm |
+| Land mean T / P | 7.7 °C / 623 mm | 8.2 °C / 721 mm | 8.7 °C / 770 mm | 8.7 °C / 704 mm | 9.2 °C / 707 mm | 8.2 °C / 693 mm | 9.4 °C / 725 mm |
+| Zonal RMSE T (all / land) | 2.70 / 3.99 K | 1.75 / 1.97 K | 1.75 / 1.92 K | 1.74 / 1.95 K | 1.66 / 1.67 K | 1.26 / 1.97 K | – |
+| Zonal RMSE P (all / land) | 432 / 221 mm | 398 / 245 mm | 335 / 215 mm | 328 / 183 mm | 334 / 178 mm | 291 / 162 mm | – |
+| Land P 40–50°N, ratio to obs | – | – | 1.81 | 1.49 | 1.46 | 1.38 | 1 |
+| Polar P >60°N / >60°S (all surfaces), ratio to obs | 0.39 / 0.37 | 0.58 / 0.55 | 0.51 / 0.49 | 0.52 / 0.54 | 0.51 / 0.53 | 0.48 / 0.50 | 1 |
+| Monsoon rain-peak lag, mean of 5 regions | +0.78 mo | −0.12 mo | −0.11 mo | −0.14 mo | −0.15 mo | −0.33 mo | 0 |
+| India / Amazon annual P | – | 521 / 1121 mm | 634 / 1269 mm | 615 / 1393 mm | 601 / 1386 mm | 629 / 1273 mm | 1124 / 2303 mm |
+| Namib / Atacama annual P (coast boxes) | – | – | 508 / 458 mm | 81 / 153 mm | 99 / 169 mm | 139 / 259 mm | ≈ 100 / 30 mm |
+| SE China / SE USA / E Australia annual P | – | – | 393 / 471 / 360 mm | 391 / 399 / 353 mm | 398 / 447 / 381 mm | 449 / 427 / 375 mm | ≈ 1500 / 1300 / 1000 mm |
+| Siberia / Canada / Mediterranean annual P | – | – | 592 / 758 / 1070 mm | 513 / 688 / 1001 mm | 490 / 647 / 1008 mm | 466 / 607 / 999 mm | 384 / 458 / 678 mm |
+| Sahara annual P / Jul T | – | 162 mm / 25 °C | 165 mm / 29 °C | 153 mm / 29 °C | 153 mm / 29 °C | 232 mm / 28 °C | 39 mm / 33 °C |
+| Tibet Jan T / annual P | – | −19 °C / – | −14 °C / 373 mm | −14 °C / 202 mm | −13 °C / 218 mm | −15 °C / 201 mm | −14 °C / 336 mm |
+| W Europe Jan T | – | −4 °C | −5 °C | −5 °C | −5 °C | −5 °C | 1 °C |
+| Köppen A / B / C / D / E (% of all land) | 14.0 / 31.1 / 9.7 / 27.9 / 17.4 | 16.5 / 29.3 / 11.3 / 24.9 / 18.0 | 18.5 / 28.5 / 9.6 / 24.9 / 18.6 | 18.3 / 31.6 / 8.3 / 23.6 / 18.1 | 18.4 / 31.1 / 8.8 / 24.6 / 17.0 | 18.0 / 28.7 / 11.8 / 26.5 / 15.1 | 19.0 / 30.2 / 13.4 / 24.6 / 12.8 |
+| BW / BS / BWh / Cs | 18.8 / 12.3 / – / 1.0 | 15.1 / 14.2 / 13.2 / 1.5 | 15.9 / 12.6 / 15.3 / 2.4 | 18.7 / 12.9 / 17.0 / 2.1 | 17.8 / 13.3 / 16.4 / 2.1 | 14.4 / 14.3 / 13.1 / 2.9 | BWh 14.2 |
+| Antarctica / Greenland ice cover | 81.5 % / 70.8 % | 100 % / 91 % | 100 % / 91 % | 100 % / 91 % | 100 % / 75 % | 100 % / 73 % | 99.7 % / ≈ 80 % |
+| Ice outside Antarctica and Greenland | – | 1.38 % of land | 1.29 % of land | 1.15 % of land | 0.23 % of land | 0.19 % of land | ≈ 0.3 % |
+| Land runoff (mm/yr) / runoff ratio | – | – | – | 296 / 0.42 (bucket: 256 / 0.36) | 294 / 0.42 | 285 / 0.41 | ≈ 270 / 0.35 |
+| SST anomaly: Gulf Stream / NE Atlantic / Peru / Benguela | – | ≈ 0 everywhere | +3.1 / +5.1 / −3.5 / −3.7 K | unchanged | +3.1 / +5.0 / −3.5 / −3.5 K | +3.0 / +4.8 / −3.6 / −3.6 K | warm / warm / cold / cold |
+| Climate stage time (Standard) | ≈ 2.5–3.4 s | ≈ 2.9 s | ≈ 3.5–3.8 s | see PR (machine shared) | not measured (machine shared) | see PR (machine shared) | budget 8 s |
 
 Peel's E share (12.8 %) excludes most of Antarctica, which is part of "all land" here. The
-"excl. Antarctica" column gives E 10.2 %.
+"excl. Antarctica" column gives E 6.3 % at 0.16.12 (8.5 % at 0.16.10).
 
 ## What changed
 
@@ -190,6 +190,35 @@ points), a winter-only deep mixed layer (energy rectification runaway), a lower
 forest–snow threshold (no gain), a stricter fog gate (wetter Namib/Atacama, B −0.2), and an
 albedo share from the local margin distance (polar sheets collapse).
 
+### 0.16.12 (R12c, seasonal ocean mixed layer; `docs/research/r12c-seasonal-mixed-layer.md`)
+
+24. **Seasonal mixed layer with entrainment** (Kraus & Turner 1967; de Boyer Montégut et
+    al. 2004; Alexander & Deser 1995). The ocean tile's layer is 40 m in the tropics and,
+    outside them, 20 m in summer (50 m poleward of 55° under circumpolar westerlies) and
+    200 m in winter at 40–60°, deepened by up to 250 m where the ocean heat transport heats
+    the sea. A subsurface reservoir down to the winter depth keeps the water the layer
+    leaves in spring and returns it in autumn (heat conserved).
+25. **Latent heat of seasonal sea ice** (1.5 m of ice spread over the −1 to −9 °C range of
+    the ice cover as an apparent heat capacity).
+26. **Recalibration.** The seasonal layer warms the planet by ≈ 1.5 K (less winter sea
+    ice, warmer summer seas), so OLR `A` goes 225.5 → 228.5 W/m² (global mean 15.1 →
+    14.2 °C, obs 14.2). The quick annual model's albedo offset goes 2 → 6.5 K so it stays
+    within 1.2 K of the seasonal model (13.0 vs 14.2 °C on the test world).
+
+Effect (0.16.10 → 0.16.12): Köppen C 8.8 → 11.8 %, E 17.0 → 15.1 % (ET 6.5 → 4.7), B 31.1 →
+28.7 %, D 24.6 → 26.5 %; zonal T RMSE all 1.66 → 1.26 K but land 1.67 → 1.97 K (land is
+now ≈ 0.6 K too cold, the ocean no longer too warm); Greenland 75 → 73 %; Norwegian Sea Jan
+−8.9 → −10.4 °C; Namib/Atacama 99/169 → 139/259 mm (warmer summer upwelling seas, Peru Jan
+24.6 °C vs 21 observed).
+
+Tried and rejected in this round: a uniform 20 m summer layer in both hemispheres (warms
+the Southern Ocean summer: Antarctica 100 → 84 % iced, Greenland 53 %); a 40–50 m summer
+layer poleward of 40° in both hemispheres (ET back to 7 %, E 17.5 %); OLR `A` +2 instead of
++3 W/m² (Greenland 62 %); 3 m of sea-ice latent heat (E 17.8 %); putting the ocean
+heat-transport heating into the subsurface reservoir in proportion to its thickness, so
+it surfaces by winter entrainment (no measurable change: the Nordic Seas lack annual heat,
+not winter storage).
+
 ## Known remaining biases
 
 - India (≈ 615 vs 1124 mm) and the Amazon (≈ 1390 vs 2300 mm) are still too dry. The
@@ -211,23 +240,26 @@ albedo share from the local margin distance (polar sheets collapse).
 - The Atacama box (153 mm) includes the Andean west slope and the Altiplano edge, which
   still get 90–250 mm (observed ≈ 10–50 on the slope). The Namib plateau east of 15°E is now
   somewhat too dry (60–150 vs ≈ 150–350 mm).
-- Köppen C is 8.8 % (observed 13.4 %) and B 31.1 % (30.2 %). The humid east coasts that
+- Köppen C is 11.8 % (observed 13.4 %) and B 28.7 % (30.2 %). The humid east coasts that
   should carry most of C are still too dry, and W European and Mediterranean winters are
   too cold (Df instead of Cf).
-- Köppen E is 17.0 % (observed 12.8 %, with Antarctica's place in Peel's denominator
-  unclear). Most of the excess is ET at 60–70°N (≈ 4.6 % of all land): summers 5–9 °C
-  too cold in Alaska, NE Siberia, NW Canada and Scandinavia, next to marginal seas that
-  freeze in the model (North Sea and Baltic −9 °C in March). A seasonal mixed layer with
-  winter entrainment is the next step.
+- Köppen E is 15.1 % (observed 12.8 %, with Antarctica's place in Peel's denominator
+  unclear; excluding Antarctica the model has 6.3 %). ET is 4.7 % of all land. The
+  seasonal mixed layer warmed the 60–70°N summers; the marginal seas still freeze in
+  winter (Baltic −15 °C in February in the ocean tile).
 - Midlatitude land (40–50°N) is still ≈ 1.5× too wet; the Mediterranean (≈ 1000 vs
   680 mm) keeps too much summer rain (no Rossby-wave descent west of the Asian monsoon).
-- W Europe winters are still ≈ 6 K too cold (lowland Jan −4 °C, Mar −7 °C). The North
-  Sea and Baltic freeze in the 40 m mixed layer, and the Eurasian thermal high reaches
-  too far west. The Norwegian Sea is now −9 °C in Jan (7 °C observed), up from −16 °C.
-- Greenland is 75 % iced (≈ 80 % observed); ice outside the two big sheets covers 0.23 %
-  of land (≈ 0.3 %).
-- The global mean T is 15.1 °C (14.2 observed), 0.3 K warmer than before: less ice and
-  sea-ice albedo.
+- W Europe winters are still ≈ 6 K too cold (lowland Jan −5 °C). The Norwegian Sea is
+  −10 °C in Jan (7 °C observed). With the seasonal mixed layer this is clearly an
+  annual-mean heat deficit of the Nordic Seas, not missing winter storage: their ocean
+  heat-transport heating is ≈ 25–30 W/m², against ≈ 70–100 W/m² observed, and cold-air
+  outbreaks from Greenland and Scandinavia freeze the 200 m winter layer. The Eurasian
+  thermal high also reaches too far west.
+- Greenland is 73 % iced (≈ 80 % observed), and very sensitive to the summer seas
+  around it (62 % with OLR `A` 0.5 W/m² lower); ice outside the two big sheets covers
+  0.19 % of land (≈ 0.3 %).
+- The global mean T is 14.2 °C (14.2 observed) after the OLR recalibration, but land
+  is ≈ 1.2 K too cold (8.2 vs 9.4 °C) and the ocean slightly warm.
 - E Antarctica lacks a "coreless" winter: autumn cools too slowly. Its precipitation is now
   125 mm (obs 168): the barrier keeps eddy-mixed vapour off the high plateau.
 - Procedural worlds (engine 0.16.9 → 0.16.10, Standard, polar land ice > 60° N / S):

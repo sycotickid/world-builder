@@ -398,15 +398,13 @@ pub fn simulate_with(world: &World, ctx: &Ctx, opts: &Options) -> StageResult<Cl
         ocean_flux: vec![0.0; nc],
         ice: vec![0.0; nc],
         forest: vec![0.0; nc],
+        channel: [false; 2],
     };
     let ocean_c: Vec<bool> = land_c.iter().map(|&l| l < 0.5).collect();
     let hadley0 = circulation::belts(cfg, circulation::CONTRAST_EARTH).hadley_deg;
-    let dk = ebm::edge_diffusivity(
-        cgeo,
-        s.rad.diffusivity,
-        hadley0,
-        ocean::overturning(cgeo, &ocean_c),
-    );
+    let overturning = ocean::overturning(cgeo, &ocean_c);
+    surf.channel = [!overturning[0], !overturning[1]];
+    let dk = ebm::edge_diffusivity(cgeo, s.rad.diffusivity, hadley0, overturning);
     ctx.report(stage, 0.05);
     ctx.check()?;
 
