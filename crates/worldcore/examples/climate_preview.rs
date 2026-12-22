@@ -413,6 +413,49 @@ fn seed_qa(world: &World) {
             );
         }
     }
+    // Land share per |latitude| band, with the Köppen E share of each band and how much of
+    // that E land carries an ice sheet (separates "too much polar land" from "too cold").
+    let mut bands = [[0.0f64; 4]; 6];
+    for c in 0..n {
+        if !world.is_land(c) {
+            continue;
+        }
+        let (lat, _) = math::to_lat_lon(mesh.points[c]);
+        let b = match lat.abs() {
+            l if l < 30.0 => 0,
+            l if l < 45.0 => 1,
+            l if l < 55.0 => 2,
+            l if l < 65.0 => 3,
+            l if l < 75.0 => 4,
+            _ => 5,
+        };
+        let a = mesh.area[c];
+        bands[b][0] += a;
+        if life.koppen[c] >= koppen::ET && life.koppen[c] != koppen::KOPPEN_OCEAN {
+            bands[b][1] += a;
+            if cl.ice_thickness.get(c).is_some_and(|&h| h > 0.0) {
+                bands[b][2] += a;
+            }
+        }
+        if (koppen::DSA..=koppen::DFD).contains(&life.koppen[c]) {
+            bands[b][3] += a;
+        }
+    }
+    let mut line = String::from("[qa] |lat| bands land%/E%/iceE%/D%:");
+    for (label, v) in ["0-30", "30-45", "45-55", "55-65", "65-75", "75-90"]
+        .iter()
+        .zip(&bands)
+    {
+        let pct = |x: f64| 100.0 * x / v[0].max(1e-12);
+        line += &format!(
+            " {label} {:.0}/{:.0}/{:.0}/{:.0}",
+            100.0 * v[0] / land,
+            pct(v[1]),
+            pct(v[2]),
+            pct(v[3])
+        );
+    }
+    eprintln!("{line}");
     let share = |x: f64| 100.0 * x / land;
     eprintln!(
         "[qa] Koppen groups A {:.1}% B {:.1}% C {:.1}% D {:.1}% E {:.1}% (ET {:.1}% EF {:.1}%)",

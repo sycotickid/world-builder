@@ -401,7 +401,12 @@ pub fn simulate_with(world: &World, ctx: &Ctx, opts: &Options) -> StageResult<Cl
     };
     let ocean_c: Vec<bool> = land_c.iter().map(|&l| l < 0.5).collect();
     let hadley0 = circulation::belts(cfg, circulation::CONTRAST_EARTH).hadley_deg;
-    let dk = ebm::edge_diffusivity(cgeo, s.rad.diffusivity, hadley0);
+    let dk = ebm::edge_diffusivity(
+        cgeo,
+        s.rad.diffusivity,
+        hadley0,
+        ocean::overturning(cgeo, &ocean_c),
+    );
     ctx.report(stage, 0.05);
     ctx.check()?;
 

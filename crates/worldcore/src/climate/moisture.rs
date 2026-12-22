@@ -56,6 +56,8 @@ const BARRIER_H: f64 = 1500.0;
 /// mean, and per unit of subsidence divergence in units of `SUBSIDENCE_DIV` (max 3).
 const INV_COLD: f64 = 1.0;
 const INV_SUBSIDE: f64 = 1.5;
+/// Sea-surface coldness (K below the zonal mean) over which the subsidence term turns on.
+const INV_COLD_GATE: f64 = 2.0;
 /// Inversion strength (K) above which onshore rain is capped, and the e-folding of the cap.
 const INV_ONSET: f64 = 1.5;
 const INV_SCALE: f64 = 1.2;
@@ -283,7 +285,11 @@ pub fn simulate(inp: &MoistureInput) -> MoistureOutput {
                 // the stability anomaly is the coldness of the sea against the zonal mean.
                 let inv_src = if land < 0.5 {
                     let sub = (div / SUBSIDENCE_DIV).clamp(0.0, 3.0);
-                    (INV_COLD * cold.max(0.0) + INV_SUBSIDE * sub)
+                    // Subsidence deepens the inversion only over water colder than the zonal
+                    // mean: over warm water the boundary layer convects through it (no
+                    // stratocumulus deck on the western sides of the oceans).
+                    let upwelled = smoothstep(0.0, INV_COLD_GATE, cold);
+                    (INV_COLD * cold.max(0.0) + INV_SUBSIDE * sub * upwelled)
                         * smoothstep(3.0, 10.0, lat.abs())
                         * smoothstep(42.0, 30.0, lat.abs())
                 } else {

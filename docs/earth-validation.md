@@ -27,29 +27,29 @@ EARTH_PNG_DIR=some/dir cargo test --release -p terraforge-worldcore --test earth
 
 ## Results (Standard)
 
-| Metric | Engine 0.9.0 | 0.12.1 | 0.13.1–0.16.8 | 0.16.9 (current) | Observed |
-|---|---|---|---|---|---|
-| Global mean T / P | 15.5 °C / 965 mm | 15.1 °C / 1015 mm | 14.8 °C / 997 mm | 14.8 °C / 973 mm | 14.2 °C / 983 mm |
-| Land mean T / P | 7.7 °C / 623 mm | 8.2 °C / 721 mm | 8.7 °C / 770 mm | 8.7 °C / 704 mm | 9.4 °C / 725 mm |
-| Zonal RMSE T (all / land) | 2.70 / 3.99 K | 1.75 / 1.97 K | 1.75 / 1.92 K | 1.74 / 1.95 K | – |
-| Zonal RMSE P (all / land) | 432 / 221 mm | 398 / 245 mm | 335 / 215 mm | 328 / 183 mm | – |
-| Land P 40–50°N, ratio to obs | – | – | 1.81 | 1.49 | 1 |
-| Polar P >60°N / >60°S (all surfaces), ratio to obs | 0.39 / 0.37 | 0.58 / 0.55 | 0.51 / 0.49 | 0.52 / 0.54 | 1 |
-| Monsoon rain-peak lag, mean of 5 regions | +0.78 mo | −0.12 mo | −0.11 mo | −0.14 mo | 0 |
-| India / Amazon annual P | – | 521 / 1121 mm | 634 / 1269 mm | 615 / 1393 mm | 1124 / 2303 mm |
-| Namib / Atacama annual P (coast boxes) | – | – | 508 / 458 mm | 81 / 153 mm | ≈ 100 / 30 mm |
-| SE China / SE USA / E Australia annual P | – | – | 393 / 471 / 360 mm | 391 / 399 / 353 mm | ≈ 1500 / 1300 / 1000 mm |
-| Siberia / Canada / Mediterranean annual P | – | – | 592 / 758 / 1070 mm | 513 / 688 / 1001 mm | 384 / 458 / 678 mm |
-| Sahara annual P / Jul T | – | 162 mm / 25 °C | 165 mm / 29 °C | 153 mm / 29 °C | 39 mm / 33 °C |
-| Tibet Jan T / annual P | – | −19 °C / – | −14 °C / 373 mm | −14 °C / 202 mm | −14 °C / 336 mm |
-| W Europe Jan T | – | −4 °C | −5 °C | −5 °C | 1 °C |
-| Köppen A / B / C / D / E (% of all land) | 14.0 / 31.1 / 9.7 / 27.9 / 17.4 | 16.5 / 29.3 / 11.3 / 24.9 / 18.0 | 18.5 / 28.5 / 9.6 / 24.9 / 18.6 | 18.3 / 31.6 / 8.3 / 23.6 / 18.1 | 19.0 / 30.2 / 13.4 / 24.6 / 12.8 |
-| BW / BS / BWh / Cs | 18.8 / 12.3 / – / 1.0 | 15.1 / 14.2 / 13.2 / 1.5 | 15.9 / 12.6 / 15.3 / 2.4 | 18.7 / 12.9 / 17.0 / 2.1 | BWh 14.2 |
-| Antarctica / Greenland ice cover | 81.5 % / 70.8 % | 100 % / 91 % | 100 % / 91 % | 100 % / 91 % | 99.7 % / ≈ 80 % |
-| Ice outside Antarctica and Greenland | – | 1.38 % of land | 1.29 % of land | 1.15 % of land | ≈ 0.3 % |
-| Land runoff (mm/yr) / runoff ratio | – | – | – | 296 / 0.42 (bucket: 256 / 0.36) | ≈ 270 / 0.35 |
-| SST anomaly: Gulf Stream / NE Atlantic / Peru / Benguela | – | ≈ 0 everywhere | +3.1 / +5.1 / −3.5 / −3.7 K | unchanged | warm / warm / cold / cold |
-| Climate stage time (Standard) | ≈ 2.5–3.4 s | ≈ 2.9 s | ≈ 3.5–3.8 s | see PR (machine shared) | budget 8 s |
+| Metric | Engine 0.9.0 | 0.12.1 | 0.13.1–0.16.8 | 0.16.9 | 0.16.10 (current) | Observed |
+|---|---|---|---|---|---|---|
+| Global mean T / P | 15.5 °C / 965 mm | 15.1 °C / 1015 mm | 14.8 °C / 997 mm | 14.8 °C / 973 mm | 15.1 °C / 980 mm | 14.2 °C / 983 mm |
+| Land mean T / P | 7.7 °C / 623 mm | 8.2 °C / 721 mm | 8.7 °C / 770 mm | 8.7 °C / 704 mm | 9.2 °C / 707 mm | 9.4 °C / 725 mm |
+| Zonal RMSE T (all / land) | 2.70 / 3.99 K | 1.75 / 1.97 K | 1.75 / 1.92 K | 1.74 / 1.95 K | 1.66 / 1.67 K | – |
+| Zonal RMSE P (all / land) | 432 / 221 mm | 398 / 245 mm | 335 / 215 mm | 328 / 183 mm | 334 / 178 mm | – |
+| Land P 40–50°N, ratio to obs | – | – | 1.81 | 1.49 | 1.46 | 1 |
+| Polar P >60°N / >60°S (all surfaces), ratio to obs | 0.39 / 0.37 | 0.58 / 0.55 | 0.51 / 0.49 | 0.52 / 0.54 | 0.51 / 0.53 | 1 |
+| Monsoon rain-peak lag, mean of 5 regions | +0.78 mo | −0.12 mo | −0.11 mo | −0.14 mo | −0.15 mo | 0 |
+| India / Amazon annual P | – | 521 / 1121 mm | 634 / 1269 mm | 615 / 1393 mm | 601 / 1386 mm | 1124 / 2303 mm |
+| Namib / Atacama annual P (coast boxes) | – | – | 508 / 458 mm | 81 / 153 mm | 99 / 169 mm | ≈ 100 / 30 mm |
+| SE China / SE USA / E Australia annual P | – | – | 393 / 471 / 360 mm | 391 / 399 / 353 mm | 398 / 447 / 381 mm | ≈ 1500 / 1300 / 1000 mm |
+| Siberia / Canada / Mediterranean annual P | – | – | 592 / 758 / 1070 mm | 513 / 688 / 1001 mm | 490 / 647 / 1008 mm | 384 / 458 / 678 mm |
+| Sahara annual P / Jul T | – | 162 mm / 25 °C | 165 mm / 29 °C | 153 mm / 29 °C | 153 mm / 29 °C | 39 mm / 33 °C |
+| Tibet Jan T / annual P | – | −19 °C / – | −14 °C / 373 mm | −14 °C / 202 mm | −13 °C / 218 mm | −14 °C / 336 mm |
+| W Europe Jan T | – | −4 °C | −5 °C | −5 °C | −5 °C | 1 °C |
+| Köppen A / B / C / D / E (% of all land) | 14.0 / 31.1 / 9.7 / 27.9 / 17.4 | 16.5 / 29.3 / 11.3 / 24.9 / 18.0 | 18.5 / 28.5 / 9.6 / 24.9 / 18.6 | 18.3 / 31.6 / 8.3 / 23.6 / 18.1 | 18.4 / 31.1 / 8.8 / 24.6 / 17.0 | 19.0 / 30.2 / 13.4 / 24.6 / 12.8 |
+| BW / BS / BWh / Cs | 18.8 / 12.3 / – / 1.0 | 15.1 / 14.2 / 13.2 / 1.5 | 15.9 / 12.6 / 15.3 / 2.4 | 18.7 / 12.9 / 17.0 / 2.1 | 17.8 / 13.3 / 16.4 / 2.1 | BWh 14.2 |
+| Antarctica / Greenland ice cover | 81.5 % / 70.8 % | 100 % / 91 % | 100 % / 91 % | 100 % / 91 % | 100 % / 75 % | 99.7 % / ≈ 80 % |
+| Ice outside Antarctica and Greenland | – | 1.38 % of land | 1.29 % of land | 1.15 % of land | 0.23 % of land | ≈ 0.3 % |
+| Land runoff (mm/yr) / runoff ratio | – | – | – | 296 / 0.42 (bucket: 256 / 0.36) | 294 / 0.42 | ≈ 270 / 0.35 |
+| SST anomaly: Gulf Stream / NE Atlantic / Peru / Benguela | – | ≈ 0 everywhere | +3.1 / +5.1 / −3.5 / −3.7 K | unchanged | +3.1 / +5.0 / −3.5 / −3.5 K | warm / warm / cold / cold |
+| Climate stage time (Standard) | ≈ 2.5–3.4 s | ≈ 2.9 s | ≈ 3.5–3.8 s | see PR (machine shared) | not measured (machine shared) | budget 8 s |
 
 Peel's E share (12.8 %) excludes most of Antarctica, which is part of "all land" here. The
 "excl. Antarctica" column gives E 10.2 %.
@@ -158,6 +158,38 @@ Tried and rejected in this round (Earth harness, no gain or a regression):
 - Storm tracks scaled by local baroclinicity (|∇T| over its zonal mean): no change.
 - A Rodwell–Hoskins monsoon-descent kernel (Rossby limb west of continental heating):
   Sahara −13 mm, India −30 mm, Mediterranean unchanged at this kernel reach.
+
+### 0.16.10 (R12b, polar climate; `docs/research/r12b-polar-climate.md`)
+
+18. **Ice sheets must survive the interglacial optimum** (Abe-Ouchi et al. 2013; Kaufman
+    et al. 2004). With ice-age cycles the glacial extent first settles at an optimum
+    +1 K × (0.5 + 1.5·|sin φ|) warmer than today; today's bare-ground accumulation areas
+    are then added and the extent re-settled without advancing.
+19. **Sheet-size albedo share.** The ice-albedo summer cooling is scaled by
+    `1 − exp(−R/400 km)`, with `R = H_max²/(2·h₀)` the sheet radius: small caps sit in air
+    from the bare land upwind, large sheets make their own katabatic cold air. Together
+    with item 18: Greenland 91 → 75 %, ice outside the two sheets 1.15 → 0.23 % of land
+    (coastal Alaska, the Altiplano and the Hindu Kush lose their spurious caps).
+20. **Clausius–Clapeyron snowfall** on raised ice (7 % K⁻¹; Frieler et al. 2015). It
+    applies only to procedural worlds: the harness keeps imported ice-surface topography.
+21. **Overturning into the Nordic Seas.** The overturning drift continues to 65–80° in
+    subpolar seas whose high-latitude ocean connects to 75°. The halocline cap uses the
+    sea temperature that the warm inflow itself sets. Norwegian Sea Jan/Jul −16.5/3.0 →
+    −8.9/8.0 °C (obs 7/11).
+22. **Overturning heat transport** (Trenberth & Caron 2001; Toggweiler & Bjornsson 2000).
+    Hemispheres without a circumpolar channel get 15 % more extratropical EBM
+    diffusivity. NH land zonal T at 50–60 / 60–70°N: −1.6/−9.4 → −0.3/−7.0 °C (obs
+    0.3/−7.2). T RMSE: all 1.74 → 1.66 K, land 1.95 → 1.67 K. Köppen D 23.6 → 24.6 %.
+23. **Fog-desert gate.** The subsidence part of the inversion proxy counts only over
+    water colder than the zonal mean (`smoothstep(0, 2 K, ΔSST_cold)`), so marine-inversion
+    deserts stay on upwelling coasts. Namib/Atacama 81/153 → 99/169 mm.
+
+Tried and rejected in this round: a uniform midlatitude diffusivity boost (warms
+Antarctica 3–6 K), a deeper constant mixed layer poleward of 40° (damps summers, ET +2–3
+points), a winter-only deep mixed layer (energy rectification runaway), a lower
+forest–snow threshold (no gain), a stricter fog gate (wetter Namib/Atacama, B −0.2), and an
+albedo share from the local margin distance (polar sheets collapse).
+
 ## Known remaining biases
 
 - India (≈ 615 vs 1124 mm) and the Amazon (≈ 1390 vs 2300 mm) are still too dry. The
@@ -179,24 +211,31 @@ Tried and rejected in this round (Earth harness, no gain or a regression):
 - The Atacama box (153 mm) includes the Andean west slope and the Altiplano edge, which
   still get 90–250 mm (observed ≈ 10–50 on the slope). The Namib plateau east of 15°E is now
   somewhat too dry (60–150 vs ≈ 150–350 mm).
-- Köppen C falls to 8.3 % (from 9.6 %; observed 13.4 %) and B rises to 31.6 % (30.2 %):
-  drier midlatitude and Mediterranean-type coasts move some Cfa/Cs land to BS, while the
-  humid east coasts that should carry most of C are still too dry.
+- Köppen C is 8.8 % (observed 13.4 %) and B 31.1 % (30.2 %). The humid east coasts that
+  should carry most of C are still too dry, and W European and Mediterranean winters are
+  too cold (Df instead of Cf).
+- Köppen E is 17.0 % (observed 12.8 %, with Antarctica's place in Peel's denominator
+  unclear). Most of the excess is ET at 60–70°N (≈ 4.6 % of all land): summers 5–9 °C
+  too cold in Alaska, NE Siberia, NW Canada and Scandinavia, next to marginal seas that
+  freeze in the model (North Sea and Baltic −9 °C in March). A seasonal mixed layer with
+  winter entrainment is the next step.
 - Midlatitude land (40–50°N) is still ≈ 1.5× too wet; the Mediterranean (≈ 1000 vs
   680 mm) keeps too much summer rain (no Rossby-wave descent west of the Asian monsoon).
-- W Europe winters are still ≈ 6 K too cold. The Jan flow over Europe is southerly because
-  the Eurasian thermal high reaches too far west, so the warmer NE Atlantic (+5 K) does not
-  reach inland. The Norwegian Sea is −16 °C in Jan against 7 °C observed: the coarse EBM
-  freezes it before the warm water arrives.
-- Ice outside the two big sheets still covers 1.15 % of land. It sits on the Altiplano, the
-  Hindu Kush, Tibet and coastal Alaska. Greenland is 91 % iced against 80 %.
+- W Europe winters are still ≈ 6 K too cold (lowland Jan −4 °C, Mar −7 °C). The North
+  Sea and Baltic freeze in the 40 m mixed layer, and the Eurasian thermal high reaches
+  too far west. The Norwegian Sea is now −9 °C in Jan (7 °C observed), up from −16 °C.
+- Greenland is 75 % iced (≈ 80 % observed); ice outside the two big sheets covers 0.23 %
+  of land (≈ 0.3 %).
+- The global mean T is 15.1 °C (14.2 observed), 0.3 K warmer than before: less ice and
+  sea-ice albedo.
 - E Antarctica lacks a "coreless" winter: autumn cools too slowly. Its precipitation is now
-  126 mm (obs 168): the barrier keeps eddy-mixed vapour off the high plateau.
-- Procedural worlds (engine 0.16.8 → 0.16.9, Standard, polar land ice > 60° N / S):
-  terraforge 100 / 100 %, kepler 100 / 100 % and beta 100 / 100 % unchanged, alpha 75 / 98 →
-  74 / 98 %. Ice sheets are bistable, so a few tenths of a kelvin decide
-  whether a sheet survives; the research note suggests starting the ice from the history's
-  glacial state (hysteresis) instead.
+  125 mm (obs 168): the barrier keeps eddy-mixed vapour off the high plateau.
+- Procedural worlds (engine 0.16.9 → 0.16.10, Standard, polar land ice > 60° N / S):
+  terraforge 100 / 100 → 47 / 37 %, alpha 74 / 98 → 0 / 17 %, kepler 100 / 100 → 39 / 1 %,
+  beta 100 / 100 → 94 / 50 %. Sheets that lived only by glacial hysteresis now melt back,
+  and Köppen E falls from 35.6 / 17.4 / 35.4 / 38.5 % to 22.6 / 8.3 / 20.0 / 34.4 % of
+  land. Ice sheets are bistable, so a few tenths of a kelvin still decide whether a sheet
+  survives. alpha keeps almost no polar land (1 % of its land lies poleward of 65°).
 
 See also `docs/scorecard.md`: the Earth-likeness scorecard scores *generated* worlds (shape,
 rivers, climate shares, continent health) against Earth, with shape references computed from

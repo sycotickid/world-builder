@@ -321,6 +321,12 @@ in climate-coupling.md §7.
 - **Determinism:** no randomness.
 - **Validation:** the `earth_climate` test, aiming for zonal P RMSE < 300 mm and Namib below
   150 mm.
+- **R12b follow-up (polar climate):** interglacial-optimum survival of glacial ice sheets,
+  Clausius–Clapeyron snowfall on raised ice, a sheet-size albedo share, an overturning that
+  reaches polar-connected seas and adds poleward heat transport where no circumpolar channel
+  blocks it, and a fog-desert gate to cold upwelling coasts. See `r12b-polar-climate.md`.
+  Still open: a seasonal mixed layer with entrainment (marginal seas freeze, so 60–70°N
+  summers and W European winters are too cold).
 
 ### R13. Steady-state carbon cycle (outgassing vs kinetic- and supply-limited weathering) — P1 / M
 - **What:** solve CO₂ each history step, since the carbon cycle turns over in ≪ 2 Myr, so it
