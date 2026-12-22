@@ -52,13 +52,13 @@ const MAX_JOBS: usize = 48;
 pub const REGION_LEVEL: usize = detail_view::REGION_LEVEL;
 /// Longest side (km) of one high-detail region.
 pub const REGION_MAX_KM: f64 = if cfg!(target_arch = "wasm32") {
-    60.0
+    100.0
 } else {
     200.0
 };
 /// Memory held by all high-detail regions' own patches (levels finer than tiles solve).
 pub const REGION_CAP_BYTES: usize = if cfg!(target_arch = "wasm32") {
-    160 << 20
+    192 << 20
 } else {
     640 << 20
 };
@@ -1361,17 +1361,22 @@ impl DetailService {
                 (n + patches, b + wd.patch_bytes() + wd.coarse_bytes())
             })
         };
-        let regions = self
+        let regions: Vec<RegionStatus> = self
             .shared
             .regions
             .lck()
             .iter()
             .map(|r| r.status.clone())
             .collect();
+        let queued_regions: usize = regions
+            .iter()
+            .filter(|r| r.state == RegionState::Queued)
+            .map(|r| r.total.max(1))
+            .sum();
         let q = self.shared.queue.lck();
         let active_left = q.active.as_ref().map_or(0, |a| a.left);
         let parked_left = q.parked.as_ref().map_or(0, |a| a.left);
-        let pending = q.queued.len().max(active_left) + parked_left + q.bake.len();
+        let pending = q.queued.len().max(active_left) + parked_left + q.bake.len() + queued_regions;
         DetailStatus {
             version: self.shared.version.load(Ordering::Relaxed),
             pending,

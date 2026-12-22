@@ -564,7 +564,7 @@ pub fn detail_region_generate(
     bounds: [f64; 4],
 ) -> R<crate::detail::RegionStatus> {
     let w = state.get(world_id).ok_or("unknown world")?;
-    Ok(state.detail.generate_region(world_id, &w, bounds)?)
+    state.detail.generate_region(world_id, &w, bounds)
 }
 
 /// Cancels and removes a high-detail region. Returns whether it existed.

@@ -246,7 +246,11 @@ export class WasmEngine implements EngineAPI {
     p.reject(new Error(message));
   }
 
-  private async call<T>(fn: string, args: unknown[], onProgress?: (e: ProgressEvent) => void): Promise<T> {
+  /**
+   * `quiet` calls (status polls) do not count as waiting, so they never interrupt a detail
+   * solve: a poll every second would otherwise restart every solve longer than that.
+   */
+  private async call<T>(fn: string, args: unknown[], onProgress?: (e: ProgressEvent) => void, quiet = false): Promise<T> {
     await this.ready;
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
@@ -257,18 +261,18 @@ export class WasmEngine implements EngineAPI {
         if (this.cancelFlag) Atomics.store(this.cancelFlag, 0, 0);
         this.currentJob = null;
       }
-      this.post({ type: "call", id, fn, args, progress: onProgress !== undefined });
+      this.post({ type: "call", id, fn, args, progress: onProgress !== undefined, ...(quiet ? { quiet: true } : {}) });
     });
   }
 
   /** Posts a call or hint; the waiting count interrupts a detail solve in the worker (UI2-11). */
   private post(message: { type: "call" | "interaction"; [key: string]: unknown }): void {
-    if (this.cancelFlag) Atomics.add(this.cancelFlag, 1, 1);
+    if (this.cancelFlag && !message["quiet"]) Atomics.add(this.cancelFlag, 1, 1);
     this.worker.postMessage(message);
   }
 
-  private async json<T>(fn: string, args: unknown[], onProgress?: (e: ProgressEvent) => void): Promise<T> {
-    const s = await this.call<string>(fn, args, onProgress);
+  private async json<T>(fn: string, args: unknown[], onProgress?: (e: ProgressEvent) => void, quiet = false): Promise<T> {
+    const s = await this.call<string>(fn, args, onProgress, quiet);
     return JSON.parse(s) as T;
   }
 
@@ -308,7 +312,7 @@ export class WasmEngine implements EngineAPI {
     return `world://${worldId}/${kind}/{z}/{x}/{y}.pbf${tileQuery(detail)}`;
   }
   detailStatus(): Promise<DetailStatus> {
-    return this.json("detail_status", []);
+    return this.json("detail_status", [], undefined, true);
   }
   async detailClear(): Promise<void> {
     await this.call("detail_clear", []);

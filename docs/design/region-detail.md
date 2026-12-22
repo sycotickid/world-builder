@@ -91,8 +91,8 @@ solver threads (web: one thread, × 1.6 for wasm).
 
 | | Desktop | Web |
 |---|---|---|
-| Longest side | 200 km (~150–200 L3 patches, ~470 MB, ~5 min on 4 threads) | 60 km (~25 L3 patches, ~5 min in the worker) |
-| Memory for all regions' 62.5 m patches | 640 MB | 160 MB |
+| Longest side | 200 km (~150–200 L3 patches, ~470 MB, ~5 min on 4 threads) | 100 km (~51 L3 patches + 17 coarser, ~10–20 min in the worker) |
+| Memory for all regions' 62.5 m patches | 640 MB | 192 MB |
 | Regions kept | 8 (oldest removed first) | 8 |
 | Solver | the background detail thread (half the cores) | one patch per idle tick of the engine worker |
 | Persistence | 62.5 m patches go to the disk patch cache like other levels; regenerating a region after reopening the project reads them back | none (as for other levels) |
@@ -176,7 +176,12 @@ fixed paths at 62.5 m. Drawing channels from the region level is a follow-up.
 Both run the same code. Desktop solves regions on the background detail thread in batches of one
 patch per pool thread (tile jobs run between batches, so panning stays responsive; a parked
 region resumes when they are done). The web worker solves one patch per idle tick and yields to
-calls, so a 60 km region takes minutes of idle time; the progress bar and Cancel work the same.
+calls, so a 100 km region takes 10–20 minutes of idle time; the progress bar and Cancel work the same.
+Measured in the web build (headless Chromium, swiftshader, machine load ≈ 18 on 4 cores): a
+95 × 50 km region at 46 N, 145 E took 603 s for 36 patches (≈ 17 s per patch; the plan said
+"about 6 min"). Status polls used to count as waiting calls and restarted every patch solve
+longer than the 1 s poll interval, so web regions (and long 250 m solves) never finished; polls
+are now `quiet` calls that do not interrupt a solve.
 The web's base level stays 1 km; inside a region it shows the region's 250 m patches from z9 and
 62.5 m from z11.
 
