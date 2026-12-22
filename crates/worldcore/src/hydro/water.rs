@@ -1,6 +1,6 @@
 //! Climatic water balance: monthly temperature/precipitation (from the climate stage or a
-//! synthetic latitude climate), Thornthwaite PET, a soil bucket with snow pack, runoff and
-//! open-water evaporation.
+//! synthetic latitude climate), Thornthwaite PET, Budyko–Fu runoff and open-water
+//! evaporation.
 
 use rayon::prelude::*;
 
@@ -10,8 +10,8 @@ use crate::world::World;
 
 /// Environmental lapse rate (°C per m).
 const LAPSE: f64 = 0.0065;
-/// Soil water holding capacity (mm).
-const SOIL_MAX: f64 = 150.0;
+/// Fu-curve parameter ω (global catchment mean, Zhang et al. 2004).
+const FU_OMEGA: f64 = 2.6;
 /// Extra open-water evaporation in fully arid climates (fraction of the temperature-based
 /// estimate).
 const ARID_EVAP_BOOST: f64 = 0.6;
@@ -44,46 +44,37 @@ fn synth_precip(lat: f64) -> f64 {
         * (1.0 - 0.5 * math::exp(-s * s))
 }
 
-/// Annual (runoff, open-water evaporation) in mm from monthly T (°C), P (mm).
-fn bucket(t: &[f64; 12], p: &[f64; 12], lat_deg: f64, tilt_deg: f64) -> (f64, f64) {
-    let pet = crate::biome::pet_thornthwaite_f64(t, lat_deg, tilt_deg);
-    let mut soil = SOIL_MAX * 0.5;
-    let mut snow = 0.0;
-    let mut runoff = 0.0;
-    let mut snow_start = 0.0;
-    for pass in 0..2 {
-        if pass == 1 {
-            snow_start = snow;
-        }
-        for m in 0..12 {
-            let mut water = 0.0;
-            if t[m] < 0.0 {
-                snow += p[m];
-            } else {
-                water += p[m];
-                let melt = snow * (t[m] / 4.0).clamp(0.0, 1.0);
-                snow -= melt;
-                water += melt;
-            }
-            let avail = soil + water;
-            let et = pet[m].min(avail);
-            soil = avail - et;
-            let ro = (soil - SOIL_MAX).max(0.0);
-            soil -= ro;
-            if pass == 1 {
-                runoff += ro;
-            }
-        }
+/// Fu's (1981) form of the Budyko curve: annual ET/P for the aridity index φ = PET/P.
+fn fu_et_ratio(phi: f64, omega: f64) -> f64 {
+    if phi <= 0.0 {
+        return 0.0;
     }
-    // Perennial snow accumulation leaves as glacier discharge.
-    runoff += (snow - snow_start).max(0.0);
+    (1.0 + phi - math::pow(1.0 + math::pow(phi, omega), 1.0 / omega)).clamp(0.0, 1.0)
+}
+
+/// Annual (runoff, open-water evaporation) in mm from monthly T (°C), P (mm).
+///
+/// Runoff is anchored to the Budyko curve in Fu's form with the global ω = 2.6
+/// (Fu 1981; Zhang et al. 2004): `R = P·(1 − ET/P)`. A monthly bucket put cold, seasonal
+/// climates far above the curve (snowmelt soaked into the soil and evaporated in summer),
+/// while catchments plot near it worldwide. Where no month thaws, PET is 0 and all
+/// precipitation leaves as glacier discharge.
+fn bucket(t: &[f64; 12], p: &[f64; 12], lat_deg: f64, tilt_deg: f64) -> (f64, f64) {
+    let pet: f64 = crate::biome::pet_thornthwaite_f64(t, lat_deg, tilt_deg)
+        .iter()
+        .sum();
+    let p_ann: f64 = p.iter().sum();
+    let runoff = if p_ann > 0.0 {
+        p_ann * (1.0 - fu_et_ratio(pet / p_ann, FU_OMEGA))
+    } else {
+        0.0
+    };
     let evap_t: f64 = t
         .iter()
         .map(|&x| if x > 0.0 { 20.0 + 5.5 * x } else { 0.0 })
         .sum();
     // Dry air over desert lakes (advection, the oasis effect) evaporates far more than
     // the temperature alone suggests: up to `ARID_EVAP_BOOST` more where P ≪ E.
-    let p_ann: f64 = p.iter().sum();
     let dry = if evap_t > 0.0 {
         (1.0 - p_ann / evap_t).clamp(0.0, 1.0)
     } else {
@@ -166,4 +157,46 @@ pub(super) fn balance(world: &World, h: &[f64], ref_elev: &[f32]) -> Water {
 /// Converts mm/yr over `area_km2` into m³/s.
 pub(super) fn mm_to_m3s(mm: f64, area_km2: f64) -> f64 {
     mm * area_km2 * 1000.0 / 31_557_600.0
+}
+
+#[cfg(test)]
+mod budyko {
+    use super::{FU_OMEGA, bucket, fu_et_ratio};
+    use crate::biome::pet_thornthwaite_f64;
+    use crate::math;
+
+    /// Runoff follows the Budyko limits: energy-limited climates lose ≈ PET and shed the
+    /// rest, water-limited ones evaporate almost everything, and frozen ones run off all
+    /// precipitation as glacier discharge.
+    #[test]
+    fn runoff_follows_budyko_fu() {
+        let (lat, tilt) = (30.0, 23.44);
+        for t_ann in [-25.0, 5.0, 15.0, 25.0] {
+            let t: [f64; 12] = std::array::from_fn(|m| {
+                t_ann - 8.0 * math::cos(math::TAU * (m as f64 + 0.5) / 12.0)
+            });
+            let pet: f64 = pet_thornthwaite_f64(&t, lat, tilt).iter().sum();
+            let mut last = 0.0;
+            for p_ann in [100.0, 500.0, 1000.0, 2000.0, 4000.0] {
+                let (ro, _) = bucket(&t, &[p_ann / 12.0; 12], lat, tilt);
+                let et = p_ann - ro;
+                assert!(ro >= last - 1e-9, "runoff grows with P");
+                last = ro;
+                assert!(
+                    et <= pet + 1e-6 && et <= p_ann + 1e-6,
+                    "ET within both limits"
+                );
+                let phi = pet / p_ann;
+                let want = 1.0 - fu_et_ratio(phi, FU_OMEGA);
+                assert!((ro / p_ann - want).abs() < 1e-9);
+                if pet == 0.0 {
+                    assert!((ro - p_ann).abs() < 1e-9, "frozen: all P runs off");
+                }
+            }
+        }
+        // Anchor: φ = 1 gives ET/P ≈ 0.69 at ω = 2.6 (runoff ratio ≈ 0.31).
+        assert!((fu_et_ratio(1.0, FU_OMEGA) - 0.695).abs() < 0.005);
+        assert!(fu_et_ratio(5.0, FU_OMEGA) > 0.97);
+        assert!(fu_et_ratio(0.2, FU_OMEGA) > 0.19 && fu_et_ratio(0.2, FU_OMEGA) < 0.2);
+    }
 }

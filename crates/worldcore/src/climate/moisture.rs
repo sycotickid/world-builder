@@ -44,6 +44,27 @@ const WARM_ADV_K: f64 = 0.25;
 const DYN_FLOOR: f64 = 0.25;
 /// Divergence (s⁻¹) at which subsidence (the trade inversion) halves background convection.
 const SUBSIDENCE_DIV: f64 = 3e-6;
+/// Front precipitation rate (per day) at storm-track factor 1.
+const FRONT_K: f64 = 0.8;
+/// Ceiling (per day) of the shared slantwise-ascent budget of fronts and warm advection.
+const SLANT_MAX: f64 = 2.0;
+/// Eddy-mixing barrier: terrain this far (m) above the lower end of a mixing path starts to
+/// insulate, with this e-folding height (m) (Boos & Kuang 2010).
+const BARRIER_Z0: f64 = 300.0;
+const BARRIER_H: f64 = 1500.0;
+/// Marine-inversion strength proxy (K): per K of sea-surface coldness against the zonal
+/// mean, and per unit of subsidence divergence in units of `SUBSIDENCE_DIV` (max 3).
+const INV_COLD: f64 = 1.0;
+const INV_SUBSIDE: f64 = 1.5;
+/// Inversion strength (K) above which onshore rain is capped, and the e-folding of the cap.
+const INV_ONSET: f64 = 1.5;
+const INV_SCALE: f64 = 1.2;
+/// Inland fade length (m) of the inversion along the flow, and the extra capping per km of
+/// terrain (upslope air above the inversion base is subsiding and dry).
+const INV_FADE_M: f64 = 800e3;
+const INV_PER_KM: f64 = 0.8;
+/// Semi-Lagrangian steps used to carry the inversion strength inland.
+const INV_STEPS: usize = 10;
 
 pub struct MoistureInput<'a> {
     pub geo: &'a Geo<'a>,
@@ -122,6 +143,12 @@ struct Cell {
     wsat: f64,
     /// Continuity factor 1 − ∇·u Δt: convergence piles vapour up, divergence dilutes.
     cont: f64,
+    /// Barycentric weights of the advected departure point (unscaled), for tracers.
+    dep_w: [f64; 3],
+    /// Marine-inversion strength source (K) over open sea; negative on land.
+    inv_src: f64,
+    /// Share of the inversion strength kept per step over land.
+    inv_keep: f64,
 }
 
 pub fn simulate(inp: &MoistureInput) -> MoistureOutput {
@@ -153,6 +180,7 @@ pub fn simulate(inp: &MoistureInput) -> MoistureOutput {
     let mut soil: Vec<f64> = vec![2.0 / DAY; n];
     let soil_k = DT / SOIL_TAU;
     let mut cells: Vec<Cell> = Vec::new();
+    let cube = CubeZ::new(mesh, inp.elev);
     // Spin up through November and December first so January starts from a winter state.
     for (pass, m) in [10, 11].into_iter().chain(0..12).enumerate() {
         let u3: Vec<[f64; 3]> = (0..n)
@@ -184,6 +212,7 @@ pub fn simulate(inp: &MoistureInput) -> MoistureOutput {
                 let off_e = math::scale(east, 1.3 * s);
                 let mut tri = [[0u32; 3]; TAPS];
                 let mut wt = [[0.0; 3]; TAPS];
+                let mut dep_w = [0.0; 3];
                 let taps = [
                     dep,
                     math::add(dep, off_n),
@@ -191,14 +220,26 @@ pub fn simulate(inp: &MoistureInput) -> MoistureOutput {
                     math::add(dep, off_e),
                     math::sub(dep, off_e),
                 ];
+                // Eddy weight per tap: high terrain between the departure point and a tap
+                // insulates the air on either side from eddy mixing (Boos & Kuang 2010):
+                // the blocked share stays with the advected air.
+                let mut sw = [0.4, 0.15, 0.15, 0.15, 0.15];
+                for k in 1..TAPS {
+                    let dz = cube.barrier(dep, taps[k]);
+                    let keep = math::exp(-(dz - BARRIER_Z0).max(0.0) / BARRIER_H);
+                    sw[0] += sw[k] * (1.0 - keep);
+                    sw[k] *= keep;
+                }
                 for (k, q) in taps.into_iter().enumerate() {
                     // Taps lie many cells away at fine resolution: start from the mesh's
                     // lat/lon lookup (O(1) walk) rather than walking from `c`. The greedy
                     // walk ends at the nearest site whatever the start.
                     let (t, w, _) = mesh.locate(math::normalize(q), None);
-                    let sw = if k == 0 { 0.4 } else { 0.15 };
+                    if k == 0 {
+                        dep_w = w;
+                    }
                     tri[k] = t.map(|v| pos[v as usize]);
-                    wt[k] = [w[0] * sw, w[1] * sw, w[2] * sw];
+                    wt[k] = [w[0] * sw[k], w[1] * sw[k], w[2] * sw[k]];
                 }
                 let u = inp.transport.at(c, m);
                 let us = inp.wind.at(c, m);
@@ -212,18 +253,20 @@ pub fn simulate(inp: &MoistureInput) -> MoistureOutput {
                 let land = inp.land[c];
                 let lat = geo.lat[c].to_degrees();
                 let d_itcz = (lat - inp.itcz.at(m, geo.lon_deg[c])) / 7.0;
-                let k_dyn = 1.8 * (-div).max(0.0)
-                    + 0.8 / DAY * inp.storm[c][m]
-                    + 0.6 * w_oro.max(0.0) / 2500.0;
+                // Temperature advection by the steering wind (K/day, positive = warm).
+                let adv = -u[1] * dtdy[c] / r * DAY;
+                // Fronts and warm advection are both slantwise ascent along the same
+                // baroclinic zones: they share one ascent budget.
+                let slant = FRONT_K / DAY * inp.storm[c][m] + WARM_ADV_K * adv.max(0.0) / DAY;
+                let slant = slant / (1.0 + slant / (SLANT_MAX / DAY));
+                let k_dyn = 1.8 * (-div).max(0.0) + slant + 0.6 * w_oro.max(0.0) / 2500.0;
                 // Background convection is capped by the trade inversion where the air sinks
                 // (divergence); daytime heating of land drives deeper convection than the sea.
                 let k_th = 0.25 / DAY / (1.0 + div.max(0.0) / SUBSIDENCE_DIV)
                     + 0.35 / DAY * math::exp(-d_itcz * d_itcz)
                     + 0.3 / DAY * smoothstep(14.0, 27.0, t) * (0.4 + 0.8 * land);
-                let k_th = k_th * math::exp(0.2 * (inp.sst[c][m] - zonal[c])).clamp(0.35, 2.5);
-                // Temperature advection by the steering wind (K/day, positive = warm).
-                let adv = -u[1] * dtdy[c] / r * DAY;
-                let k_dyn = k_dyn + WARM_ADV_K * adv.max(0.0) / DAY;
+                let cold = zonal[c] - inp.sst[c][m];
+                let k_th = k_th * math::exp(-0.2 * cold).clamp(0.35, 2.5);
                 let lee = math::exp(-(-w_oro).max(0.0) / 0.08);
                 let sst = inp.sst[c][m];
                 let e_ocean = (1.0 - land)
@@ -234,6 +277,19 @@ pub fn simulate(inp: &MoistureInput) -> MoistureOutput {
                     * (0.35 + 0.09 * speed)
                     / DAY;
                 let pet = land * (0.25 + 0.17 * t.max(0.0)) / DAY;
+                // Marine inversion (lower-tropospheric stability): over the subtropical sea,
+                // cold water under subsiding air (Klein & Hartmann 1993; Wood & Bretherton
+                // 2006). The free troposphere is nearly zonally uniform in the tropics, so
+                // the stability anomaly is the coldness of the sea against the zonal mean.
+                let inv_src = if land < 0.5 {
+                    let sub = (div / SUBSIDENCE_DIV).clamp(0.0, 3.0);
+                    (INV_COLD * cold.max(0.0) + INV_SUBSIDE * sub)
+                        * smoothstep(3.0, 10.0, lat.abs())
+                        * smoothstep(42.0, 30.0, lat.abs())
+                } else {
+                    -1.0
+                };
+                let u_speed = math::sqrt(u[0] * u[0] + u[1] * u[1]);
                 Cell {
                     tri,
                     wt,
@@ -244,6 +300,9 @@ pub fn simulate(inp: &MoistureInput) -> MoistureOutput {
                     pet,
                     wsat: w_sat(t),
                     cont: (1.0 - if div > 0.0 { 0.15 } else { 0.35 } * div * DT).clamp(0.3, 2.0),
+                    dep_w,
+                    inv_src,
+                    inv_keep: math::exp(-u_speed * DT / INV_FADE_M),
                 }
             }
         };
@@ -255,6 +314,40 @@ pub fn simulate(inp: &MoistureInput) -> MoistureOutput {
                 .zip(order.par_iter())
                 .for_each(|(slot, &c)| *slot = make(c));
         }
+        // The inversion is carried onshore with the flow and fades inland. Where it is
+        // strong, onshore air above it is subsiding and dry and the boundary-layer moisture
+        // below it yields drizzle and fog rather than rain; terrain rising through the
+        // inversion base meets only the dry air above it. The open sea keeps its own rain
+        // (the trade-inversion cap on convection already covers it).
+        let mut eis: Vec<f64> = cells.iter().map(|k| k.inv_src.max(0.0)).collect();
+        for _ in 0..INV_STEPS {
+            eis = cells
+                .par_iter()
+                .map(|k| {
+                    if k.inv_src >= 0.0 {
+                        k.inv_src
+                    } else {
+                        let t = &k.tri[0];
+                        (eis[t[0] as usize] * k.dep_w[0]
+                            + eis[t[1] as usize] * k.dep_w[1]
+                            + eis[t[2] as usize] * k.dep_w[2])
+                            * k.inv_keep
+                    }
+                })
+                .collect();
+        }
+        cells
+            .par_iter_mut()
+            .zip(&eis)
+            .zip(&order)
+            .for_each(|((k, &e), &c)| {
+                if k.inv_src < 0.0 {
+                    let e = e * (1.0 + INV_PER_KM * inp.elev[c as usize] / 1000.0);
+                    let cap = math::exp(-(e - INV_ONSET).max(0.0) / INV_SCALE);
+                    k.k_dyn *= cap;
+                    k.k_th *= cap;
+                }
+            });
         let cells: &[Cell] = &cells;
         let steps = if pass == 0 { inp.steps * 2 } else { inp.steps };
         let avg_from = steps / 2;
@@ -334,4 +427,70 @@ fn spatial_order(geo: &Geo) -> Vec<u32> {
         .collect();
     keyed.par_sort_unstable();
     keyed.into_iter().map(|(_, c)| c).collect()
+}
+
+/// Terrain height on a cube map: an O(1) lookup without trigonometry, for testing the
+/// terrain between two points (eddy-mixing barriers). Texels hold the elevation at their
+/// centre (≈ 1° at the face centre).
+struct CubeZ {
+    n: usize,
+    z: Vec<f32>,
+}
+
+impl CubeZ {
+    const N: usize = 96;
+
+    fn new(mesh: &crate::mesh::SphereMesh, elev: &[f64]) -> Self {
+        let n = Self::N;
+        let z = (0..6 * n * n)
+            .into_par_iter()
+            .map(|k| {
+                let (face, j, i) = (k / (n * n), (k / n) % n, k % n);
+                let u = (i as f64 + 0.5) / n as f64 * 2.0 - 1.0;
+                let v = (j as f64 + 0.5) / n as f64 * 2.0 - 1.0;
+                let s = if face % 2 == 0 { 1.0 } else { -1.0 };
+                let p = match face / 2 {
+                    0 => [s, u, v],
+                    1 => [u, s, v],
+                    _ => [u, v, s],
+                };
+                let (t, w, _) = mesh.locate(math::normalize(p), None);
+                (elev[t[0] as usize] * w[0]
+                    + elev[t[1] as usize] * w[1]
+                    + elev[t[2] as usize] * w[2]) as f32
+            })
+            .collect();
+        Self { n, z }
+    }
+
+    /// Height at direction `p` (any length > 0).
+    #[inline]
+    fn at(&self, p: [f64; 3]) -> f64 {
+        let (ax, ay, az) = (p[0].abs(), p[1].abs(), p[2].abs());
+        let (face, u, v) = if ax >= ay && ax >= az {
+            (usize::from(p[0] < 0.0), p[1] / ax, p[2] / ax)
+        } else if ay >= az {
+            (2 + usize::from(p[1] < 0.0), p[0] / ay, p[2] / ay)
+        } else {
+            (4 + usize::from(p[2] < 0.0), p[0] / az, p[1] / az)
+        };
+        let n = self.n;
+        let i = (((u + 1.0) * 0.5 * n as f64) as usize).min(n - 1);
+        let j = (((v + 1.0) * 0.5 * n as f64) as usize).min(n - 1);
+        f64::from(self.z[face * n * n + j * n + i])
+    }
+
+    /// Height of the highest terrain on the chord from `a` to `b` above the lower end (m).
+    fn barrier(&self, a: [f64; 3], b: [f64; 3]) -> f64 {
+        let (za, zb) = (self.at(a), self.at(b));
+        let d = math::sub(b, a);
+        // About two samples per texel.
+        let k = ((math::len(d) / (1.0 / self.n as f64)).ceil() as usize).clamp(1, 16);
+        let mut top = za.max(zb);
+        for s in 1..k {
+            let q = math::add(a, math::scale(d, s as f64 / k as f64));
+            top = top.max(self.at(q));
+        }
+        top - za.min(zb)
+    }
 }
