@@ -7,7 +7,7 @@
 //! used by `carbon`). All of it is a pure function of time, so checkpoints stay exact.
 
 use super::sim::SimParams;
-use crate::config::SecularCooling;
+use crate::config::{SecularCooling, WorldConfig};
 use crate::math;
 
 /// Mantle potential temperature (°C) at absolute planet age `age_gyr`: ≈ 1600 °C up to
@@ -44,11 +44,40 @@ pub fn degas(age_gyr: f64) -> f64 {
     ((mantle_tp_c(age_gyr) - 1100.0) / 250.0).clamp(0.3, 2.5)
 }
 
+/// The run's secular-cooling mode and planet age, enough to evaluate the vigour at any
+/// simulation time. `SimState` keeps one so the plume birth schedule follows the vigour at
+/// each birth without the run's parameters.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Clock {
+    pub mode: SecularCooling,
+    /// Planet age (Gyr) at the end of the timeline.
+    pub planet_age_gyr: f64,
+    pub end_myr: f64,
+}
+
+impl Clock {
+    pub fn of(world: &WorldConfig) -> Self {
+        Self {
+            mode: world.tectonics.secular_cooling,
+            planet_age_gyr: world.tectonics.planet_age_gyr,
+            end_myr: world.timeline.duration_myr,
+        }
+    }
+
+    /// Absolute planet age (Gyr) at simulation time `t_myr`.
+    pub fn age_gyr(&self, t_myr: f64) -> f64 {
+        (self.planet_age_gyr - (self.end_myr - t_myr) / 1000.0).clamp(0.05, 12.0)
+    }
+
+    /// Tectonic vigour relative to today at simulation time `t_myr` (1 with cooling off).
+    pub fn vigour_at(&self, t_myr: f64) -> f64 {
+        vigour(self.mode, self.age_gyr(t_myr))
+    }
+}
+
 /// Absolute planet age (Gyr) at simulation time `t_myr`.
 pub fn age_gyr(p: &SimParams, t_myr: f64) -> f64 {
-    let tc = &p.world.tectonics;
-    let end = p.world.timeline.duration_myr;
-    (tc.planet_age_gyr - (end - t_myr) / 1000.0).clamp(0.05, 12.0)
+    Clock::of(&p.world).age_gyr(t_myr)
 }
 
 /// Parameters for the step starting at `t_myr`, or `None` when secular cooling is off

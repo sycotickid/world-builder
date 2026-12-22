@@ -319,15 +319,15 @@ fn birth_site(k: Key, i: u64, centres: &[Vec3; 2]) -> (Vec3, bool) {
 }
 
 /// The plume schedule up to time `t` (Myr), in index order: a pure function of the
-/// hotspot list, the mantle seed and the mantle heat, so it does not depend on the time
-/// step, quality or checkpoints.
+/// hotspot list, the mantle seed, the mantle heat and the secular-cooling clock, so it does
+/// not depend on the time step, quality or checkpoints.
 ///
 /// * The `hotspot_count` plumes of the initial state are mid-life when the history starts
 ///   (a stationary sample: length-biased lives, uniform age) and die off through it; they
 ///   have no head.
 /// * New plumes are born by a Poisson process keyed by birth index (candidate `k` arrives
-///   an exponential interval after candidate `k − 1`), thinned by mantle heat: on average
-///   one every `MEAN_INTERVAL_MYR / mantle_heat`. Each arrives with a flood-basalt head.
+///   an exponential interval after candidate `k − 1`), thinned by mantle heat × vigour at
+///   the birth time: on average one every `MEAN_INTERVAL_MYR / (mantle_heat × vigour)`. Each arrives with a flood-basalt head.
 pub fn plumes(st: &SimState, t: f64) -> Vec<Plume> {
     let ki = Key(st.dyn_seed).derive("plumes");
     let mut out: Vec<Plume> = st
@@ -355,7 +355,6 @@ pub fn plumes(st: &SimState, t: f64) -> Vec<Plume> {
         })
         .collect();
     let kb = Key(st.dyn_seed).derive("plume-births");
-    let accept = (st.mantle_heat / HEAT_MAX).clamp(0.0, 1.0);
     let centres = pgz_centres(st);
     let first = st.hotspots.len() as u64;
     let mut born = 0.0;
@@ -364,7 +363,8 @@ pub fn plumes(st: &SimState, t: f64) -> Vec<Plume> {
         if born > t {
             break;
         }
-        if kb.unit(k, 1, 0) >= accept {
+        let accept = st.mantle_heat * st.mantle_clock.vigour_at(born) / HEAT_MAX;
+        if kb.unit(k, 1, 0) >= accept.clamp(0.0, 1.0) {
             continue;
         }
         let (pos0, pgz) = birth_site(kb, k, &centres);
@@ -848,6 +848,16 @@ mod tests {
             hot.iter()
                 .any(|q| q.index == p.index && q.born_myr.to_bits() == p.born_myr.to_bits())
         }));
+        // A young, hotter mantle (conventional cooling) adds births early in the history and
+        // keeps every birth of today's mantle.
+        let mut young = st.clone();
+        young.mantle_clock.mode = crate::config::SecularCooling::Conventional;
+        young.mantle_clock.planet_age_gyr = 3.0;
+        young.mantle_clock.end_myr = 3000.0;
+        assert!(young.mantle_clock.vigour_at(0.0) > young.mantle_clock.vigour_at(3000.0));
+        let many = plumes(&young, 3000.0);
+        assert!(many.len() > hot.len());
+        assert!(hot.iter().all(|p| many.iter().any(|q| q.index == p.index)));
     }
 
     #[test]

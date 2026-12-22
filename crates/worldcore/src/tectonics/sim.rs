@@ -116,6 +116,9 @@ pub struct SimState {
     /// Mantle heat of the run (`SimParams::mantle_heat`), which thins the plume birth
     /// schedule (`volcanism::plumes`); refreshed every step so a fork can change it.
     pub mantle_heat: f64,
+    /// Secular-cooling clock of the run, which scales the plume birth schedule by the
+    /// mantle's vigour at each birth; refreshed every step with `mantle_heat`.
+    pub mantle_clock: super::secular::Clock,
     /// Thermal blanketing in the mantle frame (fixed mesh, 0…1): mantle under large,
     /// long-stationary continental interiors warms and swells them into broad plateaus.
     pub blanket: Vec<f32>,
@@ -594,10 +597,11 @@ impl SimState {
 
     /// Advances one full time step.
     pub fn step(&mut self, mesh: &SphereMesh, params: &SimParams, key: Key) {
+        self.mantle_heat = params.mantle_heat;
+        self.mantle_clock = super::secular::Clock::of(&params.world);
         let aged = super::secular::params_at(params, self.time_myr);
         let params = aged.as_ref().unwrap_or(params);
         let dt = params.dt;
-        self.mantle_heat = params.mantle_heat;
         let k = key.child(self.step);
         let max_w = self
             .plates
