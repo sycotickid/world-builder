@@ -797,6 +797,8 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
                     dt,
                 )
             } else {
+                // Crust that foundered or drowned since it erupted keeps its lava as pile.
+                volcanism::add_lava(volc, basalt_in.get(c).copied().unwrap_or(0.0));
                 (0.0, 0.0, 0.0)
             };
             let r = removed[c] + diss;

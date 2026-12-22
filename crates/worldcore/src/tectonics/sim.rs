@@ -311,6 +311,17 @@ const RETROARC_PROFILE: [f32; 5] = [0.02, 0.10, 0.16, 0.14, 0.08];
 /// of the same plate (channel flow widening plateaus: Bird 1991, Clark & Royden 2000); the
 /// rest is lost from the column as before.
 const LATERAL_FLOW_SHARE: f32 = 0.5;
+/// Continental crust stacked at a collision per Myr, as a share of the underthrust crust's
+/// thickness. A step stacks it once from the reference crust, so the rate does not depend
+/// on how many advection substeps the fastest plate on the globe needs (it was 0.012 per
+/// substep Myr, and three substeps per 2 Myr step were the norm it was calibrated at).
+const COLLISION_STACKING_PER_MYR: f32 = 0.004;
+/// Collision area booked into a plate pair's contact per Myr of collision (steradians per
+/// steradian-Myr): 1.5 keeps the cadence of three substeps per 2 Myr step that suturing was
+/// calibrated at, now independent of the substep count.
+const CONTACT_GAIN_PER_MYR: f64 = 1.5;
+/// Share of a plate pair's contact kept per 2 Myr.
+const CONTACT_KEEP_PER_2MYR: f64 = 0.85;
 /// Share of the smoothed uplift rate (`SimState::uplift`) kept per 2 Myr.
 const UPLIFT_KEEP_PER_2MYR: f64 = 0.6;
 /// Thickest continental crust (km): doubled crust under the greatest collisional
@@ -614,7 +625,7 @@ impl SimState {
         let nsub = ((max_w * dt) / (0.7 * mesh.spacing)).ceil().max(1.0) as u32;
         let mut volume = self.cont_volume(mesh);
         for _ in 0..nsub {
-            self.advect(mesh, dt / f64::from(nsub));
+            self.advect(mesh, dt / f64::from(nsub), dt);
         }
         self.book(mesh, 0, &mut volume);
         self.interact(mesh, params, k);
@@ -816,7 +827,8 @@ impl SimState {
         }
     }
 
-    fn advect(&mut self, mesh: &SphereMesh, h: f64) {
+    /// Moves the crust by one advection substep of `h` Myr within a step of `dt` Myr.
+    fn advect(&mut self, mesh: &SphereMesh, h: f64, dt: f64) {
         let n = mesh.len();
         if self.rot.len() < self.plates.len() {
             self.rot.resize(self.plates.len(), IDENTITY);
@@ -1021,8 +1033,9 @@ impl SimState {
                                 continue;
                             }
                             // Continental collision: crust stacks at a finite rate (capped), orogen forms.
-                            cell.thick =
-                                (cell.thick + 0.012 * h as f32 * rf.thick[ls]).min(MAX_THICKNESS);
+                            cell.thick = (cell.thick
+                                + COLLISION_STACKING_PER_MYR * dt as f32 * rf.thick[ls])
+                                .min(MAX_THICKNESS);
                             cell.crust = CrustType::Orogen as u8;
                             cell.collision = Some((wp, lp));
                         }
@@ -1090,7 +1103,7 @@ impl SimState {
                         area: 0.0,
                         since_myr,
                     })
-                    .area += mesh.area[c];
+                    .area += mesh.area[c] * h * CONTACT_GAIN_PER_MYR;
             }
         }
     }
@@ -1826,8 +1839,7 @@ impl SimState {
             let ct = CrustType::from_u8(self.crust[c]);
             if ct == CrustType::Oceanic {
                 if key.unit(c as u64, 14, 0) < strain {
-                    self.age[c] = 0.0;
-                    self.thick[c] = OCEAN_THICKNESS;
+                    self.renew_ocean_floor(c);
                     self.ledger.backarc_floor += mesh.area[c];
                 }
             } else if ct != CrustType::Craton {
@@ -1837,6 +1849,19 @@ impl SimState {
                 self.crust[c] = CrustType::Rift as u8;
             }
         }
+    }
+
+    /// Replaces cell `c` with fresh, bare ocean floor (back-arc spreading): the old floor's
+    /// sediment, strata and volcanic pile go down with it.
+    fn renew_ocean_floor(&mut self, c: usize) {
+        self.age[c] = 0.0;
+        self.thick[c] = OCEAN_THICKNESS;
+        self.sed[c] = 0.0;
+        self.exhum[c] = 0.0;
+        if let Some(col) = self.strata.get_mut(c) {
+            *col = Default::default();
+        }
+        self.volc[c] = Volc::NONE;
     }
 
     fn on_trench(&self, mesh: &SphereMesh, c: usize) -> bool {
@@ -2213,8 +2238,9 @@ impl SimState {
             });
             changed = true;
         }
+        let keep = math::pow(CONTACT_KEEP_PER_2MYR, dt / 2.0);
         for v in self.contact.values_mut() {
-            v.area *= 0.85;
+            v.area *= keep;
         }
         self.contact.retain(|_, v| v.area > 1e-9);
 
@@ -3306,16 +3332,80 @@ mod tests {
         )
     }
 
+    /// Two continental plates converging along half the equator, collision booked over one
+    /// step of `dt` Myr split into `substeps` advection substeps: (contact area, crust
+    /// volume stacked above the starting thickness).
+    fn collide_in_substeps(mesh: &SphereMesh, dt: f64, substeps: u32) -> (f64, f64) {
+        let mut st = two_plate_ocean(mesh, 0.0, 8.0);
+        for c in 0..mesh.len() {
+            st.crust[c] = CrustType::Continental as u8;
+            st.thick[c] = CONT_THICKNESS;
+        }
+        st.resample();
+        for _ in 0..substeps {
+            st.advect(mesh, dt / f64::from(substeps), dt);
+        }
+        let contact = st.contact.values().map(|v| v.area).sum();
+        let stacked = (0..mesh.len())
+            .map(|c| f64::from((st.thick[c] - CONT_THICKNESS).max(0.0)) * mesh.area[c])
+            .sum();
+        (contact, stacked)
+    }
+
     #[test]
-    fn uplift_memory_is_set_in_myr() {
-        let after = |dt: f64, myr: f64| {
-            let keep = math::pow(UPLIFT_KEEP_PER_2MYR, dt / 2.0);
-            (0..(myr / dt).round() as u32).fold(1.0, |rate, _| rate * keep)
+    fn collisions_do_not_depend_on_the_substep_count() {
+        let mesh = draft_mesh();
+        let dt = 4.0;
+        let (contact_3, stacked_3) = collide_in_substeps(&mesh, dt, 3);
+        let (contact_6, stacked_6) = collide_in_substeps(&mesh, dt, 6);
+        assert!(
+            contact_3 > 0.0 && stacked_3 > 0.0,
+            "{contact_3} {stacked_3}"
+        );
+        let contact_ratio = contact_6 / contact_3;
+        assert!(
+            (0.8..1.25).contains(&contact_ratio),
+            "contact {contact_3} vs {contact_6}"
+        );
+        let stacked_ratio = stacked_6 / stacked_3;
+        assert!(
+            (0.9..1.1).contains(&stacked_ratio),
+            "stacked {stacked_3} vs {stacked_6}"
+        );
+    }
+
+    #[test]
+    fn contact_and_uplift_memories_are_set_in_myr() {
+        let pair_after = |dt: f64, myr: f64| {
+            let keep = math::pow(CONTACT_KEEP_PER_2MYR, dt / 2.0);
+            (0..(myr / dt).round() as u32).fold(1.0, |area, _| area * keep)
         };
-        assert!((after(1.0, 20.0) - after(5.0, 20.0)).abs() < 1e-9);
-        // At the default 2 Myr step the weights are exactly the old 0.6 / 0.4.
+        assert!((pair_after(1.0, 20.0) - pair_after(5.0, 20.0)).abs() < 1e-9);
+        assert_eq!(math::pow(CONTACT_KEEP_PER_2MYR, 1.0), CONTACT_KEEP_PER_2MYR);
         let keep = math::pow(UPLIFT_KEEP_PER_2MYR, 1.0);
         assert_eq!((keep as f32, (1.0 - keep) as f32), (0.6, 0.4));
+    }
+
+    #[test]
+    fn back_arc_spreading_makes_bare_floor() {
+        let mesh = draft_mesh();
+        let mut st = two_plate_ocean(&mesh, 0.0, 5.0);
+        let c = 0;
+        st.strata.resize(mesh.len(), Default::default());
+        st.age[c] = 120.0;
+        st.sed[c] = 400.0;
+        st.strata[c] = super::super::strata::Column::of(super::super::strata::Lith::Shale, 400.0);
+        st.volc[c] = Volc {
+            pile: 2000.0,
+            ..Volc::NONE
+        };
+        st.renew_ocean_floor(c);
+        assert_eq!(
+            (st.age[c], st.thick[c], st.sed[c]),
+            (0.0, OCEAN_THICKNESS, 0.0)
+        );
+        assert_eq!(st.strata[c].n, 0);
+        assert_eq!(st.volc[c], Volc::NONE);
     }
 
     #[test]
@@ -3325,7 +3415,7 @@ mod tests {
             let mut st = two_plate_ocean(&mesh, pole_lat_deg, 5.0);
             let (dt, steps) = (2.0, 20);
             for step in 0..steps {
-                st.advect(&mesh, dt);
+                st.advect(&mesh, dt, dt);
                 if (step + 1) % RESAMPLE_EVERY == 0 {
                     st.smooth_plate_boundaries(&mesh);
                     st.resample();

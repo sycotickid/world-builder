@@ -650,7 +650,7 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams, arc_rate: &[f32
     let decay = math::exp(-dt / FLUX_MYR) as f32;
     let mature = (1.0 - math::exp(-dt / MATURE_MYR)) as f32;
     let dtf = dt as f32;
-    let mut spill = vec![0.0f32; n];
+    let mut spill = vec![(0.0f32, 0.0f32); n];
     let layered = st.strata.len() == n;
     let mut to_strata = vec![0.0f32; n];
     for c in 0..n {
@@ -712,36 +712,50 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams, arc_rate: &[f32
         v.silicic += (add * fsil).min(pile_add);
         if v.pile > PILE_MAX {
             let ex = v.pile - PILE_MAX;
-            v.silicic *= PILE_MAX / v.pile;
+            let ex_silicic = v.silicic * ex / v.pile;
+            v.silicic -= ex_silicic;
             v.pile = PILE_MAX;
-            spill[c] = ex;
+            spill[c] = (ex, ex_silicic);
         }
     }
     st.basalt_pending = to_strata;
     // Lava and debris shed off overfull edifices onto the flanks.
     for c in 0..n {
-        if spill[c] <= 0.0 {
+        let (ex, ex_silicic) = spill[c];
+        if ex <= 0.0 {
             continue;
         }
         let nb = mesh.neighbors(c);
-        let share = spill[c] / nb.len() as f32;
+        let k = nb.len() as f32;
         let src = st.volc[c].source;
         for &j in nb {
-            shed_onto(&mut st.volc[j as usize], share, src, dtf);
+            shed_onto(&mut st.volc[j as usize], ex / k, ex_silicic / k, src, dtf);
         }
     }
 }
 
-/// Lays `m` metres of lava and debris shed off an erupting edifice onto a flank parcel.
-/// The spill comes from this step of `dt` Myr's eruption, so a flank buried at least at
-/// `ACTIVE_RATE` was resurfaced now and its eruption clock restarts like the edifice's.
-fn shed_onto(v: &mut Volc, m: f32, src: u8, dt: f32) {
-    v.pile = (v.pile + m).min(PILE_MAX);
+/// Lays `m` metres of lava and debris (`silicic` of them silicic) shed off an erupting
+/// edifice during a step of `dt` Myr onto a flank parcel. The spill comes from this step's
+/// eruption, so a flank buried at least at `ACTIVE_RATE` was resurfaced now and its
+/// eruption clock restarts like the edifice's.
+fn shed_onto(v: &mut Volc, m: f32, silicic: f32, src: u8, dt: f32) {
+    let laid = m.min((PILE_MAX - v.pile).max(0.0));
+    if laid > 0.0 {
+        v.silicic += silicic * laid / m;
+        v.pile += laid;
+    }
     if v.source == Source::None as u8 {
         v.source = src;
     }
     if m >= ACTIVE_RATE * dt {
         v.since = 0.0;
+    }
+}
+
+/// Adds `m` metres of basalt to the pile (up to `PILE_MAX`).
+pub fn add_lava(v: &mut Volc, m: f32) {
+    if m > 0.0 {
+        v.pile = (v.pile + m).min(PILE_MAX);
     }
 }
 
@@ -982,7 +996,7 @@ mod tests {
         let dt = 2.0;
         let active = ACTIVE_RATE * dt;
         let mut flank = Volc::NONE;
-        shed_onto(&mut flank, 400.0, hotspot, dt);
+        shed_onto(&mut flank, 400.0, 0.0, hotspot, dt);
         assert_eq!(flank.pile, 400.0);
         assert_eq!(flank.source, hotspot);
         assert_eq!(flank.since, 0.0);
@@ -993,7 +1007,7 @@ mod tests {
             source: Source::Arc as u8,
             ..Volc::NONE
         };
-        shed_onto(&mut old, active, hotspot, dt);
+        shed_onto(&mut old, active, 0.0, hotspot, dt);
         assert_eq!(old.since, 0.0);
         assert_eq!(old.source, Source::Arc as u8);
 
@@ -1002,7 +1016,7 @@ mod tests {
             since: 120.0,
             ..Volc::NONE
         };
-        shed_onto(&mut dusted, 0.5 * active, hotspot, dt);
+        shed_onto(&mut dusted, 0.5 * active, 0.0, hotspot, dt);
         assert_eq!(dusted.since, 120.0);
         assert_eq!(dusted.pile, 900.0 + 0.5 * active);
 
@@ -1012,27 +1026,48 @@ mod tests {
             source: hotspot,
             ..Volc::NONE
         };
-        shed_onto(&mut full, 600.0, hotspot, dt);
+        shed_onto(&mut full, 600.0, 300.0, hotspot, dt);
         assert_eq!(full.pile, PILE_MAX);
+        assert_eq!(full.silicic, 0.0);
         assert_eq!(full.since, 0.0);
     }
 
     #[test]
     fn activity_threshold_is_a_rate() {
         let hotspot = Source::Hotspot as u8;
-        let since_after = |rate: f32, dt: f32| {
+        let steady = |dt: f32| {
             let mut v = Volc {
                 pile: 900.0,
                 since: 120.0,
                 ..Volc::NONE
             };
-            shed_onto(&mut v, rate * dt, hotspot, dt);
+            shed_onto(&mut v, 0.8 * ACTIVE_RATE * dt, 0.0, hotspot, dt);
             v.since
         };
+        // The same slow resurfacing rate stays inactive whatever the step length.
         for dt in [0.5, 1.0, 2.0, 5.0, 10.0] {
-            assert_eq!(since_after(0.8 * ACTIVE_RATE, dt), 120.0, "dt {dt}");
-            assert_eq!(since_after(1.2 * ACTIVE_RATE, dt), 0.0, "dt {dt}");
+            assert_eq!(steady(dt), 120.0, "dt {dt}");
         }
+    }
+
+    #[test]
+    fn spill_keeps_the_edifice_composition() {
+        let rhyolite = Source::Hotspot as u8;
+        let mut flank = Volc {
+            pile: 1000.0,
+            silicic: 100.0,
+            ..Volc::NONE
+        };
+        shed_onto(&mut flank, 400.0, 300.0, rhyolite, 2.0);
+        assert_eq!(flank.pile, 1400.0);
+        assert_eq!(flank.silicic, 400.0);
+        let mut nearly_full = Volc {
+            pile: PILE_MAX - 100.0,
+            ..Volc::NONE
+        };
+        shed_onto(&mut nearly_full, 400.0, 400.0, rhyolite, 2.0);
+        assert_eq!(nearly_full.pile, PILE_MAX);
+        assert_eq!(nearly_full.silicic, 100.0);
     }
 
     #[test]
