@@ -252,6 +252,15 @@ const RELIC_ARC_MYR: f64 = 45.0;
 /// ordinary continental crust: the thick, cold, depleted keel is far stronger, so the strain
 /// localizes in the mobile belts around it (Lenardic et al. 2003).
 const CRATON_WEAKNESS: f32 = 0.1;
+
+/// Oceanic crust thicker than this (km) in an arc is island-arc crust and counts as continental.
+const ISLAND_ARC_KM: f32 = 14.0;
+
+/// Thick oceanic crust the arc did not build (an oceanic plateau or hotspot ridge) is
+/// accreted only once it reaches the trench, within this many cells of the convergent
+/// boundary: too buoyant to subduct, it docks in the forearc (Wrangellia, Ontong Java at the
+/// Solomon trench). Farther behind the trench it stays an oceanic plateau.
+const ACCRETION_HOPS: u8 = 1;
 /// Crust thicker than this (km) spreads under its own weight even while convergence goes
 /// on: the hot, weak lower crust of a doubled orogen flows out sideways (gravitational
 /// collapse, channel flow), so plateaus such as Tibet stall near 70 km.
@@ -1340,7 +1349,10 @@ impl SimState {
                 if ct.is_continental() && self.thick[c] > 40.0 {
                     self.crust[c] = CrustType::Orogen as u8;
                 }
-            } else if ct == CrustType::Oceanic && self.thick[c] > 14.0 {
+            } else if ct == CrustType::Oceanic
+                && self.thick[c] > ISLAND_ARC_KM
+                && (before[c] <= ISLAND_ARC_KM || hop[c] <= ACCRETION_HOPS)
+            {
                 self.crust[c] = CrustType::VolcanicArc as u8; // island arc → accreted crust
             } else if ct.is_continental()
                 && ct != CrustType::Orogen
@@ -3421,6 +3433,54 @@ mod tests {
         );
         let following = TrenchMotion::of(2.0, -slow.neutral_cm, 120.0);
         assert!(following.shortening_cm.abs() < 1e-9, "{following:?}");
+    }
+
+    #[test]
+    fn oceanic_plateaus_accrete_at_the_trench_only() {
+        let mesh = draft_mesh();
+        let config = crate::config::WorldConfig::default();
+        let params = SimParams::from_config(&config);
+        let mut st = two_plate_ocean(&mesh, 0.0, 6.0);
+        let info = classify_boundaries(&mesh, &st, params.radius_km);
+        let convergent: Vec<usize> = (0..mesh.len())
+            .filter(|&c| info.kind[c] == Boundary::Convergent as u8 && info.closing_cm[c] > 0.2)
+            .collect();
+        assert!(!convergent.is_empty(), "the plates do not converge");
+        let side = convergent
+            .iter()
+            .map(|&c| mesh.points[c][1])
+            .sum::<f64>()
+            .signum();
+        let cells_from_boundary = |c: usize| math::asin(mesh.points[c][2]).abs() / mesh.spacing;
+        let behind: Vec<usize> = (0..mesh.len())
+            .filter(|&c| {
+                mesh.points[c][1] * side > 0.7 && (2.5..3.5).contains(&cells_from_boundary(c))
+            })
+            .collect();
+        let plateau_km = 22.0;
+        for &c in behind.iter().chain(&convergent) {
+            st.thick[c] = plateau_km;
+        }
+        st.interact(&mesh, &params, Key::from_seed("plateaus"));
+        let docked = convergent
+            .iter()
+            .filter(|&&c| st.crust[c] == CrustType::VolcanicArc as u8)
+            .count();
+        assert!(
+            docked * 2 > convergent.len(),
+            "{docked} of {} plateau cells at the trench accreted",
+            convergent.len()
+        );
+        let retyped = behind
+            .iter()
+            .filter(|&&c| st.crust[c] != CrustType::Oceanic as u8)
+            .count();
+        assert_eq!(
+            retyped,
+            0,
+            "{retyped} of {} plateau cells behind the trench re-typed",
+            behind.len()
+        );
     }
 
     #[test]
