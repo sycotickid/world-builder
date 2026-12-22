@@ -158,7 +158,7 @@ fn main() {
                         continue;
                     }
                     let k = st.crust[c] as usize;
-                    let tgt = worldcore::tectonics::sim::margin_target(hops[c], k == 5);
+                    let tgt = worldcore::tectonics::sim::margin_target(hops[c], k == 5, true);
                     let w = h.mesh.area[c];
                     ex[k] += f64::from(st.thick[c] - tgt) * w;
                     ar[k] += w;

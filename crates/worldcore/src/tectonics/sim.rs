@@ -652,7 +652,7 @@ impl SimState {
             let th = self.thick[c];
             let mut left = th;
             if hop[c] <= SUBDUCTION_EROSION_HOPS && !collide[c] {
-                let floor = margin_target(coast[c], ct == CrustType::Craton);
+                let floor = margin_target(coast[c], ct == CrustType::Craton, false);
                 let speed = (rate[c] / CONVERGENCE_REF_CM).min(2.0);
                 left -= (thin_ref * speed / forearc_cells).min((th - floor).max(0.0));
                 self.ledger.flux[super::ledger::SUBDUCTION_EROSION] +=
@@ -1339,7 +1339,8 @@ impl SimState {
         for c in 0..n {
             let ct = CrustType::from_u8(self.crust[c]);
             if ct.is_continental() {
-                let tgt = margin_target(hops[c], ct == CrustType::Craton);
+                let rifted = hop[c] == u8::MAX;
+                let tgt = margin_target(hops[c], ct == CrustType::Craton, rifted);
                 let th = self.thick[c];
                 // Thickened crust is not relaxed here: surface processes erode it
                 // (`surface::step`), so ranges wear down at rates set by relief, rock and
@@ -1392,7 +1393,7 @@ impl SimState {
                 {
                     self.crust[c] = CrustType::Continental as u8;
                 }
-                if self.thick[c] < 18.0 {
+                if ruptured(ct, self.thick[c]) {
                     // Over-thinned rift floor becomes ocean.
                     self.crust[c] = CrustType::Oceanic as u8;
                     self.age[c] = 0.0;
@@ -1516,7 +1517,7 @@ impl SimState {
                         }
                     }
                     self.crust[c] = CrustType::Continental as u8;
-                    self.thick[c] = margin_target(1, false);
+                    self.thick[c] = margin_target(1, false, false);
                     self.age[c] = a / k.max(1.0);
                     self.ledger.flux[super::ledger::ACCRETE] +=
                         f64::from(self.thick[c]) * mesh.area[c];
@@ -3194,30 +3195,54 @@ pub fn coast_hops(mesh: &SphereMesh, crust: &[u8]) -> Vec<u8> {
     h
 }
 
+/// Crust thickness (km) of a rifted (passive) margin in its outer three Draft cells (≈ 120 km
+/// each) inboard of the continent–ocean boundary. Rifting thins the crust from ≈ 30–35 km
+/// across a necking zone to less than 10 km in the hyperextended domain next to the ocean
+/// floor (Sutra et al. 2013; Péron-Pinvidic et al. 2013): the outer cell averages that
+/// domain and the outer necking zone (β ≈ 3), the second the inner necking zone (β ≈ 1.5),
+/// the third the proximal margin (β ≈ 1.15).
+pub const RIFTED_MARGIN_KM: [f32; 3] = [12.0, 24.0, 31.0];
+
+/// Continental crust thinner than this (km) in an active rift has ruptured: the rift floor
+/// becomes ocean floor. Stretched crust of a stable margin stays continental however thin
+/// rifting left it, as hyperextended crust 5–10 km thick has off Iberia for 120 Myr.
+pub const RUPTURE_KM: f32 = 18.0;
+
+/// Whether crust of type `ct` and thickness `thick` (km) has ruptured into ocean floor.
+#[inline]
+pub fn ruptured(ct: CrustType, thick: f32) -> bool {
+    ct == CrustType::Rift && thick < RUPTURE_KM
+}
+
 /// Equilibrium thickness (km) of stable continental crust by distance from the coast:
 /// stretched passive margins form shelves (≈ −200 m), and the land rises gently over
 /// ≈ 1500 km inland (thicker, older lithosphere toward continental interiors), so large
-/// continents are not one flat plain cut by the sea-level solve.
+/// continents are not one flat plain cut by the sea-level solve. `rifted` margins keep the
+/// crust that rifting stretched (see [`rifted_margin`]); active margins, which arcs and
+/// accretion build rather than stretch, keep the gentler ramp.
 #[inline]
-pub fn margin_target(hops: u8, craton: bool) -> f32 {
+pub fn margin_target(hops: u8, craton: bool, rifted: bool) -> f32 {
     // A graded ramp keeps elevation monotonic in distance from the coast, so wherever the
     // sea-level solve lands it cuts the continent along a margin-parallel contour.
-    let t = match hops {
-        0 | 1 => 22.0,
-        2 => 28.0,
-        3 => 31.5,
-        4 => 33.4,
-        5 => 34.4,
-        6 => 34.9,
-        7 => 35.2,
-        8 => 35.5,
-        9 => 35.7,
-        10 => 35.9,
-        11 => 36.1,
-        12 => 36.3,
-        13 => 36.5,
-        14 => 36.7,
-        15 => 36.8,
+    let t = match (hops, rifted) {
+        (0 | 1, true) => RIFTED_MARGIN_KM[0],
+        (2, true) => RIFTED_MARGIN_KM[1],
+        (3, true) => RIFTED_MARGIN_KM[2],
+        (0 | 1, false) => 22.0,
+        (2, false) => 28.0,
+        (3, false) => 31.5,
+        (4, _) => 33.4,
+        (5, _) => 34.4,
+        (6, _) => 34.9,
+        (7, _) => 35.2,
+        (8, _) => 35.5,
+        (9, _) => 35.7,
+        (10, _) => 35.9,
+        (11, _) => 36.1,
+        (12, _) => 36.3,
+        (13, _) => 36.5,
+        (14, _) => 36.7,
+        (15, _) => 36.8,
         _ => 36.9,
     };
     if craton && hops >= 6 { t - 0.3 } else { t }
@@ -3233,7 +3258,7 @@ mod tests {
             (1.0 - math::exp(-1.0 / 18.0)) as f32,
             (1.0 - math::exp(-1.0 / LOWER_CRUST_FLOW_MYR)) as f32,
         );
-        let tgt = margin_target(10, false);
+        let tgt = margin_target(10, false, true);
         // An interior cell thinned 3 km by erosion stays thinned after 100 Myr.
         let mut th = tgt - 3.0;
         for _ in 0..100 {
@@ -3247,12 +3272,26 @@ mod tests {
         }
         assert!(thick - tgt < 6.0 * 0.4, "thickened crust stuck at {thick}");
         // The stretched-margin strip keeps its profile.
-        let coast = margin_target(1, false);
+        let coast = margin_target(1, false, true);
         let mut strip = coast - 3.0;
         for _ in 0..100 {
             strip = relax_stable(strip, coast, 1, ef, ek);
         }
         assert!((strip - coast).abs() < 0.1);
+    }
+
+    #[test]
+    fn rifted_margins_are_hyperextended_and_stay_continental() {
+        let rifted = margin_target(1, false, true);
+        let active = margin_target(1, false, false);
+        assert!(
+            rifted < 15.0 && active > 20.0,
+            "rifted {rifted}, active {active}"
+        );
+        assert!(margin_target(4, false, true) == margin_target(4, false, false));
+        assert!(!ruptured(CrustType::Continental, rifted));
+        assert!(ruptured(CrustType::Rift, RUPTURE_KM - 1.0));
+        assert!(!ruptured(CrustType::Rift, RUPTURE_KM + 1.0));
     }
 
     /// An all-oceanic world split along the equator: plate 0 stays put, plate 1 rotates at
