@@ -133,6 +133,85 @@ pub struct SimState {
     pub upwelling: f64,
     /// Back-arc extension rate (cm/yr) each cell took up in the last step (0 elsewhere).
     pub backarc: Vec<f32>,
+    /// Where slabs have sunk into the mantle recently (`SlabRecord`), in the mantle frame.
+    pub slabs: SlabRecord,
+}
+
+/// Low-degree record of the slabs sinking into the mantle (mantle frame), each trench's
+/// subduction flux (convergence × length × slab buoyancy, ∝ √age) decaying as its slab sinks through
+/// the mantle over `SLAB_SINKING_MYR`. Its degree-1 and degree-2 moments set the large-scale
+/// downwelling the mantle flow converges on (Ricard et al. 1993; Lithgow-Bertelloni &
+/// Richards 1998), so continents drift toward the slab graveyards of past subduction
+/// (Gurnis 1988; Zhong et al. 2007).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SlabRecord {
+    /// Total recorded flux.
+    pub mass: f64,
+    /// Flux-weighted sum of the trench positions.
+    pub dipole: Vec3,
+    /// Flux-weighted sum of `p pᵀ`: xx, yy, zz, xy, xz, yz.
+    pub second_moment: [f64; 6],
+}
+
+impl SlabRecord {
+    /// A record whose slabs are spread evenly through the mantle: the start of a timeline,
+    /// whose earlier subduction history has no preferred pattern, holding the flux of
+    /// `mass` (one sinking time of the first trenches) and drawing no flow.
+    fn well_mixed(mass: f64) -> Self {
+        let third = mass / 3.0;
+        SlabRecord {
+            mass,
+            dipole: [0.0; 3],
+            second_moment: [third, third, third, 0.0, 0.0, 0.0],
+        }
+    }
+
+    fn decay(&mut self, factor: f64) {
+        self.mass *= factor;
+        self.dipole = math::scale(self.dipole, factor);
+        for moment in &mut self.second_moment {
+            *moment *= factor;
+        }
+    }
+
+    fn add(&mut self, point: Vec3, flux: f64) {
+        let [x, y, z] = point;
+        self.mass += flux;
+        self.dipole = math::add(self.dipole, math::scale(point, flux));
+        let products = [x * x, y * y, z * z, x * y, x * z, y * z];
+        for (moment, product) in self.second_moment.iter_mut().zip(products) {
+            *moment += flux * product;
+        }
+    }
+
+    fn merge(&mut self, other: &SlabRecord) {
+        self.mass += other.mass;
+        self.dipole = math::add(self.dipole, other.dipole);
+        for (moment, extra) in self.second_moment.iter_mut().zip(other.second_moment) {
+            *moment += extra;
+        }
+    }
+
+    /// Surface flow (per unit speed) toward the recorded downwellings at `point`: the
+    /// tangential gradient of the degree-1 and degree-2 parts of the record, normalized by
+    /// its total so only the slabs' clustering sets the speed. A lone slab draws the surface
+    /// toward it at `sin θ (1 + cos θ)`, and a ring of slabs draws it onto the ring. The
+    /// degree-2 weight is half the degree-1 one, the largest at which a lone slab attracts
+    /// from every point of the sphere.
+    pub fn flow(&self, point: Vec3) -> Vec3 {
+        if self.mass <= 0.0 {
+            return [0.0; 3];
+        }
+        let [xx, yy, zz, xy, xz, yz] = self.second_moment;
+        let [x, y, z] = point;
+        let second = [
+            xx * x + xy * y + xz * z,
+            xy * x + yy * y + yz * z,
+            xz * x + yz * y + zz * z,
+        ];
+        let pull = math::scale(math::add(self.dipole, second), 1.0 / self.mass);
+        math::sub(pull, math::scale(point, math::dot(pull, point)))
+    }
 }
 
 /// The subduction girdle of every connected landmass (`SimState::landmass_girdle`).
@@ -1568,6 +1647,7 @@ impl SimState {
         let mut coll = vec![[0.0; 3]; np];
         let mut suct = vec![[0.0; 3]; np];
         let mut trench = vec![0.0; np];
+        let mut sunk = SlabRecord::default();
         for c in 0..n {
             let a = self.plate[c] as usize;
             area[a] += mesh.area[c];
@@ -1585,6 +1665,7 @@ impl SimState {
             let pc = mesh.points[c];
             let mut nsum = [0.0; 3];
             let mut nb_cont = false;
+            let mut across = a;
             for &nb in mesh.neighbors(c) {
                 let nb = nb as usize;
                 if self.plate[nb] as usize == a {
@@ -1592,6 +1673,7 @@ impl SimState {
                 }
                 nsum = math::add(nsum, tangent_to(pc, mesh.points[nb]));
                 nb_cont |= is_cont(self.crust[nb]);
+                across = self.plate[nb] as usize;
             }
             if math::len(nsum) < 1e-12 {
                 continue;
@@ -1604,6 +1686,15 @@ impl SimState {
             if kind == Boundary::Subduction as u8 {
                 slab[a] = math::add(slab[a], math::scale(t, slab_weight(self.age[c])));
                 trench[a] += math::sqrt(mesh.area[c]);
+                let closing = math::sub(
+                    self.plates[a].velocity(pc),
+                    self.plates[across].velocity(pc),
+                );
+                let convergence = math::dot(closing, math::normalize(nsum)).max(0.0);
+                sunk.add(
+                    pc,
+                    convergence * slab_weight(self.age[c]) * math::sqrt(mesh.area[c]),
+                );
             } else if kind == Boundary::Divergent as u8 {
             } else if is_cont(self.crust[c]) && nb_cont {
                 coll[a] = math::sub(coll[a], t);
@@ -1616,16 +1707,30 @@ impl SimState {
                 suct[a] = math::add(suct[a], math::scale(t, rollback));
             }
         }
+        let sinking_myr = SLAB_SINKING_MYR;
+        if self.slabs.mass <= 0.0 {
+            self.slabs = SlabRecord::well_mixed(sunk.mass * sinking_myr / dt);
+        }
+        self.slabs.decay(math::exp(-dt / sinking_myr));
+        self.slabs.merge(&sunk);
+        let mut traction = vec![[0.0; 3]; np];
         for c in 0..n {
-            if !is_cont(self.crust[c]) {
-                let a = self.plate[c] as usize;
+            let a = self.plate[c] as usize;
+            let pc = mesh.points[c];
+            let coupling = if is_cont(self.crust[c]) {
+                1.0 + KEEL_DRAG
+            } else {
                 ridge[a] = math::add(ridge[a], ridge_push_torque(mesh, self, c));
-            }
+                1.0
+            };
+            let pull = math::cross(pc, self.slabs.flow(pc));
+            traction[a] = math::add(traction[a], math::scale(pull, coupling * mesh.area[c]));
         }
         let trench_resistance = TRENCH_RESISTANCE_KM / params.radius_km;
         let (k_slab, k_ridge, k_coll, k_suct) =
             (cm(K_SLAB_CM_YR) * mh, cm(1.5) * mh, cm(20.0), cm(1.0) * mh);
         let dispersal = self.dispersal_flow(mesh, cm(DISPERSAL_CM_PER_YR) * mh);
+        let k_flow = cm(MANTLE_FLOW_CM_PER_YR) * mh;
         let relax = 1.0 - math::exp(-dt / 8.0);
         let decay = math::exp(-dt / 35.0);
         let tau_d = 70.0;
@@ -1642,7 +1747,7 @@ impl SimState {
             let pu = p as u64;
             let a = area[p].max(1e-6);
             let cf = cont[p] / a;
-            let drag = (a + 1.5 * cont[p] + trench_resistance * trench[p]).max(0.25);
+            let drag = (a + KEEL_DRAG * cont[p] + trench_resistance * trench[p]).max(0.25);
             let pl = &mut self.plates[p];
             let g = [gauss(pu, 32), gauss(pu, 33), gauss(pu, 34)];
             pl.drive = math::add(
@@ -1658,13 +1763,16 @@ impl SimState {
             }
             pl.boost = math::scale(pl.boost, decay);
             let force = math::add(
-                math::add(math::scale(slab[p], k_slab), math::scale(ridge[p], k_ridge)),
-                math::add(math::scale(coll[p], k_coll), math::scale(suct[p], k_suct)),
+                math::add(
+                    math::add(math::scale(slab[p], k_slab), math::scale(ridge[p], k_ridge)),
+                    math::add(math::scale(coll[p], k_coll), math::scale(suct[p], k_suct)),
+                ),
+                math::scale(traction[p], k_flow),
             );
             let target = math::add(
                 math::add(
                     math::scale(force, 1.0 / drag),
-                    math::scale(pl.drive, 1.0 / (1.0 + 1.5 * cf)),
+                    math::scale(pl.drive, 1.0 / (1.0 + KEEL_DRAG * cf)),
                 ),
                 math::add(pl.boost, dispersal[p]),
             );
@@ -3114,6 +3222,18 @@ pub fn ocean_depth_gdh1(age_myr: f32) -> f32 {
 /// Uyeda 1975; Conrad & Hager 1999). Calibrated so the area-weighted median plate speed is
 /// near Earth's ≈ 4 cm/yr (Zahirovic et al. 2015).
 const TRENCH_RESISTANCE_KM: f64 = 400.0;
+/// Extra basal drag of continental lithosphere per unit area: deep keels couple ≈ 2.5× more
+/// strongly to the mantle beneath them.
+const KEEL_DRAG: f64 = 1.5;
+/// Time (Myr) over which a slab's pull on the large-scale mantle flow fades: slabs take
+/// ≈ 100–250 Myr to sink to the core–mantle boundary and pile up there as slab graveyards
+/// that still shape lower-mantle flow (van der Meer et al. 2010 trace slabs subducted
+/// ≈ 300 Myr ago; Ricard et al. 1993).
+const SLAB_SINKING_MYR: f64 = 300.0;
+/// Surface speed (cm/yr) of the large-scale mantle flow 90° from a lone slab. The recorded
+/// slabs are spread around the globe, which scales it down to ≈ 1–3 cm/yr (Earth's basal
+/// flow under the plates; Conrad & Lithgow-Bertelloni 2002).
+const MANTLE_FLOW_CM_PER_YR: f64 = 10.0;
 
 /// Age (Myr) by which oceanic lithosphere has cooled through its full plate thickness, so
 /// its ridge push stops growing (the plate model flattens at ≈ 80 Myr).
@@ -3401,6 +3521,44 @@ mod tests {
             assert!(mesh.points[c][0] <= 0.5, "cratons do not stretch");
         }
         assert!(stretched > trench.len(), "{stretched} cells stretched");
+    }
+
+    #[test]
+    fn mantle_flow_converges_on_the_recorded_slabs() {
+        let at_colatitude = |theta: f64| [math::sin(theta), 0.0, math::cos(theta)];
+        let mut lone = SlabRecord::default();
+        lone.add([0.0, 0.0, 1.0], 2.0);
+        for theta in [0.3, 1.0, math::FRAC_PI_2, 2.5] {
+            let point = at_colatitude(theta);
+            let flow = lone.flow(point);
+            let expected = math::sin(theta) * (1.0 + math::cos(theta));
+            assert!(
+                (math::len(flow) - expected).abs() < 1e-9,
+                "lone slab at colatitude {theta}: {flow:?}"
+            );
+            assert!(flow[2] > 0.0, "the flow heads for the slab at {theta}");
+        }
+
+        let mut ring = SlabRecord::default();
+        for step in 0..72 {
+            let longitude = f64::from(step) * math::PI / 36.0;
+            ring.add([math::cos(longitude), math::sin(longitude), 0.0], 1.0);
+        }
+        assert!(math::len(ring.dipole) < 1e-9);
+        assert!(math::len(ring.flow([1.0, 0.0, 0.0])) < 1e-9);
+        let north = ring.flow(at_colatitude(0.6));
+        let south = ring.flow(at_colatitude(math::PI - 0.6));
+        assert!(north[2] < 0.0 && south[2] > 0.0, "{north:?} {south:?}");
+
+        let mesh = draft_mesh();
+        let mut everywhere = SlabRecord::default();
+        for c in 0..mesh.len() {
+            everywhere.add(mesh.points[c], mesh.area[c]);
+        }
+        let strongest = (0..mesh.len())
+            .map(|c| math::len(everywhere.flow(mesh.points[c])))
+            .fold(0.0, f64::max);
+        assert!(strongest < 0.02, "uniform slabs draw no flow: {strongest}");
     }
 
     #[test]

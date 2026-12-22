@@ -54,6 +54,20 @@ fn main() {
                     .max_by(|a, b| girdle.area[*a].total_cmp(&girdle.area[*b]))
                     .unwrap_or(0);
                 let largest = girdle.share.get(big).copied().unwrap_or(0.0);
+                let mesh = &history.mesh;
+                let (mut flow_sum, mut cont_area) = (0.0, 0.0);
+                for c in 0..mesh.len() {
+                    if worldcore::tectonics::is_cont(state.crust[c]) {
+                        flow_sum +=
+                            worldcore::math::len(state.slabs.flow(mesh.points[c])) * mesh.area[c];
+                        cont_area += mesh.area[c];
+                    }
+                }
+                print!(
+                    "dipole {:.2} flow {:.2} | ",
+                    worldcore::math::len(state.slabs.dipole) / state.slabs.mass.max(1e-12),
+                    flow_sum / cont_area.max(1e-12)
+                );
                 println!(
                     "{seed} t {:>5.0} big {:.2} major {} fat {:.3} plates {} girdle {:.2} upwelling {:.2}",
                     state.time_myr,
