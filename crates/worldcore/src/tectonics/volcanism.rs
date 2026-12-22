@@ -726,12 +726,21 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams, arc_rate: &[f32
         let share = spill[c] / nb.len() as f32;
         let src = st.volc[c].source;
         for &j in nb {
-            let v = &mut st.volc[j as usize];
-            v.pile = (v.pile + share).min(PILE_MAX);
-            if v.source == Source::None as u8 {
-                v.source = src;
-            }
+            shed_onto(&mut st.volc[j as usize], share, src);
         }
+    }
+}
+
+/// Lays `m` metres of lava and debris shed off an erupting edifice onto a flank parcel.
+/// The spill comes from this step's eruption, so a flank buried by at least `ACTIVE_M`
+/// of it was resurfaced now and its eruption clock restarts like the edifice's.
+fn shed_onto(v: &mut Volc, m: f32, src: u8) {
+    v.pile = (v.pile + m).min(PILE_MAX);
+    if v.source == Source::None as u8 {
+        v.source = src;
+    }
+    if m >= ACTIVE_M {
+        v.since = 0.0;
     }
 }
 
@@ -964,6 +973,45 @@ mod tests {
         }
         assert_eq!(g.volcanic_source.len(), n);
         assert!((0..n).any(|i| g.volcanic_rock(i) != 0));
+    }
+
+    #[test]
+    fn flank_buried_by_spill_erupted_now() {
+        let hotspot = Source::Hotspot as u8;
+        let mut flank = Volc::NONE;
+        shed_onto(&mut flank, 400.0, hotspot);
+        assert_eq!(flank.pile, 400.0);
+        assert_eq!(flank.source, hotspot);
+        assert_eq!(flank.since, 0.0);
+
+        let mut old = Volc {
+            pile: 900.0,
+            since: 120.0,
+            source: Source::Arc as u8,
+            ..Volc::NONE
+        };
+        shed_onto(&mut old, ACTIVE_M, hotspot);
+        assert_eq!(old.since, 0.0);
+        assert_eq!(old.source, Source::Arc as u8);
+
+        let mut dusted = Volc {
+            pile: 900.0,
+            since: 120.0,
+            ..Volc::NONE
+        };
+        shed_onto(&mut dusted, 0.5 * ACTIVE_M, hotspot);
+        assert_eq!(dusted.since, 120.0);
+        assert_eq!(dusted.pile, 900.0 + 0.5 * ACTIVE_M);
+
+        let mut full = Volc {
+            pile: PILE_MAX,
+            since: 30.0,
+            source: hotspot,
+            ..Volc::NONE
+        };
+        shed_onto(&mut full, 600.0, hotspot);
+        assert_eq!(full.pile, PILE_MAX);
+        assert_eq!(full.since, 0.0);
     }
 
     #[test]
