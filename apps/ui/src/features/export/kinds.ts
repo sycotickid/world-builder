@@ -94,6 +94,16 @@ export function isCentered(p: ProjectionId): boolean {
  * Whether the draft's crop is used. Kinds without a projection option crop by lat/lon whatever the
  * draft projection; the others only in projections that support cropping.
  */
+/** Layers drawn from elevation, so they change with detail erosion (`Layer::uses_elevation` in worldcore). */
+export const ELEVATION_LAYER = /^(elevation|steps|dem|dem-bathy|satellite)(:|$)/;
+
+/** Whether the export's file contains relief (and so detail erosion): heightmaps, normal maps, and colour maps of an elevation layer or with hillshade. */
+export function exportUsesRelief(d: { kind: ExportKind; layer?: string; hillshade?: boolean }): boolean {
+  if (!KINDS[d.kind].opts.includes("detail")) return false;
+  if (d.kind !== "colorMap") return true;
+  return !!d.hillshade || ELEVATION_LAYER.test(d.layer ?? "satellite");
+}
+
 export function cropApplies(d: { kind: ExportKind; projection: ProjectionId }): boolean {
   const opts = KINDS[d.kind].opts;
   return opts.includes("crop") && (!opts.includes("projection") || projectionSupportsCrop(d.projection));

@@ -430,7 +430,9 @@ fn dispatch(
                 maps::write_color_png(world, layer, &spec, out.create(&p)?, progress)?;
             }
             written.push(p);
-            spec.report_detail(world);
+            if *hillshade || layer.uses_elevation() {
+                spec.report_detail(world);
+            }
         }
         ExportKind::Heightmap {
             raster,

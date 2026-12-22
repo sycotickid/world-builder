@@ -3,7 +3,7 @@ import { engine } from "../../engine";
 import { errorText } from "../../lib/errors";
 import { store } from "../../store";
 import type { Bounds } from "../../store/types";
-import { KINDS } from "../export/kinds";
+import { exportUsesRelief, KINDS } from "../export/kinds";
 
 /** Finest resolution of a high-detail area (km), `worldcore::detail_view::REGION_FINEST_KM`. */
 export const REGION_KM = 0.0625;
@@ -184,7 +184,7 @@ export function regionExportSize([w, s, e, n]: Bounds, radiusKm = 6371): { width
  * "Export this area": the Export tab with the area as the crop, detail erosion on and one pixel per
  * 62.5 m cell. Keeps the chosen kind if it uses detail relief, else a 16-bit PNG heightmap.
  */
-export function exportRegion(region: DetailRegion): void {
+export function exportRegion(region: DetailRegion, bounds: Bounds = region.bounds): void {
   const s = store();
   const current = s.exportDraft.kind;
   const kind: ExportKind = KINDS[current].opts.includes("detail") ? current : "heightmapPng16";
@@ -192,13 +192,29 @@ export function exportRegion(region: DetailRegion): void {
   s.setExport({
     kind,
     projection: croppable ? s.exportDraft.projection : "equirectangular",
-    crop: region.bounds,
+    crop: bounds,
     detailErosion: true,
-    ...regionExportSize(region.bounds),
+    ...(exportUsesRelief({ ...s.exportDraft, kind }) ? {} : { hillshade: true }),
+    ...regionExportSize(bounds),
     outPath: kind === current ? s.exportDraft.outPath : "",
   });
   s.setExportResult(null);
   s.setTab("export");
+}
+
+/** Whether a box crosses the 180° meridian (export crops cannot). */
+export function crossesAntimeridian([west, , east]: Bounds): boolean {
+  return east > 180 || east < west;
+}
+
+/** A box as export crops: itself, or its parts west and east of the 180° meridian. */
+export function exportParts(bounds: Bounds): { label: string; bounds: Bounds }[] {
+  if (!crossesAntimeridian(bounds)) return [{ label: "", bounds }];
+  const [west, south, east, north] = normalizeBounds(bounds);
+  return [
+    { label: "west of 180°", bounds: [west, south, 180, north] },
+    { label: "east of 180°", bounds: [-180, south, round(east - 360, 4), north] },
+  ];
 }
 
 export function formatDuration(seconds: number): string {

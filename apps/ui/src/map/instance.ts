@@ -11,7 +11,6 @@ export function setMapInstance(m: MlMap | null): void {
   current = m;
 }
 
-/** Current view bounds as [west, south, east, north]. */
 /**
  * The view as `[west, south, east, north]`: west in [-180, 180) and east = west + the view's width,
  * so a view across the antimeridian keeps its true extent (east may exceed 180).

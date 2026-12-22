@@ -313,9 +313,10 @@ pub fn cancel_job(state: State<'_, AppState>, job_id: String) {
 }
 
 /// Background detail-erosion progress (map tiles poll this to refresh deep-zoom tiles).
+/// Off the main thread, like every command that takes the detail service's locks.
 #[tauri::command]
-pub fn detail_status(state: State<'_, AppState>) -> worldhost::detail::DetailStatus {
-    state.detail.status()
+pub async fn detail_status(app: AppHandle) -> R<worldhost::detail::DetailStatus> {
+    blocking(move || Ok(app.state::<AppState>().detail.status())).await
 }
 
 /// Drops queued detail-erosion work (the user turned detailed mountains off).
@@ -346,8 +347,14 @@ pub async fn detail_region_generate(
 
 /// Cancels and removes a high-detail region.
 #[tauri::command]
-pub fn detail_region_remove(state: State<'_, AppState>, region_id: u64) -> bool {
-    api::detail_region_remove(&state, region_id)
+pub async fn detail_region_remove(app: AppHandle, region_id: u64) -> R<bool> {
+    blocking(move || {
+        Ok(api::detail_region_remove(
+            &app.state::<AppState>(),
+            region_id,
+        ))
+    })
+    .await
 }
 
 // ---------------------------------------------------------------------------------------

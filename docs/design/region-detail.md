@@ -164,9 +164,13 @@ The held coarser patches seed the export's own cache, which only saves solves (p
 functions). Exports never solve the region levels themselves, so a fine export outside regions
 uses 250 m as before and export cost stays bounded by the existing cascade.
 
-**What the file contains.** After writing a detail raster the exporter samples a 128² grid of
-its pixels and finds, for each, the finest level whose patches fully cover it
-(`StreamingDetail::coverage`). Heightmap metadata gets `detailErosionKm` = the coarsest
+**What the file contains.** After writing a detail raster that contains relief (heightmaps,
+normal maps, colour maps of an elevation layer or with hillshade; a biome or climate map without
+hillshade reports nothing) the exporter counts, for every pixel, the finest level whose patches
+fully cover it (`StreamingDetail::coverage`). It counts in 16-pixel cells, last row and column
+included: a cell whose four corners agree is counted whole, any other pixel by pixel. Covered
+areas are unions of patches 20 km and more across, far wider than a cell at the pixel sizes that
+use region levels, so this equals a per-pixel count at a fraction of its cost. Heightmap metadata gets `detailErosionKm` = the coarsest
 resolution any pixel has (0.0625 only when the whole raster is covered) and, when the file
 mixes resolutions, `detailLevels` (`[{km, share}]`, finest first). The export result
 (`ExportResult.detail`) carries the same for heightmaps, colour maps and normal maps, and the
@@ -190,25 +194,35 @@ fixed paths at 62.5 m. Drawing channels from the region level is a follow-up.
     detail ready" with *Export this area* and *Remove*; a failed one shows its reason. Regions
     of other worlds are listed too ("Another world: …", *Remove*), since they share the memory
     budget. Clicking an entry of the current world frames it.
-- **Map:** regions are outlined (dashed orange while solving, solid yellow when ready; the
-  proposed area and the drag rectangle dashed white).
+- **Map:** regions are outlined (dashed orange while solving, solid yellow when ready, dotted
+  red when solving failed; the proposed area and the drag rectangle dashed white). While
+  drawing, map panning and the browser's touch panning (`touch-action: none` on the canvas) are
+  off; the click the browser sends after a mouse drag is swallowed (for 300 ms) so it does not
+  inspect the point and leave the Layers panel.
 - **Export this area** opens the Export tab with the area as crop, *Detail erosion* on and one
   pixel per 62.5 m cell at the centre (at most 8192 px a side). It keeps the chosen kind if it
   uses detail relief (heightmaps, colour map, normal map), else picks a 16-bit PNG heightmap,
-  and switches to equirectangular unless the projection is already Mercator.
+  and switches to equirectangular unless the projection is already Mercator. A colour map of a
+  layer without relief gets *Blend hillshade*, so the file shows the relief. An area across the
+  antimeridian offers its two sides instead (*Export the part west of 180°* / *east of 180°*).
 - **Export dialog** (Geometry section), for the crop:
   - overlapping a ready area: "62.5 m high-detail relief over the whole image" (or "over about
     N% of the image; the rest at 250 m"); or, when the file would not get it, why and the fix:
     *Detail erosion* off (*Use high detail*), pixels coarser than 87.5 m (*Set W × H px*), a
-    kind without detail relief (which kinds have it);
+    kind without detail relief (which kinds have it; also for tiles and cube maps, which
+    cannot be cropped), a colour map layer without relief (*Blend hillshade*); a partly
+    covered crop also offers *Generate high detail for this area* for the whole crop;
   - overlapping an area still solving: its progress, *Cancel*, and "exporting now gives 250 m
     there; wait until it is ready";
   - no area, ≤ 87.5 m/px: "exported from 250 m relief (1 km on the web), interpolated" and
     *Generate high detail for this area* with the plan or refusal;
   - nothing cropped (or an azimuthal / orthographic export): the ready areas as *Export
-    high-detail area N* buttons.
+    high-detail area N* buttons (two per area across the antimeridian).
+  - a crop across the antimeridian: *Export* is off, with "the crop crosses the 180° meridian,
+    which an export crop cannot", and *Crop to the part west / east of 180°*.
 - Progress comes from `EngineAPI.detailStatus().regions`: the existing detail poll, plus a 1 s
-  poll while any region is queued or solving, whatever the detail-relief setting or zoom.
+  poll while any region is queued or solving, whatever the detail-relief setting or zoom (one
+  request at a time).
   Regions live for the session (per world id); they are not saved in the project file. On
   desktop, regenerating one after reopening reads its patches back from the disk cache.
 
@@ -216,7 +230,11 @@ fixed paths at 62.5 m. Drawing channels from the region level is a follow-up.
 
 Both run the same code. Desktop solves regions on the background detail thread in batches of one
 patch per pool thread (tile jobs run between batches, so panning stays responsive; a parked
-region resumes when they are done). The web worker solves one patch per idle tick and yields to
+region resumes when they are done). A batch solves from a snapshot of the shared patches and
+coarse fields and holds no cache lock, so tiles, the status poll and removing an area never wait
+for it; the desktop's detail commands run off the main thread. A panic while a region's job is
+planned fails the region; a ready region that loses patches is solved once more and fails if it
+still misses them, so it can never be queued over and over. The web worker solves one patch per idle tick and yields to
 calls, so a 100 km region takes 10–20 minutes of idle time; the progress bar and Cancel work the same.
 Measured in the web build (headless Chromium, swiftshader, machine load ≈ 18 on 4 cores): a
 95 × 50 km region at 46 N, 145 E took 603 s for 36 patches (≈ 17 s per patch; the plan said
@@ -233,4 +251,4 @@ The web's base level stays 1 km; inside a region it shows the region's 250 m pat
 - Saving regions with the project (the box list is tiny; patches stay a cache).
 - An IndexedDB patch cache on the web (see detail-erosion.md).
 - Export crops across the antimeridian (an existing export limitation: such a crop maps to the
-  full width). Regions across it work on the map; the export dialog says such a crop cannot be exported yet.
+  full width). Regions across it work on the map and export as their two sides.

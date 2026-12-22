@@ -325,14 +325,18 @@ impl StreamingDetail {
         })
     }
 
-    /// Which resolution the relief at `points` (a sample of an export's pixels) comes from.
-    pub fn coverage(&self, world: &World, points: &[Vec3]) -> DetailCoverage {
+    /// Which resolution the relief comes from, given a counting pass: `count` gets the
+    /// point classifier (the index of the level a point's relief comes from, finest region
+    /// level first, the source's own level last) and returns how many pixels fall in each.
+    pub fn coverage(
+        &self,
+        world: &World,
+        count: impl FnOnce(&(dyn Fn(Vec3) -> usize + Sync), usize) -> Vec<u64>,
+    ) -> DetailCoverage {
         let finer: Vec<FinerLevel<'_>> = self.finer_levels().collect();
-        let mut counts = vec![0usize; finer.len() + 1];
-        for &p in points {
-            counts[covering_level(world, &finer, p)] += 1;
-        }
-        let n = points.len().max(1) as f64;
+        let classify = |p: Vec3| covering_level(world, &finer, p);
+        let counts = count(&classify, finer.len() + 1);
+        let n = counts.iter().sum::<u64>().max(1) as f64;
         let mut levels: Vec<(f64, f64)> = finer
             .iter()
             .map(|(prm, _)| prm.res_km)

@@ -3,7 +3,7 @@ import type { DetailRegion } from "@terraforge/engine-api";
 import { ProgressBar } from "../../components/controls";
 import { fitBounds, viewBounds } from "../../map/instance";
 import { useStore } from "../../store";
-import { boxSizeKm, discardCandidate, exportRegion, generateCandidate, planSummary, proposeRegion, removeRegion } from "./regionDetail";
+import { boxSizeKm, discardCandidate, exportParts, exportRegion, generateCandidate, planSummary, proposeRegion, removeRegion } from "./regionDetail";
 
 function regionLabel(r: DetailRegion): string {
   if (r.state === "ready") return `High detail ready · ${r.resM} m`;
@@ -85,16 +85,25 @@ export function RegionDetailControls() {
                       Another world: {regionLabel(r)} · {size}
                     </span>
                   )}
-                  {mine && r.state === "ready" && (
-                    <button className="small" onClick={() => exportRegion(r)}>
-                      Export this area
-                    </button>
-                  )}
+                  {mine &&
+                    r.state === "ready" &&
+                    exportParts(r.bounds).map((part) => (
+                      <button key={part.label} className="small" onClick={() => exportRegion(r, part.bounds)}>
+                        {part.label ? `Export the part ${part.label}` : "Export this area"}
+                      </button>
+                    ))}
                   <button className="small" onClick={() => void removeRegion(r.id)}>
                     {busy ? "Cancel" : "Remove"}
                   </button>
                 </div>
-                {busy && <ProgressBar fraction={r.total ? r.done / r.total : 0} label="High-detail progress" />}
+                {busy && (
+                  <div className="job-inline" role="status">
+                    <span className="muted small">
+                      {r.done} of {r.total} patches solved
+                    </span>
+                    <ProgressBar fraction={r.total ? r.done / r.total : 0} label="High-detail progress" />
+                  </div>
+                )}
               </li>
             );
           })}

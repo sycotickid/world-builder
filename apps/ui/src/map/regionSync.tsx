@@ -26,9 +26,31 @@ function outline(b: Bounds, kind: string): GeoJSON.Feature {
 /** Status poll while a region is solving (independent of the detail-relief setting and zoom). */
 const REGION_POLL_MILLISECONDS = 1000;
 
+/** How long after a drawing ends its trailing click is swallowed. */
+const DRAW_CLICK_MILLISECONDS = 300;
+
+/**
+ * Swallows the click the browser sends after a mouse drag ends (before MapLibre's handler sees
+ * it, which would inspect the point and leave the Layers panel). The listener lapses after a
+ * moment, so a later genuine click still reaches the map when no trailing click comes.
+ */
+function swallowNextClick(target: HTMLElement): void {
+  const swallow = (e: MouseEvent) => {
+    e.stopImmediatePropagation();
+    e.preventDefault();
+    lapse();
+  };
+  const lapse = () => {
+    window.clearTimeout(timer);
+    target.removeEventListener("click", swallow, true);
+  };
+  target.addEventListener("click", swallow, true);
+  const timer = window.setTimeout(lapse, DRAW_CLICK_MILLISECONDS);
+}
+
 /**
  * High-detail areas on the map: dashed outlines of the current world's regions (solid once
- * ready), the proposed area, and the rectangle being dragged with the "detail-area" tool.
+ * ready, dotted red when solving failed), the proposed area, and the rectangle being dragged with the "detail-area" tool.
  * Drawing: press, drag and release (mouse, pen or touch); the area is then proposed to the
  * engine for an estimate. Esc cancels the drawing wherever the focus is.
  */
@@ -58,15 +80,26 @@ export function RegionSync({ map }: { map: MlMap }) {
         id: "detail-regions-pending",
         type: "line",
         source: SOURCE,
-        filter: ["!=", ["get", "kind"], "ready"],
+        filter: ["match", ["get", "kind"], ["candidate", "solving"], true, false],
         paint: { "line-color": ["match", ["get", "kind"], "candidate", "#ffffff", "#f4a259"], "line-width": 2, "line-dasharray": [3, 2] },
+      },
+      "line",
+    );
+    addLayerAt(
+      map,
+      {
+        id: "detail-regions-failed",
+        type: "line",
+        source: SOURCE,
+        filter: ["==", ["get", "kind"], "failed"],
+        paint: { "line-color": "#e5534b", "line-width": 2, "line-dasharray": [1, 2] },
       },
       "line",
     );
   }, [map]);
 
   useEffect(() => {
-    const features: GeoJSON.Feature[] = regions.filter((r) => r.worldId === worldId).map((r) => outline(r.bounds, r.state === "ready" ? "ready" : "solving"));
+    const features: GeoJSON.Feature[] = regions.filter((r) => r.worldId === worldId).map((r) => outline(r.bounds, r.state === "ready" || r.state === "failed" ? r.state : "solving"));
     if (candidate) features.push(outline(candidate.bounds, "candidate"));
     if (drag) features.push(outline(drag, "candidate"));
     setGeoJson(map, SOURCE, { type: "FeatureCollection", features });
@@ -75,7 +108,17 @@ export function RegionSync({ map }: { map: MlMap }) {
   const solving = regions.some((r) => r.state === "queued" || r.state === "solving");
   useEffect(() => {
     if (!solving) return;
-    const timer = window.setInterval(() => void refreshRegions(), REGION_POLL_MILLISECONDS);
+    let inFlight = false;
+    const poll = async () => {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        await refreshRegions();
+      } finally {
+        inFlight = false;
+      }
+    };
+    const timer = window.setInterval(() => void poll(), REGION_POLL_MILLISECONDS);
     return () => window.clearInterval(timer);
   }, [solving]);
 
@@ -116,6 +159,7 @@ export function RegionSync({ map }: { map: MlMap }) {
       if (!start || e.pointerId !== pointer) return;
       const b = boundsOf(start, at(e));
       stop();
+      swallowNextClick(canvas);
       store().setTool("inspect");
       if (b[2] > b[0] && b[3] > b[1]) void proposeRegion(b);
     };
@@ -127,6 +171,8 @@ export function RegionSync({ map }: { map: MlMap }) {
     };
     map.dragPan.disable();
     map.touchZoomRotate.disable();
+    const touchAction = canvas.style.touchAction;
+    canvas.style.touchAction = "none";
     canvas.addEventListener("pointerdown", down, true);
     canvas.addEventListener("pointermove", move);
     canvas.addEventListener("pointerup", up);
@@ -140,6 +186,7 @@ export function RegionSync({ map }: { map: MlMap }) {
       window.removeEventListener("keydown", key, true);
       map.dragPan.enable();
       map.touchZoomRotate.enable();
+      canvas.style.touchAction = touchAction;
       store().setMap({ regionDrag: null });
     };
   }, [map, tool]);

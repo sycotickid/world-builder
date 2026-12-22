@@ -3,8 +3,8 @@ import { ProgressBar } from "../../components/controls";
 import { engineKind } from "../../engine";
 import { useStore } from "../../store";
 import type { Bounds } from "../../store/types";
-import { areaDetail, boxSizeKm, exportRegion, generateRegion, planSummary, regionExportSize, regionsSupported, removeRegion, resolutionText } from "../explore/regionDetail";
-import { cropApplies, exportPixelKm, KINDS, REGION_MAX_PIXEL_KM } from "./kinds";
+import { areaDetail, boxSizeKm, crossesAntimeridian, exportParts, exportRegion, generateRegion, planSummary, regionExportSize, regionsSupported, removeRegion, resolutionText } from "../explore/regionDetail";
+import { cropApplies, exportPixelKm, exportUsesRelief, KINDS, REGION_MAX_PIXEL_KM } from "./kinds";
 
 const sameBounds = (a: Bounds | null | undefined, b: Bounds | null | undefined) => !!a && !!b && a.every((v, i) => v === b[i]);
 
@@ -25,7 +25,6 @@ export function ExportRegionDetail() {
       setExport: st.setExport,
       worldId: st.world?.id,
       regions: st.detailRegions,
-      candidate: st.regionCandidate,
     })),
   );
   if (!s.worldId || !regionsSupported()) return null;
@@ -36,39 +35,44 @@ export function ExportRegionDetail() {
   const base = baseDetailText();
 
   if (!area) {
-    if (!ready.length || !meta.opts.includes("projection")) return null;
+    if (!ready.length) return null;
+    if (!meta.opts.includes("detail")) return <NoDetailRelief label={meta.label} />;
     return (
       <div className="region-export" aria-label="High-detail areas for export">
         <p className="hint">High-detail areas sharpen only an export cropped to them.</p>
-        {ready.map((r, index) => {
-          const { widthKm, heightKm } = boxSizeKm(r.bounds);
-          return (
-            <button key={r.id} className="small" onClick={() => exportRegion(r)}>
-              Export high-detail area {index + 1} ({Math.round(widthKm)} × {Math.round(heightKm)} km)
-            </button>
-          );
-        })}
+        {ready.flatMap((r, index) =>
+          exportParts(r.bounds).map((part) => {
+            const { widthKm, heightKm } = boxSizeKm(part.bounds);
+            return (
+              <button key={`${r.id}${part.label}`} className="small" onClick={() => exportRegion(r, part.bounds)}>
+                Export high-detail area {index + 1}
+                {part.label && ` ${part.label}`} ({Math.round(widthKm)} × {Math.round(heightKm)} km)
+              </button>
+            );
+          }),
+        )}
       </div>
     );
   }
 
-  if (area[2] > 180 || area[2] < area[0])
-    return (
-      <p className="hint warn" role="status">
-        Export crops cannot cross the 180° meridian yet: this crop would cover the whole width of the map. Export each side separately.
-      </p>
-    );
+  if (crossesAntimeridian(area)) return null;
   const { ready: share, solving } = areaDetail(s.regions, s.worldId, area);
   const usesDetail = meta.opts.includes("detail");
   const px = exportPixelKm(d);
 
-  if (share > 0 && !usesDetail)
-    return (
-      <p className="hint warn" role="status">
-        {meta.label} does not use detail relief, so the high-detail area is not in this file. Heightmaps, colour maps and normal maps use it.
-      </p>
-    );
+  if (share > 0 && !usesDetail) return <NoDetailRelief label={meta.label} />;
   if (!usesDetail) return null;
+  if (!exportUsesRelief(d))
+    return share > 0 ? (
+      <div className="region-export">
+        <p className="hint warn" role="status">
+          This layer has no relief in it, so the high-detail area does not change the file. Blend hillshade adds the relief.
+        </p>
+        <button className="small" onClick={() => s.setExport({ hillshade: true })}>
+          Blend hillshade
+        </button>
+      </div>
+    ) : null;
 
   if (solving.length) {
     const r = solving[0]!;
@@ -110,19 +114,35 @@ export function ExportRegionDetail() {
         </div>
       );
     const pct = Math.round(share * 100);
-    return (
-      <p className="hint" role="status">
-        {pct >= 100 ? "62.5 m high-detail relief over the whole image." : `62.5 m high-detail relief over about ${pct}% of the image; the rest at ${base}.`}
-      </p>
-    );
+    if (pct >= 100)
+      return (
+        <p className="hint" role="status">
+          62.5 m high-detail relief over the whole image.
+        </p>
+      );
+    return <GenerateOffer area={area} text={`62.5 m high-detail relief over about ${pct}% of the image; the rest at ${base}. Generate high detail for the whole crop for a sharp export.`} />;
   }
 
   if (px > REGION_MAX_PIXEL_KM) return null;
-  const c = sameBounds(s.candidate?.bounds, area) ? s.candidate : null;
+  return <GenerateOffer area={area} text={`This area has no high detail: it is exported from ${base} relief, interpolated. Generate high detail first for a sharp export.`} />;
+}
+
+function NoDetailRelief({ label }: { label: string }) {
+  return (
+    <p className="hint warn" role="status">
+      {label} does not use detail relief, so high-detail areas are not in this file. Heightmaps, colour maps and normal maps use them.
+    </p>
+  );
+}
+
+/** Explanation and a button that generates high detail for the export's crop. */
+function GenerateOffer({ area, text }: { area: Bounds; text: string }) {
+  const candidate = useStore((st) => st.regionCandidate);
+  const c = sameBounds(candidate?.bounds, area) ? candidate : null;
   const problem = c ? (c.plan?.refused ?? c.error) : null;
   return (
     <div className="region-export">
-      <p className="hint">This area has no high detail: it is exported from {base} relief, interpolated. Generate high detail first for a sharp export.</p>
+      <p className="hint">{text}</p>
       <button className="small" disabled={!!c?.generating} onClick={() => void generateRegion(area)}>
         Generate high detail for this area
       </button>

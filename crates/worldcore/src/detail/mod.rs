@@ -1222,7 +1222,8 @@ impl Cascade {
 #[derive(Default)]
 pub struct CascadeCache {
     pub sets: Vec<PatchSet>,
-    pub coarse: Option<Coarse>,
+    /// Shared, so a host can solve against it without holding its cache lock.
+    pub coarse: Option<std::sync::Arc<Coarse>>,
 }
 
 impl CascadeCache {
@@ -1231,7 +1232,10 @@ impl CascadeCache {
     pub fn for_world(world: &World, cascade: &Cascade) -> Self {
         Self {
             sets: (0..cascade.levels.len()).map(|_| PatchSet::new()).collect(),
-            coarse: Some(Coarse::new(world, &cascade.levels[0].relief)),
+            coarse: Some(std::sync::Arc::new(Coarse::new(
+                world,
+                &cascade.levels[0].relief,
+            ))),
         }
     }
 
@@ -1313,7 +1317,7 @@ fn ensure_ids(
     }
     let coarse = cache
         .coarse
-        .get_or_insert_with(|| Coarse::new(world, &cascade.levels[0].relief));
+        .get_or_insert_with(|| std::sync::Arc::new(Coarse::new(world, &cascade.levels[0].relief)));
     let (above, rest) = cache.sets.split_at_mut(level);
     let parent = if level > 0 {
         Some((&cascade.levels[level - 1], &above[level - 1]))

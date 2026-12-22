@@ -13,6 +13,7 @@ import { layerDef, resolveLayer, VECTOR_DEFS, vectorKind } from "../lib/layers";
 import { EMPTY_FC, fetchVectors } from "../lib/vectorCache";
 import { useChronicle } from "../features/chronicle/state";
 import { setRegions } from "../features/explore/regionDetail";
+import { ELEVATION_LAYER } from "../features/export/kinds";
 import { store, useStore } from "../store";
 import type { VectorToggle } from "../store/types";
 import { allLayers, swapSource } from "./buffered";
@@ -25,9 +26,6 @@ import { addLayerAt, ensureGeoJson, setGeoJson, setVisible, type Slot } from "./
 interface Props {
   map: MlMap;
 }
-
-/** Layers whose tiles change with detail erosion (`Layer::uses_elevation` in worldcore). */
-const ELEVATION_LAYER = /^(elevation|steps|dem|dem-bathy|satellite)(:|$)/;
 
 /** Tile URL; elevation-based layers carry the detail-erosion flag and version. */
 function tileUrl(worldId: string, layer: string, detailOn: boolean, version: number): string {

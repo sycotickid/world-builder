@@ -104,6 +104,12 @@ describe("high-detail area flow", () => {
     expect(container.textContent).not.toContain("High detail ready");
   });
 
+  it("announces a solving area's progress in the list", () => {
+    useStore.setState({ detailRegions: [region({ done: 4 })] });
+    act(() => root.render(<RegionDetailControls />));
+    expect(container.querySelector('.region-list [role="status"]')?.textContent).toContain("4 of 37 patches solved");
+  });
+
   it("cancels a region that is still solving", async () => {
     useStore.setState({ detailRegions: [region({ done: 3 })] });
     act(() => root.render(<RegionDetailControls />));
@@ -231,13 +237,40 @@ describe("export dialog high-detail row", () => {
     expect(container.textContent).toContain("over the whole image");
   });
 
-  it("states partial coverage and kinds that ignore detail relief", () => {
+  it("states partial coverage, offers to generate the whole crop, and names kinds that ignore detail relief", async () => {
     useStore.setState({ detailRegions: [region({ state: "ready", bounds: [147.0, 47.8, 147.2, 48.0] })] });
     useStore.getState().setExport(fine);
     act(() => root.render(<ExportRegionDetail />));
     expect(container.textContent).toContain("over about 50% of the image; the rest at 250 m");
+    await click("Generate high detail for this area");
+    expect(eng.detailRegionGenerate).toHaveBeenCalledWith("w1", crop);
+    act(() => useStore.setState({ detailRegions: [region({ state: "ready", bounds: [147.0, 47.8, 147.2, 48.0] })] }));
     act(() => useStore.getState().setExport({ kind: "poster" }));
     expect(container.textContent).toContain("does not use detail relief");
+  });
+
+  it("names kinds without detail relief even when they cannot be cropped", () => {
+    useStore.setState({ detailRegions: [region({ state: "ready" })] });
+    for (const kind of ["terrainTiles", "cubeMap"] as const) {
+      useStore.getState().setExport({ kind, crop: undefined });
+      act(() => root.render(<ExportRegionDetail />));
+      expect(container.textContent).toContain("does not use detail relief, so high-detail areas are not in this file");
+    }
+  });
+
+  it("reports detail only for colour maps with relief in them, and adds hillshade to export one", async () => {
+    useStore.setState({ detailRegions: [region({ state: "ready" })] });
+    useStore.getState().setExport({ ...fine, kind: "colorMap", layer: "biome", hillshade: false });
+    act(() => root.render(<ExportRegionDetail />));
+    expect(container.textContent).toContain("This layer has no relief in it");
+    await click("Blend hillshade");
+    expect(useStore.getState().exportDraft.hillshade).toBe(true);
+    expect(container.textContent).toContain("62.5 m high-detail relief over the whole image.");
+    act(() => useStore.getState().setExport({ hillshade: false, layer: "satellite" }));
+    expect(container.textContent).toContain("62.5 m high-detail relief over the whole image.");
+    act(() => useStore.getState().setExport({ layer: "temperature:annual", crop: undefined, projection: "azimuthalEquidistant" }));
+    await click("Export high-detail area 1 (90 × 89 km)");
+    expect(useStore.getState().exportDraft).toMatchObject({ kind: "colorMap", layer: "temperature:annual", hillshade: true, crop: view });
   });
 
   it("lists ready areas to export when nothing is cropped", async () => {
@@ -250,10 +283,29 @@ describe("export dialog high-detail row", () => {
     expect(useStore.getState().exportDraft.projection).toBe("equirectangular");
   });
 
-  it("says that a crop across the antimeridian cannot be exported yet", () => {
-    useStore.getState().setExport({ ...fine, crop: [179.8, 10, 180.2, 10.2] });
+  it("turns Export off for a crop across the antimeridian and offers each side", async () => {
+    useStore.getState().setExport({ ...fine, crop: [179.8, 10, 180.2, 10.2], outPath: "/tmp/h.png" });
+    act(() => root.render(<ExportPanel />));
+    expect(container.textContent).toContain("Export is off: the crop crosses the 180° meridian");
+    expect(button("Export").disabled).toBe(true);
+    await click("Crop to the part east of 180°");
+    expect(useStore.getState().exportDraft.crop).toEqual([-180, 10, -179.8, 10.2]);
+    expect(button("Export").disabled).toBe(false);
+  });
+
+  it("exports an area across the antimeridian as its two sides", async () => {
+    const across: [number, number, number, number] = [179.8, 10, 180.2, 10.2];
+    useStore.setState({ detailRegions: [region({ state: "ready", bounds: across })] });
+    act(() => root.render(<RegionDetailControls />));
+    expect(container.textContent).not.toContain("Export this area");
+    await click("Export the part west of 180°");
+    expect(useStore.getState().exportDraft.crop).toEqual([179.8, 10, 180, 10.2]);
+    await click("Export the part east of 180°");
+    expect(useStore.getState().exportDraft.crop).toEqual([-180, 10, -179.8, 10.2]);
+    useStore.getState().setExport({ crop: undefined, projection: "azimuthalEquidistant" });
     act(() => root.render(<ExportRegionDetail />));
-    expect(container.textContent).toContain("cannot cross the 180° meridian");
+    expect(container.textContent).toContain("Export high-detail area 1 west of 180°");
+    expect(container.textContent).toContain("Export high-detail area 1 east of 180°");
   });
 
   it("says what the exported file contains", () => {
@@ -305,6 +357,83 @@ describe("map drawing and polling", () => {
     expect(useStore.getState().tool).toBe("inspect");
     expect(eng.detailRegionPlan).toHaveBeenCalledWith("w1", [141, 48, 143, 49]);
     expect(map.dragPan.enable).toHaveBeenCalled();
+    canvas.remove();
+  });
+
+  it("keeps the click that ends a drawing from the map, but not a later click", async () => {
+    vi.useFakeTimers();
+    try {
+      const { map, canvas } = fakeMap();
+      const surface = document.createElement("canvas");
+      canvas.append(surface);
+      const mapClick = vi.fn();
+      canvas.addEventListener("click", mapClick);
+      useStore.setState({ tool: "detail-area" });
+      act(() => root.render(<RegionSync map={map} />));
+      await act(async () => {
+        surface.dispatchEvent(pointer("pointerdown", 100, 100));
+        surface.dispatchEvent(pointer("pointerup", 300, 200));
+        surface.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: 300, clientY: 200 }));
+        await Promise.resolve();
+      });
+      expect(useStore.getState().tool).toBe("inspect");
+      expect(mapClick).not.toHaveBeenCalled();
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      surface.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: 10, clientY: 10 }));
+      expect(mapClick).toHaveBeenCalledTimes(1);
+      act(() => useStore.setState({ tool: "detail-area" }));
+      act(() => useStore.setState({ tool: "inspect" }));
+      surface.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: 10, clientY: 10 }));
+      expect(mapClick).toHaveBeenCalledTimes(2);
+      canvas.remove();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops the browser's touch panning while drawing and restores it afterwards", () => {
+    const { map, canvas } = fakeMap();
+    canvas.style.touchAction = "pan-x pan-y";
+    act(() => root.render(<RegionSync map={map} />));
+    act(() => useStore.setState({ tool: "detail-area" }));
+    expect(canvas.style.touchAction).toBe("none");
+    act(() => useStore.setState({ tool: "inspect" }));
+    expect(canvas.style.touchAction).toBe("pan-x pan-y");
+    canvas.remove();
+  });
+
+  it("polls one request at a time", async () => {
+    vi.useFakeTimers();
+    try {
+      const { map, canvas } = fakeMap();
+      let answer: (status: DetailStatus) => void = () => {};
+      eng.detailStatus.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+      useStore.setState({ detailRegions: [region()] });
+      act(() => root.render(<RegionSync map={map} />));
+      await act(async () => {
+        vi.advanceTimersByTime(3500);
+        await Promise.resolve();
+      });
+      expect(eng.detailStatus).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        answer({ version: 1, pending: 0, patches: 0, bytes: 0, solved: 0, lastBatchMs: 0, maxLevel: 2, regions: [region({ done: 3 })] });
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(eng.detailStatus).toHaveBeenCalledTimes(2);
+      canvas.remove();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("outlines failed areas apart from solving ones", () => {
+    const { map, canvas, setData } = fakeMap();
+    useStore.setState({ detailRegions: [region({ id: 1, state: "failed", error: "Solving failed: boom" }), region({ id: 2 }), region({ id: 3, state: "ready" })] });
+    act(() => root.render(<RegionSync map={map} />));
+    const data = setData.mock.calls.at(-1)?.[0] as GeoJSON.FeatureCollection;
+    expect(data.features.map((f) => f.properties?.kind)).toEqual(["failed", "solving", "ready"]);
     canvas.remove();
   });
 

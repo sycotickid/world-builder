@@ -928,4 +928,50 @@ mod tests {
         assert_eq!(report.km, 0.25);
         assert_ne!(fine, plain, "the region made no difference to the file");
     }
+
+    /// Colour maps report their relief only when the file has relief in it: an elevation
+    /// layer, or any layer with hillshade.
+    #[test]
+    fn colour_maps_report_detail_only_with_relief() {
+        use crate::detail::test_support::{rugged_bounds, small_service, world};
+        let mut state = AppState::default();
+        state.detail = small_service();
+        let id = state.insert_world(
+            worldcore::world::World::clone(&world()),
+            crate::state::WorldMeta {
+                project: None,
+                branch: 0,
+                time_myr: 0.0,
+                finished: true,
+            },
+        );
+        let w = state.get(&id).expect("world");
+        let bounds = rugged_bounds(&w, 3.0, 0.0);
+        let report = |layer: &str, hillshade: bool| {
+            let r = req(
+                "colorMap",
+                "out/c.png",
+                serde_json::json!({
+                    "layer": layer,
+                    "hillshade": hillshade,
+                    "width": 48,
+                    "height": 48,
+                    "crop": bounds,
+                    "detailErosion": true
+                }),
+            );
+            let flag = Arc::new(AtomicBool::new(false));
+            run_cancellable(&state, &id, &r, true, &|_, _| {}, &flag)
+                .expect("export")
+                .detail
+        };
+        assert!(
+            report("biome", false).is_none(),
+            "a biome map has no relief"
+        );
+        assert!(report("temperature:annual", false).is_none());
+        assert!(report("biome", true).is_some(), "hillshade adds relief");
+        assert!(report("satellite", false).is_some());
+        assert!(report("elevation", false).is_some());
+    }
 }

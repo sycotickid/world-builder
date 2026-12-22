@@ -22,6 +22,10 @@ are unchanged.
   every case where a file would not get the 62.5 m relief and offers the fix.
 - Cold review 1: all 20 findings fixed or answered (see the PR); decisions in the
   coordinator's decision log.
+- Warm review 1: N1–N9, re-queue safety, antimeridian exports and test gaps A–D fixed, each
+  test checked by mutation (PR body). Batches solve without holding the cache lock; export
+  reports count every pixel and only for files with relief; drawing works with mouse and touch
+  in the built web app.
 
 ## Owner decisions (defaults chosen)
 
@@ -35,4 +39,5 @@ are unchanged.
 - Alluvial fans / debris-flow channels at the region level.
 - River vector tiles from the region level (they use 250 m).
 - Saving regions with the project; IndexedDB patch cache on the web.
-- Export crops across the antimeridian (existing export limitation; the dialog says so).
+- Export crops across the antimeridian (existing export limitation): areas across it export as
+  their two sides, and Export is off for such a crop.

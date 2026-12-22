@@ -6,6 +6,7 @@ import { useShallow } from "zustand/react/shallow";
 import { useStore } from "../../store";
 import { chooseOutput, runExport } from "./actions";
 import { ExportRegionDetail, exportDetailText } from "./ExportRegionDetail";
+import { crossesAntimeridian, exportParts } from "../explore/regionDetail";
 import { cropApplies, detailEstimate, EXPORT_VECTORS, isCentered, KIND_GROUPS, KINDS, kindDefaults, projectionLabel, PROJECTIONS, RESOLUTIONS } from "./kinds";
 
 export function ExportPanel() {
@@ -23,6 +24,7 @@ export function ExportPanel() {
   const isHistory = has("history");
   const needsFinished = !isHistory && d.kind !== "worldFile";
   const cropOn = cropApplies(d);
+  const crossing = cropOn && !!d.crop && crossesAntimeridian(d.crop);
 
   return (
     <div>
@@ -253,7 +255,19 @@ export function ExportPanel() {
             <ProgressBar fraction={job.fraction} />
           </div>
         )}
-        <button className="primary" disabled={!!job || !d.outPath} onClick={() => void runExport()}>
+        {crossing && d.crop && (
+          <div className="region-export">
+            <p className="hint warn" role="status">
+              Export is off: the crop crosses the 180° meridian, which an export crop cannot. Export the parts on each side separately.
+            </p>
+            {exportParts(d.crop).map((part) => (
+              <button key={part.label} className="small" onClick={() => set({ crop: part.bounds })}>
+                Crop to the part {part.label}
+              </button>
+            ))}
+          </div>
+        )}
+        <button className="primary" disabled={!!job || !d.outPath || crossing} onClick={() => void runExport()}>
           Export
         </button>
         {result && (
