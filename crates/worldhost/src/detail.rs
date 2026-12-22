@@ -2031,12 +2031,8 @@ mod tests {
             finest.keys().collect::<Vec<_>>(),
             direct.sets[REGION_LEVEL].keys().collect::<Vec<_>>()
         );
-        for lvl in 0..=REGION_LEVEL {
-            let n = assert_same_sets(
-                &level_set(&a, "w1", lvl),
-                &direct.sets[lvl],
-                "region vs direct",
-            );
+        for (lvl, set) in direct.sets.iter().enumerate().take(REGION_LEVEL + 1) {
+            let n = assert_same_sets(&level_set(&a, "w1", lvl), set, "region vs direct");
             assert!(n > 0, "level {lvl} has no patch in common");
         }
 
