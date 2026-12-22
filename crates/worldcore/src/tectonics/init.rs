@@ -465,6 +465,8 @@ pub fn initial_state(config: &WorldConfig, mesh: &SphereMesh, key: Key) -> SimSt
         sea_level: 0.0,
         water_volume: 0.0,
         dyn_seed: key.derive("mantle-swells").0,
+        mantle_heat: tc.mantle_heat.clamp(0.1, 4.0),
+        mantle_clock: super::secular::Clock::of(config),
         blanket: Vec::new(),
         strata: Vec::new(),
         volc: vec![super::volcanism::Volc::NONE; n],

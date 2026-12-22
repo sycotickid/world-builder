@@ -8,12 +8,13 @@
 //!   stands 2–3 cells (≈ 150–350 km) behind the trench. Output scales with convergence
 //!   rate; a flat slab shuts the arc off. Continental arcs on thick crust erupt silicic
 //!   magma (ignimbrite flare-ups, Altiplano–Puna); intra-oceanic arcs are basaltic andesite.
-//! * **Mantle plumes:** fixed in the mantle frame while plates move over them, so each
-//!   plume leaves an age-progressive track (Hawaii–Emperor). Under ocean they build basalt
-//!   shields and seamounts on an underplated swell; under thick continental lithosphere
-//!   output is smaller and rhyolitic (Yellowstone–Snake River Plain). Some plumes rise during
-//!   the history: the arriving plume head floods ≈ 1000 km with basalt in a few Myr
-//!   (continental traps, Deccan) or thickens oceanic crust into a plateau (Ontong Java).
+//! * **Mantle plumes:** nearly fixed in the mantle frame while plates move over them, so
+//!   each plume leaves an age-progressive track (Hawaii–Emperor). Under ocean they build
+//!   basalt shields and seamounts on an underplated swell; under thick continental
+//!   lithosphere output is smaller and rhyolitic (Yellowstone–Snake River Plain). Plumes are
+//!   born throughout the history (mostly around two antipodal generation zones), wax, pulse
+//!   and die; each new plume's head floods ≈ 1000 km with basalt in a few Myr (continental
+//!   traps, Deccan) or thickens oceanic crust into a plateau (Ontong Java).
 //! * **Continental rifts:** modest bimodal volcanism on stretching crust (East Africa).
 //!
 //! Mid-ocean ridges make all ocean crust, so they are not tracked as a pile.
@@ -28,7 +29,7 @@ use crate::math::{self, Vec3};
 use crate::mesh::SphereMesh;
 use crate::rng::Key;
 
-use super::sim::{SimParams, SimState};
+use super::sim::{EventKind, SimParams, SimState, TectonicEvent};
 use super::strata::Lith;
 use super::surface::BASALT_MAX;
 use super::{CrustType, is_cont};
@@ -128,47 +129,365 @@ const MATURE_MYR: f64 = 60.0;
 /// Extinct for this long (Myr) before a continental pile starts to mature.
 const MATURE_AFTER: f32 = 10.0;
 
-/// A mantle plume, fixed in the mantle frame.
+/// Mean interval between plume births at `mantle_heat` 1 (Myr): between the long-run
+/// average of one large igneous province per ≈ 20 Myr since 2.8 Ga (Bryan & Ernst 2008;
+/// Ernst 2014) and the Phanerozoic rate of one per ≈ 13 Myr.
+pub const MEAN_INTERVAL_MYR: f64 = 18.0;
+/// Mantle heat the birth process is thinned from (`SimParams` clamps mantle heat to 4).
+const HEAT_MAX: f64 = 4.0;
+/// Plume life (Myr), log-uniform: hotspot tracks last ≈ 50–150 Myr, some longer
+/// (Hawaii–Emperor ≥ 80 Myr, Kerguelen ≈ 120 Myr, Tristan ≈ 130 Myr).
+const LIFE_MIN_MYR: f64 = 70.0;
+const LIFE_MAX_MYR: f64 = 350.0;
+/// Relative buoyancy flux, log-uniform: catalogued hotspots span ≈ 20× (Sleep 1990).
+const STRENGTH_MIN: f64 = 0.2;
+const STRENGTH_MAX: f64 = 4.0;
+/// Share of births in the plume generation zones over the edges of the two antipodal
+/// large low-shear-velocity provinces (Burke et al. 2008; Torsvik et al. 2010); the rest
+/// rise anywhere.
+const PGZ_SHARE: f64 = 0.7;
+/// Angular radius of a generation-zone ring around its province centre (degrees), its
+/// spread and the jitter of a birth site off the ring.
+const PGZ_RING_DEG: f64 = 28.0;
+const PGZ_SPREAD_DEG: f64 = 4.0;
+const PGZ_JITTER_DEG: f64 = 5.0;
+/// A birth site within this angle of a ring counts as a generation-zone plume (degrees).
+const PGZ_BAND_DEG: f64 = 10.0;
+/// Slow plume drift in the mantle frame, as surface speed on an Earth-sized planet (cm/yr).
+const DRIFT_MIN_CM: f64 = 0.2;
+const DRIFT_MAX_CM: f64 = 1.5;
+/// Time (Myr) for a new plume's tail to reach full flux after the head.
+const RAMP_MYR: f64 = 5.0;
+/// Tail flux pulses: baseline, and two bumps of amplitude 0.5–2 and width 5–15 Myr.
+const PULSE_BASE: f64 = 0.6;
+/// Tail envelope below which a plume counts as extinct.
+const ACTIVE_ENVELOPE: f64 = 0.05;
+
+/// A mantle plume: born at a point in the mantle frame, drifting slowly while plates move
+/// over it, with a finite life and a flux that waxes and wanes.
 #[derive(Clone, Copy, Debug)]
 pub struct Plume {
-    pub pos: Vec3,
-    /// Arrival time (Myr; −∞ for plumes active before the history starts).
+    /// Site at birth (mantle frame).
+    pub pos0: Vec3,
+    pub drift_axis: Vec3,
+    pub drift_rad_per_myr: f64,
+    /// Birth time (Myr). Plumes active when the history starts have a negative birth time.
     pub born_myr: f64,
-    /// Relative buoyancy flux (0.5…1.5).
+    pub life_myr: f64,
+    /// Relative buoyancy flux (log-uniform 0.2…4).
     pub strength: f64,
+    /// Flux pulses: centre age (Myr), width (Myr), amplitude.
+    pub pulses: [(f64, f64, f64); 2],
+    /// Whether the plume arrives during the history with a flood-basalt head.
+    pub head: bool,
+    /// Whether the plume rose in a generation zone.
+    pub pgz: bool,
+    /// Schedule index: initial plumes first, then births in order.
+    pub index: u64,
 }
 
-/// The plume schedule of a timeline: a pure function of the hotspot list and the mantle
-/// seed. About half the plumes predate the history; the rest arrive during it, each
-/// heralded by a flood-basalt plume head.
-pub fn plumes(st: &SimState) -> Vec<Plume> {
-    let k = Key(st.dyn_seed).derive("plumes");
-    st.hotspots
+impl Plume {
+    /// Position at time `t` (Myr). Plumes active at the start drift from time 0.
+    pub fn pos_at(&self, t: f64) -> Vec3 {
+        let since = (t - self.born_myr.max(0.0)).max(0.0);
+        math::normalize(math::rotate(
+            self.pos0,
+            self.drift_axis,
+            self.drift_rad_per_myr * since,
+        ))
+    }
+
+    /// Tail flux relative to a plume of strength 1 at time `t` (0 before birth and after
+    /// death): ramp-up after the head, waning over the last 40 % of the life, pulses.
+    pub fn envelope(&self, t: f64) -> f64 {
+        let age = t - self.born_myr;
+        if !(0.0..self.life_myr).contains(&age) {
+            return 0.0;
+        }
+        let ramp = if self.head {
+            math::smoothstep(0.0, RAMP_MYR, age)
+        } else {
+            1.0
+        };
+        let fade = 1.0 - math::smoothstep(0.6 * self.life_myr, self.life_myr, age);
+        let pulse = PULSE_BASE
+            + self
+                .pulses
+                .iter()
+                .map(|&(c, w, a)| a * math::exp(-math::sq((age - c) / w)))
+                .sum::<f64>();
+        self.strength * ramp * fade * pulse
+    }
+
+    /// Head radius (km): ≈ 1000 km for strength 1, flattened beneath the lithosphere
+    /// (Griffiths & Campbell 1990).
+    pub fn head_radius_km(&self) -> f64 {
+        HEAD_R_KM * math::pow(self.strength, 0.375)
+    }
+
+    /// Head eruption rate at the axis (m/Myr).
+    pub fn head_rate(&self) -> f64 {
+        HEAD_RATE * math::pow(self.strength, 0.75)
+    }
+
+    /// Erupted head volume (km³): the bell-shaped sheet holds a third of its axial
+    /// thickness over the disc. Volume grows as strength^1.5, so strengths 0.2–4 give
+    /// ≈ 2 × 10⁵ – 2 × 10⁷ km³, the range of large igneous provinces (Coffin & Eldholm 1994).
+    pub fn head_volume_km3(&self) -> f64 {
+        let r = self.head_radius_km();
+        std::f64::consts::PI * r * r / 3.0 * self.head_rate() * HEAD_MYR / 1000.0
+    }
+}
+
+/// Log-uniform draw between `lo` and `hi` from `u` in [0, 1).
+fn log_uniform(lo: f64, hi: f64, u: f64) -> f64 {
+    lo * math::exp(u * math::ln(hi / lo))
+}
+
+/// Uniform point on the sphere from two units.
+fn sphere_point(u: f64, v: f64) -> Vec3 {
+    let z = 2.0 * u - 1.0;
+    let r = math::sqrt((1.0 - z * z).max(0.0));
+    let phi = std::f64::consts::TAU * v;
+    [r * math::cos(phi), r * math::sin(phi), z]
+}
+
+/// Centres of the two antipodal plume generation zones (degree-2 lower-mantle upwellings).
+pub fn pgz_centres(st: &SimState) -> [Vec3; 2] {
+    let k = Key(st.dyn_seed).derive("llsvp");
+    let l = sphere_point(k.unit(0, 0, 0), k.unit(0, 1, 0));
+    [l, math::scale(l, -1.0)]
+}
+
+/// Whether `p` lies within `PGZ_BAND_DEG` of a generation-zone ring.
+pub fn in_pgz(centres: &[Vec3; 2], p: Vec3) -> bool {
+    centres
+        .iter()
+        .any(|&c| (math::angle(c, p).to_degrees() - PGZ_RING_DEG).abs() <= PGZ_BAND_DEG)
+}
+
+/// Strength, drift and pulses of plume `i` with life `life` on key `k` (channels 11…).
+fn traits(k: Key, i: u64, pos0: Vec3, life: f64) -> (f64, Vec3, f64, [(f64, f64, f64); 2]) {
+    let strength = log_uniform(STRENGTH_MIN, STRENGTH_MAX, k.unit(i, 11, 0));
+    let dir = sphere_point(k.unit(i, 12, 0), k.unit(i, 13, 0));
+    let axis = math::cross(pos0, dir);
+    let axis = if math::len(axis) < 1e-9 {
+        math::tangent_basis(pos0).0
+    } else {
+        math::normalize(axis)
+    };
+    let cm = DRIFT_MIN_CM + (DRIFT_MAX_CM - DRIFT_MIN_CM) * k.unit(i, 14, 0);
+    let drift = super::cm_per_yr_to_rad_per_myr(cm, crate::config::EARTH_RADIUS_KM);
+    let pulse = |j: u64| {
+        (
+            life * (0.1 + 0.8 * k.unit(i, 15 + 3 * j, 0)),
+            5.0 + 10.0 * k.unit(i, 16 + 3 * j, 0),
+            0.5 + 1.5 * k.unit(i, 17 + 3 * j, 0),
+        )
+    };
+    (strength, axis, drift, [pulse(0), pulse(1)])
+}
+
+/// Birth site of birth `i`: a generation-zone ring or anywhere (channels 2…9).
+fn birth_site(k: Key, i: u64, centres: &[Vec3; 2]) -> (Vec3, bool) {
+    if k.unit(i, 2, 0) >= PGZ_SHARE {
+        return (sphere_point(k.unit(i, 3, 0), k.unit(i, 4, 0)), false);
+    }
+    let c = centres[usize::from(k.unit(i, 5, 0) >= 0.5)];
+    let (e1, e2) = math::tangent_basis(c);
+    let rho = (PGZ_RING_DEG + PGZ_SPREAD_DEG * k.signed(i, 6, 0)).to_radians();
+    let az = std::f64::consts::TAU * k.unit(i, 7, 0);
+    let dir = math::add(
+        math::scale(e1, math::cos(az)),
+        math::scale(e2, math::sin(az)),
+    );
+    let ring = math::add(
+        math::scale(c, math::cos(rho)),
+        math::scale(dir, math::sin(rho)),
+    );
+    let (t1, t2) = math::tangent_basis(ring);
+    let jit = PGZ_JITTER_DEG.to_radians() * k.unit(i, 8, 0);
+    let ja = std::f64::consts::TAU * k.unit(i, 9, 0);
+    let off = math::add(
+        math::scale(t1, math::cos(ja)),
+        math::scale(t2, math::sin(ja)),
+    );
+    (
+        math::normalize(math::add(ring, math::scale(off, jit))),
+        true,
+    )
+}
+
+/// The plume schedule up to time `t` (Myr), in index order: a pure function of the
+/// hotspot list, the mantle seed, the mantle heat and the secular-cooling clock, so it does
+/// not depend on the time step, quality or checkpoints.
+///
+/// * The `hotspot_count` plumes of the initial state are mid-life when the history starts
+///   (a stationary sample: length-biased lives, uniform age) and die off through it; they
+///   have no head.
+/// * New plumes are born by a Poisson process keyed by birth index (candidate `k` arrives
+///   an exponential interval after candidate `k − 1`), thinned by mantle heat × vigour at
+///   the birth time: on average one every `MEAN_INTERVAL_MYR / (mantle_heat × vigour)`. Each arrives with a flood-basalt head.
+pub fn plumes(st: &SimState, t: f64) -> Vec<Plume> {
+    let ki = Key(st.dyn_seed).derive("plumes");
+    let mut out: Vec<Plume> = st
+        .hotspots
         .iter()
         .enumerate()
-        .map(|(i, &pos)| {
+        .map(|(i, &pos0)| {
             let i = i as u64;
-            let born_myr = if k.unit(i, 1, 0) < 0.55 {
-                f64::NEG_INFINITY
-            } else {
-                30.0 + 340.0 * k.unit(i, 2, 0)
-            };
+            // Plumes alive at a random moment are biased to long lives: for log-uniform
+            // lives the length-biased draw is uniform.
+            let life = LIFE_MIN_MYR + (LIFE_MAX_MYR - LIFE_MIN_MYR) * ki.unit(i, 10, 0);
+            let (strength, drift_axis, drift, pulses) = traits(ki, i, pos0, life);
             Plume {
-                pos,
-                born_myr,
-                strength: 0.5 + k.unit(i, 3, 0),
+                pos0,
+                drift_axis,
+                drift_rad_per_myr: drift,
+                born_myr: -(1.0 - ki.unit(i, 1, 0)) * life,
+                life_myr: life,
+                strength,
+                pulses,
+                head: false,
+                pgz: false,
+                index: i,
             }
+        })
+        .collect();
+    let kb = Key(st.dyn_seed).derive("plume-births");
+    let centres = pgz_centres(st);
+    let first = st.hotspots.len() as u64;
+    let mut born = 0.0;
+    for k in 0u64.. {
+        born += -math::ln(1.0 - kb.unit(k, 0, 0)) * MEAN_INTERVAL_MYR / HEAT_MAX;
+        if born > t {
+            break;
+        }
+        let accept = st.mantle_heat * st.mantle_clock.vigour_at(born) / HEAT_MAX;
+        if kb.unit(k, 1, 0) >= accept.clamp(0.0, 1.0) {
+            continue;
+        }
+        let (pos0, pgz) = birth_site(kb, k, &centres);
+        let life = log_uniform(LIFE_MIN_MYR, LIFE_MAX_MYR, kb.unit(k, 10, 0));
+        let (strength, drift_axis, drift, pulses) = traits(kb, k, pos0, life);
+        out.push(Plume {
+            pos0,
+            drift_axis,
+            drift_rad_per_myr: drift,
+            born_myr: born,
+            life_myr: life,
+            strength,
+            pulses,
+            head: true,
+            pgz,
+            index: first + k,
+        });
+    }
+    out
+}
+
+/// Positions and tail envelopes of the plumes active at time `t` (Myr).
+pub fn active_plumes(st: &SimState, t: f64) -> Vec<(Vec3, f64)> {
+    plumes(st, t)
+        .into_iter()
+        .filter_map(|p| {
+            let e = p.envelope(t);
+            (e > ACTIVE_ENVELOPE).then(|| (p.pos_at(t), e))
         })
         .collect()
 }
 
-/// Plumes active at time `t` (Myr).
+/// Positions of the plumes active at time `t` (Myr).
 pub fn active_hotspots(st: &SimState, t: f64) -> Vec<Vec3> {
-    plumes(st)
-        .into_iter()
-        .filter(|p| p.born_myr <= t)
-        .map(|p| p.pos)
-        .collect()
+    active_plumes(st, t).into_iter().map(|p| p.0).collect()
+}
+
+/// Plume and large-igneous-province statistics of a history from 0 to `t1` (Myr), read
+/// from the schedule.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlumeStats {
+    pub span_myr: f64,
+    /// Plume heads (large igneous provinces) that arrived in the span.
+    pub heads: usize,
+    /// Heads per 100 Myr.
+    pub lip_per_100myr: f64,
+    /// Median count of active plumes, sampled every 10 Myr from `t0`.
+    pub active_median: f64,
+    /// Active plumes at the end.
+    pub active_end: usize,
+    /// Median age of the plumes active at the end (Myr; plumes older than the history
+    /// count from their birth before it).
+    pub active_age_median_myr: f64,
+    /// log₁₀(largest / smallest head volume).
+    pub volume_span_decades: f64,
+    pub volume_min_km3: f64,
+    pub volume_max_km3: f64,
+    /// Share of heads that rose in a generation zone.
+    pub pgz_head_share: f64,
+    /// Strongest / weakest tail strength among all plumes in the span.
+    pub strength_span: f64,
+}
+
+fn median(mut v: Vec<f64>) -> f64 {
+    if v.is_empty() {
+        return f64::NAN;
+    }
+    v.sort_by(f64::total_cmp);
+    let m = v.len() / 2;
+    if v.len() % 2 == 1 {
+        v[m]
+    } else {
+        0.5 * (v[m - 1] + v[m])
+    }
+}
+
+/// Statistics of the plume schedule of `st` over 0…`t1`, with the active count sampled
+/// from `t0`.
+pub fn plume_stats(st: &SimState, t0: f64, t1: f64) -> PlumeStats {
+    let all = plumes(st, t1);
+    let heads: Vec<&Plume> = all.iter().filter(|p| p.head).collect();
+    let vols: Vec<f64> = heads.iter().map(|p| p.head_volume_km3()).collect();
+    let (vmin, vmax) = vols
+        .iter()
+        .fold((f64::INFINITY, 0.0f64), |(a, b), &v| (a.min(v), b.max(v)));
+    let samples = ((t1 - t0) / 10.0).floor().max(0.0) as usize;
+    let counts: Vec<f64> = (0..=samples)
+        .map(|i| {
+            let t = t0 + 10.0 * i as f64;
+            all.iter()
+                .filter(|p| p.envelope(t) > ACTIVE_ENVELOPE)
+                .count() as f64
+        })
+        .collect();
+    let active: Vec<&Plume> = all
+        .iter()
+        .filter(|p| p.envelope(t1) > ACTIVE_ENVELOPE)
+        .collect();
+    let (smin, smax) = all.iter().fold((f64::INFINITY, 0.0f64), |(a, b), p| {
+        (a.min(p.strength), b.max(p.strength))
+    });
+    let span = t1.max(1e-9);
+    PlumeStats {
+        span_myr: t1,
+        heads: heads.len(),
+        lip_per_100myr: 100.0 * heads.len() as f64 / span,
+        active_median: median(counts),
+        active_end: active.len(),
+        active_age_median_myr: median(active.iter().map(|p| t1 - p.born_myr).collect()),
+        volume_span_decades: if vols.len() > 1 {
+            math::log10(vmax / vmin)
+        } else {
+            f64::NAN
+        },
+        volume_min_km3: vmin,
+        volume_max_km3: vmax,
+        pgz_head_share: if heads.is_empty() {
+            f64::NAN
+        } else {
+            heads.iter().filter(|p| p.pgz).count() as f64 / heads.len() as f64
+        },
+        strength_span: smax / smin,
+    }
 }
 
 /// `max(0, 1 − x²)²` for `x2` = x².
@@ -264,41 +583,64 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams, arc_rate: &[f32
 
     // Mantle plumes: tails build tracks; newly arrived heads flood a wide region.
     let r_km = p.radius_km;
-    for pl in plumes(st) {
-        if pl.born_myr > t {
-            continue;
-        }
-        let k = pl.strength * f64::from(mh);
-        for (c, d) in cells_within(mesh, pl.pos, PLUME_R_KM, r_km) {
-            let w = bell((d / PLUME_R_KM) * (d / PLUME_R_KM)) * k;
-            let thick = f64::from(st.thick[c]);
-            if is_cont(st.crust[c]) {
-                // Thick lithosphere: less melt, ponding and crustal melting → rhyolite.
-                let lid = CONT_LID * (1.0 - 0.5 * math::smoothstep(35.0, 50.0, thick));
-                let sil = 0.2 + 0.65 * math::smoothstep(30.0, 42.0, thick);
-                s.add(
-                    c,
-                    (PLUME_RATE * lid * w) as f32,
-                    sil as f32,
-                    Source::Hotspot,
-                );
-            } else {
-                s.add(c, (PLUME_RATE * w) as f32, 0.03, Source::Hotspot);
-                let up = st.thick[c] + (UNDERPLATE * w * dt) as f32;
-                st.thick[c] = st.thick[c].max(up.min(UNDERPLATE_MAX));
+    let heat = math::sqrt(p.mantle_heat);
+    for pl in plumes(st, t) {
+        let env = pl.envelope(t);
+        let pos = pl.pos_at(t);
+        if env > 0.0 {
+            let k = env * heat;
+            for (c, d) in cells_within(mesh, pos, PLUME_R_KM, r_km) {
+                let w = bell((d / PLUME_R_KM) * (d / PLUME_R_KM)) * k;
+                let thick = f64::from(st.thick[c]);
+                if is_cont(st.crust[c]) {
+                    // Thick lithosphere: less melt, ponding and crustal melting → rhyolite.
+                    let lid = CONT_LID * (1.0 - 0.5 * math::smoothstep(35.0, 50.0, thick));
+                    let sil = 0.2 + 0.65 * math::smoothstep(30.0, 42.0, thick);
+                    s.add(
+                        c,
+                        (PLUME_RATE * lid * w) as f32,
+                        sil as f32,
+                        Source::Hotspot,
+                    );
+                } else {
+                    s.add(c, (PLUME_RATE * w) as f32, 0.03, Source::Hotspot);
+                    let up = st.thick[c] + (UNDERPLATE * w * dt) as f32;
+                    st.thick[c] = st.thick[c].max(up.min(UNDERPLATE_MAX));
+                }
             }
         }
-        let head_age = t - pl.born_myr;
-        if head_age < HEAD_MYR + dt {
-            // Share of this step inside the head phase.
-            let share = ((HEAD_MYR - (head_age - dt)).clamp(0.0, dt) / dt) * pl.strength;
-            for (c, d) in cells_within(mesh, pl.pos, HEAD_R_KM, r_km) {
-                let w = bell((d / HEAD_R_KM) * (d / HEAD_R_KM)) * share * f64::from(mh);
-                s.add(c, (HEAD_RATE * w) as f32, 0.06, Source::FloodBasalt);
-                if !is_cont(st.crust[c]) {
-                    // Oceanic plateau: the head's melt thickens the crust (Ontong Java).
-                    st.thick[c] = (st.thick[c] + (HEAD_THICKEN * w * dt) as f32).min(32.0);
-                }
+        if !pl.head {
+            continue;
+        }
+        // Share of this step inside the head phase [born, born + HEAD_MYR], so the head
+        // erupts the same volume whatever the step.
+        let overlap = (t.min(pl.born_myr + HEAD_MYR) - (t - dt).max(pl.born_myr)).max(0.0);
+        if overlap <= 0.0 {
+            continue;
+        }
+        let head_pos = pl.pos_at(pl.born_myr);
+        if pl.born_myr > t - dt {
+            let c = mesh.nearest(head_pos, None) as usize;
+            let (lat, lon) = math::to_lat_lon(head_pos);
+            let plate = st.plate[c];
+            st.events.push(TectonicEvent {
+                time_myr: pl.born_myr,
+                kind: EventKind::LargeIgneousProvince,
+                lat,
+                lon,
+                plates: (plate, plate),
+            });
+        }
+        let share = overlap / dt * heat;
+        let rad = pl.head_radius_km();
+        let rate = pl.head_rate();
+        for (c, d) in cells_within(mesh, head_pos, rad, r_km) {
+            let w = bell((d / rad) * (d / rad)) * share;
+            s.add(c, (rate * w) as f32, 0.06, Source::FloodBasalt);
+            if !is_cont(st.crust[c]) {
+                // Oceanic plateau: the head's melt thickens the crust (Ontong Java).
+                let thicken = HEAD_THICKEN * rate / HEAD_RATE * w * dt;
+                st.thick[c] = (st.thick[c] + thicken as f32).min(32.0);
             }
         }
     }
@@ -453,19 +795,101 @@ mod tests {
     fn plume_schedule_is_deterministic_and_staggered() {
         let h = History::new(&cfg());
         let st = &h.branches[0].head;
-        let a = plumes(st);
-        let b = plumes(st);
-        assert_eq!(a.len(), st.hotspots.len());
+        let a = plumes(st, 3000.0);
+        let b = plumes(st, 3000.0);
+        assert_eq!(a.len(), b.len());
         for (x, y) in a.iter().zip(&b) {
             assert_eq!(x.born_myr.to_bits(), y.born_myr.to_bits());
-            assert!((0.5..1.5).contains(&x.strength));
+            assert_eq!(x.strength.to_bits(), y.strength.to_bits());
+            assert_eq!(x.pos_at(1234.5), y.pos_at(1234.5));
+            assert!((STRENGTH_MIN..STRENGTH_MAX).contains(&x.strength));
+            assert!((LIFE_MIN_MYR..LIFE_MAX_MYR).contains(&x.life_myr));
         }
-        // With the default eight plumes, some predate the history and some arrive later
-        // for this seed.
-        assert!(a.iter().any(|p| p.born_myr.is_infinite()));
-        assert!(a.iter().any(|p| p.born_myr.is_finite()));
-        assert!(active_hotspots(st, 0.0).len() < st.hotspots.len());
-        assert_eq!(active_hotspots(st, 1e6).len(), st.hotspots.len());
+        // The initial plumes are mid-life at the start and have no head; births follow in
+        // time order, each with a head.
+        let n0 = st.hotspots.len();
+        assert!(a[..n0].iter().all(|p| !p.head && p.born_myr <= 0.0));
+        assert!(a[n0..].iter().all(|p| p.head && p.born_myr > 0.0));
+        assert!(a[n0..].windows(2).all(|w| w[0].born_myr < w[1].born_myr));
+        // A shorter schedule is a prefix of a longer one.
+        let short = plumes(st, 500.0);
+        assert!(short.iter().zip(&a).all(|(x, y)| x.index == y.index));
+        assert!(!active_hotspots(st, 0.0).is_empty());
+        assert!(active_hotspots(st, 0.0).len() <= n0);
+        // The initial plumes all die out.
+        assert!(
+            a[..n0]
+                .iter()
+                .all(|p| p.envelope(p.born_myr + p.life_myr) == 0.0)
+        );
+    }
+
+    #[test]
+    fn plume_births_match_earth_cadence_and_spread() {
+        let h = History::new(&cfg());
+        let st = &h.branches[0].head;
+        let s = plume_stats(st, 0.0, 3000.0);
+        // Poisson 99 % interval for one birth per 18 Myr over 3000 Myr (mean 167).
+        assert!((134..=200).contains(&s.heads), "{} heads", s.heads);
+        assert!(s.strength_span >= 15.0, "strength span {}", s.strength_span);
+        assert!(s.volume_span_decades >= 1.5, "{s:?}");
+        assert!(s.pgz_head_share >= 0.6, "{s:?}");
+        for t in [1000.0, 2000.0, 3000.0] {
+            let n = active_hotspots(st, t).len();
+            assert!((5..=18).contains(&n), "{n} active plumes at {t} Myr");
+        }
+        // Mantle heat thins the same candidate births: a cooler mantle keeps a subset.
+        let mut cool = st.clone();
+        cool.mantle_heat = 0.5;
+        let hot = plumes(st, 3000.0);
+        let few = plumes(&cool, 3000.0);
+        assert!(few.len() < hot.len());
+        assert!(few.iter().all(|p| {
+            hot.iter()
+                .any(|q| q.index == p.index && q.born_myr.to_bits() == p.born_myr.to_bits())
+        }));
+        // A young, hotter mantle (conventional cooling) adds births early in the history and
+        // keeps every birth of today's mantle.
+        let mut young = st.clone();
+        young.mantle_clock.mode = crate::config::SecularCooling::Conventional;
+        young.mantle_clock.planet_age_gyr = 3.0;
+        young.mantle_clock.end_myr = 3000.0;
+        assert!(young.mantle_clock.vigour_at(0.0) > young.mantle_clock.vigour_at(3000.0));
+        let many = plumes(&young, 3000.0);
+        assert!(many.len() > hot.len());
+        assert!(hot.iter().all(|p| many.iter().any(|q| q.index == p.index)));
+    }
+
+    #[test]
+    fn plume_output_is_invariant_to_time_step() {
+        let run = |step: f64| {
+            let mut c = cfg();
+            c.timeline.step_myr = step;
+            let mut h = History::new(&c);
+            h.run(0, 120.0, &Ctx::silent()).unwrap();
+            let st = h.branches[0].head.clone();
+            (st, h.events(0))
+        };
+        let (a, ea) = run(1.0);
+        let (b, eb) = run(2.0);
+        let (pa, pb) = (plumes(&a, 120.0), plumes(&b, 120.0));
+        assert_eq!(pa.len(), pb.len());
+        for (x, y) in pa.iter().zip(&pb) {
+            assert_eq!(x.index, y.index);
+            assert_eq!(x.born_myr.to_bits(), y.born_myr.to_bits());
+            assert_eq!(x.envelope(77.0).to_bits(), y.envelope(77.0).to_bits());
+            assert_eq!(x.pos_at(120.0), y.pos_at(120.0));
+        }
+        let lips = |e: &[TectonicEvent]| -> Vec<(u64, u64, u64)> {
+            e.iter()
+                .filter(|e| e.kind == EventKind::LargeIgneousProvince)
+                .map(|e| (e.time_myr.to_bits(), e.lat.to_bits(), e.lon.to_bits()))
+                .collect()
+        };
+        let (la, lb) = (lips(&ea), lips(&eb));
+        assert!(!la.is_empty(), "no plume head in 120 Myr");
+        assert_eq!(la, lb);
+        assert_eq!(la.len(), pa.iter().filter(|p| p.head).count());
     }
 
     #[test]

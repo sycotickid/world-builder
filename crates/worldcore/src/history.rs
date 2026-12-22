@@ -310,6 +310,7 @@ impl History {
                 EventKind::Collision | EventKind::Suture => ("collision", "Continental collision"),
                 EventKind::Reorganisation => ("reorganisation", "Plate reorganisation"),
                 EventKind::SubductionStart => ("subduction", "Subduction begins"),
+                EventKind::LargeIgneousProvince => ("lip", "Large igneous province"),
                 // Recorded in `events` but too frequent for the timeline.
                 EventKind::Microplate => continue,
             };

@@ -141,3 +141,38 @@ may gain traps/plateaus; check it stays 15–40).
 - **Landform labels:** more traps and plateaus compete for the 30 labels.
 - **Cost:** negligible, but `plumes()` is currently rebuilt on every call; a per-step cache avoids
   140 × k hash calls per lookup.
+
+## 8. Implementation notes (engine 0.15.11)
+What landed on `feature/r11-plume-lifecycles`, and where it departs from the design above.
+- **Cadence:** `MEAN_INTERVAL_MYR = 18` rather than 22. With 22 (or 20) the steady state held
+  only 5–7 active plumes, under the 7–15 target; 18 Myr sits between the long-run average
+  (≈ 1 per 20 Myr) and the Phanerozoic rate (≈ 20 LIPs in the last 260 Myr, ≈ 1 per 13 Myr), so
+  the `lip_per_100myr` good band is 3.5–7.5 instead of 3.5–6.
+- **Lifetimes:** log-uniform 70–350 Myr (design: 50–300). Mean life ≈ 175 Myr, so births × life
+  ≈ 9–10 plumes; median active ages at the end of a history are 40–140 Myr, Earth's primary
+  plumes 30–130 Myr (Afar 30, Iceland 62, Réunion 66, Hawaii ≥ 85, Kerguelen ≈ 120, Tristan 132).
+- **Initial set:** the `hotspot_count` initial plumes are a stationary sample: their lives are
+  length-biased (uniform 70–350 Myr for a log-uniform life), their age uniform within the life.
+  With `u · life` drawn from the birth distribution the count sagged to 3–5 at 100–200 Myr.
+- **Mantle heat:** births are thinned with acceptance `mantle_heat / 4`, so a hotter mantle adds
+  plumes without moving the others (tested). Per-plume tail and head flux scale with
+  `√mantle_heat` (previously linear), so total plume output scales as `mantle_heat^1.5` rather
+  than `mantle_heat²`. The heat lives in `SimState::mantle_heat`, refreshed every step from
+  `SimParams` (a fork with another mantle heat changes the schedule from its next step; plumes
+  that the new acceptance adds retroactively appear mid-life, without a head).
+- **Head size:** radius `1000 km × s^0.375`, axial rate `520 m/Myr × s^0.75`, so volume
+  ∝ s^1.5: 2 × 10⁵ – 2 × 10⁷ km³ (span ≈ 1.9 decades) for s = 0.2–4, and axial thickness
+  0.6–5.9 km, below `PILE_MAX`. Linear-in-strength volume would span only 1.3 decades.
+  Head deposition uses the exact overlap of the head phase with each step, so the erupted
+  volume no longer depends on `dt` (the old share formula over-counted a head born late in a
+  step).
+- **Drift:** the drift speed is set as 0.2–1.5 cm/yr on an Earth-sized planet (constant angular
+  rate), since the schedule has no planet radius.
+- **Generation zones:** `pgz_centres` is random per seed (degree-2 centres from R19 later).
+  Initial-set plumes keep their seed-time uniform positions; only births use the rings.
+- **Events:** `EventKind::LargeIgneousProvince` at each head arrival (time = birth time, so it is
+  step-independent), shown as a timeline marker (`lip`).
+- **Cost:** the schedule is rebuilt per call (≈ 4 calls per step, ≤ 600 candidates at 3 Gyr);
+  no measurable change in history time, so no cache.
+- **Scorecard:** `HistoryTrace::plumes` (`volcanism::plume_stats` on the branch head) and a
+  *Plumes & LIPs* group of four metrics, weight 0.5 each, in one function (`plume_metrics`).

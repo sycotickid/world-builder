@@ -36,6 +36,7 @@ const MARKER_STYLE: Record<Marker["kind"], { icon: string; color: string; name: 
   collision: { icon: "✕", color: "#ffd166", name: "Collision" },
   reorganisation: { icon: "↻", color: "#90e0ef", name: "Plate reorganisation" },
   subduction: { icon: "⌄", color: "#c77dff", name: "Subduction begins" },
+  lip: { icon: "▲", color: "#e76f51", name: "Large igneous province" },
 };
 
 /**
