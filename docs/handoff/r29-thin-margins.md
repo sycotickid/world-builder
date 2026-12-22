@@ -26,6 +26,17 @@ within 100 km of the ocean (was 25 km); mean ocean depth falls 120–180 m; the 
 ≈ 170–220 m; the aggregate is unchanged on average; two seeds (delta, omega) lose sea and stand
 too high; passive shelves narrow.
 
+## Checks (branch head)
+fmt and workspace clippy pass; `cargo test --workspace --release --no-fail-fast` 244 passed,
+1 failed (`tests/continent_shape.rs`: terraforge core share 0.698 < 0.70 at 3 Gyr; master 0.712;
+8-seed shape statistics unchanged; owner decision), 10 ignored; `pnpm typecheck`, `pnpm test:ui`
+(49) and `pnpm test:wasm-parity` (50/50, 0.16.7-r29) pass. Draft PR #25.
+
+## Owner decisions
+1. Stretching strength: A 12 / 24 / 31 km (this branch) or B 16 / 26 / 31 km; numbers in the
+   research note §7.3 and the PR body.
+2. The continent-shape test floor (note §7.4).
+
 ## Left / open
 - The remaining depth gap is the land-to-ridge offset (mean land + ridge depth ≈ 4.3 km against
   Earth's 3.4 km), not the margins: margins only move it between ocean depth and land height.
