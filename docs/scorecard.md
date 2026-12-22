@@ -171,6 +171,15 @@ literature values (below).
   not depend on sea level. Drift is the OLS slope of crust area against time, relative to
   its mean. Drift and the history minimum both skip the first 100 Myr
   (`scorecard::SETTLE_MYR`), while the initial continents are still assembling.
+- **Plate kinematics** (`scorecard::kinematics`). The same history frames. Seafloor is
+  oceanic crust; ages are the frame's whole-Myr ages, binned in 10 Myr bins (area-weighted).
+  The triangle fit is an OLS line of bin area per Myr against bin-center age over the bins up
+  to the 99th percentile: C₀ is its intercept, t_m = −C₀/slope, R² its fit (0 when the slope
+  is not negative). Production is the youngest bin's area per Myr (the triangle's C₀ measured
+  directly, robust to mesh quantization), scaled to Earth's radius. A plate's RMS speed is
+  √(Σ a |ω × p|² / Σ a) over its cells, from the Euler vectors the frame stores; plates under
+  10⁶ km² × (r/R⊕)² are skipped. Continental fraction counts every non-oceanic crust type.
+  All but the continental maximum are means over frames ≥ 100 Myr.
 - **People.** "Densest 10 % of land" takes only the fraction of the threshold-crossing cell
   that fits within 10 % of the land area.
 
