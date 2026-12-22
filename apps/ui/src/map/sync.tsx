@@ -12,6 +12,7 @@ import { densify, terminatorPolygon } from "../lib/geo";
 import { layerDef, resolveLayer, VECTOR_DEFS, vectorKind } from "../lib/layers";
 import { EMPTY_FC, fetchVectors } from "../lib/vectorCache";
 import { useChronicle } from "../features/chronicle/state";
+import { setRegions } from "../features/explore/regionDetail";
 import { store, useStore } from "../store";
 import type { VectorToggle } from "../store/types";
 import { allLayers, swapSource } from "./buffered";
@@ -399,6 +400,7 @@ export function DetailSync({ map }: Props) {
         if (stopped) return;
         const s = store();
         if (s.detailPending !== st.pending) s.setMap({ detailPending: st.pending });
+        setRegions(st.regions ?? []);
         const now = performance.now();
         // Shallow views have no detail tiles: keep their URLs (and tile cache) stable.
         const deep = map.getZoom() >= 5;

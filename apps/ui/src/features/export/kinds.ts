@@ -137,5 +137,9 @@ export function detailEstimate(
   const areaMkm2 = (d.width * px * d.height * px) / 1e6;
   const s = areaMkm2 * secPerMkm2;
   const fmt = (t: number) => (t < 90 ? `${Math.max(1, Math.round(t))} s` : `${Math.round(t / 60)} min`);
-  return { ok: true, text: `${px.toFixed(2)} km/px → ${res} erosion; up to ~${fmt(s)}–${fmt(3 * s)} (only rugged land is eroded).` };
+  const finer = px <= REGION_MAX_PIXEL_KM ? " Inside generated high-detail areas: 62.5 m." : "";
+  return { ok: true, text: `${px.toFixed(2)} km/px → ${res} erosion; up to ~${fmt(s)}–${fmt(3 * s)} (only rugged land is eroded).${finer}` };
 }
+
+/** Export pixels at or below this size (km) use the 62.5 m level inside high-detail areas. */
+export const REGION_MAX_PIXEL_KM = 0.0875;

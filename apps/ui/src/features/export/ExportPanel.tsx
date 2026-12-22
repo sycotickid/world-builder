@@ -5,7 +5,9 @@ import { getMap, viewBounds } from "../../map/instance";
 import { useShallow } from "zustand/react/shallow";
 import { useStore } from "../../store";
 import { chooseOutput, runExport } from "./actions";
-import { cropApplies, detailEstimate, EXPORT_VECTORS, isCentered, KIND_GROUPS, KINDS, kindDefaults, projectionLabel, PROJECTIONS, RESOLUTIONS } from "./kinds";
+import { ExportRegionDetail } from "./ExportRegionDetail";
+import { regionsSupported } from "../explore/regionDetail";
+import { cropApplies, detailEstimate, exportPixelKm, EXPORT_VECTORS, REGION_MAX_PIXEL_KM, isCentered, KIND_GROUPS, KINDS, kindDefaults, projectionLabel, PROJECTIONS, RESOLUTIONS } from "./kinds";
 
 export function ExportPanel() {
   const d = useStore((s) => s.exportDraft);
@@ -235,6 +237,7 @@ export function ExportPanel() {
                 tip="Ridge-and-spur mountains with dendritic valleys from a stream-power erosion solve (≤ 2 km per pixel only). Much slower than a plain export."
               />
               {d.detailErosion && <p className="hint">{detailEstimate(d, engineKind === "wasm").text}</p>}
+              {d.detailErosion && regionsSupported() && exportPixelKm(d) <= REGION_MAX_PIXEL_KM && <ExportRegionDetail bounds={cropOn && d.crop ? d.crop : null} />}
             </>
           )}
         </Section>

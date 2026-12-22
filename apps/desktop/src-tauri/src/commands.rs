@@ -324,6 +324,32 @@ pub fn detail_clear(state: State<'_, AppState>) {
     state.detail.clear_queue();
 }
 
+/// What generating a high-detail region would take (patches, time, memory, or a refusal).
+#[tauri::command]
+pub async fn detail_region_plan(
+    app: AppHandle,
+    world_id: String,
+    bounds: [f64; 4],
+) -> R<worldhost::detail::RegionPlan> {
+    blocking(move || api::detail_region_plan(&app.state::<AppState>(), &world_id, bounds)).await
+}
+
+/// Starts solving a high-detail region (progress in `detail_status().regions`).
+#[tauri::command]
+pub async fn detail_region_generate(
+    app: AppHandle,
+    world_id: String,
+    bounds: [f64; 4],
+) -> R<worldhost::detail::RegionStatus> {
+    blocking(move || api::detail_region_generate(&app.state::<AppState>(), &world_id, bounds)).await
+}
+
+/// Cancels and removes a high-detail region.
+#[tauri::command]
+pub fn detail_region_remove(state: State<'_, AppState>, region_id: u64) -> bool {
+    api::detail_region_remove(&state, region_id)
+}
+
 // ---------------------------------------------------------------------------------------
 // explorer
 

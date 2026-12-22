@@ -546,6 +546,32 @@ pub fn world_summary(state: &AppState, world_id: &str) -> R<WorldSummary> {
 // ---------------------------------------------------------------------------------------
 // explorer
 
+/// What generating a high-detail region over `bounds` (`[west, south, east, north]`
+/// degrees) of a world would take ([`crate::detail::DetailService::plan_region`]).
+pub fn detail_region_plan(
+    state: &AppState,
+    world_id: &str,
+    bounds: [f64; 4],
+) -> R<crate::detail::RegionPlan> {
+    let w = state.get(world_id).ok_or("unknown world")?;
+    Ok(state.detail.plan_region(world_id, &w, bounds))
+}
+
+/// Starts solving a high-detail region; progress is in `detail_status().regions`.
+pub fn detail_region_generate(
+    state: &AppState,
+    world_id: &str,
+    bounds: [f64; 4],
+) -> R<crate::detail::RegionStatus> {
+    let w = state.get(world_id).ok_or("unknown world")?;
+    Ok(state.detail.generate_region(world_id, &w, bounds)?)
+}
+
+/// Cancels and removes a high-detail region. Returns whether it existed.
+pub fn detail_region_remove(state: &AppState, region_id: u64) -> bool {
+    state.detail.remove_region(region_id)
+}
+
 pub fn inspect(
     state: &AppState,
     world_id: &str,

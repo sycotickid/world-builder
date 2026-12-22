@@ -431,7 +431,19 @@ fn run_inner(
             progress(1.0);
             vec![rel]
         }
-        _ => worldexport::run_export_to(&w, &er, &out, &progress).map_err(s)?,
+        _ => {
+            // High-detail regions the user generated (and the patches under them) feed
+            // detail-erosion rasters; exports without detail never read them.
+            let known = req
+                .detail_erosion
+                .unwrap_or(false)
+                .then(|| state.detail.known_patches(world_id))
+                .flatten();
+            worldexport::raster::with_known_patches(known, || {
+                worldexport::run_export_to(&w, &er, &out, &progress)
+            })
+            .map_err(s)?
+        }
     };
     let names = files.iter().map(|f| display(&out, f)).collect();
     Ok((names, out))

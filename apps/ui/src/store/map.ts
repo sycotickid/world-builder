@@ -38,6 +38,9 @@ export const createMapSlice: Slice<MapSlice> = (set) => ({
   detailRelief: defaultDetailRelief(),
   detailVersion: 0,
   detailPending: 0,
+  detailRegions: [],
+  regionCandidate: null,
+  regionDrag: null,
   projection: "globe",
   vectors: {
     coastline: true,

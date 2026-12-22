@@ -416,6 +416,29 @@ pub fn detail_clear() {
     with_state(|s| s.detail.clear_queue());
 }
 
+/// What generating a high-detail region over `bounds` (`[west, south, east, north]`)
+/// would take (JSON `RegionPlan`).
+#[wasm_bindgen]
+pub fn detail_region_plan(world_id: &str, bounds: &str) -> Result<String, JsError> {
+    let bounds: [f64; 4] = parse(bounds, "region bounds")?;
+    ok_json(with_state(|s| api::detail_region_plan(s, world_id, bounds)))
+}
+
+/// Queues a high-detail region (JSON `RegionStatus`); the worker solves it between calls.
+#[wasm_bindgen]
+pub fn detail_region_generate(world_id: &str, bounds: &str) -> Result<String, JsError> {
+    let bounds: [f64; 4] = parse(bounds, "region bounds")?;
+    ok_json(with_state(|s| {
+        api::detail_region_generate(s, world_id, bounds)
+    }))
+}
+
+/// Cancels and removes a high-detail region.
+#[wasm_bindgen]
+pub fn detail_region_remove(region_id: f64) -> bool {
+    with_state(|s| api::detail_region_remove(s, region_id as u64))
+}
+
 /// Tile by route path `/{worldId}/{layer}/{z}/{x}/{y}.png[?detail=1&v=N]` (layer may be
 /// percent-encoded).
 #[wasm_bindgen]

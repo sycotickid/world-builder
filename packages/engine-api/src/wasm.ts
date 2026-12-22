@@ -3,6 +3,8 @@ import type {
   ChronicleEdits,
   Annotations,
   CellInfo,
+  DetailRegion,
+  DetailRegionPlan,
   DetailStatus,
   EngineAPI,
   EngineInfo,
@@ -310,6 +312,15 @@ export class WasmEngine implements EngineAPI {
   }
   async detailClear(): Promise<void> {
     await this.call("detail_clear", []);
+  }
+  detailRegionPlan(worldId: string, bounds: [number, number, number, number]): Promise<DetailRegionPlan> {
+    return this.json("detail_region_plan", [worldId, JSON.stringify(bounds)]);
+  }
+  detailRegionGenerate(worldId: string, bounds: [number, number, number, number]): Promise<DetailRegion> {
+    return this.json("detail_region_generate", [worldId, JSON.stringify(bounds)]);
+  }
+  detailRegionRemove(regionId: number): Promise<boolean> {
+    return this.call<boolean>("detail_region_remove", [regionId]);
   }
   noteInteraction(): void {
     const now = performance.now();

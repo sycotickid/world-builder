@@ -11,7 +11,8 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, RwLock};
 
 use crate::detail::{
-    Cascade, CascadeCache, DetailParams, PatchId, PatchSet, ensure_cascade, patches_at, try_sample,
+    Cascade, CascadeCache, DetailParams, PatchId, PatchSet, ensure_cascade, partial_sample,
+    patches_at, try_sample,
 };
 use crate::math::{self, Vec3};
 use crate::render::ElevationDetail;
@@ -19,16 +20,33 @@ use crate::render::ElevationDetail;
 use crate::render::Sampler;
 use crate::world::World;
 
-/// Finest cascade resolution (km). Levels: 4 km → 1 km → 250 m.
+/// Finest cascade resolution (km) solved on demand for map tiles and exports anywhere on
+/// the planet. Levels: 4 km → 1 km → 250 m.
 pub const FINEST_KM: f64 = 0.25;
+/// Finest resolution (km) of high-detail regions: one more 4× level below [`FINEST_KM`],
+/// solved only inside areas the user picks (`docs/design/region-detail.md`).
+pub const REGION_FINEST_KM: f64 = 0.0625;
+/// Cascade level of [`REGION_FINEST_KM`].
+pub const REGION_LEVEL: usize = 3;
 /// Pixels coarser than this (km) never use detail erosion.
 pub const MAX_PIXEL_KM: f64 = 2.6;
 
-/// The product cascade (4 km → 1 km → 250 m). Patches of level `k` are identical
-/// whichever finest level a request goes down to.
+/// The product cascade (4 km → 1 km → 250 m → 62.5 m). Patches of level `k` are identical
+/// whichever finest level a request goes down to, so adding the region level left the
+/// first three levels (and their persisted patches) unchanged.
 pub fn cascade() -> Cascade {
-    Cascade::new(FINEST_KM)
+    let mut c = Cascade::new(REGION_FINEST_KM);
+    c.levels[REGION_LEVEL].solver.smooth = REGION_SMOOTH_PASSES;
+    c
 }
+
+/// Hillslope-diffusion passes on the region level's final surface (one on coarser levels).
+/// Each pass is explicit linear diffusion with `D·dt = 0.05 cell²`, so 12 passes relax
+/// features to a Gaussian σ of ≈ 1.1 cells (≈ 70 m): the lateral soil creep that keeps
+/// real valleys V-shaped and a few hundred metres apart (Perron et al. 2009), which the
+/// along-flow steady-state solve does not model. Without it, 62.5 m relief shows one-cell
+/// notches and parallel streaks on planar slopes.
+pub const REGION_SMOOTH_PASSES: u32 = 12;
 
 /// Cascade level for a pixel of `px_km`, capped at `max_level` (`None` = too coarse).
 /// The level's cells are at most ~3× the pixel size, so zooming in refines relief in
@@ -41,8 +59,10 @@ pub fn level_for_pixel_km(px_km: f64, max_level: usize) -> Option<usize> {
         0
     } else if px_km > 0.35 {
         1
-    } else {
+    } else if px_km > 0.0875 {
         2
+    } else {
+        3
     };
     Some(level.min(max_level))
 }
@@ -109,6 +129,78 @@ impl ElevationDetail for PatchSource<'_> {
     }
 }
 
+/// Height from a finer level's solved patches where they cover `p`, cross-faded into
+/// `base` (the level below's height) over the finer level's patch blend band where only
+/// some of them exist. Where every finer patch with weight at `p` exists, the result is that
+/// level's height alone (identical to [`try_sample`]), and where none does it is `base`, so
+/// the surface is continuous across the edge of a high-detail region.
+pub fn blend_finer(
+    world: &World,
+    prm: &DetailParams,
+    finer: &PatchSet,
+    p: Vec3,
+    base: impl FnOnce() -> Option<f32>,
+) -> Option<f32> {
+    if finer.is_empty() {
+        return base();
+    }
+    let (h, missing) = partial_sample(world, prm, finer, p);
+    if missing <= 0.0 {
+        return Some(h as f32);
+    }
+    if missing >= 1.0 - 1e-9 {
+        return base();
+    }
+    base().map(|b| (h + missing * f64::from(b)) as f32)
+}
+
+/// Map-tile height source inside high-detail regions: the finer region level where its
+/// patches exist ([`blend_finer`]), the tile level's [`PatchSource`] elsewhere. Region
+/// patches are never queued from tiles (only the base level's missing patches are).
+pub struct RegionSource<'a> {
+    base: PatchSource<'a>,
+    prm: &'a DetailParams,
+    finer: &'a PatchSet,
+}
+
+impl<'a> RegionSource<'a> {
+    pub fn new(base: PatchSource<'a>, prm: &'a DetailParams, finer: &'a PatchSet) -> Self {
+        Self { base, prm, finer }
+    }
+
+    /// Missing base-level patches, each with one point that needs it.
+    pub fn take_missing(&self) -> BTreeMap<PatchId, Vec3> {
+        self.base.take_missing()
+    }
+}
+
+impl ElevationDetail for RegionSource<'_> {
+    fn eroded(&self, world: &World, p: Vec3) -> Option<f32> {
+        blend_finer(world, self.prm, self.finer, p, || {
+            self.base.eroded(world, p)
+        })
+    }
+}
+
+/// Patches a host already holds, handed to an export so it neither re-solves them nor
+/// misses the high-detail regions the user generated: levels up to the export's level seed
+/// its cache, and a finer level is blended in where it exists (see [`blend_finer`]).
+pub struct KnownPatches {
+    /// The cascade that solved them ([`cascade`] in the product).
+    pub cascade: Cascade,
+    /// Solved patches by level (index = level of `cascade`).
+    pub sets: Vec<PatchSet>,
+}
+
+impl KnownPatches {
+    /// Finest level with patches, at most `max_level`.
+    pub fn finest(&self, max_level: usize) -> Option<usize> {
+        (0..self.sets.len().min(max_level + 1))
+            .rev()
+            .find(|&l| !self.sets[l].is_empty())
+    }
+}
+
 /// Chunk counter, and the last chunk each `(level, patch)` was used in.
 type Stamps = (u64, BTreeMap<(usize, PatchId), u64>);
 
@@ -127,6 +219,8 @@ pub struct StreamingDetail {
     missing: Missing,
     /// Chunk counter and last chunk each patch was used in.
     stamps: Mutex<Stamps>,
+    /// A finer level's already-solved patches (high-detail regions) blended over `level`.
+    finer: Option<(usize, std::sync::Arc<KnownPatches>)>,
 }
 
 impl StreamingDetail {
@@ -140,15 +234,50 @@ impl StreamingDetail {
             cache: RwLock::new(CascadeCache::default()),
             missing: Missing::default(),
             stamps: Mutex::new((0, BTreeMap::new())),
+            finer: None,
         }
+    }
+
+    /// Seeds the cache with `known`'s patches of levels up to this source's level (patches
+    /// are pure functions of the world, so seeding never changes output, only saves solves)
+    /// and blends in `known`'s patches of level `finer` where they exist (no-op unless
+    /// `finer` is above this source's level and has patches).
+    pub fn with_known(mut self, known: std::sync::Arc<KnownPatches>, finer: Option<usize>) -> Self {
+        if known.cascade.levels.len() == self.cascade.levels.len() {
+            self.cascade = known.cascade.clone();
+        }
+        {
+            let c = self.cache.get_mut().expect("lock");
+            if c.sets.len() < self.cascade.levels.len() {
+                c.sets.resize_with(self.cascade.levels.len(), PatchSet::new);
+            }
+            for (l, set) in known.sets.iter().enumerate().take(self.level + 1) {
+                for (id, p) in set {
+                    c.sets[l].entry(*id).or_insert_with(|| p.clone());
+                }
+            }
+        }
+        self.finer = finer
+            .filter(|&f| {
+                f > self.level
+                    && f < self.cascade.levels.len()
+                    && known.sets.get(f).is_some_and(|s| !s.is_empty())
+            })
+            .map(|f| (f, known));
+        self
     }
 
     pub fn level(&self) -> usize {
         self.level
     }
 
+    /// Level of the finest relief this source produces (the blended region level, if any).
+    pub fn finest_level(&self) -> usize {
+        self.finer.as_ref().map_or(self.level, |f| f.0)
+    }
+
     pub fn res_km(&self) -> f64 {
-        self.cascade.levels[self.level].res_km
+        self.cascade.levels[self.finest_level()].res_km
     }
 
     /// Solved patches currently held, and their size in bytes.
@@ -274,6 +403,19 @@ impl StreamingDetail {
 
 impl ElevationDetail for StreamingDetail {
     fn eroded(&self, world: &World, p: Vec3) -> Option<f32> {
+        match &self.finer {
+            Some((f, known)) => {
+                blend_finer(world, &self.cascade.levels[*f], &known.sets[*f], p, || {
+                    self.base_eroded(world, p)
+                })
+            }
+            None => self.base_eroded(world, p),
+        }
+    }
+}
+
+impl StreamingDetail {
+    fn base_eroded(&self, world: &World, p: Vec3) -> Option<f32> {
         let prm = &self.cascade.levels[self.level];
         let h = {
             let c = self.cache.read().expect("lock");
@@ -305,12 +447,25 @@ mod tests {
         assert_eq!(level_for_pixel_km(px(5), 2), None);
         assert_eq!(level_for_pixel_km(px(8), 2), Some(1));
         assert_eq!(level_for_pixel_km(px(10), 2), Some(2));
+        assert_eq!(level_for_pixel_km(px(11), 2), Some(2));
+        assert_eq!(level_for_pixel_km(px(10), REGION_LEVEL), Some(2));
+        assert_eq!(level_for_pixel_km(px(11), REGION_LEVEL), Some(3));
+        assert_eq!(level_for_pixel_km(0.03, REGION_LEVEL), Some(3));
     }
 
     #[test]
     fn cascade_levels() {
         let c = cascade();
         let r: Vec<f64> = c.levels.iter().map(|l| l.res_km).collect();
-        assert_eq!(r, vec![4.0, 1.0, 0.25]);
+        assert_eq!(r, vec![4.0, 1.0, 0.25, 0.0625]);
+        let tile = Cascade::new(FINEST_KM);
+        for (a, b) in tile.levels.iter().zip(&c.levels) {
+            assert_eq!(a.res_km, b.res_km);
+            assert_eq!(a.patch, b.patch);
+            assert_eq!(a.margin, b.margin);
+            assert_eq!(a.blend, b.blend);
+            assert_eq!(a.constraint_km, b.constraint_km);
+            assert_eq!(format!("{:?}", a.solver), format!("{:?}", b.solver));
+        }
     }
 }

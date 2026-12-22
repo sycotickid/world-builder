@@ -22,3 +22,14 @@ export function viewBounds(): [number, number, number, number] | null {
 export function flyTo(lon: number, lat: number, zoom?: number): void {
   current?.flyTo({ center: [lon, lat], zoom: Math.max(zoom ?? 4, current.getZoom()), essential: true });
 }
+
+/** Frames `[west, south, east, north]` in the view. */
+export function fitBounds(bounds: [number, number, number, number]): void {
+  current?.fitBounds(
+    [
+      [bounds[0], bounds[1]],
+      [bounds[2], bounds[3]],
+    ],
+    { padding: 40, essential: true },
+  );
+}

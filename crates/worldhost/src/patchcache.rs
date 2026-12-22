@@ -30,6 +30,10 @@ const MAGIC: &[u8; 4] = b"TCDP";
 pub trait PatchStore: Send + Sync {
     fn load(&self, key: &str) -> Option<Vec<u8>>;
     fn save(&self, key: &str, bytes: &[u8]);
+    /// Whether an entry exists (for estimates; a later `load` may still miss).
+    fn contains(&self, key: &str) -> bool {
+        self.load(key).is_some()
+    }
 }
 
 /// Identity of a world for the patch cache: engine version, the world fields detail
@@ -314,6 +318,10 @@ mod dir {
                 let _ = f.set_modified(SystemTime::now());
             }
             Some(b)
+        }
+
+        fn contains(&self, key: &str) -> bool {
+            self.dir.join(key).is_file()
         }
 
         fn save(&self, key: &str, bytes: &[u8]) {

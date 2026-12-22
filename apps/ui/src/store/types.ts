@@ -1,5 +1,7 @@
 import type {
   CellInfo,
+  DetailRegion,
+  DetailRegionPlan,
   EngineInfo,
   ExportKind,
   ExportRequest,
@@ -23,7 +25,18 @@ export type MapTool =
   | "polygon"
   | "move"
   | "measure-line"
-  | "measure-area";
+  | "measure-area"
+  | "detail-area";
+
+/** `[west, south, east, north]` degrees. */
+export type Bounds = [number, number, number, number];
+
+export interface RegionCandidate {
+  bounds: Bounds;
+  /** The engine's plan (`null` while it is being computed or after an error). */
+  plan: DetailRegionPlan | null;
+  error: string | null;
+}
 
 export type ToastKind = "error" | "info" | "success";
 export interface Toast {
@@ -126,6 +139,12 @@ export interface MapSlice {
   detailVersion: number;
   /** Detail patches queued or being solved (for a status hint). */
   detailPending: number;
+  /** High-detail regions of every world (`EngineAPI.detailStatus().regions`). */
+  detailRegions: DetailRegion[];
+  /** An area picked for high detail, awaiting the user's go-ahead. */
+  regionCandidate: RegionCandidate | null;
+  /** Rectangle being dragged with the "detail-area" tool (`[west, south, east, north]`). */
+  regionDrag: Bounds | null;
   projection: "globe" | "mercator";
   vectors: Record<VectorToggle, boolean>;
   contourStep: number;

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use worldcore::math::{self, Vec3};
 use worldcore::project::Projection;
 
-use worldcore::detail_view::{self, StreamingDetail};
+use worldcore::detail_view::{self, KnownPatches, StreamingDetail};
 use worldcore::render::{ElevationDetail, Layer, Sampler};
 use worldcore::world::World;
 
@@ -66,8 +66,30 @@ pub const DETAIL_CAP_BYTES: usize = if cfg!(target_arch = "wasm32") {
 } else {
     768 << 20
 };
-/// Finest cascade level exports may use (the web build stops at 1 km).
+/// Finest cascade level exports solve themselves (the web build stops at 1 km). Finer
+/// levels come only from high-detail regions the host already solved ([`with_known_patches`]).
 pub const DETAIL_MAX_LEVEL: usize = if cfg!(target_arch = "wasm32") { 1 } else { 2 };
+
+thread_local! {
+    static KNOWN: std::cell::RefCell<Option<Arc<KnownPatches>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` (an export) with the host's solved detail patches of the world being exported:
+/// detail-erosion rasters seed their patch cache with them and, where the pixel size calls
+/// for a level finer than [`DETAIL_MAX_LEVEL`], use a high-detail region's patches where
+/// they exist (SPEC §8). Output equals a fresh solve wherever no region applies.
+pub fn with_known_patches<T>(known: Option<Arc<KnownPatches>>, f: impl FnOnce() -> T) -> T {
+    let prev = KNOWN.with(|k| std::mem::replace(&mut *k.borrow_mut(), known));
+    struct Restore(Option<Arc<KnownPatches>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let prev = self.0.take();
+            KNOWN.with(|k| *k.borrow_mut() = prev);
+        }
+    }
+    let _restore = Restore(prev);
+    f()
+}
 
 impl RasterSpec {
     pub fn new(projection: Projection, width: u32, height: u32) -> Self {
@@ -98,8 +120,15 @@ impl RasterSpec {
     /// Turns on detail erosion when the pixel size allows it (≤ ~2 km). Returns the
     /// resolution used (km), or `None` when the raster is too coarse.
     pub fn enable_detail(&mut self, world: &World) -> Option<f64> {
-        let level = detail_view::level_for_pixel_km(self.pixel_km(world)?, DETAIL_MAX_LEVEL)?;
-        let d = StreamingDetail::new(level, DETAIL_CAP_BYTES);
+        let px = self.pixel_km(world)?;
+        let level = detail_view::level_for_pixel_km(px, DETAIL_MAX_LEVEL)?;
+        let mut d = StreamingDetail::new(level, DETAIL_CAP_BYTES);
+        if let Some(known) = KNOWN.with(|k| k.borrow().clone()) {
+            let finer = detail_view::level_for_pixel_km(px, detail_view::REGION_LEVEL)
+                .and_then(|want| known.finest(want))
+                .filter(|&f| f > level);
+            d = d.with_known(known, finer);
+        }
         let km = d.res_km();
         self.detail = Some(DetailRef(Arc::new(d)));
         Some(km)

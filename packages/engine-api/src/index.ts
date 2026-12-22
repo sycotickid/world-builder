@@ -464,8 +464,22 @@ export interface EngineAPI {
   vectorTileUrl?(worldId: string, kind: "rivers", detail?: TileDetail): string;
   /** Optional: progress of background detail-erosion solving (absent = not supported). */
   detailStatus?(): Promise<DetailStatus>;
-  /** Optional: drops queued detail-erosion work. */
+  /** Optional: drops queued detail-erosion work (high-detail regions keep solving). */
   detailClear?(): Promise<void>;
+  /**
+   * Optional: what generating a high-detail region over `bounds` (`[west, south, east, north]`
+   * degrees) would take: patches to solve, a time estimate, memory, or why it is refused (too
+   * large, region memory full). See `docs/design/region-detail.md`.
+   */
+  detailRegionPlan?(worldId: string, bounds: [number, number, number, number]): Promise<DetailRegionPlan>;
+  /**
+   * Optional: starts solving terrain at the finest detail level (62.5 m) for one area. Progress
+   * is in `detailStatus().regions`; tiles (z ≥ 11) and detail-erosion exports at ≤ ~90 m/px use
+   * it as patches land. Rejects with the plan's refusal reason.
+   */
+  detailRegionGenerate?(worldId: string, bounds: [number, number, number, number]): Promise<DetailRegion>;
+  /** Optional: cancels (if still solving) and removes a high-detail region. */
+  detailRegionRemove?(regionId: number): Promise<boolean>;
   /**
    * Optional: the user is panning or zooming the map. Hosts that solve detail erosion on the
    * thread serving tiles postpone it, so a long patch solve does not start mid-gesture.
@@ -500,6 +514,40 @@ export interface DetailStatus {
   maxLevel: number;
   /** Patches read back from the persistent patch cache (desktop) instead of solved. */
   loaded?: number;
+  /** High-detail regions, oldest first (absent on hosts without regions). */
+  regions?: DetailRegion[];
+}
+
+/** A high-detail region (`worldhost::detail::RegionStatus`). */
+export interface DetailRegion {
+  id: number;
+  worldId: string;
+  /** `[west, south, east, north]` degrees, as requested. */
+  bounds: [number, number, number, number];
+  /** Finest resolution inside the region (m). */
+  resM: number;
+  state: "queued" | "solving" | "ready";
+  /** Patches to solve over all levels, and how many are done. */
+  total: number;
+  done: number;
+}
+
+/** What generating a high-detail region would take (`worldhost::detail::RegionPlan`). */
+export interface DetailRegionPlan {
+  widthKm: number;
+  heightKm: number;
+  /** Longest side allowed (km). */
+  maxKm: number;
+  resM: number;
+  /** Patches still to solve per cascade level (4 km, 1 km, 250 m, 62.5 m). */
+  patches: number[];
+  /** Patches already held or on disk. */
+  cached: number;
+  estimateSeconds: number;
+  /** Memory the region's finest patches will hold (bytes). */
+  bytes: number;
+  /** Why the region cannot be generated (absent or null = it can). */
+  refused?: string | null;
 }
 
 // Engine implementations are separate entry points so each build bundles only what it uses:
