@@ -1,10 +1,47 @@
 # Handoff: R12b polar climate
 
-Branch `feature/r12b-polar-climate`, stacked on `feature/r12-climate-biases` (PR #3, not yet
-merged). PR base: `feature/r12-climate-biases`. **Status (2026-12-19): ready for review. Do
-not merge** until the owner has reviewed it. Engine **0.15.24** in
-`crates/worldcore/src/lib.rs` and `packages/engine-api/src/config.ts`; goldens re-blessed.
+Branch `feature/r12b-polar-climate`, PR #5, base `master`. **Status (2026-12-22): rebased
+onto master 0.16.9 (R12 merged as c2c2834), released as engine 0.16.10 per the merge train,
+goldens re-blessed, SPEC changelog v0.4.19. Merging as is per owner; the coordinator merges
+after CI.** PR #13 (R12c mixed layer) is stacked on this branch.
 
+## Merge-train record (master 0.16.9 → branch 0.16.10, 4 seeds, Standard)
+`climate_preview` plus a scratch sea-ice probe (annual-mean `epoch.sea_ice` × cell area).
+
+| Seed | T surface °C | T land °C | T poles (> 60°) °C | Equator–pole K | Polar land ice N/S % | Sea ice N+S M km² | P all / land mm |
+|---|---|---|---|---|---|---|---|
+| terraforge | 12.08 → 15.85 | 1.92 → 9.58 | −21.98 → −10.07 | 47.3 → 36.4 | 100/100 → 47/37 | 38.2 → 22.1 | 946/659 → 1045/747 |
+| alpha | 14.25 → 16.15 | 13.82 → 17.30 | −9.16 → −6.39 | 34.5 → 32.8 | 74/98 → 0/17 | 43.6 → 37.0 | 927/909 → 989/1007 |
+| kepler | 14.00 → 17.06 | 5.01 → 12.15 | −16.35 → −6.00 | 42.5 → 33.0 | 100/100 → 39/1 | 38.3 → 23.1 | 1025/757 → 1112/836 |
+| beta | 12.06 → 13.69 | −0.69 → 2.45 | −22.62 → −16.62 | 47.9 → 42.2 | 100/100 → 94/50 | 33.7 → 24.2 | 1002/902 → 1049/952 |
+
+Köppen A / B / C / D / E (% of land; ET / EF in brackets):
+
+| Seed | master 0.16.9 | branch 0.16.10 |
+|---|---|---|
+| terraforge | 13.0 / 35.2 / 12.4 / 3.9 / 35.6 (3.5 / 32.1) | 14.9 / 33.8 / 14.8 / 14.0 / 22.6 (14.2 / 8.4) |
+| alpha | 21.2 / 39.8 / 14.9 / 6.7 / 17.4 (5.3 / 12.2) | 23.6 / 37.7 / 16.8 / 13.6 / 8.3 (7.7 / 0.6) |
+| kepler | 22.0 / 31.7 / 7.2 / 3.7 / 35.4 (3.9 / 31.6) | 22.6 / 30.3 / 10.4 / 16.6 / 20.0 (14.5 / 5.5) |
+| beta | 20.3 / 23.4 / 9.8 / 8.0 / 38.5 (3.3 / 35.3) | 20.5 / 21.7 / 12.0 / 11.4 / 34.4 (7.5 / 26.9) |
+
+Earth harness (`earth_climate --ignored`, both pass), master → branch: global T 14.78 →
+15.05 °C (obs 14.20), land T 8.74 → 9.18 °C (obs 9.37), zonal RMSE T all/land 1.74/1.95 →
+1.66/1.67 K, P all/land 328/183 → 334/178 mm, Köppen A/B/C/D/E 18.3/31.6/8.3/23.6/18.1 →
+18.4/31.1/8.8/24.6/17.0, Greenland 91 → 75 % iced, ice elsewhere 1.15 → 0.23 % of land,
+Norwegian Sea Jan −16.5 → −8.9 °C, Namib/Atacama 81/153 → 99/169 mm. These equal the
+branch's pre-rebase numbers: R12 merged with the same climate code.
+
+Golden stages that change: climate, hydrology, landforms, epoch, biomes, population (all
+five seeds); history and terrain hashes are unchanged.
+
+## Verification (2026-12-22, engine 0.16.10 on master c2c2834)
+- `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`: clean.
+- `cargo test --workspace --release`: 248 passed, 0 failed, 10 ignored.
+- `pnpm typecheck`: pass. `pnpm test:ui`: 49/49 tests (15 files). `pnpm test:wasm-parity`:
+  50/50 stage hashes (engine 0.16.10). `cargo audit`: pass.
+- Relief gate and R7 scorecard not run: history and terrain are unchanged.
+
+## Development history (pre-rebase)
 ## What and why
 R12 left a polar bias. On the procedural seeds Köppen E was far too high (terraforge 28 %,
 kepler 41 %, mostly EF ice sheet), D too low (kepler 2 %), and R12's fog-desert cap had
@@ -78,11 +115,8 @@ the physics, citations, numbers and rejected trials.
   ice search plus a component flood fill in the ocean model, which should be negligible.
 
 ## What's left
-1. Owner review. **Do not merge.** PR #3 (R12) must merge first, or this PR must be
-   retargeted.
-2. After the continent fix (0.14.0) and the worldcore fixes (0.14.1) land and R12 is
-   rebased: rebase this branch, re-bless, and re-run seed QA and the Earth harness.
-3. Next physics: a seasonal mixed layer with winter entrainment (the largest lever for
+1. Coordinator merge after CI.
+2. Next physics: a seasonal mixed layer with winter entrainment (the largest lever for
    E and C), zonally asymmetric subtropical highs, and a Priestley–Taylor PET.
 
 Commands:
