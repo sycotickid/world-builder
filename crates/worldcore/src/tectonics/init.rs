@@ -410,7 +410,7 @@ pub fn initial_state(config: &WorldConfig, mesh: &SphereMesh, key: Key) -> SimSt
                 return OCEAN_THICKNESS;
             }
             let craton = crust[c] == CrustType::Craton as u8;
-            let base = margin_target(hops[c], craton);
+            let base = margin_target(hops[c], craton, true);
             // Broad interior highlands and basins that persist (slowly relaxing) in time.
             let interior = math::smoothstep(5.0, 8.0, f64::from(hops[c]));
             let nz = noise::fbm(

@@ -107,6 +107,8 @@ pub mod lit {
     /// Ocean on continental crust (shelves, slopes, rises), share of the ocean: Cogley's
     /// 41 % continental crust minus 29 % land is ≈ 12 % of the surface, 17 % of the ocean.
     pub const OCEAN_ON_CONT_PCT: f64 = 17.0;
+    /// Depth of the ridge crests below sea level (Parsons & Sclater 1977; Stein & Stein 1992).
+    pub const RIDGE_DEPTH_M: f64 = 2600.0;
     /// Mean shelf width on passive and active margins (Harris et al. 2014).
     pub const SHELF_WIDTH_PASSIVE_KM: f64 = 88.0;
     pub const SHELF_WIDTH_ACTIVE_KM: f64 = 31.0;
@@ -494,6 +496,10 @@ pub struct Shape {
     pub shelf_pct: f64,
     /// Shelf area / coastline length (km).
     pub shelf_width_km: f64,
+    /// Geomorphic shelf, from the coast to the shelf break, share of the ocean (%).
+    pub break_shelf_pct: f64,
+    /// Area-weighted median depth of the shelf break (m).
+    pub shelf_break_m: f64,
     pub largest_share: f64,
     pub top3_share: f64,
     /// Landmasses ≥ 10⁴ km² × (r / R⊕)².
@@ -679,6 +685,7 @@ impl Shape {
             }
         }
         let pct = |x: f64, of: f64| if of > 0.0 { 100.0 * x / of } else { f64::NAN };
+        let (break_shelf, shelf_break_m) = shelf_break(mesh, &world.elevation, &land, r);
         Self {
             land_pct: pct(la, total),
             mean_land_m: if la > 0.0 { le / la } else { f64::NAN },
@@ -703,9 +710,69 @@ impl Shape {
             shore_dev,
             band_elev_m: band.map(|(s, a)| if a > 0.0 { s / a } else { f64::NAN }),
             relief_1km_pct: pct(rel1, la),
+            break_shelf_pct: pct(break_shelf, oa),
+            shelf_break_m,
             coast_km,
         }
     }
+}
+
+/// Seafloor gradient (m/km) above which the shelf ends: a shelf dips ≈ 0.1° and a continental
+/// slope 3–6° (Shepard 1963; Harris et al. 2014), so 5 m/km (0.3°) separates them at any
+/// mesh spacing from ≈ 10 to 100 km.
+const SHELF_BREAK_GRADIENT: f64 = 5.0;
+/// Deepest seafloor counted as shelf (m); keeps deep flat basins off the shelf.
+const SHELF_MAX_DEPTH_M: f64 = 1000.0;
+
+/// Geomorphic shelf and shelf break: ocean cells reached from the coast through seafloor
+/// that dips less than [`SHELF_BREAK_GRADIENT`], and the depth at which the dip first
+/// exceeds it. Returns the shelf area (unit sphere) and the area-weighted median depth (m)
+/// of the shelf cells at the break.
+pub fn shelf_break(mesh: &SphereMesh, elevation: &[f32], land: &[bool], r: f64) -> (f64, f64) {
+    let n = mesh.len();
+    let depth_ok = |c: usize| f64::from(elevation[c]) >= -SHELF_MAX_DEPTH_M;
+    let gradient = |a: usize, b: usize| {
+        f64::from(elevation[a] - elevation[b]) / (mesh.dist(a, b) * r).max(1e-9)
+    };
+    let mut shelf = vec![false; n];
+    let mut stack: Vec<usize> = (0..n)
+        .filter(|&c| {
+            !land[c] && depth_ok(c) && mesh.neighbors(c).iter().any(|&nb| land[nb as usize])
+        })
+        .collect();
+    for &c in &stack {
+        shelf[c] = true;
+    }
+    while let Some(c) = stack.pop() {
+        for &nb in mesh.neighbors(c) {
+            let nb = nb as usize;
+            if !land[nb] && !shelf[nb] && depth_ok(nb) && gradient(c, nb) < SHELF_BREAK_GRADIENT {
+                shelf[nb] = true;
+                stack.push(nb);
+            }
+        }
+    }
+    let mut area = 0.0;
+    let mut breaks = Vec::new();
+    for c in 0..n {
+        if !shelf[c] {
+            continue;
+        }
+        area += mesh.area[c];
+        let at_break = mesh.neighbors(c).iter().any(|&nb| {
+            let nb = nb as usize;
+            !land[nb] && !shelf[nb] && gradient(c, nb) >= SHELF_BREAK_GRADIENT
+        });
+        if at_break {
+            breaks.push((-f64::from(elevation[c]), mesh.area[c]));
+        }
+    }
+    let depth = if breaks.is_empty() {
+        f64::NAN
+    } else {
+        weighted_quantile(&breaks, 0.5)
+    };
+    (area, depth)
 }
 
 /// Cube-map box index of a unit vector at `nbox` × `nbox` equal-angle boxes per face.
@@ -1448,6 +1515,34 @@ pub fn evaluate(world: &World, earth: Option<&Shape>, history: Option<&HistoryTr
         1.0,
         false,
     ));
+    let r = e(|x| x.break_shelf_pct, f64::NAN);
+    m.push(Metric::new(
+        "break_shelf_pct",
+        H,
+        "Shelf to the shelf break, share of ocean",
+        "%",
+        s.break_shelf_pct,
+        r,
+        etopo_only,
+        (NEG, POS),
+        (NEG, POS),
+        0.0,
+        false,
+    ));
+    let r = e(|x| x.shelf_break_m, f64::NAN);
+    m.push(Metric::new(
+        "shelf_break_m",
+        H,
+        "Shelf-break depth (median)",
+        " m",
+        s.shelf_break_m,
+        r,
+        etopo_only,
+        (NEG, POS),
+        (NEG, POS),
+        0.0,
+        false,
+    ));
 
     ocean_metrics(world, &mask, k, &mut m);
 
@@ -2119,7 +2214,9 @@ fn ocean_metrics(world: &World, mask: &[bool], k: f64, m: &mut Vec<Metric>) {
     let nan = f64::NAN;
     let (mut on_cont, mut d_ocean, mut d_cont) = (nan, nan, nan);
     let (mut age_mean, mut age_p50, mut age_p99, mut sed_mean) = (nan, nan, nan, nan);
+    let mut ridge_depth = nan;
     let (mut w_passive, mut w_active) = (nan, nan);
+    let mut margin = MarginProfile::empty();
     if let Some(g) = world.geology.as_ref().filter(|g| g.crust.len() == n) {
         let cont = |c: usize| crate::tectonics::is_cont(g.crust[c]);
         let (mut oa, mut ca, mut od, mut cd, mut sa) = (0.0, 0.0, 0.0, 0.0, 0.0);
@@ -2151,6 +2248,17 @@ fn ocean_metrics(world: &World, mask: &[bool], k: f64, m: &mut Vec<Metric>) {
                 nan
             };
             age_mean = ages.iter().map(|p| p.0 * p.1).sum::<f64>() / oa;
+            let young: Vec<(f64, f64)> = (0..n)
+                .filter(|&c| {
+                    !mask[c]
+                        && !cont(c)
+                        && g.crust_age.get(c).is_some_and(|&age| age < RIDGE_AGE_MYR)
+                })
+                .map(|c| (-f64::from(world.elevation[c]), mesh.area[c]))
+                .collect();
+            if !young.is_empty() {
+                ridge_depth = weighted_quantile(&young, 0.5);
+            }
             age_p50 = weighted_quantile(&ages, 0.5);
             age_p99 = weighted_quantile(&ages, 0.99);
         }
@@ -2197,6 +2305,9 @@ fn ocean_metrics(world: &World, mask: &[bool], k: f64, m: &mut Vec<Metric>) {
             };
             w_passive = width(0);
             w_active = width(1);
+            if g.thickness.len() == n {
+                margin = MarginProfile::of(world, &|c| active(c), k);
+            }
         }
     }
     let info = |id, name, unit, value| {
@@ -2239,6 +2350,19 @@ fn ocean_metrics(world: &World, mask: &[bool], k: f64, m: &mut Vec<Metric>) {
         " m",
         d_cont,
     ));
+    m.push(Metric::new(
+        "ridge_depth_m",
+        O,
+        "Median depth of ocean floor younger than 5 Myr (ridge datum)",
+        " m",
+        ridge_depth,
+        lit::RIDGE_DEPTH_M,
+        "Parsons & Sclater 1977",
+        (NEG, POS),
+        (NEG, POS),
+        0.0,
+        false,
+    ));
     m.push(info(
         "seafloor_age_mean_myr",
         "Mean seafloor age",
@@ -2263,6 +2387,60 @@ fn ocean_metrics(world: &World, mask: &[bool], k: f64, m: &mut Vec<Metric>) {
         " m",
         sed_mean,
     ));
+    for b in 0..MARGIN_BANDS_KM.len() {
+        m.push(Metric::new(
+            MARGIN_THICK_IDS[b],
+            O,
+            MARGIN_THICK_NAMES[b],
+            " km",
+            margin.thick_km[b],
+            nan,
+            "Péron-Pinvidic et al. 2013",
+            (NEG, POS),
+            (NEG, POS),
+            0.0,
+            false,
+        ));
+        m.push(Metric::new(
+            MARGIN_ELEV_IDS[b],
+            O,
+            MARGIN_ELEV_NAMES[b],
+            " m",
+            margin.elev_m[b],
+            nan,
+            "diagnostic",
+            (NEG, POS),
+            (NEG, POS),
+            0.0,
+            false,
+        ));
+    }
+    for (id, name, value) in [
+        (
+            "margin_thinned_width_km",
+            "Passive-margin width of crust thinner than 30 km",
+            margin.thinned_width_km,
+        ),
+        (
+            "margin_hyper_width_km",
+            "Passive-margin width of crust thinner than 20 km",
+            margin.hyper_width_km,
+        ),
+    ] {
+        m.push(Metric::new(
+            id,
+            O,
+            name,
+            " km",
+            value,
+            nan,
+            "Péron-Pinvidic et al. 2013",
+            (NEG, POS),
+            (NEG, POS),
+            0.0,
+            false,
+        ));
+    }
     let (g, f) = factor(lit::SHELF_WIDTH_PASSIVE_KM * k, 1.8, 4.0);
     m.push(Metric::new(
         "shelf_width_passive_km",
@@ -2292,6 +2470,119 @@ fn ocean_metrics(world: &World, mask: &[bool], k: f64, m: &mut Vec<Metric>) {
         false,
     ));
 }
+
+/// Distance bands (km × r/R⊕) inboard of the continent–ocean boundary for the margin profile.
+const MARGIN_BANDS_KM: [(f64, f64); 4] =
+    [(0.0, 100.0), (100.0, 200.0), (200.0, 400.0), (400.0, 800.0)];
+const MARGIN_THICK_IDS: [&str; 4] = [
+    "margin_thick_0_100_km",
+    "margin_thick_100_200_km",
+    "margin_thick_200_400_km",
+    "margin_thick_400_800_km",
+];
+const MARGIN_THICK_NAMES: [&str; 4] = [
+    "Passive-margin crust thickness, 0–100 km inboard of ocean crust",
+    "Passive-margin crust thickness, 100–200 km inboard",
+    "Passive-margin crust thickness, 200–400 km inboard",
+    "Passive-margin crust thickness, 400–800 km inboard",
+];
+const MARGIN_ELEV_NAMES: [&str; 4] = [
+    "Passive-margin surface, 0–100 km inboard of ocean crust",
+    "Passive-margin surface, 100–200 km inboard",
+    "Passive-margin surface, 200–400 km inboard",
+    "Passive-margin surface, 400–800 km inboard",
+];
+const MARGIN_ELEV_IDS: [&str; 4] = [
+    "margin_elev_0_100_m",
+    "margin_elev_100_200_m",
+    "margin_elev_200_400_m",
+    "margin_elev_400_800_m",
+];
+
+/// Passive-margin crust: mean thickness and surface by distance inboard of the
+/// continent–ocean boundary (the edge of continental crust), and the width of stretched
+/// crust (area thinner than a threshold within 800 km of the boundary, per boundary length).
+struct MarginProfile {
+    thick_km: [f64; 4],
+    elev_m: [f64; 4],
+    thinned_width_km: f64,
+    hyper_width_km: f64,
+}
+
+impl MarginProfile {
+    fn empty() -> Self {
+        Self {
+            thick_km: [f64::NAN; 4],
+            elev_m: [f64::NAN; 4],
+            thinned_width_km: f64::NAN,
+            hyper_width_km: f64::NAN,
+        }
+    }
+
+    fn of(world: &World, active: &dyn Fn(usize) -> bool, k: f64) -> Self {
+        let Some(g) = world.geology.as_ref() else {
+            return Self::empty();
+        };
+        let mesh = &world.mesh;
+        let r = world.radius_km();
+        let cont = |c: usize| crate::tectonics::is_cont(g.crust[c]);
+        let inboard = dijkstra(mesh, &|c| !cont(c));
+        let mut sums = [(0.0f64, 0.0f64, 0.0f64); 4];
+        let (mut thinned, mut hyper, mut boundary) = (0.0f64, 0.0f64, 0.0f64);
+        for c in 0..mesh.len() {
+            if !cont(c) || active(c) {
+                continue;
+            }
+            let distance = inboard[c] * r;
+            let a = mesh.area[c];
+            let thickness = f64::from(g.thickness[c]);
+            for (b, (lo, hi)) in MARGIN_BANDS_KM.iter().enumerate() {
+                if distance >= lo * k && distance < hi * k {
+                    sums[b].0 += a * thickness;
+                    sums[b].1 += a * f64::from(world.elevation[c]);
+                    sums[b].2 += a;
+                }
+            }
+            if distance < MARGIN_BANDS_KM[3].1 * k {
+                if thickness < 30.0 {
+                    thinned += a;
+                }
+                if thickness < 20.0 {
+                    hyper += a;
+                }
+            }
+            let nb = mesh.neighbors(c);
+            let tr = mesh.cell_tris(c);
+            let len = nb.len();
+            for i in 0..len {
+                let o = nb[i] as usize;
+                if cont(o) || active(o) {
+                    continue;
+                }
+                let t0 = tr[(i + len - 1) % len] as usize;
+                let t1 = tr[i] as usize;
+                boundary += math::angle(mesh.circumcenters[t0], mesh.circumcenters[t1]) * r;
+            }
+        }
+        let width = |area: f64| {
+            if boundary > 0.0 {
+                area * r * r / boundary
+            } else {
+                f64::NAN
+            }
+        };
+        let mean = |x: f64, a: f64| if a > 0.0 { x / a } else { f64::NAN };
+        Self {
+            thick_km: sums.map(|(t, _, a)| mean(t, a)),
+            elev_m: sums.map(|(_, e, a)| mean(e, a)),
+            thinned_width_km: width(thinned),
+            hyper_width_km: width(hyper),
+        }
+    }
+}
+
+/// Ocean floor younger than this (Myr) samples the ridge datum.
+const RIDGE_AGE_MYR: f32 = 5.0;
 
 /// Parses the raw ETOPO1 fixture bytes (little-endian i16).
 pub fn parse_dem(bytes: &[u8]) -> Vec<i16> {
