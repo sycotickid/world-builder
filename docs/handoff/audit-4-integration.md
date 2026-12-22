@@ -5,7 +5,7 @@ Status: PR open against master, not merged. Engine 0.16.13 on master 0.16.12; de
 
 - Findings and evidence: `docs/audit/audit-4-integration.md`. INT4-01 … INT4-04 are fixed here.
 - INT4-05 … INT4-08 (substep-dependent collision rates, spill composition, back-arc floor cover, lost
-  flood lava) are written and tested on `feature/audit-4-substep-rates` (engine tag `0.16.12-audit4b`),
+  flood lava) are written and tested on `feature/audit-4-substep-rates` (engine tag `0.16.13-audit4b`, based on this branch),
   which fails `continent_shape` on its single seed (terraforge core_frac 0.696 < 0.70). Land them with or
   after the owner's R9 multi-seed change to that test; rebase, take the next patch version, re-bless.
 - If master moves before this PR merges: rebase, take the next patch version in
