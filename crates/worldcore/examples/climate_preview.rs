@@ -298,6 +298,7 @@ fn seed_qa(world: &World) {
     let mesh = &world.mesh;
     let n = mesh.len();
     let (mut land, mut bw, mut bs, mut cs) = (0.0, 0.0, 0.0, 0.0);
+    let mut group = [0.0f64; 7]; // Köppen A, B, C, D, E land area, then ET and EF
     let mut polar = [[0.0f64; 4]; 2]; // per hemisphere: land area, iced, area, area·P
     let mut rain = [[0.0f64; 12]; 2];
     for c in 0..n {
@@ -312,7 +313,21 @@ fn seed_qa(world: &World) {
             continue;
         }
         land += a;
-        match life.koppen[c] {
+        let class = life.koppen[c];
+        let g = match class {
+            0..=3 => 0,
+            4..=7 => 1,
+            8..=16 => 2,
+            17..=28 => 3,
+            _ => 4,
+        };
+        group[g] += a;
+        if class == koppen::ET {
+            group[5] += a;
+        } else if class == koppen::EF {
+            group[6] += a;
+        }
+        match class {
             koppen::BWH | koppen::BWK => bw += a,
             koppen::BSH | koppen::BSK => bs += a,
             koppen::CSA | koppen::CSB | koppen::CSC => cs += a,
@@ -373,6 +388,17 @@ fn seed_qa(world: &World) {
             );
         }
     }
+    let share = |x: f64| 100.0 * x / land;
+    eprintln!(
+        "[qa] Koppen groups A {:.1}% B {:.1}% C {:.1}% D {:.1}% E {:.1}% (ET {:.1}% EF {:.1}%)",
+        share(group[0]),
+        share(group[1]),
+        share(group[2]),
+        share(group[3]),
+        share(group[4]),
+        share(group[5]),
+        share(group[6])
+    );
     eprintln!(
         "[qa] Koppen BW {:.1}% BS {:.1}% Cs {:.1}% | polar land ice N {:.0}% S {:.0}% | polar P (>60, all) N {:.0} S {:.0} mm | tropical rain peak month N {:.1} S {:.1}",
         100.0 * bw / land,
