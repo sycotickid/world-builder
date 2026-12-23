@@ -11,11 +11,25 @@ export const MAX_TILT = 80;
 const MIN_ZOOM = -2;
 /** Zoom difference that still counts as fully zoomed out. */
 const FULL_SLACK = 0.005;
+/** Rounding left over when a zoom is reached in steps. */
+const ZOOM_NOISE = 1e-9;
 
 const sizeOf = (map: MlMap): Size => {
   const box = map.getContainer();
   return { width: box.clientWidth, height: box.clientHeight };
 };
+
+/**
+ * A turned 2D map is held closer than asked for, so the asked zoom is kept: it comes back as the
+ * view turns back, also after a switch to the other 2D map. `given` is the zoom last allowed.
+ */
+interface ZoomLimit {
+  asked: number;
+  given: number | null;
+}
+const zoomLimits = new WeakMap<MlMap, ZoomLimit>();
+/** The asked zoom of a view zoomed out as far as it goes. */
+const WHOLE_WORLD = -Infinity;
 
 const lowestZoom = (size: Size) => Math.max(MIN_ZOOM, fullZoom(size));
 
@@ -25,7 +39,11 @@ export function applyProjection(map: MlMap, projection: MapProjection, sizeBefor
   const before = shownProjection();
   const center = fromMap(map.getCenter());
   const zoomBefore = map.getZoom();
-  const wasFull = sizeBefore !== null && zoomBefore <= (isFlat(before) ? fullZoom(sizeBefore) : wholeGlobeZoom(sizeBefore)) + FULL_SLACK;
+  const limitBefore = isFlat(before) ? zoomLimits.get(map) : undefined;
+  const askedBefore = limitBefore?.given === zoomBefore ? limitBefore.asked : zoomBefore;
+  const wasFull =
+    askedBefore === WHOLE_WORLD ||
+    (sizeBefore !== null && askedBefore <= (isFlat(before) ? fullZoom(sizeBefore) : wholeGlobeZoom(sizeBefore)) + FULL_SLACK);
 
   setShownProjection(projection);
   if (tileGrid(before) !== tileGrid(projection)) {
@@ -43,14 +61,17 @@ export function applyProjection(map: MlMap, projection: MapProjection, sizeBefor
     return () => undefined;
   }
 
-  // A turned view is held closer than asked for; the asked zoom comes back as the view turns back.
-  let asked = 0;
-  let given: number | null = null;
+  const zoomLimit: ZoomLimit = { asked: zoomBefore, given: zoomBefore };
+  zoomLimits.set(map, zoomLimit);
   const limit: NonNullable<Parameters<MlMap["setTransformConstrain"]>[0]> = (at, zoom) => {
     const wanted = zoom ?? map.getZoom();
-    if (wanted !== given) asked = wanted;
-    const view = limitView(projection, sizeOf(map), at.lat, Math.min(asked, map.getMaxZoom()), map.getBearing());
-    given = view.zoom;
+    const allow = (asked: number) => limitView(projection, sizeOf(map), at.lat, Math.min(asked, map.getMaxZoom()), map.getBearing());
+    if (wanted !== zoomLimit.given && wanted !== zoomLimit.asked) {
+      // The wheel stops at the limit, so reaching it means as far out as possible.
+      zoomLimit.asked = wanted <= allow(WHOLE_WORLD).zoom + ZOOM_NOISE ? WHOLE_WORLD : wanted;
+    }
+    const view = allow(zoomLimit.asked);
+    zoomLimit.given = view.zoom;
     const allowed = map.getCenter();
     allowed.lng = at.lng;
     allowed.lat = view.mapLat;
@@ -77,7 +98,8 @@ export function applyProjection(map: MlMap, projection: MapProjection, sizeBefor
   installStretch(map.transform, (size, zoom) => (shownProjection() === "equirectangular" ? rowStretch(size, zoom) : 1));
   applyLimit();
   map.resize();
-  map.jumpTo({ center: toMap(center), zoom: wasFull ? full : zoomBefore });
+  zoomLimit.asked = wasFull ? WHOLE_WORLD : askedBefore;
+  map.jumpTo({ center: toMap(center), zoom: wasFull ? full : askedBefore });
   onResize();
   map.on("resize", onResize);
   map.on("zoom", limitTilt);

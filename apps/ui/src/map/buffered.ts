@@ -1,5 +1,6 @@
 import type { AddLayerObject, MapSourceDataEvent, Map as MlMap, SourceSpecification } from "maplibre-gl";
 import type { TileGrid } from "@terraforge/engine-api";
+import { sameRows } from "./mapCoords";
 import { addLayerAt, type Slot } from "./slots";
 
 /**
@@ -11,6 +12,15 @@ import { addLayerAt, type Slot } from "./slots";
  * (+ layer) above the previous one; the previous one is removed once the new source has loaded,
  * so the map never flashes empty and never shows stale tiles.
  */
+
+/** How often a new source is checked for being loaded: a tile that fails fires no source event. */
+const CHECK_MS = 1000;
+/**
+ * A new source that has received no tile for this long replaces the previous one as it is. In the
+ * web build, solving relief can hold up every tile for the better part of a minute.
+ */
+const STALLED_MS = 180_000;
+
 interface Entry {
   src: string;
   layer: string | null;
@@ -43,7 +53,7 @@ function drop(map: MlMap, e: Entry): void {
 }
 
 export interface SwapOptions {
-  /** Rows of the tiles at `url` (see `dropOtherGrids`). */
+  /** Grid of the tiles at `url` (see `dropOtherGrids`). */
   grid: TileGrid;
   source: (url: string) => SourceSpecification;
   /** Builds the layer drawing this source; omit for sources used by terrain only. */
@@ -82,10 +92,16 @@ export function swapSource(map: MlMap, key: string, url: string | null, opts: Sw
     for (const e of b.stale) drop(map, e);
     b.stale = [];
   };
-  const onData = (e: MapSourceDataEvent) => {
-    if (e.sourceId === src && map.getSource(src) && map.isSourceLoaded(src)) finish();
+  let progressAt = performance.now();
+  const check = () => {
+    if (map.getSource(src) && map.isSourceLoaded(src)) finish();
   };
-  const timer = window.setTimeout(finish, 15000);
+  const onData = (e: MapSourceDataEvent) => {
+    if (e.sourceId !== src) return;
+    if (e.tile) progressAt = performance.now();
+    check();
+  };
+  const timer = window.setInterval(() => (performance.now() - progressAt > STALLED_MS ? finish() : check()), CHECK_MS);
   const entry: Entry = {
     src,
     layer,
@@ -94,7 +110,7 @@ export function swapSource(map: MlMap, key: string, url: string | null, opts: Sw
     loaded: false,
     dispose: () => {
       map.off("sourcedata", onData);
-      window.clearTimeout(timer);
+      window.clearInterval(timer);
     },
   };
   map.on("sourcedata", onData);
@@ -103,21 +119,36 @@ export function swapSource(map: MlMap, key: string, url: string | null, opts: Sw
 }
 
 /**
- * Removes every tiled source (3D terrain included) whose rows are not those of `grid`: its tiles
- * would show in the wrong place. Call before `setProjection`, which starts reloading all tiles:
- * MapLibre's image queue stalls when a source goes away just after that.
+ * Removes the tiled sources (3D terrain included) of other grids. Loaded ones whose rows are those
+ * of `grid` stay as a fallback until the new tiles have loaded; the others would show in the wrong
+ * place. Call before `setProjection`, which starts reloading all tiles: MapLibre's image queue
+ * stalls when a source that is loading goes away just after that.
  */
 export function dropOtherGrids(map: MlMap, grid: TileGrid): void {
   for (const b of buffers.get(map)?.values() ?? []) {
-    const all = [...b.stale, ...(b.current ? [b.current] : [])];
-    for (const e of all) if (e.grid !== grid) drop(map, e);
-    b.stale = b.stale.filter((e) => e.grid === grid);
+    const others = [...b.stale, ...(b.current ? [b.current] : [])].filter((e) => e.grid !== grid);
+    const kept = others.filter((e) => sameRows(e.grid, grid) && map.isSourceLoaded(e.src));
+    for (const e of others) {
+      if (!kept.includes(e)) {
+        drop(map, e);
+        continue;
+      }
+      e.dispose();
+      // Paused sources keep drawing their tiles but load none, which leaves the engine to the new ones.
+      map.style.tileManagers[e.src]?.pause();
+    }
+    b.stale = [...b.stale.filter((e) => e.grid === grid), ...kept];
     if (b.current && b.current.grid !== grid) b.current = null;
   }
   const terrain = map.getTerrain()?.source;
   if (!terrain) return;
   map.setTerrain(null);
   map.removeSource(terrain);
+}
+
+/** Whether any new source is still loading, with the previous one, if any, shown below it. */
+export function isReplacing(map: MlMap): boolean {
+  return [...(buffers.get(map)?.values() ?? [])].some((b) => b.current && !b.current.loaded);
 }
 
 /** Layer id currently drawn for `key` (the newest one), if any. */

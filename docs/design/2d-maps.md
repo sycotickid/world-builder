@@ -48,7 +48,9 @@ A true latitude φ is handed to MapLibre as the *map latitude* whose Mercator ro
 - The engine renders tiles with the same rows for `?grid=equirectangular` (`worldcore::tile::TileGrid`): rasters, DEM and river tiles, with or without detail erosion. Without it, tiles are byte for byte what they were, so goldens and the engine version are unchanged.
 - The Mercator map asks for `?grid=mercator`. The globe's tiles blend into one color per pole from 80.5° on, which gives the globe clean pole caps (SPEC §7.4) but would show as smeared bands along the top and bottom of a flat map. The Mercator grid has the same rows without that blend.
 - MapLibre shades slopes and scales 3D terrain by the cosine of the latitude it knows. DEM tiles of the equirectangular grid therefore carry heights × sech φ (φ in radians), which cancels it.
-- Each projection has its own tiles, so tiled sources of the other grids are removed *before* `setProjection`. MapLibre's image queue stalls when a source disappears just after it started reloading.
+- Each projection has its own tiles, so tiled sources of the other grids are handled *before* `setProjection`: MapLibre's image queue stalls when a source disappears just after it started reloading.
+  - The globe and Mercator have the same rows, so between them loaded tiles stay on screen until the new ones have loaded. They are paused, which keeps them from reloading or asking for more.
+  - Sources that are still loading are removed, and so is everything on a switch to or from equirectangular, whose rows differ. That map fills in as its tiles arrive. A picture of the last frame could cover the gap, but it would show the old projection while clicks and labels already belong to the new one.
 
 ### Stretch
 
@@ -60,7 +62,7 @@ These are MapLibre internals. `stretch.test.ts` checks the installed version for
 
 ### Limits
 
-`map/flatCamera.ts` sets the limits through `setTransformConstrain`, `setMinZoom` and `setMaxPitch`. World copies stay on, which is what makes the map revolve. Turning a zoomed-out map zooms it in as far as needed; turning it back restores the zoom that was asked for. Switching between maps keeps the place, and a full view stays full, also when the window changes size.
+`map/flatCamera.ts` sets the limits through `setTransformConstrain`, `setMinZoom` and `setMaxPitch`. World copies stay on, which is what makes the map revolve. Turning a zoomed-out map zooms it in as far as needed; turning it back restores the zoom that was asked for. That zoom also survives a switch to the other 2D map. Zooming a turned map out to its limit asks for the whole world, because the wheel cannot ask for more. Switching between maps keeps the place, and a full view stays full, also when the window changes size.
 
 ### Longitudes
 
