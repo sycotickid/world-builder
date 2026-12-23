@@ -256,11 +256,13 @@ const CRATON_WEAKNESS: f32 = 0.1;
 /// Oceanic crust thicker than this (km) in an arc is island-arc crust and counts as continental.
 const ISLAND_ARC_KM: f32 = 14.0;
 
-/// Thick oceanic crust the arc did not build (an oceanic plateau or hotspot ridge) is
-/// accreted only once it reaches the trench, within this many cells of the convergent
-/// boundary: too buoyant to subduct, it docks in the forearc (Wrangellia, Ontong Java at the
-/// Solomon trench). Farther behind the trench it stays an oceanic plateau.
+/// Thick oceanic crust on the overriding plate that the arc did not build (an oceanic plateau
+/// or hotspot ridge) joins the arc crust only in the forearc, within this many cells of the
+/// convergent boundary; farther behind the trench it stays an oceanic plateau.
 const ACCRETION_HOPS: u8 = 1;
+
+/// Continental crust thinner than this (km) is over-thinned rift floor and becomes ocean.
+const OVER_THINNED_KM: f32 = 18.0;
 /// Crust thicker than this (km) spreads under its own weight even while convergence goes
 /// on: the hot, weak lower crust of a doubled orogen flows out sideways (gravitational
 /// collapse, channel flow), so plateaus such as Tibet stall near 70 km.
@@ -1343,10 +1345,13 @@ impl SimState {
             self.thick[c] = grown;
             // Distal shortening builds intracontinental belts; it does not rework a craton,
             // whose keel survives (only an arc or a suture at its margin turns it into belt
-            // crust), so cratons last for billions of years (Pearson et al. 2021).
+            // crust), as Archean cratons have survived (Pearson et al. 2021).
             let distal = far || flat[c] > 0.5 || (hop[c] >= 4 && retro[c] > 0.5);
             if collide[c] {
-                if ct.is_continental() && self.thick[c] > 40.0 {
+                if ct.is_continental()
+                    && self.thick[c] > 40.0
+                    && !(ct == CrustType::Craton && distal)
+                {
                     self.crust[c] = CrustType::Orogen as u8;
                 }
             } else if ct == CrustType::Oceanic
@@ -1460,8 +1465,14 @@ impl SimState {
                 {
                     self.crust[c] = CrustType::Continental as u8;
                 }
-                if self.thick[c] < 18.0 {
-                    // Over-thinned rift floor becomes ocean.
+                let drowns_below = if self.crust[c] == CrustType::VolcanicArc as u8 {
+                    ISLAND_ARC_KM
+                } else {
+                    OVER_THINNED_KM
+                };
+                if self.thick[c] < drowns_below {
+                    // Over-thinned rift floor becomes ocean; an island arc only once it is
+                    // thinner than the crust it grew from.
                     self.crust[c] = CrustType::Oceanic as u8;
                     self.age[c] = 0.0;
                 }
@@ -3435,13 +3446,10 @@ mod tests {
         assert!(following.shortening_cm.abs() < 1e-9, "{following:?}");
     }
 
-    #[test]
-    fn oceanic_plateaus_accrete_at_the_trench_only() {
-        let mesh = draft_mesh();
-        let config = crate::config::WorldConfig::default();
-        let params = SimParams::from_config(&config);
-        let mut st = two_plate_ocean(&mesh, 0.0, 6.0);
-        let info = classify_boundaries(&mesh, &st, params.radius_km);
+    /// The side of the equator (sign of y) where the two plates of `st` converge, and the
+    /// convergent boundary cells.
+    fn convergence(mesh: &SphereMesh, st: &SimState, params: &SimParams) -> (f64, Vec<usize>) {
+        let info = classify_boundaries(mesh, st, params.radius_km);
         let convergent: Vec<usize> = (0..mesh.len())
             .filter(|&c| info.kind[c] == Boundary::Convergent as u8 && info.closing_cm[c] > 0.2)
             .collect();
@@ -3451,36 +3459,267 @@ mod tests {
             .map(|&c| mesh.points[c][1])
             .sum::<f64>()
             .signum();
-        let cells_from_boundary = |c: usize| math::asin(mesh.points[c][2]).abs() / mesh.spacing;
-        let behind: Vec<usize> = (0..mesh.len())
+        (side, convergent)
+    }
+
+    /// Cells of `plate` on the convergent `side`, `cells` cell spacings from the equator.
+    fn band(
+        mesh: &SphereMesh,
+        st: &SimState,
+        side: f64,
+        plate: u16,
+        cells: std::ops::Range<f64>,
+    ) -> Vec<usize> {
+        (0..mesh.len())
             .filter(|&c| {
-                mesh.points[c][1] * side > 0.7 && (2.5..3.5).contains(&cells_from_boundary(c))
+                st.plate[c] == plate
+                    && mesh.points[c][1] * side > 0.7
+                    && cells.contains(&(math::asin(mesh.points[c][2]).abs() / mesh.spacing))
             })
-            .collect();
-        let plateau_km = 22.0;
-        for &c in behind.iter().chain(&convergent) {
-            st.thick[c] = plateau_km;
+            .collect()
+    }
+
+    /// Two oceanic plates converging along the equator; plate 1 is older and subducts under
+    /// plate 0.
+    fn ocean_ocean_subduction(mesh: &SphereMesh, speed_cm_yr: f64) -> SimState {
+        let mut st = two_plate_ocean(mesh, 0.0, speed_cm_yr);
+        for c in 0..mesh.len() {
+            if st.plate[c] == 1 {
+                st.age[c] = 80.0;
+            }
         }
-        st.interact(&mesh, &params, Key::from_seed("plateaus"));
-        let docked = convergent
-            .iter()
-            .filter(|&&c| st.crust[c] == CrustType::VolcanicArc as u8)
-            .count();
-        assert!(
-            docked * 2 > convergent.len(),
-            "{docked} of {} plateau cells at the trench accreted",
-            convergent.len()
-        );
-        let retyped = behind
-            .iter()
-            .filter(|&&c| st.crust[c] != CrustType::Oceanic as u8)
-            .count();
-        assert_eq!(
-            retyped,
-            0,
-            "{retyped} of {} plateau cells behind the trench re-typed",
-            behind.len()
-        );
+        st
+    }
+
+    fn params_with_step(dt: f64) -> SimParams {
+        SimParams {
+            dt,
+            ..SimParams::from_config(&crate::config::WorldConfig::default())
+        }
+    }
+
+    /// Runs `interact` alone (plates hold still) for `myr`, calling `inspect` after each step.
+    fn interact_for(
+        mesh: &SphereMesh,
+        st: &mut SimState,
+        params: &SimParams,
+        myr: f64,
+        mut inspect: impl FnMut(&SimState),
+    ) {
+        let steps = (myr / params.dt).round() as u32;
+        for step in 0..steps {
+            st.interact(
+                mesh,
+                params,
+                Key::from_seed("interact").child(u64::from(step)),
+            );
+            st.time_myr += params.dt;
+            inspect(st);
+        }
+    }
+
+    #[test]
+    fn island_arcs_behind_the_trench_become_and_stay_continental_at_any_step() {
+        let mesh = draft_mesh();
+        for dt in [0.5, 2.0, 5.0, 10.0] {
+            let params = params_with_step(dt);
+            let mut st = ocean_ocean_subduction(&mesh, 12.0);
+            let (side, _) = convergence(&mesh, &st, &params);
+            let arc = band(&mesh, &st, side, 0, 1.5..3.5);
+            let slab = band(&mesh, &st, side, 1, 1.5..3.5);
+            let mut drowned = 0;
+            let mut was_continental = vec![false; mesh.len()];
+            interact_for(&mesh, &mut st, &params, 100.0, |st| {
+                for &c in &arc {
+                    let now = is_cont(st.crust[c]);
+                    if was_continental[c] && !now {
+                        drowned += 1;
+                    }
+                    was_continental[c] = now;
+                }
+            });
+            let share = |cells: &[usize]| {
+                cells.iter().filter(|&&c| is_cont(st.crust[c])).count() as f64 / cells.len() as f64
+            };
+            assert!(
+                share(&arc) > 0.8,
+                "dt {dt} Myr: only {:.2} of the island-arc band became continental",
+                share(&arc)
+            );
+            assert_eq!(drowned, 0, "dt {dt} Myr: {drowned} arc cells drowned again");
+            assert_eq!(
+                share(&slab),
+                0.0,
+                "dt {dt} Myr: the subducting plate grew an arc"
+            );
+        }
+    }
+
+    #[test]
+    fn oceanic_plateaus_join_the_arc_only_in_the_forearc_at_any_step() {
+        let mesh = draft_mesh();
+        let plateau_km = 22.0;
+        for dt in [0.5, 2.0, 5.0, 10.0] {
+            let params = params_with_step(dt);
+            let mut st = ocean_ocean_subduction(&mesh, 12.0);
+            let (side, forearc) = convergence(&mesh, &st, &params);
+            let behind = band(&mesh, &st, side, 0, 2.5..3.5);
+            let downgoing = band(&mesh, &st, side, 1, 0.0..3.5);
+            for &c in behind.iter().chain(&forearc).chain(&downgoing) {
+                st.thick[c] = plateau_km;
+            }
+            let mut forearc_joined = 0;
+            let mut retyped = 0;
+            let mut first = true;
+            interact_for(&mesh, &mut st, &params, 30.0, |st| {
+                retyped += behind
+                    .iter()
+                    .chain(&downgoing)
+                    .filter(|&&c| is_cont(st.crust[c]))
+                    .count();
+                if first {
+                    forearc_joined = forearc
+                        .iter()
+                        .filter(|&&c| st.crust[c] == CrustType::VolcanicArc as u8)
+                        .count();
+                    first = false;
+                }
+            });
+            assert!(
+                forearc_joined * 10 > forearc.len() * 9,
+                "dt {dt} Myr: {forearc_joined} of {} forearc plateau cells joined the arc",
+                forearc.len()
+            );
+            assert_eq!(
+                retyped, 0,
+                "dt {dt} Myr: plateau cells behind the trench or on the downgoing plate re-typed"
+            );
+        }
+    }
+
+    /// A continent on plate 0 (craton where x > 0, ordinary crust elsewhere, `thick_km` thick)
+    /// meets plate 1 along the equator. Plate 1 moves at `closing_cm_yr` toward plate 0 on the
+    /// y < 0 side; plate 0 moves at `advance_cm_yr` toward it there.
+    fn continental_margin(
+        mesh: &SphereMesh,
+        thick_km: f32,
+        closing_cm_yr: f64,
+        advance_cm_yr: f64,
+        other: impl Fn(&mut SimState, usize),
+    ) -> SimState {
+        let mut st = two_plate_ocean(mesh, 0.0, closing_cm_yr);
+        let radius_km = crate::config::WorldConfig::default().planet.radius_km();
+        st.plates[0].w = [
+            -cm_per_yr_to_rad_per_myr(advance_cm_yr, radius_km),
+            0.0,
+            0.0,
+        ];
+        for c in 0..mesh.len() {
+            if st.plate[c] == 0 {
+                st.crust[c] = if mesh.points[c][0] > 0.0 {
+                    CrustType::Craton as u8
+                } else {
+                    CrustType::Continental as u8
+                };
+                st.thick[c] = thick_km;
+            } else {
+                other(&mut st, c);
+            }
+        }
+        st
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Shortening {
+        FarField,
+        FlatSlab,
+        Retroarc,
+    }
+
+    /// A continent shortened by `kind` far behind its margin: a continental collision, young
+    /// ocean floor subducting under an advancing continent (flat slab), or old floor under an
+    /// advancing continent (retroarc).
+    fn shortened_continent(mesh: &SphereMesh, kind: Shortening, thick_km: f32) -> SimState {
+        match kind {
+            Shortening::FarField => continental_margin(mesh, thick_km, 6.0, 0.0, |st, c| {
+                st.crust[c] = CrustType::Continental as u8;
+                st.thick[c] = 35.0;
+            }),
+            Shortening::FlatSlab => continental_margin(mesh, thick_km, 6.0, 3.0, |st, c| {
+                st.age[c] = 3.0;
+            }),
+            Shortening::Retroarc => continental_margin(mesh, thick_km, 6.0, 3.0, |st, c| {
+                st.age[c] = 60.0;
+            }),
+        }
+    }
+
+    /// Cells of the shortened continent 5.5–8.5 cells behind its margin, ordinary and craton.
+    fn distal_cells(mesh: &SphereMesh, st: &SimState) -> (Vec<usize>, Vec<usize>) {
+        let params = params_with_step(2.0);
+        let (side, _) = convergence(mesh, st, &params);
+        band(mesh, st, side, 0, 5.5..8.5)
+            .into_iter()
+            .partition(|&c| st.crust[c] != CrustType::Craton as u8)
+    }
+
+    #[test]
+    fn cratons_take_a_small_share_of_distal_shortening() {
+        let mesh = draft_mesh();
+        let mut failures = Vec::new();
+        let params = params_with_step(2.0);
+        for kind in [
+            Shortening::FarField,
+            Shortening::FlatSlab,
+            Shortening::Retroarc,
+        ] {
+            let mut st = shortened_continent(&mesh, kind, 35.0);
+            let (ordinary, craton) = distal_cells(&mesh, &st);
+            let before = st.thick.clone();
+            st.interact(&mesh, &params, Key::from_seed("distal"));
+            let gain = |cells: &[usize]| {
+                cells.iter().map(|&c| st.thick[c] - before[c]).sum::<f32>() / cells.len() as f32
+            };
+            let (ordinary_gain, craton_gain) = (gain(&ordinary), gain(&craton));
+            if ordinary_gain <= 0.05 || craton_gain >= 0.5 * ordinary_gain {
+                failures.push(format!(
+                    "{kind:?}: craton thickened {craton_gain:.3} km against {ordinary_gain:.3} km"
+                ));
+            }
+        }
+        assert!(failures.is_empty(), "{failures:?}");
+    }
+
+    #[test]
+    fn distal_shortening_builds_belts_but_keeps_cratons() {
+        let mesh = draft_mesh();
+        let mut failures = Vec::new();
+        let params = params_with_step(2.0);
+        for kind in [
+            Shortening::FarField,
+            Shortening::FlatSlab,
+            Shortening::Retroarc,
+        ] {
+            let mut st = shortened_continent(&mesh, kind, 41.0);
+            let (ordinary, craton) = distal_cells(&mesh, &st);
+            st.interact(&mesh, &params, Key::from_seed("distal"));
+            let belts = ordinary
+                .iter()
+                .filter(|&&c| st.crust[c] == CrustType::Orogen as u8)
+                .count();
+            let reworked = craton
+                .iter()
+                .filter(|&&c| st.crust[c] != CrustType::Craton as u8)
+                .count();
+            if belts * 4 <= ordinary.len() || reworked > 0 {
+                failures.push(format!(
+                    "{kind:?}: {belts} of {} ordinary cells became belt crust, {reworked} of {} craton cells reworked",
+                    ordinary.len(),
+                    craton.len()
+                ));
+            }
+        }
+        assert!(failures.is_empty(), "{failures:?}");
     }
 
     #[test]

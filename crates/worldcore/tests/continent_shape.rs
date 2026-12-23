@@ -10,11 +10,11 @@
 //! spent roughly a quarter to two fifths of the last 2 Gyr assembled. A supercontinent holds
 //! about three quarters of the continental crust (Meert 2012).
 //!
-//! Compactness is the mean core and strip shares over several seeds at each checked time, because
+//! Compactness is the mean core and strip shares over four seeds at each checked time, because
 //! one seed's late history is a single chaotic realization that small surface changes push either
-//! way; no single world may exceed the top of Earth's strip range. Supercontinent spacing is
-//! pooled over the same seeds for the same reason: one seed's 3 Gyr holds only a handful of
-//! assemblies. Area, tenure and fatness checks follow one seed through every sample.
+//! way; every world must also stay above a core floor, below Earth's top strip share and within
+//! its area budget. The supercontinent cadence is the assembly rate over eight seeds, so worlds
+//! that never re-assemble count. Tenure and fatness checks follow one seed through every sample.
 
 use std::thread;
 
@@ -25,9 +25,10 @@ use worldcore::tectonics::sim::SimParams;
 
 #[test]
 fn long_run_cycles_supercontinents_and_keeps_continents_compact() {
-    let runs: Vec<SeedRun> = thread::scope(|scope| {
+    let all_runs: Vec<SeedRun> = thread::scope(|scope| {
         let handles: Vec<_> = SEEDS
             .iter()
+            .chain(&EXTRA_CADENCE_SEEDS)
             .map(|&seed| scope.spawn(move || run_seed(seed)))
             .collect();
         handles
@@ -35,7 +36,8 @@ fn long_run_cycles_supercontinents_and_keeps_continents_compact() {
             .map(|handle| handle.join().expect("seed run panicked"))
             .collect()
     });
-    for run in &runs {
+    let runs = &all_runs[..SEEDS.len()];
+    for run in runs {
         for (time, metrics) in CHECKED_MYR.iter().zip(&run.checked) {
             eprintln!("{} t={time}: {metrics:?}", run.seed);
         }
@@ -52,6 +54,19 @@ fn long_run_cycles_supercontinents_and_keeps_continents_compact() {
             mean > CORE_MIN,
             "continental cores eroded at {time} Myr: mean core_frac {mean:.3} over {SEEDS:?} ({core_fracs:?})"
         );
+        let worst_core = core_fracs.iter().copied().fold(1.0, f64::min);
+        assert!(
+            worst_core >= CORE_WORLD_MIN,
+            "a world's continental cores eroded at {time} Myr: core_frac {worst_core:.3} over {SEEDS:?} ({core_fracs:?})"
+        );
+        for run in runs {
+            let drift = run.checked[index].cont_frac - run.initial.cont_frac;
+            assert!(
+                drift.abs() < AREA_DRIFT_MAX,
+                "continental area of {} drifted by {drift:+.4} by {time} Myr",
+                run.seed
+            );
+        }
         let thin_fracs: Vec<f64> = runs
             .iter()
             .map(|run| run.checked[index].thin_frac)
@@ -69,41 +84,48 @@ fn long_run_cycles_supercontinents_and_keeps_continents_compact() {
         );
     }
 
-    let spacings: Vec<f64> = runs.iter().flat_map(|run| run.cycle.spacings()).collect();
-    let mean_spacing = spacings.iter().sum::<f64>() / spacings.len().max(1) as f64;
+    let assemblies: usize = all_runs
+        .iter()
+        .map(|run| {
+            run.cycle
+                .starts
+                .iter()
+                .filter(|&&start| start > 0.0)
+                .count()
+        })
+        .sum();
+    let seed_gyr = all_runs.len() as f64 * DURATION_MYR / 1000.0;
+    let rate = assemblies as f64 / seed_gyr;
+    let spacings: Vec<f64> = all_runs
+        .iter()
+        .flat_map(|run| run.cycle.spacings())
+        .collect();
     let close_share = spacings
         .iter()
         .filter(|&&spacing| spacing < CLOSE_SPACING_MYR)
         .count() as f64
         / spacings.len().max(1) as f64;
+    let cadence_seeds: Vec<&str> = all_runs.iter().map(|run| run.seed).collect();
     eprintln!(
-        "spacings {spacings:?} over {SEEDS:?}: mean {mean_spacing:.0} Myr, share closer than {CLOSE_SPACING_MYR} Myr {close_share:.2}"
+        "{assemblies} assemblies over {cadence_seeds:?}: {rate:.2} per Gyr per seed; spacings {spacings:?}, share closer than {CLOSE_SPACING_MYR} Myr {close_share:.2}"
+    );
+    assert!(
+        (ASSEMBLIES_PER_GYR[0]..=ASSEMBLIES_PER_GYR[1]).contains(&rate),
+        "supercontinents assemble {rate:.2} times per Gyr per seed, outside {ASSEMBLIES_PER_GYR:?}, over {cadence_seeds:?}"
     );
     assert!(
         spacings.len() >= SPACINGS_MIN,
-        "too few supercontinent cycles over {SEEDS:?}: spacings {spacings:?}"
-    );
-    assert!(
-        (MEAN_SPACING_MYR[0]..=MEAN_SPACING_MYR[1]).contains(&mean_spacing),
-        "supercontinent spacing {mean_spacing:.0} Myr outside {MEAN_SPACING_MYR:?} over {SEEDS:?}: {spacings:?}"
+        "too few supercontinent cycles over {cadence_seeds:?}: spacings {spacings:?}"
     );
     assert!(
         close_share <= CLOSE_SHARE_MAX,
-        "supercontinents re-assemble too often: {close_share:.2} of spacings under {CLOSE_SPACING_MYR} Myr over {SEEDS:?}: {spacings:?}"
+        "supercontinents re-assemble too often: {close_share:.2} of spacings under {CLOSE_SPACING_MYR} Myr over {cadence_seeds:?}: {spacings:?}"
     );
 
     let cycle_run = runs
         .iter()
         .find(|run| run.seed == CYCLE_SEED)
         .expect("the cycle seed runs");
-    for (time, metrics) in CHECKED_MYR.iter().zip(&cycle_run.checked) {
-        assert!(
-            (metrics.cont_frac - cycle_run.initial.cont_frac).abs() < 0.02,
-            "continental area drifted by {time} Myr: {} → {}",
-            cycle_run.initial.cont_frac,
-            metrics.cont_frac
-        );
-    }
     let summary = &cycle_run.cycle;
     eprintln!("{summary:?}");
     assert!(
@@ -168,25 +190,32 @@ fn run_seed(seed: &'static str) -> SeedRun {
 }
 
 const SEEDS: [&str; 4] = ["terraforge", "alpha", "kepler", "beta"];
+const EXTRA_CADENCE_SEEDS: [&str; 4] = ["gamma", "delta", "omega", "zeta"];
 const CYCLE_SEED: &str = "terraforge";
 const CHECKED_MYR: [f64; 3] = [1000.0, 2000.0, 3000.0];
 const DURATION_MYR: f64 = 3000.0;
 const SAMPLE_MYR: f64 = 10.0;
 const CORE_MIN: f64 = 0.70;
+// Earth's continental crust on the same mesh scores 0.74–0.76, a quarter of its area near a
+// coast or a neck; no world may have more than 1.4 times Earth's share there (a dispersed phase
+// of more, smaller continents).
+const CORE_WORLD_MIN: f64 = 0.65;
+const AREA_DRIFT_MAX: f64 = 0.02;
 const THIN_MAX: f64 = 0.042;
 // ETOPO1 on the same Draft mesh scores 0.04–0.05 for contours from −200 to −2000 m; no single
 // world may be stringier than the top of Earth's range.
 const THIN_WORLD_MAX: f64 = 0.05;
 // Earth: ≈ 0.25–0.4 of the last 2 Gyr; one seed's 3 Gyr may run longer, but not most of it.
 const ASSEMBLED_SHARE_MAX: f64 = 0.45;
-// Earth's supercontinents since Kenorland/Superia (≈ 2.6 Ga): Nuna ≈ 1.75 Ga, Rodinia ≈ 1.0 Ga,
-// Pannotia ≈ 0.6 Ga (contested, partial) and Pangaea ≈ 0.33 Ga, so successive assemblies came
-// ≈ 850, 750, 400 and 270 Myr apart: a mean of ≈ 570 Myr with Pannotia, ≈ 760 Myr without,
-// and none closer than ≈ 250 Myr. The pooled mean spacing must fall within Earth's range
-// widened by about two standard errors of a mean over ≈ 10 spacings, at most a fifth of the
-// re-assemblies may come within 200 Myr, and the four seeds together must complete at least
-// four cycles (Earth would complete 12–16 in four 3 Gyr runs).
-const MEAN_SPACING_MYR: [f64; 2] = [400.0, 900.0];
+// Earth since 3.0 Ga: Nuna (≈ 1.75 Ga), Rodinia (≈ 1.0 Ga) and Pangaea (≈ 0.33 Ga) are agreed;
+// Kenorland/Superia (≈ 2.7–2.5 Ga) and Pannotia (≈ 0.6 Ga) are contested: 3–5 assemblies per
+// 3 Gyr, 1.0–1.67 per Gyr. Assemblies after the start (the initial continent is not one) are
+// counted over eight seeds, so worlds that never re-assemble count too; the band widens Earth's
+// range by two Poisson standard errors of the pooled count over 24 seed-Gyr.
+const ASSEMBLIES_PER_GYR: [f64; 2] = [0.80, 1.95];
+// Earth's 3–4 spacings include none under 250 Myr, which bounds the true share only below ≈ 0.5;
+// 200 Myr is about the shortest time to break up and close an ocean again (Iapetus). At most a
+// fifth of completed spacings may be that short, and the eight seeds must complete at least four.
 const CLOSE_SPACING_MYR: f64 = 200.0;
 const CLOSE_SHARE_MAX: f64 = 0.2;
 const SPACINGS_MIN: usize = 4;
