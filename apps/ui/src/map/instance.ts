@@ -1,4 +1,7 @@
 import type { Map as MlMap } from "maplibre-gl";
+import { wrapLon } from "../lib/geo";
+import { frameBox } from "./flatMaps";
+import { fromMap, isFlat, shownProjection, toMap } from "./mapCoords";
 
 let current: MlMap | null = null;
 
@@ -11,38 +14,60 @@ export function setMapInstance(m: MlMap | null): void {
   current = m;
 }
 
+/** Edges of the view, unwrapped: west < east, which may lie beyond ±180. */
+function viewEdges(): { west: number; south: number; east: number; north: number } | null {
+  const b = current?.getBounds();
+  if (!b) return null;
+  const [west, south] = fromMap({ lng: b.getWest(), lat: b.getSouth() });
+  const [east, north] = fromMap({ lng: b.getEast(), lat: b.getNorth() });
+  return { west, south: Math.max(-90, south), east, north: Math.min(90, north) };
+}
+
+const round3 = (v: number) => Math.round(v * 1000) / 1000;
+
+/** True `[lon, lat]` at the middle of the map. */
+export function viewCenter(): [number, number] | null {
+  return current ? fromMap(current.getCenter()) : null;
+}
+
 /**
  * The view as `[west, south, east, north]`: west in [-180, 180) and east = west + the view's width,
  * so a view across the antimeridian keeps its true extent (east may exceed 180).
  */
 export function viewBounds(): [number, number, number, number] | null {
-  const b = current?.getBounds();
+  const b = viewEdges();
   if (!b) return null;
-  const r = (v: number) => Math.round(v * 1000) / 1000;
-  const span = Math.min(360, b.getEast() - b.getWest());
-  const west = ((((b.getWest() + 180) % 360) + 360) % 360) - 180;
-  return [r(west), r(Math.max(-90, b.getSouth())), r(west + span), r(Math.min(90, b.getNorth()))];
+  const west = wrapLon(b.west);
+  return [round3(west), round3(b.south), round3(west + Math.min(360, b.east - b.west)), round3(b.north)];
 }
 
 /** The view clamped to [-180, 180] longitude, for export crops (which cannot cross the antimeridian). */
 export function viewCrop(): [number, number, number, number] | null {
-  const b = current?.getBounds();
+  const b = viewEdges();
   if (!b) return null;
-  const r = (v: number) => Math.round(v * 1000) / 1000;
-  return [r(Math.max(-180, b.getWest())), r(Math.max(-90, b.getSouth())), r(Math.min(180, b.getEast())), r(Math.min(90, b.getNorth()))];
+  const whole = b.east - b.west > 359.99;
+  return [whole ? -180 : round3(Math.max(-180, b.west)), round3(b.south), whole ? 180 : round3(Math.min(180, b.east)), round3(b.north)];
 }
 
 export function flyTo(lon: number, lat: number, zoom?: number): void {
-  current?.flyTo({ center: [lon, lat], zoom: Math.max(zoom ?? 4, current.getZoom()), essential: true });
+  current?.flyTo({ center: toMap([lon, lat]), zoom: Math.max(zoom ?? 4, current.getZoom()), essential: true });
 }
 
 /** Frames `[west, south, east, north]` in the view. */
-export function fitBounds(bounds: [number, number, number, number]): void {
-  current?.fitBounds(
+export function fitBounds(bounds: [number, number, number, number], maxZoom?: number): void {
+  if (!current) return;
+  const projection = shownProjection();
+  if (isFlat(projection)) {
+    const box = current.getContainer();
+    const { lng, mapLat, zoom } = frameBox(projection, { width: box.clientWidth, height: box.clientHeight }, bounds, 40, maxZoom);
+    current.flyTo({ center: [lng, mapLat], zoom, bearing: 0, pitch: 0, essential: true });
+    return;
+  }
+  current.fitBounds(
     [
       [bounds[0], bounds[1]],
       [bounds[2], bounds[3]],
     ],
-    { padding: 40, essential: true },
+    { padding: 40, essential: true, ...(maxZoom === undefined ? {} : { maxZoom }) },
   );
 }

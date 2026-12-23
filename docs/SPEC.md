@@ -1,9 +1,10 @@
 # Terracana World Builder: Technical Specification
 
-**Status:** Draft v0.4.22, 2026-12-22 (private project)
+**Status:** Draft v0.4.24, 2026-12-23 (private project)
 **Scope:** Terracana World Builder is a procedural planet generator, delivered **first as a Windows desktop app (Tauri v2)** and later as a browser build from the same codebase. It simulates tectonics, climate, hydrology, erosion and population spread, keeps a replayable plate history, and lets the user explore, label and export the result.
 
 ### Changelog
+- **v0.4.24:** 2D maps. "Globe | 2D map", with an equirectangular map (new, default) and a square Mercator map; both show the whole world once and revolve without end (§7.1, §7.4, `docs/design/2d-maps.md`). No change to generated worlds.
 - **v0.4.23:** high-detail regions: a 62.5 m detail-erosion level solved only inside areas the user picks (current view, drawn rectangle, or the export crop), with an estimate before generating, progress and cancel, an outline on the map, deep tiles (z ≥ 11) and fine detail-erosion exports that use it, a continuous cross-fade at the area's edge, and "Export this area" (crop, detail erosion and 62.5 m pixels preset; an area across the antimeridian exports as its two sides; exports with relief in the file report the resolutions it really contains, counted over every pixel) (§7.4, §8, `docs/design/region-detail.md`). Region patches have their own memory budget and are never evicted while the area exists. World generation output, goldens and default exports are unchanged.
 - **v0.4.22:** integration audit 4 (engine 0.16.13). The volcanic activity threshold is a rate (5 m/Myr, 10 m in a 2 Myr step) instead of 10 m per step, and the smoothed uplift rate keeps 60 % per 2 Myr instead of per step, so histories with a non-default `stepMyr` erupt and uplift like default ones; default output is unchanged (same golden hashes). The unused fixed-depth ocean heat capacity left over from R12c is removed. §6.2 now describes R27's trench kinematics, and the plate boosts are those of rifting and new plates. Findings and owner items, including fixes held back because they change output: `docs/audit/audit-4-integration.md`.
 - **v0.4.21:** seasonal ocean mixed layer (engine 0.16.12, research R12c). The ocean tile's mixed layer is 20 m deep in summer (40 m in the tropics, 50 m under circumpolar westerlies) and 200–450 m in winter; a deepening layer entrains the water it left behind in spring (heat-conserving two-layer column, reemergence); seasonal sea ice stores the latent heat of 1.5 m of ice; OLR `A` recalibrated 225.5 → 228.5 W/m² and the quick annual model's albedo offset 2 → 6.5 K. Measured on 4 seeds, Standard, before → after (terraforge / alpha / kepler / beta): surface temperature 15.8 / 16.8 / 17.0 / 13.7 → 15.2 / 15.7 / 16.0 / 15.0 °C, land 9.6 / 14.3 / 12.1 / 2.4 → 9.1 / 13.1 / 11.1 / 7.5 °C, poles (> 60°) −10.1 / −6.3 / −6.1 / −16.7 → −9.9 / −7.2 / −6.8 / −8.4 °C, equator–pole contrast 36.5 / 33.3 / 33.0 / 42.2 → 35.2 / 33.0 / 32.6 / 33.5 K; polar land ice N/S 47/37 / 0/16 / 39/1 / 94/53 → 49/22 / 0/26 / 41/1 / 0/58 % (beta's northern ice sheet no longer forms); annual-mean sea-ice area N+S 22 / 28 / 23 / 24 → 22 / 32 / 24 / 21 M km²; mean seasonal range land 18.9 / 16.3 / 17.9 / 19.5 → 19.5 / 17.1 / 18.9 / 20.3 K, ocean 8.4 / 8.5 / 8.1 / 8.2 → 8.8 / 8.1 / 8.6 / 8.7 K; land precipitation 746 / 1187 / 837 / 953 → 758 / 1132 / 829 / 951 mm; Köppen C 14.7 / 17.5 / 10.4 / 12.0 → 19.4 / 19.3 / 13.1 / 16.3 % and E 22.6 / 13.3 / 20.0 / 34.5 → 18.8 / 9.7 / 16.2 / 18.8 % of land. History and terrain are unchanged. Earth harness: global mean 15.05 → 14.23 °C (obs 14.2), zonal T RMSE all / land 1.66 / 1.67 → 1.26 / 1.97 K, Köppen C 8.8 → 11.8 % and E 17.0 → 15.1 %, Greenland 75 → 73 % iced, Namib / Atacama 99 / 169 → 139 / 259 mm. Details: `docs/research/r12c-seasonal-mixed-layer.md`, `docs/earth-validation.md`.
@@ -100,7 +101,7 @@
 | Parallelism | `rayon` with deterministic chunking | Order-preserving only, so results are identical with any thread count. The web build currently runs single-threaded (rayon falls back to the calling thread); a `wasm-bindgen-rayon` threaded build is optional future work. Both hosts share `crates/worldhost` (EngineAPI logic, tiles, exports, project store). |
 | Math determinism | **`libm` crate for all transcendental functions** | `std` `f64::sin` etc. call the **platform** libm, which differs between Windows, macOS and Linux. A Clippy `disallowed_methods` lint bans them in `worldcore`. |
 | GPU | WebGL2 in the webview, **for rendering only** | GPU float results vary by vendor, so authoritative simulation never runs on the GPU. |
-| Map rendering | **MapLibre GL JS v5** | Provides globe and mercator projections, raster-dem terrain and hillshade, collision-aware symbol labels, and vector overlays. |
+| Map rendering | **MapLibre GL JS v5** | Provides globe and mercator projections (the equirectangular map is drawn through the latter, `docs/design/2d-maps.md`), raster-dem terrain and hillshade, collision-aware symbol labels, and vector overlays. |
 | Tile delivery (desktop) | Tauri **async custom URI scheme** `world` | MapLibre fetches tiles as URLs, and Rust generates them on demand. On Windows the URL form is `http://world.localhost/...`. The engine builds URLs through `tileUrl()`, so other platforms can be added later. |
 | IPC | Tauri commands (control), `tauri::ipc::Channel` (progress and preview streaming), `tauri::ipc::Response` (raw binary) | Avoids JSON-encoding large arrays. |
 | UI | React 19, Zustand, Radix UI primitives, Tailwind | Mainstream and fast to iterate on. |
@@ -667,7 +668,7 @@ Eras are a **post-processing layer over the population run**. They are derived f
 ## 7. Explorer
 
 ### 7.1 Views
-- **Globe** (MapLibre globe projection) and **flat map** (mercator). The flat map shows a single copy of the world that always fills the window: zooming out stops when the world spans it, and panning stops at 180° and at the top and bottom edges. Extra projections are available in export and in the poster view.
+- **Globe** (MapLibre globe projection) and **2D map**, which is **equirectangular** (default; 90° N to 90° S) or **Mercator** (±85.05°). Both show the whole world exactly once when fully zoomed out, revolve without end east and west, stop at the top and bottom edges, and never show a place twice at once. The equirectangular map fills the map area for shapes between 1.4:1 and 2.7:1, stretched from its natural 2:1 while zoomed out and easing to true proportions over two zoom levels; the Mercator map is the largest centered square. Design: `docs/design/2d-maps.md`. Extra projections are available in export and in the poster view.
 - **3D terrain** via terrain-RGB (Terrarium) DEM tiles, with hillshade lit by the planet's real sun position for a chosen date and time.
 - **Timeline panel** (§6.3), docked at the bottom. In a Finished World it highlights that world's point on its branch.
 
@@ -695,6 +696,7 @@ Eras are a **post-processing layer over the population run**. They are derived f
 
 ### 7.4 Tiles
 - `world` URI scheme: `/{worldId}/{layer}/{z}/{x}/{y}.png` (rasters) or `.pbf` (Mapbox Vector Tiles: `rivers`), handled asynchronously by a Rust thread pool.
+- `?grid=equirectangular` gives tiles for the equirectangular map: rows linear in latitude, the world in the middle half of the square pyramid (`worldcore::tile::TileGrid`). Tiles without it are unchanged.
 - z ≤ the baked level: resample from Tier B.
 - z > the baked level: the deterministic amplification kernel adds drainage-aligned ridged noise, river meanders and coastline detail.
 - An in-memory LRU cache with a disk spill in the project cache directory.
@@ -787,7 +789,7 @@ interface EngineAPI {
   finishWorld(p: ProjectHandle, branch: BranchId, tMyr: number, onProgress: ProgressCb): Promise<WorldId>;
   rerunFrom(w: WorldId, stage: StageId, patch: Partial<WorldConfig>, onProgress: ProgressCb): Promise<WorldId>;
   cancel(jobId: string): void;
-  tileUrl(w: WorldId | FrameRef, layer: LayerId, detail?: TileDetail): string; // template for MapLibre
+  tileUrl(w: WorldId | FrameRef, layer: LayerId, detail?: TileDetail, grid?: TileGrid): string; // template for MapLibre
   detailStatus?(): Promise<DetailStatus>;                              // background detail erosion (+ regions)
   detailRegionPlan?(w: WorldId, bounds: Bounds): Promise<DetailRegionPlan>; // high-detail area estimate / refusal
   detailRegionGenerate?(w: WorldId, bounds: Bounds): Promise<DetailRegion>; // solve an area at 62.5 m

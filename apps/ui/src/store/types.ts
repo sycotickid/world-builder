@@ -13,6 +13,7 @@ import type {
   WorldConfig,
   WorldSummary,
 } from "@terraforge/engine-api";
+import type { FlatProjection, MapProjection } from "../map/flatMaps";
 
 export type TabId = "setup" | "layers" | "inspector" | "labels" | "export" | "library";
 
@@ -148,7 +149,9 @@ export interface MapSlice {
   regionCandidate: RegionCandidate | null;
   /** Rectangle being dragged with the "detail-area" tool (`[west, south, east, north]`). */
   regionDrag: Bounds | null;
-  projection: "globe" | "mercator";
+  projection: MapProjection;
+  /** The 2D map shown last, for returning to it from the globe. */
+  flatProjection: FlatProjection;
   vectors: Record<VectorToggle, boolean>;
   contourStep: number;
   sunEnabled: boolean;

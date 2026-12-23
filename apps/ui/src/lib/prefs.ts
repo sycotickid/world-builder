@@ -7,12 +7,12 @@ import { type AppState, useStore } from "../store";
 
 export const PREFS_KEY = "terracana.ui.v1";
 
-type StorePrefs = Pick<AppState, "timelineHeight" | "hillshade" | "hillshadeExaggeration" | "projection" | "vectors" | "contourStep">;
+type StorePrefs = Pick<AppState, "timelineHeight" | "hillshade" | "hillshadeExaggeration" | "projection" | "flatProjection" | "vectors" | "contourStep">;
 export interface Prefs extends Partial<StorePrefs> {
   chronicleWidth?: number;
 }
 
-const STORE_KEYS = ["timelineHeight", "hillshade", "hillshadeExaggeration", "projection", "vectors", "contourStep"] as const satisfies readonly (keyof StorePrefs)[];
+const STORE_KEYS = ["timelineHeight", "hillshade", "hillshadeExaggeration", "projection", "flatProjection", "vectors", "contourStep"] as const satisfies readonly (keyof StorePrefs)[];
 
 export function pickPrefs(s: AppState, chronicleWidth: number): Prefs {
   const out: Prefs = { chronicleWidth };
@@ -45,9 +45,13 @@ export function parsePrefs(raw: string | null, defaults: AppState): Prefs {
       }
       out.vectors = merged;
     } else if (k === "projection") {
-      if (x === "globe" || x === "mercator") out.projection = x;
+      if (x === "globe" || x === "equirectangular" || x === "mercator") out.projection = x;
+    } else if (k === "flatProjection") {
+      if (x === "equirectangular" || x === "mercator") out.flatProjection = x;
     } else (out as Record<string, unknown>)[k] = x;
   }
+  // Settings saved with a 2D map on display, or before there were two, return to that one.
+  if (out.projection && out.projection !== "globe") out.flatProjection = out.projection;
   if (typeof o["chronicleWidth"] === "number") out.chronicleWidth = o["chronicleWidth"];
   return out;
 }

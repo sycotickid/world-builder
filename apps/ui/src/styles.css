@@ -57,9 +57,29 @@ body,
   min-height: 0;
 }
 
-.map {
+/* The 2D maps have a shape of their own (docs/design/2d-maps.md); what they leave free stays quiet. */
+.map-area {
   position: absolute;
   inset: 0;
+  container-type: size;
+  background: var(--panel);
+}
+
+.map-area > .map {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+}
+
+.map-area.mercator > .map {
+  width: min(100cqw, 100cqh);
+  height: min(100cqw, 100cqh);
+}
+
+/* Fills windows between 1.4:1 and 2.7:1. */
+.map-area.equirectangular > .map {
+  width: min(100cqw, 270cqh);
+  height: min(100cqh, 100cqw / 1.4);
 }
 
 /* ---------------------------------------------------------------- top bar */

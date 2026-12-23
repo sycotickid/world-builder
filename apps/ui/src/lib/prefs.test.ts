@@ -18,4 +18,11 @@ describe("prefs", () => {
     expect(p.vectors?.coastline).toBe(defaults.vectors.coastline);
     expect(p.vectors && "bogus" in p.vectors).toBe(false);
   });
+  it("keeps Mercator for settings saved when it was the only 2D map, and returns to it from the globe", () => {
+    expect(parsePrefs(JSON.stringify({ projection: "mercator" }), defaults)).toMatchObject({ projection: "mercator", flatProjection: "mercator" });
+    expect(parsePrefs(JSON.stringify({ projection: "globe" }), defaults).flatProjection).toBeUndefined();
+    expect(parsePrefs(JSON.stringify({ projection: "globe", flatProjection: "mercator" }), defaults)).toMatchObject({ projection: "globe", flatProjection: "mercator" });
+    expect(parsePrefs(JSON.stringify({ projection: "equirectangular", flatProjection: "cube" }), defaults)).toMatchObject({ projection: "equirectangular", flatProjection: "equirectangular" });
+    expect(defaults.flatProjection).toBe("equirectangular");
+  });
 });

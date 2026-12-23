@@ -1,4 +1,5 @@
 import type { AddLayerObject, MapSourceDataEvent, Map as MlMap, SourceSpecification } from "maplibre-gl";
+import type { TileGrid } from "@terraforge/engine-api";
 import { addLayerAt, type Slot } from "./slots";
 
 /**
@@ -14,6 +15,7 @@ interface Entry {
   src: string;
   layer: string | null;
   url: string;
+  grid: TileGrid;
   loaded: boolean;
   dispose: () => void;
 }
@@ -41,6 +43,8 @@ function drop(map: MlMap, e: Entry): void {
 }
 
 export interface SwapOptions {
+  /** Rows of the tiles at `url` (see `dropOtherGrids`). */
+  grid: TileGrid;
   source: (url: string) => SourceSpecification;
   /** Builds the layer drawing this source; omit for sources used by terrain only. */
   layer?: (sourceId: string, layerId: string) => AddLayerObject;
@@ -86,6 +90,7 @@ export function swapSource(map: MlMap, key: string, url: string | null, opts: Sw
     src,
     layer,
     url,
+    grid: opts.grid,
     loaded: false,
     dispose: () => {
       map.off("sourcedata", onData);
@@ -95,6 +100,24 @@ export function swapSource(map: MlMap, key: string, url: string | null, opts: Sw
   map.on("sourcedata", onData);
   b.current = entry;
   return entry;
+}
+
+/**
+ * Removes every tiled source (3D terrain included) whose rows are not those of `grid`: its tiles
+ * would show in the wrong place. Call before `setProjection`, which starts reloading all tiles:
+ * MapLibre's image queue stalls when a source goes away just after that.
+ */
+export function dropOtherGrids(map: MlMap, grid: TileGrid): void {
+  for (const b of buffers.get(map)?.values() ?? []) {
+    const all = [...b.stale, ...(b.current ? [b.current] : [])];
+    for (const e of all) if (e.grid !== grid) drop(map, e);
+    b.stale = b.stale.filter((e) => e.grid === grid);
+    if (b.current && b.current.grid !== grid) b.current = null;
+  }
+  const terrain = map.getTerrain()?.source;
+  if (!terrain) return;
+  map.setTerrain(null);
+  map.removeSource(terrain);
 }
 
 /** Layer id currently drawn for `key` (the newest one), if any. */

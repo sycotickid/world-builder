@@ -29,6 +29,7 @@ export function LayersPanel() {
       month: st.month,
       stepM: st.stepM,
       projection: st.projection,
+      flatProjection: st.flatProjection,
       hillshade: st.hillshade,
       hillshadeExaggeration: st.hillshadeExaggeration,
       terrain3d: st.terrain3d,
@@ -118,13 +119,23 @@ export function LayersPanel() {
 
       <Section title="Relief & view">
         <Segmented
-          value={s.projection}
+          value={s.projection === "globe" ? "globe" : "flat"}
           options={[
             ["globe", "Globe"],
-            ["mercator", "Flat (Mercator)"],
+            ["flat", "2D map"],
           ]}
-          onChange={(projection) => s.setMap({ projection })}
+          onChange={(view) => s.setMap({ projection: view === "globe" ? "globe" : s.flatProjection })}
         />
+        {s.projection !== "globe" && (
+          <Segmented
+            value={s.projection}
+            options={[
+              ["equirectangular", "Equirectangular"],
+              ["mercator", "Mercator"],
+            ]}
+            onChange={(projection) => s.setMap({ projection, flatProjection: projection })}
+          />
+        )}
         <Toggle label="Hillshade" checked={s.hillshade} onChange={(hillshade) => s.setMap({ hillshade })} tip="Shaded relief from the bathymetric DEM." />
         {s.hillshade && (
           <Num label="Hillshade strength" min={0} max={1} step={0.05} value={s.hillshadeExaggeration} onChange={(v) => s.setMap({ hillshadeExaggeration: v })} />

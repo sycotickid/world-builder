@@ -3,7 +3,8 @@ import { engine } from "../../engine";
 import { errorText } from "../../lib/errors";
 import { attempt, runJob } from "../../lib/jobs";
 import { invalidateVectors } from "../../lib/vectorCache";
-import { getMap } from "../../map/instance";
+import { wrapLon } from "../../lib/geo";
+import { fitBounds, flyTo } from "../../map/instance";
 import { store } from "../../store";
 import { KINDS } from "../export/kinds";
 import { openFinished, showFrame, snapTime } from "../timeline/actions";
@@ -54,23 +55,15 @@ export function flyToKey(key: string): void {
   const { doc } = chron();
   if (!doc) return;
   const at = locate(doc, key);
-  const map = getMap();
-  if (!at || !map) return;
+  if (!at) return;
   if ("lat" in at) {
     chron().set({ highlight: at });
-    map.flyTo({ center: [at.lon, at.lat], zoom: Math.max(4, map.getZoom()), essential: true });
+    flyTo(at.lon, at.lat);
   } else {
     const [a, b, c, d] = at.bbox;
     chron().set({ highlight: null });
-    const wrap = (l: number) => ((((l + 180) % 360) + 360) % 360) - 180;
-    const w = wrap(b);
-    map.fitBounds(
-      [
-        [w, a],
-        [w + (d - b), c],
-      ],
-      { padding: 40, maxZoom: 6, essential: true },
-    );
+    const west = wrapLon(b);
+    fitBounds([west, a, west + (d - b), c], 6);
   }
 }
 

@@ -116,6 +116,11 @@ export function bearing(a: LonLat, b: LonLat): number {
   return ((Math.atan2(y, x) / D) + 360) % 360;
 }
 
+/** `lon` shifted by whole turns to lie within 180° of `previous`. */
+export function continueLon(lon: number, previous: number | undefined): number {
+  return previous === undefined ? lon : previous + wrapLon(lon - previous);
+}
+
 /** Longitude wrapped into [-180, 180). */
 export function wrapLon(lon: number): number {
   return ((((lon + 180) % 360) + 360) % 360) - 180;

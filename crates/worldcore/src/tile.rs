@@ -13,6 +13,56 @@ pub fn tile_y_to_lat(y: f64, z: u8) -> f64 {
     math::atan(math::sinh(n)).to_degrees()
 }
 
+/// How the rows of a tile pyramid map to latitude. Columns are the same in both.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TileGrid {
+    /// Web Mercator (XYZ): the square world ends at ±85.05°.
+    #[default]
+    Mercator,
+    /// Rows linear in latitude, at the equator's scale. The world, pole to pole, is the middle
+    /// half of the square pyramid; rows beyond a pole repeat the pole. The map draws these tiles
+    /// as if they were Mercator ones and converts coordinates to match
+    /// (`docs/design/2d-maps.md`).
+    Equirectangular,
+}
+
+impl TileGrid {
+    /// Latitude (degrees) of the northern edge of tile row `y` at zoom `z`.
+    pub fn row_lat(self, y: f64, z: u8) -> f64 {
+        match self {
+            Self::Mercator => tile_y_to_lat(y, z),
+            Self::Equirectangular => (180.0 - 360.0 * y / f64::from(1u32 << z)).clamp(-90.0, 90.0),
+        }
+    }
+
+    /// Fractional tile row of latitude `lat` (degrees) at zoom `z`.
+    pub fn lat_row(self, lat: f64, z: u8) -> f64 {
+        let n = f64::from(1u32 << z);
+        match self {
+            Self::Mercator => {
+                let lat = lat.clamp(-85.0511, 85.0511).to_radians();
+                (1.0 - math::ln(math::tan(lat) + 1.0 / math::cos(lat)) / math::PI) * 0.5 * n
+            }
+            Self::Equirectangular => (0.5 - lat / 360.0) * n,
+        }
+    }
+
+    /// Whether row `y` at zoom `z` holds any of the world.
+    pub fn row_in_world(self, y: u32, z: u8) -> bool {
+        self.row_lat(f64::from(y), z) > self.row_lat(f64::from(y) + 1.0, z)
+    }
+
+    /// Factor on DEM heights at `lat`. MapLibre divides a DEM tile's slopes, and scales 3D
+    /// terrain, by the Mercator scale of the row it takes the tile to lie at; in equirectangular
+    /// tiles the ground scale is the same on every row, so the heights carry the inverse.
+    pub fn dem_scale(self, lat: f64) -> f64 {
+        match self {
+            Self::Mercator => 1.0,
+            Self::Equirectangular => 1.0 / math::cosh(lat.to_radians()),
+        }
+    }
+}
+
 /// Renders a `size`×`size` RGBA test-pattern tile.
 ///
 /// Hue follows longitude and brightness follows latitude, with a 10° graticule and a tile
@@ -81,6 +131,41 @@ mod tests {
         assert_eq!(tile_x_to_lon(1.0, 0), 180.0);
         assert!((tile_y_to_lat(0.0, 0) - 85.051_128_779_806_59).abs() < 1e-9);
         assert!((tile_y_to_lat(0.5, 0)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn equirectangular_rows_are_linear_in_latitude() {
+        let g = TileGrid::Equirectangular;
+        assert_eq!(g.row_lat(1.0, 2), 90.0);
+        assert_eq!(g.row_lat(1.5, 2), 45.0);
+        assert_eq!(g.row_lat(3.0, 2), -90.0);
+        assert_eq!(g.row_lat(0.25, 2), 90.0, "rows beyond a pole repeat it");
+        let rows: Vec<bool> = (0..4).map(|y| g.row_in_world(y, 2)).collect();
+        assert_eq!(rows, [false, true, true, false]);
+        assert!(g.row_in_world(0, 0) && g.row_in_world(1, 1));
+        assert!((0..4).all(|y| TileGrid::Mercator.row_in_world(y, 2)));
+        assert_eq!(TileGrid::Mercator.row_lat(1.3, 3), tile_y_to_lat(1.3, 3));
+    }
+
+    #[test]
+    fn rows_and_latitudes_round_trip() {
+        for g in [TileGrid::Mercator, TileGrid::Equirectangular] {
+            for lat in [-85.0, -60.0, -1.0, 0.0, 33.3, 85.0] {
+                let back = g.row_lat(g.lat_row(lat, 7), 7);
+                assert!((back - lat).abs() < 1e-9, "{g:?} {lat} {back}");
+            }
+        }
+    }
+
+    /// The factor undoes the Mercator scale at the latitude MapLibre takes the row to be at.
+    #[test]
+    fn dem_scale_cancels_the_drawn_mercator_scale() {
+        let g = TileGrid::Equirectangular;
+        for lat in [-90.0, -45.0, 0.0, 70.0] {
+            let drawn = tile_y_to_lat(g.lat_row(lat, 4), 4);
+            assert!((g.dem_scale(lat) - math::cos(drawn.to_radians())).abs() < 1e-9);
+        }
+        assert_eq!(TileGrid::Mercator.dem_scale(70.0), 1.0);
     }
 
     #[test]

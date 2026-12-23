@@ -34,7 +34,7 @@ use crate::detail::trunks::{NONE, Trunks};
 use crate::detail::{CubeGrid, DetailParams, PatchId, PatchSet, patches_at, try_sample_area};
 use crate::math::{self, Vec3};
 use crate::render::detail_gate;
-use crate::tile;
+use crate::tile::{self, TileGrid};
 use crate::world::World;
 
 /// m³/s per km² of runoff-weighted drainage area. The solver weights area by
@@ -242,14 +242,14 @@ struct Bounds {
 }
 
 impl Bounds {
-    fn new(z: u8, x: u32, y: u32) -> Self {
+    fn new(grid: TileGrid, z: u8, x: u32, y: u32) -> Self {
         let lon0 = tile::tile_x_to_lon(f64::from(x), z);
         let lon1 = tile::tile_x_to_lon(f64::from(x + 1), z);
         Self {
             lon0,
             lon1,
-            lat_n: tile::tile_y_to_lat(f64::from(y), z),
-            lat_s: tile::tile_y_to_lat(f64::from(y + 1), z),
+            lat_n: grid.row_lat(f64::from(y), z),
+            lat_s: grid.row_lat(f64::from(y + 1), z),
             lon_c: 0.5 * (lon0 + lon1),
         }
     }
@@ -545,7 +545,23 @@ pub fn tile_rivers(
     x: u32,
     y: u32,
 ) -> (Vec<RiverFeature>, BTreeMap<PatchId, Vec3>) {
-    let b = Bounds::new(z, x, y);
+    grid_tile_rivers(world, detail, coarse, TileGrid::Mercator, z, x, y)
+}
+
+/// [`tile_rivers`] for a tile of either grid.
+pub fn grid_tile_rivers(
+    world: &World,
+    detail: Option<(&DetailParams, &PatchSet, f64)>,
+    coarse: &CoarseRivers,
+    tiles: TileGrid,
+    z: u8,
+    x: u32,
+    y: u32,
+) -> (Vec<RiverFeature>, BTreeMap<PatchId, Vec3>) {
+    if !tiles.row_in_world(y, z) {
+        return (Vec::new(), BTreeMap::new());
+    }
+    let b = Bounds::new(tiles, z, x, y);
     let (cap_c, cap_r) = b.cap();
     let spacing = world.mesh.spacing;
     let match_r = MATCH_SPACINGS * spacing;
@@ -1022,10 +1038,13 @@ mod tests {
     fn cells_partition_tiles() {
         // Every cell centre of a region falls in exactly one of four sibling tiles.
         let grid = CubeGrid::new(6371.0, 40.0);
-        let parent = tile_cells(&grid, &Bounds::new(3, 4, 2));
+        let parent = tile_cells(&grid, &Bounds::new(TileGrid::Mercator, 3, 4, 2));
         let mut kids: Vec<Cell> = Vec::new();
         for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-            kids.extend(tile_cells(&grid, &Bounds::new(4, 8 + dx, 4 + dy)));
+            kids.extend(tile_cells(
+                &grid,
+                &Bounds::new(TileGrid::Mercator, 4, 8 + dx, 4 + dy),
+            ));
         }
         kids.sort_unstable();
         assert!(!parent.is_empty());

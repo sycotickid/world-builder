@@ -8,7 +8,7 @@ use rayon::prelude::*;
 
 use crate::math::{self, Vec3};
 use crate::palette;
-use crate::tile;
+use crate::tile::{self, TileGrid};
 use crate::world::World;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -705,6 +705,24 @@ pub fn render_tile_with(
     size: u32,
     detail: Option<&dyn ElevationDetail>,
 ) -> Vec<u8> {
+    render_grid_tile(world, TileGrid::Mercator, layer, z, x, y, size, detail)
+}
+
+/// [`render_tile_with`] for a tile of either grid.
+#[allow(clippy::too_many_arguments)]
+pub fn render_grid_tile(
+    world: &World,
+    grid: TileGrid,
+    layer: Layer,
+    z: u8,
+    x: u32,
+    y: u32,
+    size: u32,
+    detail: Option<&dyn ElevationDetail>,
+) -> Vec<u8> {
+    if grid == TileGrid::Equirectangular {
+        return render_equirect_tile(world, layer, z, x, y, size, detail);
+    }
     let s = f64::from(size);
     // Pole caps (see `pole_pixel`): only tiles reaching into the blend band pay for it.
     let (north_edge, south_edge) = (
@@ -725,6 +743,42 @@ pub fn render_tile_with(
             }
             if let Some(p) = if lat > 0.0 { north } else { south } {
                 blend_pole_row(&mut row, lat, layer, p);
+            }
+            row
+        })
+        .collect();
+    rows.concat()
+}
+
+/// Tile of [`TileGrid::Equirectangular`]: real pixels up to the poles, DEM heights scaled by
+/// [`TileGrid::dem_scale`].
+fn render_equirect_tile(
+    world: &World,
+    layer: Layer,
+    z: u8,
+    x: u32,
+    y: u32,
+    size: u32,
+    detail: Option<&dyn ElevationDetail>,
+) -> Vec<u8> {
+    let grid = TileGrid::Equirectangular;
+    let dem = matches!(layer, Layer::Dem | Layer::DemBathy);
+    let s = f64::from(size);
+    let rows: Vec<Vec<u8>> = (0..size)
+        .into_par_iter()
+        .map(|py| {
+            let mut sampler = Sampler::with_detail(world, detail);
+            let lat = grid.row_lat(f64::from(y) + (f64::from(py) + 0.5) / s, z);
+            let scale = grid.dem_scale(lat);
+            let mut row = Vec::with_capacity(size as usize * 4);
+            for px in 0..size {
+                let lon = tile::tile_x_to_lon(f64::from(x) + (f64::from(px) + 0.5) / s, z);
+                let p = math::from_lat_lon(lat, lon);
+                let mut pixel = sampler.pixel(layer, p);
+                if dem {
+                    pixel = terrarium((terrarium_decode(pixel) * scale) as f32);
+                }
+                row.extend_from_slice(&pixel);
             }
             row
         })
@@ -761,6 +815,37 @@ pub fn render_equirect_rows(
 mod pole_tests {
     use super::*;
     use crate::config::{Quality, WorldConfig};
+
+    /// Equirectangular tiles are the pixels of the equirectangular raster (no pole blending),
+    /// and their DEM heights carry the row's scale.
+    #[test]
+    fn equirectangular_tiles_match_the_equirectangular_raster() {
+        let cfg = WorldConfig {
+            quality: Quality::Draft,
+            ..Default::default()
+        };
+        let h = crate::history::History::new(&cfg);
+        let w = h.finish_terrain(0, 0.0, &cfg);
+        let grid = TileGrid::Equirectangular;
+        // z2: 4 × 64 px across, rows 1 and 2 hold the world (128 px).
+        let raster = render_equirect_rows(&w, Layer::Elevation, 256, 128, 0, 128);
+        for y in [1u32, 2] {
+            for x in 0..4u32 {
+                let t = render_grid_tile(&w, grid, Layer::Elevation, 2, x, y, 64, None);
+                for py in 0..64usize {
+                    let at = (((y as usize - 1) * 64 + py) * 256 + x as usize * 64) * 4;
+                    assert_eq!(t[py * 256..(py + 1) * 256], raster[at..at + 256]);
+                }
+            }
+        }
+        let dem = render_grid_tile(&w, grid, Layer::DemBathy, 2, 1, 1, 64, None);
+        let lat = grid.row_lat(1.0 + 0.5 / 64.0, 2);
+        let lon = tile::tile_x_to_lon(1.0 + 0.5 / 64.0, 2);
+        let e = Sampler::new(&w).pixel(Layer::DemBathy, math::from_lat_lon(lat, lon));
+        let want = terrarium_decode(e) / math::cosh(lat.to_radians());
+        let got = terrarium_decode([dem[0], dem[1], dem[2], dem[3]]);
+        assert!((got - want).abs() < 0.01, "{got} {want}");
+    }
 
     /// The last tile row toward each pole is one uniform pixel at every zoom, so MapLibre's
     /// globe pole caps (that row stretched to the pole) render as a clean disc.

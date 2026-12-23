@@ -1,8 +1,9 @@
 import type { MapLayerMouseEvent, MapMouseEvent, Map as MlMap, PointLike } from "maplibre-gl";
 import { inspectAt } from "../features/inspector/actions";
 import { addPoint, finishDraft, moveSelectedTo } from "../features/labels/actions";
-import { wrapLon } from "../lib/geo";
+import { continueLon, wrapLon } from "../lib/geo";
 import { store, useStore } from "../store";
+import { fromMap } from "./mapCoords";
 
 type Pos = [number, number];
 
@@ -18,7 +19,10 @@ function hit(map: MlMap, e: MapMouseEvent, layers: string[]): GeoJSON.Feature | 
 
 function onClick(map: MlMap, e: MapMouseEvent): void {
   const s = store();
-  const pos: Pos = [e.lngLat.lng, e.lngLat.lat];
+  const [lon, lat] = fromMap(e.lngLat);
+  const pos: Pos = [wrapLon(lon), lat];
+  // Lines take the short way across 180°, however far the map has revolved between clicks.
+  const after = (points: Pos[]): Pos => [continueLon(pos[0], points.at(-1)?.[0]), lat];
   switch (s.tool) {
     case "seed": {
       const f = hit(map, e, ["setup-seed"]);
@@ -42,10 +46,10 @@ function onClick(map: MlMap, e: MapMouseEvent): void {
       return addPoint(s.tool, pos);
     case "line":
     case "polygon":
-      return s.setDraft([...s.draft, pos]);
+      return s.setDraft([...s.draft, after(s.draft)]);
     case "measure-line":
     case "measure-area":
-      return s.setMeasure([...s.measure, pos]);
+      return s.setMeasure([...s.measure, after(s.measure)]);
     case "move":
       return moveSelectedTo(pos);
     case "inspect": {
@@ -108,7 +112,7 @@ export function attachInteractions(map: MlMap): () => void {
   const move = (e: MapMouseEvent) => {
     if (dragging === null) return;
     const idx = dragging;
-    const { lng, lat } = e.lngLat;
+    const [lng, lat] = fromMap(e.lngLat);
     cancelAnimationFrame(frame);
     // Targeted immutable update (no full config clone per frame while dragging).
     frame = requestAnimationFrame(() => {

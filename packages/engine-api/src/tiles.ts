@@ -1,6 +1,7 @@
-import type { TileDetail } from "./index";
+import type { TileDetail, TileGrid } from "./index";
 
-/** Query suffix of a tile URL for `detail` (empty when off: plain URLs stay unchanged). */
-export function tileQuery(detail?: TileDetail): string {
-  return detail?.on ? `?detail=1&v=${detail.version}` : "";
+/** Query suffix of a tile URL (empty for plain Mercator tiles, whose URLs stay unchanged). */
+export function tileQuery(detail?: TileDetail, grid?: TileGrid): string {
+  const parts = [...(detail?.on ? [`detail=1&v=${detail.version}`] : []), ...(grid === "equirectangular" ? ["grid=equirectangular"] : [])];
+  return parts.length ? `?${parts.join("&")}` : "";
 }

@@ -3,6 +3,7 @@ import { useEffect } from "react";
 import { boundsOf, proposeRegion, refreshRegions } from "../features/explore/regionDetail";
 import { store, useStore } from "../store";
 import type { Bounds } from "../store/types";
+import { fromMap } from "./mapCoords";
 import { addLayerAt, ensureGeoJson, setGeoJson } from "./slots";
 
 const SOURCE = "detail-regions";
@@ -136,8 +137,8 @@ export function RegionSync({ map }: { map: MlMap }) {
     let pointer: number | null = null;
     const at = (e: PointerEvent): [number, number] => {
       const rect = canvas.getBoundingClientRect();
-      const p = map.unproject([e.clientX - rect.left, e.clientY - rect.top]);
-      return [p.lng, Math.max(-89.9, Math.min(89.9, p.lat))];
+      const [lon, lat] = fromMap(map.unproject([e.clientX - rect.left, e.clientY - rect.top]));
+      return [lon, Math.max(-89.9, Math.min(89.9, lat))];
     };
     const stop = () => {
       start = null;

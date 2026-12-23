@@ -3,6 +3,7 @@
  * that era), past population as a heat map, the highlighted entry and era-by-era migration
  * animation.
  */
+import type { TileGrid } from "@terraforge/engine-api";
 import type { Map as MlMap } from "maplibre-gl";
 import { useEffect, useRef } from "react";
 import { engine } from "../engine";
@@ -11,6 +12,7 @@ import { EMPTY_FC, fetchVectors } from "../lib/vectorCache";
 import { useStore } from "../store";
 import { swapSource } from "./buffered";
 import type { Fonts } from "./glyphs";
+import { gridBounds, tileGrid } from "./mapCoords";
 import { addLayerAt, ensureGeoJson, setGeoJson, setVisible } from "./slots";
 
 /** Present-day vector layers hidden under an era snapshot (VectorSync owns their visibility). */
@@ -18,9 +20,10 @@ export const PRESENT_LAYERS = new Set(["v-settlements", "v-settlements-label", "
 
 /** Double-buffered raster: a new time keeps the old tiles up until the new ones have loaded,
  * so scrubbing never flashes the overlay empty or shows late tiles of an old time. */
-function setRaster(map: MlMap, id: string, url: string | null, opacity: number): void {
+function setRaster(map: MlMap, id: string, url: string | null, grid: TileGrid, opacity: number): void {
   swapSource(map, id, url, {
-    source: (u) => ({ type: "raster", tiles: [u], tileSize: 256, maxzoom: 10 }),
+    grid,
+    source: (u) => ({ type: "raster", tiles: [u], tileSize: 256, maxzoom: 10, ...gridBounds(grid) }),
     layer: (source, layerId) => ({ id: layerId, type: "raster", source, paint: { "raster-opacity": opacity, "raster-fade-duration": 0 } }),
     slot: "overlay",
   });
@@ -65,6 +68,7 @@ export function ChronicleSync({ map, fonts }: { map: MlMap; fonts: Fonts | null 
   const current = useStore((s) => s.world?.id ?? null);
   const active = open && worldKind === "finished" && !!doc && current === worldId;
   const kyr = active && era !== null ? (at ?? doc?.eras[era]?.snapshotKyrBp ?? null) : null;
+  const grid = useStore((s) => tileGrid(s.projection));
   const token = useRef(0);
 
   // Layers once.
@@ -108,7 +112,7 @@ export function ChronicleSync({ map, fonts }: { map: MlMap; fonts: Fonts | null 
   useEffect(() => {
     const show = active && snapshot && kyr !== null;
     const w = worldId ?? "";
-    setRaster(map, "chron-paleo", show ? engine.tileUrl(w, `paleo:${kyr!.toFixed(3)}`) : null, 0.95);
+    setRaster(map, "chron-paleo", show ? engine.tileUrl(w, `paleo:${kyr!.toFixed(3)}`, undefined, grid) : null, grid, 0.95);
     for (const id of ["chron-routes", "chron-settlements", "chron-settlements-label"]) setVisible(map, id, show);
     // VectorSync hides the present-day layers while this is set (one owner of their visibility).
     if (useChronicle.getState().snapshotShown !== show) useChronicle.getState().set({ snapshotShown: show });
@@ -127,13 +131,13 @@ export function ChronicleSync({ map, fonts }: { map: MlMap; fonts: Fonts | null 
       },
       () => undefined,
     );
-  }, [map, active, snapshot, kyr, worldId, namesVersion]);
+  }, [map, active, snapshot, kyr, worldId, namesVersion, grid]);
 
   // Population heat map (the era's, or today's).
   useEffect(() => {
     const show = active && heat;
-    setRaster(map, "chron-heat", show ? engine.tileUrl(worldId ?? "", `population-at:${(kyr ?? 0).toFixed(3)}`) : null, 0.85);
-  }, [map, active, heat, kyr, worldId]);
+    setRaster(map, "chron-heat", show ? engine.tileUrl(worldId ?? "", `population-at:${(kyr ?? 0).toFixed(3)}`, undefined, grid) : null, grid, 0.85);
+  }, [map, active, heat, kyr, worldId, grid]);
 
   // Highlight.
   useEffect(() => {
@@ -164,9 +168,9 @@ export function ChronicleSync({ map, fonts }: { map: MlMap; fonts: Fonts | null 
   // Clean up when the panel closes.
   useEffect(() => {
     if (active) return;
-    setRaster(map, "chron-paleo", null, 0);
-    setRaster(map, "chron-heat", null, 0);
-  }, [map, active]);
+    setRaster(map, "chron-paleo", null, grid, 0);
+    setRaster(map, "chron-heat", null, grid, 0);
+  }, [map, active, grid]);
 
   return null;
 }

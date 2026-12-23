@@ -27,10 +27,11 @@ use worldcore::detail::{
     Cascade, CascadeCache, CubeGrid, GeoBox, Patch, PatchId, PatchSet, patches_at, plan_for_ids,
     solve_patch_interruptible,
 };
-use worldcore::detail_rivers::{CoarseRivers, tile_rivers};
+use worldcore::detail_rivers::{CoarseRivers, grid_tile_rivers};
 use worldcore::detail_view::{self, KnownPatches, PatchSource, RegionSource};
 use worldcore::math::{self, Vec3};
 use worldcore::render::{self, Layer};
+use worldcore::tile::TileGrid;
 use worldcore::world::World;
 
 use crate::mvt::{LineFeature, Value};
@@ -332,10 +333,10 @@ fn patch_bytes(cascade: &Cascade, level: usize) -> usize {
 }
 
 /// Points sampling a tile on a `k × k` grid (corners included).
-fn tile_grid(z: u8, x: u32, y: u32, k: u32) -> Vec<Vec3> {
+fn tile_grid(grid: TileGrid, z: u8, x: u32, y: u32, k: u32) -> Vec<Vec3> {
     let mut v = Vec::with_capacity((k * k) as usize);
     for j in 0..k {
-        let lat = worldcore::tile::tile_y_to_lat(f64::from(y) + f64::from(j) / f64::from(k - 1), z);
+        let lat = grid.row_lat(f64::from(y) + f64::from(j) / f64::from(k - 1), z);
         for i in 0..k {
             let lon =
                 worldcore::tile::tile_x_to_lon(f64::from(x) + f64::from(i) / f64::from(k - 1), z);
@@ -630,6 +631,21 @@ impl DetailService {
         y: u32,
         detail: bool,
     ) -> Vec<u8> {
+        self.render_grid_rivers(world_id, world, TileGrid::Mercator, z, x, y, detail)
+    }
+
+    /// [`Self::render_rivers`] for a tile of either grid.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_grid_rivers(
+        &self,
+        world_id: &str,
+        world: &Arc<World>,
+        tiles: TileGrid,
+        z: u8,
+        x: u32,
+        y: u32,
+        detail: bool,
+    ) -> Vec<u8> {
         let wd = self.world_detail(world_id, world);
         let coarse = Self::coarse_rivers(&wd, world);
         let zr = z.saturating_add(1);
@@ -642,10 +658,11 @@ impl DetailService {
                 let amin = worldcore::detail_rivers::min_area_km2(zr, prm.res_km);
                 let (feats, missing) = {
                     let cache = wd.cache.rd();
-                    tile_rivers(
+                    grid_tile_rivers(
                         world,
                         Some((prm, &cache.sets[level], amin)),
                         &coarse,
+                        tiles,
                         z,
                         x,
                         y,
@@ -653,12 +670,12 @@ impl DetailService {
                 };
                 if !missing.is_empty() {
                     self.enqueue(world_id, world, level, missing);
-                    let c = tile_grid(z, x, y, 3)[4];
+                    let c = tile_grid(tiles, z, x, y, 3)[4];
                     self.bake_once(world_id, world, &wd, c);
                 }
                 feats
             }
-            None => tile_rivers(world, None, &coarse, z, x, y).0,
+            None => grid_tile_rivers(world, None, &coarse, tiles, z, x, y).0,
         };
         let lines: Vec<LineFeature> = feats
             .into_iter()
@@ -672,7 +689,7 @@ impl DetailService {
                 ],
             })
             .collect();
-        crate::mvt::encode_lines("rivers", z, x, y, &lines)
+        crate::mvt::encode_lines("rivers", tiles, z, x, y, &lines)
     }
 
     /// Renders a tile with detail erosion where available; queues missing patches.
@@ -682,6 +699,22 @@ impl DetailService {
         &self,
         world_id: &str,
         world: &Arc<World>,
+        layer: Layer,
+        z: u8,
+        x: u32,
+        y: u32,
+        size: u32,
+    ) -> Option<Vec<u8>> {
+        self.render_grid_tile(world_id, world, TileGrid::Mercator, layer, z, x, y, size)
+    }
+
+    /// [`Self::render_tile`] for a tile of either grid.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_grid_tile(
+        &self,
+        world_id: &str,
+        world: &Arc<World>,
+        tiles: TileGrid,
         layer: Layer,
         z: u8,
         x: u32,
@@ -712,18 +745,19 @@ impl DetailService {
                 })
                 .collect();
             if finer.is_empty() {
-                let rgba = render::render_tile_with(world, layer, z, x, y, size, Some(&base));
+                let rgba =
+                    render::render_grid_tile(world, tiles, layer, z, x, y, size, Some(&base));
                 (rgba, base.take_missing())
             } else {
                 let src = RegionSource::new(base, finer);
-                let rgba = render::render_tile_with(world, layer, z, x, y, size, Some(&src));
+                let rgba = render::render_grid_tile(world, tiles, layer, z, x, y, size, Some(&src));
                 (rgba, src.take_missing())
             }
         };
         // Mark the patches under this tile (and their parents' area) as recently used.
         let now = self.tick();
         {
-            let grid = tile_grid(z, x, y, 5);
+            let grid = tile_grid(tiles, z, x, y, 5);
             let mut st = wd.stamps.lck();
             for (lvl, prm) in self
                 .shared
@@ -740,7 +774,7 @@ impl DetailService {
         }
         if !missing.is_empty() {
             self.enqueue(world_id, world, level, missing);
-            let c = tile_grid(z, x, y, 3)[4];
+            let c = tile_grid(tiles, z, x, y, 3)[4];
             self.bake_once(world_id, world, &wd, c);
         }
         Some(rgba)
