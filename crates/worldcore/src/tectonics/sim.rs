@@ -1384,8 +1384,9 @@ impl SimState {
             }
             self.thick[c] = grown;
             // Distal shortening builds intracontinental belts; it does not rework a craton,
-            // whose keel survives (only an arc or a suture at its margin turns it into belt
-            // crust), as Archean cratons have survived (Pearson et al. 2021).
+            // whose keel survives (an arc or a suture at its margin, or collision overlap,
+            // still turns it into belt crust), as Archean cratons have outlasted the belts
+            // around them (Pearson et al. 2021).
             let distal = far || flat[c] > 0.5 || (hop[c] >= 4 && retro[c] > 0.5);
             if collide[c] {
                 if ct.is_continental()
@@ -1511,8 +1512,8 @@ impl SimState {
                     OVER_THINNED_KM
                 };
                 if self.thick[c] < drowns_below {
-                    // Over-thinned rift floor becomes ocean; an island arc only once it is
-                    // thinner than the crust it grew from.
+                    // Over-thinned rift floor becomes ocean; island-arc crust only once it
+                    // thins below `ISLAND_ARC_KM`, so arcs keep maturing.
                     self.crust[c] = CrustType::Oceanic as u8;
                     self.age[c] = 0.0;
                 }

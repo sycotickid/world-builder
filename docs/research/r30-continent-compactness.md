@@ -1,176 +1,243 @@
 # R30: why continents lose compactness late in history (`feature/r30-continent-compactness`)
 
-Status: rebased onto master 3bfb51b (engine 0.16.13) and released as engine 0.16.14. The owner delegated
-the decisions (§6). §0 has the numbers on the new base; §3–§5 were measured on the original base
-(master 0.16.7) and are kept for the diagnosis.
+Status: rebased onto master 3bfb51b (engine 0.16.13) and released as engine 0.16.14 at commit
+1c20e12. The owner delegated the decisions (§6). §0 has the numbers on the new base; §3–§5 were
+measured on the original base (master 0.16.7) and are kept for the diagnosis only.
 
 ## 0. On master 0.16.13 → 0.16.14 (current numbers)
 
-Engine 0.16.14 has two changes: strong cratons (§4) and oceanic plateaus that accrete only at the
-trench (§0.1). The tables have three columns: master 0.16.13, cratons alone (commit c912921) and
-both changes (0.16.14).
+Engine 0.16.14 has four changes in `tectonics/sim.rs`:
+1. **Strong cratons** (§4): craton crust takes a tenth of distal shortening, and neither distal
+   shortening nor the distal reach of a collision re-types it as orogen.
+2. **Forearc-only plateau joining** (§0.1): thick oceanic crust the arc did not build joins the arc
+   only within one cell of the convergent boundary.
+3. **Island arcs that keep maturing** (§0.1): island-arc crust drowns only below 14 km.
+4. **Craton formation** (§0.2): ordinary continental crust that stays quiet for 1400 Myr becomes
+   craton.
+
+**Correction to the earlier version of this note.** The numbers this PR first reported (commit
+66e3ba2) came from a build in which island arcs had stopped maturing. The plateau rule there let
+arc-built crust convert anywhere in the arc only on paper: a cell that crossed 14 km was re-typed as
+arc crust and then drowned in the same step by the 18 km over-thinning check, and the plateau gate
+stopped it from ever converting again. Away from the forearc no island arc grew. The claims that
+rested on that build are withdrawn and replaced below: "arc crust still converts anywhere in the arc",
+"plateaus that reach the trench still accrete", the 0.16.14 compactness numbers (core 0.724 at 3 Gyr),
+1410 new continental cells per seed per Gyr and ≈ 0.4 km³/yr, plateau crust at 34 % of new cells, and
+"fewer plateaus" as the reason high land was lost at 400 Myr. The 66e3ba2 column is kept in the tables
+as the arc-defect build so that the correction is visible.
 
 **Compactness** (`compactness_trace`, the same 16 seeds × 3 Gyr, means):
 
-| t (Myr) | core master | core cratons | core 0.16.14 | thin master | thin cratons | thin 0.16.14 |
+| t (Myr) | core master | core 66e3ba2 (arc defect) | core arcs restored (dbc28e0) | core 0.16.14 | thin master | thin 0.16.14 |
 |---|---|---|---|---|---|---|
-| 1000 | 0.731 | 0.739 | 0.744 | 0.040 | 0.037 | 0.037 |
-| 1500 | 0.716 | 0.726 | 0.732 | 0.040 | 0.039 | 0.038 |
-| 2000 | 0.707 | 0.723 | 0.722 | 0.041 | 0.039 | 0.040 |
-| 2500 | 0.704 | 0.720 | 0.722 | 0.042 | 0.040 | 0.039 |
-| 3000 | 0.699 | 0.703 | 0.724 | 0.042 | 0.043 | 0.039 |
+| 1000 | 0.731 | 0.744 | 0.737 | 0.737 | 0.040 | 0.038 |
+| 1500 | 0.716 | 0.732 | 0.733 | 0.733 | 0.040 | 0.038 |
+| 2000 | 0.707 | 0.722 | 0.726 | 0.728 | 0.041 | 0.039 |
+| 2500 | 0.704 | 0.722 | 0.716 | 0.724 | 0.042 | 0.038 |
+| 3000 | 0.699 | 0.724 | 0.709 | 0.713 | 0.042 | 0.040 |
 
-- Mean core over 2–3 Gyr: 0.703 → 0.717 (cratons) → 0.722.
-- Seed samples below 0.70 over 1–3 Gyr: 104 → 39 → 21 of 320.
-- Seeds below 0.70 at 3 Gyr: 10 → 7 → 1 (rho, 0.694).
-- Craton share of continental crust at 3 Gyr: 5.7 → 12.0 → 12.7 %.
-- Strong cratons alone did not stop the late decline (0.727 at 1.8 Gyr → 0.703 at 3 Gyr). With the
-  plateau fix the core share holds at 0.72 from 2 to 3 Gyr. The thin-share rise at 3 Gyr had the
-  same cause: 0.043 → 0.039.
+- Mean core over 2–3 Gyr: master 0.703, arcs restored 0.715, 0.16.14 0.722.
+- Seed samples below 0.70 over 1–3 Gyr: 104, 35 and 23 of 320.
+- Craton share of continental crust at 3 Gyr: 5.7, 13.0 and 15.1 % (0.16.14: 25.0 % at 1 Gyr).
+- Seed-to-seed sd of the core share at 3 Gyr is 0.022–0.028, so the standard error of a 16-seed mean
+  is ≈ 0.006 and of a four-seed mean ≈ 0.011.
+- **Held-out seeds** nova, quill, ember and juniper, never used for tuning, core at 1/2/3 Gyr:
+  master 0.722 / 0.702 / 0.706 (22 of 80 samples below 0.70); arcs restored 0.755 / 0.744 / 0.722 (5 of 80 samples below 0.70); 0.16.14
+  0.755 / 0.747 / 0.732 (0 of 80).
 
-### 0.1 Interact added twice the continental crust after R11: a defect, fixed
+**What each change does.** Strong cratons and restored arcs carry the improvement over master.
+Craton formation is kept for its physics, not for its effect on compactness:
+- Over 16 seeds it moves the mean core share by +0.002 at 2 Gyr, +0.008 at 2.5 Gyr and +0.004 at
+  3 Gyr: within noise.
+- The four test seeds moved more than the population (four-seed mean at 3 Gyr 0.696 → 0.722 against
+  +0.004 over 16 seeds). The test passing at 1c20e12 therefore reflects which seeds it runs as much as
+  the change.
+- It forms less craton than predicted: 15.1 % of continental crust at 3 Gyr against the 25–45 % I
+  predicted before the run, and against more than 60 % on Earth counting stable Proterozoic crust
+  (Pearson et al. 2021). Arcs and sutures consume cratons at their margins faster than 1400 Myr of
+  quiet replaces them.
 
-**Attribution.** Every cell interact turns continental, by the crust it was before the stage
-(thickness, the source that built its volcanic pile, back-arc stretching) and its distance in cells to
-the nearest convergent boundary. 4 seeds × 3 Gyr, at each merge since 0.16.7:
+**Per-world bounds over all 20 worlds** (core ≥ 0.65 and thin < 0.05 at 1, 2 and 3 Gyr, the bounds
+`continent_shape` checks on its four seeds):
+- 0.16.14: theta breaks both at 3 Gyr (core 0.640, thin 0.052; fatness 0.23–0.25 from 2.7 to 2.9 Gyr,
+  2 fragments). Theta is not one of the four shape-checked seeds, so the test does not see it.
+- Arcs restored: none.
+- Master: no world breaks both, and none breaks either at 3 Gyr. No world falls below core 0.65 at a
+  checked time. Three of 20 reach thin 0.050 at one checked time: kepler at 2 Gyr (0.0501 in the
+  test's own output, a miss), and zeta at 1 Gyr and quill at 2 Gyr (0.050 to the three decimals the
+  trace prints, so on the bound).
 
-| build | new cells per seed per Gyr | pile source: none / arc / hotspot / rift / flood basalt | distance 0 / 1 / 2 / 3 / 4 cells |
+### 0.1 Plateaus and island arcs at convergent margins
+
+**Attribution.** Every cell interact turns continental. 16 seeds, per seed per Gyr at 2–3 Gyr:
+
+| build | interact core change | new continental cells | craton cells re-typed by interact |
 |---|---|---|---|
-| 0.16.7 (5490528) | 1451 | 533 / 3519 / 13154 / 103 / **98** | 2364 / 5351 / 4145 / 3088 / 2459 |
-| R11 plume lifecycles (63a1ab3) | **2616** | 1173 / 2901 / 12877 / 108 / **14337** | 4153 / 9053 / 7322 / 5884 / 4984 |
-| eruption age (42c9b5b), 2 seeds | 2694 | 587 / 1847 / 6189 / 56 / 7485 | 2131 / 4689 / 3773 / 2994 / 2577 |
-| audit 4 (3bfb51b), 2 seeds | 2694 | identical to 42c9b5b | identical |
-| cratons (c912921) | 2601 | 1028 / 3318 / 12823 / 115 / 13930 | 4208 / 9344 / 7375 / 5751 / 4536 |
-| 0.16.14 | **1410** | 413 / 4170 / 6537 / 38 / **5760** | 5501 / 11420 / 0 / 0 / 0 |
+| master 0.16.13 | −0.112 | 2562 | 577 |
+| 66e3ba2 (arc defect) | −0.069 | 1324 | — |
+| arcs restored (dbc28e0) | −0.086 | 1725 | 635 |
+| 0.16.14 | −0.083 | 1690 | 653 |
 
-- R11 alone doubled the rate; the later merges change nothing. The climate merges do not touch
-  tectonics.
-- The extra cells are oceanic plateaus built by R11's plume heads (flood basalt 98 → 14 337 cells).
-  Hotspot- and arc-sourced conversions did not change.
-- Every converted cell was already at least 14 km thick before the stage. Fewer than 30 lay in a
-  stretching back-arc.
-- **The responsible branch** was interact's `Oceanic && thick > 14 km → VolcanicArc`. It re-typed any
-  thick oceanic crust within four cells of a convergent boundary as island-arc crust, whether or not
-  the arc built it. On alpha a third of these conversions had no arc growth at all (5 867 cells four
-  cells out, 3 048 on the boundary).
+Interact's core cost is dilution: new crust lands at margins, where it adds area but little core
+(on dbc28e0, 140 core cells lost against 103 gained).
 
-**Why it is a defect.** A plateau hundreds of kilometers behind a trench is not accreted: Ontong Java
-stayed oceanic until it reached the Solomon trench, and Wrangellia and the Caribbean plateau docked at
-a trench. Tetreault & Buiter (2014) list today's plateaus as *future* accreted terranes.
+**The R11 defect.** On a four-seed bisection R11's plume lifecycles (63a1ab3) doubled the continental
+crust interact adds (1451 → 2616 cells per seed per Gyr), and the later merges changed nothing. The
+extra cells were oceanic plateaus built by plume heads (flood-basalt-sourced conversions 98 →
+14 337 cells). The responsible branch was interact's `Oceanic && thick > 14 km → VolcanicArc`: it
+re-typed any thick oceanic crust up to four cells behind a convergent boundary as island-arc crust,
+whether or not the arc built it. On alpha a third of these conversions had no arc growth at all.
+A plateau hundreds of kilometers behind a trench is not part of the arc: Ontong Java stayed oceanic
+until it reached the Solomon trench (Tetreault & Buiter 2014 list today's plateaus as future
+terranes).
 
-**Fix.** Thick oceanic crust the arc did not build becomes arc crust only within one cell (≈ 110 km,
-the forearc) of the convergent boundary (`ACCRETION_HOPS`). Crust the arc itself thickens past 14 km
-(`ISLAND_ARC_KM`) still becomes arc crust anywhere in the arc. Plateaus that reach the trench still
-accrete; `oceanic_plateaus_accrete_at_the_trench_only` checks both and fails without the fix
-(181 of 181 plateau cells behind the trench re-typed).
+**What the model now does.**
+- **Forearc only.** Thick oceanic crust on the overriding plate that the arc did not build joins the
+  arc crust only within one cell (≈ 110 km, the forearc) of the convergent boundary
+  (`ACCRETION_HOPS`). Farther behind the trench it stays an oceanic plateau.
+- **Arc-built crust anywhere in the arc.** Oceanic crust the arc itself thickens past 14 km
+  (`ISLAND_ARC_KM`) becomes island-arc crust anywhere in the arc, and stays it unless it thins below
+  14 km. Before the fix, the 18 km over-thinning check drowned it in the same step (§0 correction).
+  `island_arcs_behind_the_trench_become_and_stay_continental_at_any_step` checks this at time steps
+  of 0.5–10 Myr and fails with the 18 km threshold (0.28 of the arc becomes continental against the
+  required 0.8).
+- **Plateaus on the downgoing plate are subducted whole.** Interact acts only on the overriding plate:
+  the cell on the sinking side of a convergent boundary is marked subducting and never re-typed, so a
+  plateau that rides its slab into the trench goes down with it. Earth docks some of these
+  (Wrangellia, the Caribbean plateau, Ontong Java's collision with the Solomon arc). The model has no
+  docking of plateaus or terranes onto the overriding plate; that is queued as a research item (§7).
+  `oceanic_plateaus_join_the_arc_only_in_the_forearc_at_any_step` checks the forearc rule and fails
+  without it (every plateau cell behind the forearc re-typed).
+- **Cratons in collision.** The collision branch now spares craton crust that collision thickening
+  reaches only distally, as the other distal branches already did; collision overlap still reworks it.
 
-Two other rules were tried and rejected:
-- Convert only where the arc grows in this step. This also stops accretion at the trench.
-- Convert where the arc grows or at the trench. No effect, because the arc grows on every cell one to
+Two other plateau rules were tried and rejected:
+- Convert only where the arc grows in this step. This also stops conversion in the forearc.
+- Convert where the arc grows or in the forearc. No effect, because the arc grows on every cell one to
   three cells out (four-seed core 0.708 at 3 Gyr).
 
-**Earth's rates.**
+**Earth's rates** (from abstracts and search summaries; see §9):
 - Arc magmatic addition is ≈ 2.5–3.8 km³/yr, of which intra-oceanic arcs give ≈ 1.5 (Scholl & von
   Huene 2009; Clift, Vannucchi & Morgan 2009).
 - Plateau accretion is at most ≈ 1.1 km³/yr averaged over time (Clift et al. 2009). Schubert & Sandwell
-  (1989) reach 3.7 km³/yr only if every plateau of the last 100 Myr accreted. Continental LIPs add
-  ≈ 0.12 km³/yr.
+  (1989) reach 3.7 km³/yr only if every plateau of the last 100 Myr accreted.
 - The Phanerozoic crust is close to steady state: recycling at trenches and by delamination balances
   addition (Clift et al. 2009).
 
-A Draft cell is ≈ 12 450 km². At ≈ 20 km of crust, 4 700 cells per 3 Gyr is ≈ 0.4 km³/yr and 9 600 is
-≈ 0.7 km³/yr. Both fit in Earth's gross budget, so the rate alone does not decide. What does decide is
-where the crust comes from. Plateau crust was 45 % of the new cells and is now 34 %, against at most
-≈ 22 % on Earth (1.1 of ≈ 4.9 km³/yr). The higher rate was not the realistic one.
+A Draft cell is ≈ 12 450 km². At ≈ 20 km of crust, 0.16.14's ≈ 1720 new cells per seed per Gyr
+(16 seeds, 0–3 Gyr) is ≈ 0.43 km³/yr and master's ≈ 2620 is ≈ 0.65 km³/yr. Both fit in Earth's gross
+budget, so the rate alone does not decide; what decides is where the crust comes from. The share of
+plateau-sourced crust among new cells was measured only on the arc-defect build and is not re-measured
+here.
 
-### 0.2 What the tests measure, and what changed
+### 0.2 Craton formation
 
-All three `continent_shape` checks below were changed in this PR. The thin check was changed **after**
-its single-seed version failed with the fix (terraforge 0.04244 at 2000 Myr against 0.042). Its
-reasons:
-- On master, 8 of 16 seeds are at or above 0.042 at 2 Gyr (16-seed sd 0.004).
-- terraforge's rise of 0.0024 is about half a standard deviation.
-- ETOPO1 on the same mesh scores 0.04–0.05.
+**Rule** (logged before the run). Each cell carries `stable_myr`, the time since its last
+tectonothermal event, advected with the crust. An event is any step in which the cell:
+- is not continental or craton crust at the start or the end of the step;
+- lies in the convergent zone interact acts on (the hop zone), or on a plate boundary;
+- erupts (its volcanic pile was fed this step).
 
-The new check takes the four-seed mean at 1, 2 and 3 Gyr below the unchanged 0.042, and caps every
-world at 0.05, the top of Earth's range, so one bad world cannot hide in the mean. The compactness and
-cadence checks were changed earlier, for the same reason: one seed's late history is a single chaotic
-realization.
+Ordinary continental crust at least 30 km thick (`CRATON_MIN_KM`) whose `stable_myr` reaches 1400 Myr
+(`CRATON_STABLE_MYR`) becomes craton. New ocean, torn rift crust and filled gaps start at zero.
 
-| check | master 0.16.13 | cratons (c912921) | 0.16.14 |
+**Basis** (abstracts and catalog records only; no full text was read):
+- Thermal lithosphere thickens with tectonothermal age: Archean > 200 km, early Proterozoic
+  200 ± 50 km, mid and late Proterozoic 140 ± 50 km (Artemieva & Mooney 2001), and z ≈ 0.04 t + 93.6
+  km with t in Myr (Artemieva 2006). That reaches ≈ 150 km, the cratonic keel thickness of Pearson et
+  al. (2021), after ≈ 1400 Myr.
+- Post-orogenic cooling takes 300–500 Myr (Porter et al. 2019); used only as a lower bound.
+
+**Tests.** `quiet_thick_crust_becomes_craton_on_time_at_any_step` (time steps 0.5–10 Myr),
+`disturbed_or_thin_crust_does_not_become_craton` and `eruptions_and_margins_are_tectonothermal_events`.
+Seven mutations (crust type, margin, boundary, eruption, quiet time 0, thickness, start-of-step type
+ignored) each fail them.
+
+### 0.3 What the tests measure, and what changed
+
+Every `continent_shape` check below was changed in this PR. The bounds of the final form were logged
+before it was run, and it was run once at 1c20e12 and passed.
+
+| check | old form | new form | why |
 |---|---|---|---|
-| **old** compactness: terraforge's worst core at 1/2/3 Gyr > 0.70 | 0.726, pass | **0.686, fail** | 0.718, pass |
-| **new** compactness: four-seed mean core > 0.70 at 1/2/3 Gyr | 0.735 / 0.706 / **0.689, fail** | 0.743 / 0.713 / **0.6999, fail** | 0.749 / 0.723 / 0.736, pass |
-| **old** thin: terraforge's max thin < 0.042 | 0.039, pass | **0.0436, fail** | **0.0424, fail** |
-| **new** thin: four-seed mean < 0.042 at 1/2/3 Gyr | 0.039 / **0.0428** / **0.0441, fail** | 0.035 / 0.041 / **0.0445, fail** | 0.035 / 0.041 / 0.038, pass |
-| **new** thin: every world < 0.05 | max **0.0501, fail** | max **0.0524, fail** | max 0.043, pass |
-| **old** cadence: terraforge's minimum spacing ≥ 200 Myr | 1610, pass | 260, pass | 510, pass |
-| **new** cadence: pooled spacings ≥ 4, mean 400–900 Myr, ≤ 1/5 under 200 Myr | 8, mean **1099, fail**, 0.125 | 12, mean 664, 0.167, pass | 7, mean 629, 0.00, pass |
+| compactness | terraforge's worst core at 1/2/3 Gyr > 0.70 | four-seed mean core > 0.70 at 1/2/3 Gyr (R9's test), and every world ≥ 0.65 | one seed's late history is a single chaotic realization (16-seed sd ≈ 0.025); the per-world floor stops one stringy world hiding in the mean |
+| thin share | terraforge's max thin < 0.042 | four-seed mean < 0.042 at 1/2/3 Gyr, and every world < 0.05 | on master 8 of 16 seeds are at or above 0.042 at 2 Gyr; 0.05 is the top of ETOPO1 on the same mesh |
+| area drift | terraforge only, < 0.02 | every one of the four worlds < 0.02 | the same bound, checked where the shape is checked |
+| cadence | terraforge's minimum spacing ≥ 200 Myr | eight seeds × 3 Gyr: 0.80–1.95 assemblies per Gyr per seed (excluding the starting one), at least four spacings, at most a fifth of them under 200 Myr | one seed's minimum spacing says little about the rate. Earth had 3–5 assemblies in 3 Gyr since 3.0 Ga (1.0–1.67 per Gyr), widened by two Poisson standard errors over 24 seed-Gyr; the shortest Earth gap (Iapetus) is ≈ 150–200 Myr |
+| tenure, assembled share, fatness | terraforge | unchanged, terraforge | |
 
-Master fails every new check, and the cratons alone fail the new compactness and thin checks, so the
-new checks do tell the fix apart from both. The plateau fix itself is shown by its targeted test.
+An intermediate cadence form (pooled four-seed mean spacing 400–900 Myr, in 66e3ba2) was replaced
+because a mean of a few long gaps is dominated by whether one more assembly happens to fit in 3 Gyr.
 
-### 0.3 Other measures
+| check, new form | master 0.16.13 | 66e3ba2 (arc defect) | 0.16.14 |
+|---|---|---|---|
+| four-seed mean core > 0.70 at 1/2/3 Gyr | 0.735 / 0.706 / **0.689, fail** | 0.749 / 0.723 / 0.736 | 0.744 / 0.731 / 0.722 |
+| every world core ≥ 0.65 | min 0.656 | min 0.713 | min 0.696 |
+| four-seed mean thin < 0.042 | 0.039 / **0.0428** / **0.0441, fail** | 0.035 / 0.041 / 0.038 | 0.035 / 0.038 / 0.038 |
+| every world thin < 0.05 | max **0.0501, fail** | max 0.043 | max 0.042 |
+| assemblies per Gyr per seed, 0.80–1.95 | **0.75, fail** | **0.62, fail** | 1.08 |
+| spacings ≥ 4, share under 200 Myr ≤ 0.2 | 15, 0.07 | 12, 0.00 | 23, 0.04 |
+
+In their old form, 0.16.14 passes all of them: terraforge's worst core 0.713, max thin 0.038, minimum
+spacing 740 Myr.
+
+### 0.4 Other measures and regressions
 
 **Supercontinent cadence** (`supercontinent_cycle`, 8 seeds):
 
-| | master | cratons | 0.16.14 |
+| | master | arcs restored | 0.16.14 |
 |---|---|---|---|
-| assemblies per Gyr per seed | 0.96 | 0.92 | 0.83 |
-| mean tenure (Myr) | 138 | 129 | 120 |
-| mean spacing (Myr) | 885 | 823 | 901 |
-| minimum spacing (Myr) | 170 | 120 | 270 |
-| assembled share | 0.132 | 0.118 | 0.100 |
+| assemblies after the start, per Gyr per seed | 0.75 | 0.92 | 1.08 |
+| all assemblies, per Gyr per seed | 0.96 | 1.12 | 1.29 |
+| mean tenure (Myr) | 138 | 123 | 127 |
+| mean spacing (Myr) | 885 | 642 | 596 |
+| assembled share | 0.132 | 0.138 | 0.164 |
+| longest tenure (Myr) | 430 | 380 | 490 |
+| alpha's starting supercontinent (Myr) | 210 | — | **280** |
+
+**Regression:** alpha's starting supercontinent lasts 280 Myr against master's 210 and the 100–250 Myr
+wished for a tenure. The other starting tenures on 0.16.14 are kepler 220, beta 190, gamma 180 and
+zeta 120 Myr.
 
 **Relief gate** (400 Myr):
 
-| | master | cratons | 0.16.14 |
+| | master | 66e3ba2 (arc defect) | 0.16.14 |
 |---|---|---|---|
-| coast terraforge / alpha / kepler / beta (m) | 269 / 212 / 180 / 267 | 307 / 300 / 221 / 269 | 259 / 310 / **216** / 306 |
-| misses of the 250–350 m band | 2 | 1 (kepler) | 1 (kepler) |
-| land ≥ 2000 m | 4.4–9.0 % | 8.7–10.8 % | 5.0–10.3 % |
-| peaks | 6.5–8.8 km | 7.8–8.7 km | 7.0–8.1 km |
+| coast terraforge / alpha / kepler / beta (m) | 269 / 212 / 180 / 267 | 259 / 310 / 216 / 306 | **194 / 234 / 226** / 301 |
+| misses of the 250–350 m band | 2 | 1 | **3** |
+| land ≥ 2000 m | 4.4–9.0 % | 5.0–10.3 % | 6.7–9.3 % |
+| peaks | 6.5–8.8 km | 7.0–8.1 km | 7.1–8.5 km |
 
-kepler's coast is below the 250 m floor at 216 m, as it was with the cratons alone (221 m; master
-180 m).
+**Regression:** three seeds miss the coast band against two on master and one on the arc-defect build.
+The difference from the arc-defect build is the restored island arcs and craton formation; which of
+them lowers the coasts was not isolated.
 
 **R7 scorecard** (4 seeds, mean aggregate, fails):
 
-| | master | cratons | 0.16.14 |
+| | master | 66e3ba2 (arc defect) | 0.16.14 |
 |---|---|---|---|
-| 400 Myr | 0.897 (2) | 0.866 (4) | **0.854 (2)** |
-| 2000 Myr | 0.833 (4) | 0.870 (2) | **0.829 (2)** |
+| 400 Myr | 0.897 (2) | 0.854 (2) | **0.867 (4)** |
+| 2000 Myr | 0.833 (4) | 0.829 (2) | 0.870 (2) |
 
-No hard failures. These are regressions against the cratons alone, and at 400 Myr against master.
-- **2000 Myr, cratons → 0.16.14.** The drop is in climate shares (score sums over 4 seeds: climate
-  −4.9, continent distribution −2.1, rivers −1.6, hypsometry −1.2, coastal population −0.8). The
-  largest rows are endorheic share (kepler and terraforge 11 → 4 %), dryland (terraforge 28 → 14 %),
-  arid, ice (alpha 8 → 27 %, terraforge 13 → 27 %), top-three and largest landmass share (alpha 0.34 →
-  0.19 and kepler 0.40 → 0.19) and Korčák.
-  - Continental share poleward of 60° at 2000 Myr is 0.104 (master), 0.135 (cratons) and 0.183
-    (0.16.14). Averaged over 250–2000 Myr it is 0.147, 0.152 and 0.180.
-  - The 2000 Myr worlds are more dispersed and sit farther poleward, and their climate follows. That is
-    continent placement at one snapshot of four seeds, with a possible systematic part: the cycle
-    spends less time assembled (0.100 against 0.118), and dispersed continents are wetter.
-  - terraforge's dryland drop happens with an unchanged polar share, so latitude does not explain all
-    of it.
-- **400 Myr, cratons → 0.16.14.** The drop is in hypsometry: land above 3 km on kepler and terraforge
-  is 3.4–3.8 → 1.6–1.7 %, and land above 2 km is lower too. The rest is Köppen D, seafloor-age p99 and
-  Korčák. Less high land is likely a direct effect of the fix: fewer plateaus become thick arc crust
-  at margins, consistent with the lower peaks in the relief gate. Against master the 400 Myr loss is
-  climate (−8.2, mostly Köppen shares); hypsometry gains +1.3.
+No hard failures.
+- **400 Myr, regression against master.** Score sums over 4 seeds: climate −5.6, continent
+  distribution −2.5, rivers −1.0. Per seed terraforge 0.919, alpha 0.963, kepler 0.707 (3 fails),
+  beta 0.877 (1 fail). kepler carries it: endorheic share 11.9 → 1.07 %, dryland 37 → 15 %, Köppen L1,
+  D and B shares and coast p90.
+- **2000 Myr, better than master.** Plate kinematics +0.65; hypsometry −1.2 (terraforge land above
+  3 km 5.06 → 1.60 %) and ocean −0.6; alpha's dryland, arid, desert and Köppen B shares are lower.
+- The earlier explanation of lost high land at 400 Myr ("fewer plateaus become thick arc crust") came
+  from the arc-defect build and is withdrawn. On 0.16.14 land ≥ 2000 m at 400 Myr is 6.7–9.3 %,
+  against master's 4.4–9.0 %.
 
 **Plates** (`ridge_diag`, 4 seeds × 4 times):
 
-| | master | cratons | 0.16.14 |
-|---|---|---|---|
-| plate speed (cm/yr) | 2.84 | 2.30 | 2.97 |
-| per-seed sd of speed (cm/yr) | 0.78 | 0.30 | 0.30 |
-| mean seafloor age (Myr) | 58.7 | 60.9 | 55.7 |
-| p99 seafloor age (Myr) | 353 | 335 | 296 |
-
-The 2.84 → 2.30 cm/yr drop with the cratons alone is about 1.3 standard errors of the four-seed mean
-(0.42 cm/yr combined), so it is within seed-to-seed noise. 0.16.14 is at 2.97.
+| | master | 0.16.14 |
+|---|---|---|
+| plate speed (cm/yr) | 2.84 | 2.75 |
+| per-seed sd of speed (cm/yr) | 0.78 | 0.44 |
+| mean seafloor age (Myr) | 58.7 | 60.9 |
+| p99 seafloor age (Myr) | 353 | 330 |
 
 ## 1. Problem
 
@@ -216,7 +283,8 @@ The model's starting continents (0.86–0.92) are more compact than Earth's. Its
   work only while cratons exist.
 - **Collision welds terranes; arcs accrete.** Microcontinents, arcs and plateaus mostly accrete rather
   than subduct (Tetreault & Buiter 2014). The model already merges plates after sustained collision
-  (`Suture`), and R25 covers accretion at arcs.
+  (`Suture`), and R25 covers accretion at arcs. It does not dock plateaus or arcs that arrive on the
+  downgoing plate: they are subducted whole (§0.1, §7).
 - **Erosion and sedimentation smooth coastlines.** This works at sub-cell scale on the Draft mesh
   (≈ 110 km cells) and does not set `core_frac` there.
 - **How thin a sliver can survive.** Slivers under about 10 cells drown in `regularize` (shards) or
@@ -425,34 +493,40 @@ The fails at 2000 Myr are Köppen D, ice-covered land and p99 seafloor age, on b
 2000 Myr r30, the largest landmass is 0.32–0.41 of land on all four seeds. On master, two seeds warn
 (0.27, 0.29).
 
-## 6. Decisions (delegated by the owner, 2026-12-22)
+## 6. Decisions (delegated by the owner, 2026-12-22 and 2026-12-23)
 
-1. **Cadence check (option a).** `continent_shape` checks supercontinent spacing over the four test
-   seeds. It no longer uses terraforge's single minimum spacing. The bounds were fixed from Earth's
-   record before any run was looked at.
-   - Since Kenorland/Superia, successive assemblies came ≈ 850, 750, 400 and 270 Myr apart. The mean
-     is ≈ 570 Myr with the contested Pannotia and ≈ 760 Myr without it, and no gap is below 250 Myr.
-   - **Pooled mean spacing: 400–900 Myr.** That is Earth's range widened by about two standard errors
-     of a mean over ≈ 10 spacings.
-   - **At most a fifth of spacings under 200 Myr.**
-   - **At least 4 pooled spacings.** Earth would complete 12–16 in four 3 Gyr runs.
-   - Tenure, assembled-share, area and fatness checks stay on terraforge.
-2. **Craton budget (option a).** Strength only. Craton formation (cratonization) goes in the
-   research queue.
-3. **Plateau accretion (§0.1).** The doubled interact crust was judged a defect and fixed at its
-   cause in this PR. It was not suppressed: the higher rate came from plateaus re-typed behind the
-   trench.
-4. **Thin check (§0.2).** Changed after its single-seed version failed with the fix. It is now the
-   four-seed mean at 1, 2 and 3 Gyr below the unchanged 0.042, plus a per-world cap of 0.05 (top of
-   ETOPO1 on the same mesh). It was run once and passed.
+1. **Cadence check.** `continent_shape` checks the rate of supercontinent assembly over eight seeds ×
+   3 Gyr (0.80–1.95 per Gyr per seed, at least four spacings, at most a fifth under 200 Myr) instead
+   of terraforge's single minimum spacing. An intermediate form (pooled four-seed mean spacing
+   400–900 Myr) was replaced (§0.3). Tenure, assembled-share and fatness checks stay on terraforge.
+2. **Craton budget.** Strength first; craton formation (cratonization) was added after cold review 1,
+   when restoring island arcs left the four-seed mean core at 0.696 at 3 Gyr. It is kept for its
+   physics; its effect on compactness is within noise (§0).
+3. **Plateau joining (§0.1).** The doubled interact crust was judged a defect and fixed at its cause:
+   only forearc plateaus on the overriding plate join the arc. Plateaus on the downgoing plate are
+   subducted whole; docking is a research item (§7).
+4. **Island arcs (§0.1).** Island-arc crust drowns below 14 km, not 18 km, so arcs the arc itself
+   built keep maturing. This fixed the arc defect of 66e3ba2 found in cold review 1.
+5. **Thin and per-world checks (§0.3).** The four-seed mean thin share below the unchanged 0.042, every
+   world below 0.05 and every world's core at least 0.65. The thin check was changed after its
+   single-seed form failed; the per-world core and area bounds were logged before their only run.
+6. **No retuning after the run.** The 1400 Myr craton clock, its start and the per-world bounds were
+   fixed before 1c20e12 was run once. The regressions in §0.4 and theta's per-world miss are on the
+   reassessment list, not tuned away here.
 
 ## 7. Open
 
-- R7 regressed against the cratons alone, at 2000 Myr (0.870 → 0.829) and at 400 Myr (0.866 → 0.854;
-  master 0.897), and kepler's coast is below the 250 m floor (216 m). §0.3 breaks these down; the
-  400 Myr loss of high land is likely a direct effect of the plateau fix.
-- Plateau crust is still 34 % of interact's new continental cells, above Earth's ≈ 22 %.
-- Arc rework at craton margins is now the main craton sink; Earth's rate is lower (decision 2).
+- **Plateau and terrane docking** (queued as F11 in `docs/research/README.md`). Plateaus, ridges and microcontinents on the
+  downgoing plate are subducted whole; on Earth some dock onto the overriding plate (Wrangellia, the
+  Caribbean plateau, Ontong Java at the Solomon arc).
+- **Theta** breaks both per-world bounds at 3 Gyr (core 0.640, thin 0.052) on 0.16.14. It is not a
+  shape-checked seed.
+- **Relief and R7 at 400 Myr** regressed (three coast-band misses; R7 0.867 with 4 fails against
+  master's 0.897 with 2), mostly on kepler's climate.
+- **Alpha's starting supercontinent** lasts 280 Myr (master 210).
+- **Craton share** is 15 % at 3 Gyr against Earth's > 60 % of continental area. Starting the craton
+  clock from the initial craton layout's ages, instead of zero, is a candidate.
+- Arc rework at craton margins is the main craton sink.
 - The starting continents (`core_frac` 0.86–0.92) are more compact than Earth (0.74–0.76). The first
   500 Myr fall is relaxation to the model's equilibrium, not a defect.
 
@@ -469,15 +543,22 @@ PREVIEW_TERRAIN_ONLY=1 cargo run -p terraforge-worldcore --release --example pre
 
 ## 9. References
 
-- Audet, P. & Bürgmann, R. (2011). Dominant role of tectonic inheritance in supercontinent cycles. *Nature Geoscience* 4, 184–187.
-- Buiter, S. J. H. & Torsvik, T. H. (2014). A review of Wilson Cycle plate margins: a role for mantle plumes in continental break-up along sutures? *Gondwana Research* 26, 627–653.
-- Clift, P. D., Vannucchi, P. & Phipps Morgan, J. (2009). Crustal redistribution, crust–mantle recycling and Phanerozoic evolution of the continental crust. *Earth-Science Reviews* 97, 80–104.
-- Gernon, T. M. et al. (2023). Coevolution of craton margins and interiors during continental break-up. *Nature* 620, 344–350.
-- Lenardic, A., Moresi, L.-N. & Mühlhaus, H. (2000). The role of mobile belts for the longevity of deep cratonic lithosphere: the crumple zone model. *GRL* 27, 1235–1238.
-- Lenardic, A., Moresi, L.-N. & Mühlhaus, H. (2003). Longevity and stability of cratonic lithosphere: insights from numerical simulations of coupled mantle convection and continental tectonics. *JGR* 108(B6), 2303.
-- Pearson, D. G. et al. (2021). Deep continental roots and cratons. *Nature* 596, 199–210.
-- Scholl, D. W. & von Huene, R. (2009). Implications of estimated magmatic additions and recycling losses at the subduction zones of accretionary (non-collisional) and collisional (suturing) orogens. *Geological Society, London, Special Publications* 318, 105–125.
-- Schubert, G. & Sandwell, D. (1989). Crustal volumes of the continents and of oceanic and continental submarine plateaus. *EPSL* 92, 234–246.
-- Tetreault, J. L. & Buiter, S. J. H. (2014). Future accreted terranes: a compilation of island arcs, oceanic plateaus, submarine ridges, seamounts, and continental fragments. *Solid Earth* 5, 1243–1275.
-- Tommasi, A. & Vauchez, A. (2001). Continental rifting parallel to ancient collisional belts: an effect of the mechanical anisotropy of the lithospheric mantle. *EPSL* 185, 199–210.
-- Vauchez, A., Barruol, G. & Tommasi, A. (1997). Why do continents break-up parallel to ancient orogenic belts? *Terra Nova* 9, 62–66.
+How each source was consulted: **[A]** abstract, publisher catalog record or search-engine summary
+only, no full text read; **[K]** cited from background knowledge and not looked up during this work.
+Every number taken from a source comes from an [A] source.
+
+- [A] Artemieva, I. M. (2006). Global 1° × 1° thermal model TC1 for the continental lithosphere: implications for lithosphere secular evolution. *Tectonophysics* 416, 245–277.
+- [A] Artemieva, I. M. & Mooney, W. D. (2001). Thermal thickness and evolution of Precambrian lithosphere: a global study. *JGR* 106(B8), 16387–16414.
+- [A] Audet, P. & Bürgmann, R. (2011). Dominant role of tectonic inheritance in supercontinent cycles. *Nature Geoscience* 4, 184–187.
+- [A] Buiter, S. J. H. & Torsvik, T. H. (2014). A review of Wilson Cycle plate margins: a role for mantle plumes in continental break-up along sutures? *Gondwana Research* 26, 627–653.
+- [A] Clift, P. D., Vannucchi, P. & Phipps Morgan, J. (2009). Crustal redistribution, crust–mantle recycling and Phanerozoic evolution of the continental crust. *Earth-Science Reviews* 97, 80–104.
+- [K] Gernon, T. M. et al. (2023). Coevolution of craton margins and interiors during continental break-up. *Nature* 620, 344–350.
+- [A] Lenardic, A., Moresi, L.-N. & Mühlhaus, H. (2000). The role of mobile belts for the longevity of deep cratonic lithosphere: the crumple zone model. *GRL* 27, 1235–1238.
+- [A] Lenardic, A., Moresi, L.-N. & Mühlhaus, H. (2003). Longevity and stability of cratonic lithosphere: insights from numerical simulations of coupled mantle convection and continental tectonics. *JGR* 108(B6), 2303.
+- [A] Pearson, D. G. et al. (2021). Deep continental roots and cratons. *Nature* 596, 199–210.
+- [A] Porter, R. C. et al. (2019), *Geosphere*: post-orogenic cooling of continental lithosphere over 300–500 Myr. Known from a search summary only; full citation not confirmed; used only as context for a lower bound.
+- [A] Scholl, D. W. & von Huene, R. (2009). Implications of estimated magmatic additions and recycling losses at the subduction zones of accretionary (non-collisional) and collisional (suturing) orogens. *Geological Society, London, Special Publications* 318, 105–125.
+- [A] Schubert, G. & Sandwell, D. (1989). Crustal volumes of the continents and of oceanic and continental submarine plateaus. *EPSL* 92, 234–246.
+- [A] Tetreault, J. L. & Buiter, S. J. H. (2014). Future accreted terranes: a compilation of island arcs, oceanic plateaus, submarine ridges, seamounts, and continental fragments. *Solid Earth* 5, 1243–1275.
+- [K] Tommasi, A. & Vauchez, A. (2001). Continental rifting parallel to ancient collisional belts: an effect of the mechanical anisotropy of the lithospheric mantle. *EPSL* 185, 199–210.
+- [A] Vauchez, A., Barruol, G. & Tommasi, A. (1997). Why do continents break-up parallel to ancient orogenic belts? *Terra Nova* 9, 62–66.

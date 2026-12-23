@@ -1,9 +1,11 @@
 # Handoff: R30 late-history continent compactness (`feature/r30-continent-compactness`)
 
-Status: rebased onto master 3bfb51b (engine 0.16.13) and released as **engine 0.16.14**, SPEC v0.4.23.
-The PR is ready for the review cycles (cold and warm, twice) and is not merged yet. The owner delegated
-the decisions; they are in `decisions.md` and in §6 of the note. Design note: `docs/research/r30-continent-compactness.md`.
-§0 has the numbers on the new base; the "Numbers" section below was measured on the old 0.16.7 base.
+Status: rebased onto master 3bfb51b (engine 0.16.13) and released as **engine 0.16.14**, SPEC v0.4.23,
+at commit 1c20e12 plus docs. The PR has had cold review 1 and is not merged. The owner delegated the
+decisions; they are in `decisions.md` and in §6 of the note. Design note:
+`docs/research/r30-continent-compactness.md`. §0 has the numbers on the new base; the "Numbers" section
+below was measured on the old 0.16.7 base. The numbers first reported for this PR (commit 66e3ba2) came
+from a build in which island arcs had stopped maturing; note §0 replaces them.
 
 ## What
 - **Diagnosis tool.** `SimState::step_observed(mesh, params, key, observe)` calls `observe(StepStage, &SimState)`
@@ -17,16 +19,28 @@ the decisions; they are in `decisions.md` and in §6 of the note. Design note: `
     collision, rift, transform, or continent–ocean.
   - Edge and total area by crust type, and by fragment size.
   - `compactness_trace earth` prints the same shape metrics for ETOPO1 on the history mesh.
-- **Fix in `tectonics/sim.rs` (plateau accretion).** Thick oceanic crust the arc did not build (a plume
-  plateau or hotspot ridge) becomes `VolcanicArc` only within `ACCRETION_HOPS` = 1 cell of the convergent
-  boundary. Crust the arc thickens past `ISLAND_ARC_KM` = 14 km still converts anywhere in the arc. Before
-  this, R11's plume plateaus within four cells of any trench were re-typed, which doubled interact's new
-  continental crust (note §0.1). Test: `oceanic_plateaus_accrete_at_the_trench_only`.
-- **Fix in `tectonics/sim.rs` (cratonic strength).**
+- **Plateaus and island arcs (`tectonics/sim.rs`).**
+  - Thick oceanic crust on the overriding plate that the arc did not build (a plume plateau or hotspot
+    ridge) becomes `VolcanicArc` only within `ACCRETION_HOPS` = 1 cell of the convergent boundary (the
+    forearc). Before, R11's plume plateaus up to four cells behind any trench were re-typed, which
+    doubled interact's new continental crust (note §0.1).
+  - Crust the arc thickens past `ISLAND_ARC_KM` = 14 km converts anywhere in the arc, and island-arc
+    crust drowns only below 14 km (other crust below `OVER_THINNED_KM` = 18 km).
+  - Plateaus on the downgoing plate are subducted whole; docking is a research item.
+  - Tests: `island_arcs_behind_the_trench_become_and_stay_continental_at_any_step`,
+    `oceanic_plateaus_join_the_arc_only_in_the_forearc_at_any_step`.
+- **Cratonic strength (`tectonics/sim.rs`).**
   - Craton crust takes `CRATON_WEAKNESS` = 0.1 of distal shortening (far-field, flat-slab, retroarc)
     through the existing weak-zone factor.
-  - Distal shortening never re-types craton as orogen. Arcs and sutures at a craton's margin, and
-    collision overlap, still rework it.
+  - Neither distal shortening nor the distal reach of a collision re-types craton as orogen. Arcs and
+    sutures at a craton's margin, and collision overlap, still rework it.
+  - Tests: `cratons_take_a_small_share_of_distal_shortening`,
+    `distal_shortening_builds_belts_but_keeps_cratons`.
+- **Craton formation (`tectonics/sim.rs`).** `SimState.stable_myr` (advected with the crust) counts Myr
+  since the last tectonothermal event: not continental or craton crust at the start or end of a step,
+  in the hop zone, on a plate boundary, or erupting. Ordinary continental crust ≥ `CRATON_MIN_KM` = 30 km
+  becomes craton at `CRATON_STABLE_MYR` = 1400. Tests: `quiet_thick_crust_becomes_craton_on_time_at_any_step`,
+  `disturbed_or_thin_crust_does_not_become_craton`, `eruptions_and_margins_are_tectonothermal_events`.
 
 ## Cause (measured)
 `core_frac` is an equilibrium between advection churn at coasts and `regularize` repair, at ≈ 0.74 after
@@ -65,23 +79,23 @@ Back-arc stretching (R27), accretion geometry and collision welding are steady a
 - **R7 aggregate:** 0.841 → 0.893 at 400 Myr and 0.846 → 0.872 at 2000 Myr; no hard failures.
 
 ## Test (`tests/continent_shape.rs`)
-- Compactness is R9's four-seed mean core share at 1, 2 and 3 Gyr, against the 0.70 floor.
-- Thin strips: the four-seed mean thin share at 1, 2 and 3 Gyr below 0.042, and every world below 0.05
-  (top of ETOPO1 on the same mesh). This replaced terraforge's single maximum after that failed with the
-  plateau fix (0.04244 at 2000 Myr).
-- The old `terraforge min_spacing >= 200 Myr` check is replaced by pooled statistics over the four seeds:
-  - mean spacing 400–900 Myr;
-  - at most 0.2 of spacings under 200 Myr;
-  - at least 4 spacings.
-- The cadence bounds come from Earth's record and were fixed before any run was looked at.
-- Area, tenure, assembled-share and fatness checks stay on terraforge.
-- Old and new readings of every changed check, on master, on the cratons alone and on 0.16.14, are in
-  note §0.2. Master fails every new check; 0.16.14 passes all of them.
+- Compactness: the four-seed mean core share at 1, 2 and 3 Gyr above 0.70 (R9), and every world at
+  least 0.65.
+- Thin strips: the four-seed mean thin share below 0.042, and every world below 0.05 (top of ETOPO1 on
+  the same mesh).
+- Area drift below 0.02 on every world.
+- Cadence over eight seeds × 3 Gyr: 0.80–1.95 assemblies per Gyr per seed (excluding the starting one),
+  at least four spacings, at most a fifth under 200 Myr.
+- Tenure, assembled-share and fatness checks stay on terraforge.
+- Old and new forms of every changed check, and their readings on master, 66e3ba2 and 0.16.14, are in
+  note §0.3. The final form was run once, at 1c20e12, and passed (4m34 locally).
 
-## Left
-- R7 regressed against the cratons alone (2000 Myr 0.870 → 0.829, 400 Myr 0.866 → 0.854), and kepler's
-  coast is below the 250 m floor (216 m). Breakdown in note §0.3.
-- Plateau crust is still 34 % of interact's new continental cells, above Earth's ≈ 22 %.
-- Cratonization is in the research queue.
+## Left (reassessment list)
+- Theta breaks both per-world bounds at 3 Gyr (core 0.640, thin 0.052); not a shape-checked seed.
+- Relief gate: three coast-band misses at 400 Myr (master two). R7 at 400 Myr 0.867 with 4 fails
+  (master 0.897 with 2), mostly kepler's climate.
+- Alpha's starting supercontinent lasts 280 Myr (master 210).
+- Craton share 15 % at 3 Gyr; starting the craton clock from the initial craton ages is a candidate.
+- Plateau and terrane docking from the downgoing plate: research item.
 - On rebase after R9, R25 or R29: re-run `compactness_trace` (16 seeds) and `supercontinent_cycle`
   (8 seeds).
