@@ -79,7 +79,12 @@ it("reads and moves the view in true coordinates", () => {
   expect(viewBounds()).toEqual([160, -90, 520, 90]);
   Object.assign(edges, { west: 170, south: 60, east: 190, north: 75 });
   expect(viewBounds()).toEqual([170, 60, 190, 75]);
-  expect(viewCrop()).toEqual([170, 60, 180, 75]);
+  expect(viewCrop()).toEqual([170, 60, 190, 75]);
+  Object.assign(edges, { west: -540, east: -190 });
+  expect(viewCrop()).toEqual([-180, 60, 170, 75]);
+  Object.assign(edges, { west: 25, east: 385 });
+  expect(viewCrop()).toEqual([-180, 60, 180, 75]);
+  Object.assign(edges, { west: 170, south: 60, east: 190, north: 75 });
   expect(viewCenter()![1]).toBeCloseTo(72, 9);
   flyTo(30, 80);
   expect(flown.mock.lastCall![0]).toMatchObject({ center: toMap([30, 80]), zoom: 4 });

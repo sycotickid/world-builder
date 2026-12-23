@@ -13,11 +13,14 @@ pub fn tile_y_to_lat(y: f64, z: u8) -> f64 {
     math::atan(math::sinh(n)).to_degrees()
 }
 
-/// How the rows of a tile pyramid map to latitude. Columns are the same in both.
+/// How the rows of a tile pyramid map to latitude. Columns are the same in all.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TileGrid {
-    /// Web Mercator (XYZ): the square world ends at ±85.05°.
+    /// Web Mercator (XYZ) for the globe: the square world ends at ±85.05°, and rows near its
+    /// ends blend into the color of the pole caps (`render::pole_pixel`).
     #[default]
+    Globe,
+    /// Web Mercator (XYZ) for the 2D map: real pixels up to ±85.05°.
     Mercator,
     /// Rows linear in latitude, at the equator's scale. The world, pole to pole, is the middle
     /// half of the square pyramid; rows beyond a pole repeat the pole. The map draws these tiles
@@ -30,7 +33,7 @@ impl TileGrid {
     /// Latitude (degrees) of the northern edge of tile row `y` at zoom `z`.
     pub fn row_lat(self, y: f64, z: u8) -> f64 {
         match self {
-            Self::Mercator => tile_y_to_lat(y, z),
+            Self::Globe | Self::Mercator => tile_y_to_lat(y, z),
             Self::Equirectangular => (180.0 - 360.0 * y / f64::from(1u32 << z)).clamp(-90.0, 90.0),
         }
     }
@@ -39,7 +42,7 @@ impl TileGrid {
     pub fn lat_row(self, lat: f64, z: u8) -> f64 {
         let n = f64::from(1u32 << z);
         match self {
-            Self::Mercator => {
+            Self::Globe | Self::Mercator => {
                 let lat = lat.clamp(-85.0511, 85.0511).to_radians();
                 (1.0 - math::ln(math::tan(lat) + 1.0 / math::cos(lat)) / math::PI) * 0.5 * n
             }
@@ -57,7 +60,7 @@ impl TileGrid {
     /// tiles the ground scale is the same on every row, so the heights carry the inverse.
     pub fn dem_scale(self, lat: f64) -> f64 {
         match self {
-            Self::Mercator => 1.0,
+            Self::Globe | Self::Mercator => 1.0,
             Self::Equirectangular => 1.0 / math::cosh(lat.to_radians()),
         }
     }

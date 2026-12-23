@@ -659,7 +659,7 @@ export type AddProtocolFn = (
 export function registerMockProtocol(addProtocol: AddProtocolFn): void {
   addProtocol("mock", async (params, abort) => {
     const [path = "", query] = params.url.replace(/^mock:\/\//, "").split("?");
-    const grid = query === "grid=equirectangular" ? "equirectangular" : "mercator";
+    const grid = query === "grid=equirectangular" ? "equirectangular" : "globe";
     const parts = path.split("/");
     const [worldId = "none", layer = "test", zs = "0", xs = "0", ys = "0"] = parts;
     const data = await renderTile(worldId, decodeURIComponent(layer), grid, Number(zs), Number(xs), Number(ys.replace(/\..*$/, "")), abort.signal);

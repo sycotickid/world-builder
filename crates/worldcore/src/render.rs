@@ -705,10 +705,10 @@ pub fn render_tile_with(
     size: u32,
     detail: Option<&dyn ElevationDetail>,
 ) -> Vec<u8> {
-    render_grid_tile(world, TileGrid::Mercator, layer, z, x, y, size, detail)
+    render_grid_tile(world, TileGrid::Globe, layer, z, x, y, size, detail)
 }
 
-/// [`render_tile_with`] for a tile of either grid.
+/// [`render_tile_with`] for a tile of any grid.
 #[allow(clippy::too_many_arguments)]
 pub fn render_grid_tile(
     world: &World,
@@ -729,8 +729,11 @@ pub fn render_grid_tile(
         tile::tile_y_to_lat(f64::from(y), z),
         tile::tile_y_to_lat(f64::from(y) + 1.0, z),
     );
-    let north = (north_edge > POLE_BLEND_START_DEG).then(|| pole_pixel(world, layer, true));
-    let south = (south_edge < -POLE_BLEND_START_DEG).then(|| pole_pixel(world, layer, false));
+    let blend = grid == TileGrid::Globe;
+    let north =
+        (blend && north_edge > POLE_BLEND_START_DEG).then(|| pole_pixel(world, layer, true));
+    let south =
+        (blend && south_edge < -POLE_BLEND_START_DEG).then(|| pole_pixel(world, layer, false));
     let rows: Vec<Vec<u8>> = (0..size)
         .into_par_iter()
         .map(|py| {
@@ -873,6 +876,25 @@ mod pole_tests {
                 }
             }
         }
+        // The 2D map's tiles have no caps: real pixels up to the edge, equal elsewhere.
+        let flat = render_grid_tile(&w, TileGrid::Mercator, Layer::Elevation, 1, 0, 0, 64, None);
+        let globe = render_tile(&w, Layer::Elevation, 1, 0, 0, 64);
+        let mut s = Sampler::new(&w);
+        for py in 0..64usize {
+            let lat = tile::tile_y_to_lat((py as f64 + 0.5) / 64.0, 1);
+            let row = py * 256..(py + 1) * 256;
+            for px in 0..64usize {
+                let p = math::from_lat_lon(lat, tile::tile_x_to_lon((px as f64 + 0.5) / 64.0, 1));
+                assert_eq!(
+                    flat[row.clone()][px * 4..px * 4 + 4],
+                    s.pixel(Layer::Elevation, p)
+                );
+            }
+            if lat < POLE_BLEND_START_DEG {
+                assert_eq!(flat[row.clone()], globe[row]);
+            }
+        }
+        assert_ne!(flat, globe);
         // Equatorial tiles are untouched by the blend.
         let a = render_tile(&w, Layer::Elevation, 2, 1, 1, 32);
         let mut s = Sampler::new(&w);

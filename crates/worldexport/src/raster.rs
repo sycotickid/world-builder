@@ -3,7 +3,7 @@
 use rayon::prelude::*;
 use std::sync::Arc;
 use worldcore::math::{self, Vec3};
-use worldcore::project::Projection;
+use worldcore::project::{MERCATOR_MAX_LAT, Projection};
 
 use worldcore::detail_view::{self, DetailCoverage, KnownPatches, StreamingDetail};
 use worldcore::render::{ElevationDetail, Layer, Sampler};
@@ -385,11 +385,42 @@ impl RasterSpec {
     }
 }
 
-/// Normalised crop rectangle covering the lat/lon box `[west, south, east, north]`
-/// (degrees) in `projection`, found by projecting a dense sample of the box.
-pub fn crop_from_bounds(projection: Projection, bounds: [f64; 4]) -> Option<[f64; 4]> {
-    let [w, s, e, n] = bounds;
+/// Whether the lat/lon box runs across the edges of an image cut along the 180° meridian, so
+/// that no single crop of that image shows it. A box of 360° or more is the whole width.
+pub fn crop_crosses_seam(projection: Projection, bounds: [f64; 4]) -> bool {
+    let (w, e) = seam_lons(bounds);
+    projection.has_seam() && e > 180.0 && e - w < 360.0
+}
+
+/// West in [-180, 180) and east beyond it, of a box in any turn (unchanged within ±180°).
+fn seam_lons([w, _, e, _]: [f64; 4]) -> (f64, f64) {
     let e = if e < w { e + 360.0 } else { e };
+    let turns = ((w + 180.0) / 360.0).floor() * 360.0;
+    if turns == 0.0 {
+        (w, e)
+    } else {
+        (w - turns, e - turns)
+    }
+}
+
+/// Normalised crop rectangle covering the lat/lon box `[west, south, east, north]`
+/// (degrees) in `projection`, found by projecting a dense sample of the box. An east edge of
+/// 180° is the east edge of the image. `None` where nothing of the box can be shown, or the
+/// image's seam cuts it ([`crop_crosses_seam`]).
+pub fn crop_from_bounds(projection: Projection, bounds: [f64; 4]) -> Option<[f64; 4]> {
+    let [_, mut s, _, mut n] = bounds;
+    let (mut w, mut e) = seam_lons(bounds);
+    let seam = projection.has_seam();
+    if seam && e - w >= 360.0 {
+        (w, e) = (-180.0, 180.0);
+    }
+    if crop_crosses_seam(projection, [w, s, e, n]) {
+        return None;
+    }
+    if projection == Projection::Mercator {
+        s = s.max(-MERCATOR_MAX_LAT);
+        n = n.min(MERCATOR_MAX_LAT);
+    }
     let mut r = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
     let k = 64;
     for i in 0..=k {
@@ -397,6 +428,14 @@ pub fn crop_from_bounds(projection: Projection, bounds: [f64; 4]) -> Option<[f64
             let lat = s + (n - s) * f64::from(i) / f64::from(k);
             let lon = w + (e - w) * f64::from(j) / f64::from(k);
             if let Some((x, y)) = projection.forward(lat, lon) {
+                // `forward` puts 180° on the west edge; these images are symmetric.
+                let east_edge = seam && (lon >= 180.0 || (e == 180.0 && j == k));
+                let (x, y) = if east_edge {
+                    let west_x = projection.forward(lat, -180.0)?.0;
+                    (1.0 - west_x, y)
+                } else {
+                    (x, y)
+                };
                 r = [r[0].min(x), r[1].min(y), r[2].max(x), r[3].max(y)];
             }
         }
@@ -553,6 +592,100 @@ mod tests {
             serde_json::json!({"type": "heightmap", "raster": raster, "format": "r32"}),
         )
         .expect("request")
+    }
+
+    /// Crops against the 180° meridian keep their size and side of the image.
+    #[test]
+    fn crops_reach_both_edges_of_the_image() {
+        use Projection::{Equirectangular, Mercator, Mollweide, Robinson};
+        let near = |a: Option<[f64; 4]>, b: [f64; 4]| {
+            let a = a.expect("crop");
+            assert!(
+                a.iter().zip(b).all(|(p, q)| (p - q).abs() < 1e-9),
+                "{a:?} {b:?}"
+            );
+        };
+        let crop = crop_from_bounds;
+        let x = |lon: f64| (lon + 180.0) / 360.0;
+        near(
+            crop(Equirectangular, [160.0, 0.0, 180.0, 45.0]),
+            [x(160.0), 0.25, 1.0, 0.5],
+        );
+        near(
+            crop(Equirectangular, [-180.0, 0.0, -170.0, 45.0]),
+            [0.0, 0.25, x(-170.0), 0.5],
+        );
+        near(
+            crop(Equirectangular, [180.0, 0.0, 190.0, 45.0]),
+            [0.0, 0.25, x(-170.0), 0.5],
+        );
+        for (projection, lat) in [
+            (Equirectangular, 90.0),
+            (Mercator, 90.0),
+            (Robinson, 90.0),
+            (Mollweide, 90.0),
+        ] {
+            for (w, e) in [(-180.0, 180.0), (25.0, 385.0)] {
+                near(crop(projection, [w, -lat, e, lat]), [0.0, 0.0, 1.0, 1.0]);
+            }
+            let half = crop(projection, [100.0, -10.0, 180.0, 10.0]).expect("east half");
+            assert!(half[0] > 0.7 && half[2] > 0.999, "{projection:?} {half:?}");
+        }
+        assert_eq!(
+            crop(Equirectangular, [-180.0, -90.0, 180.0, 90.0]),
+            Some([0.0, 0.0, 1.0, 1.0]),
+            "exactly the uncropped image, so that its edges still meet"
+        );
+        for crossing in [[170.0, 0.0, 190.0, 10.0], [170.0, 0.0, -170.0, 10.0]] {
+            assert!(crop_crosses_seam(Equirectangular, crossing));
+            assert_eq!(crop(Equirectangular, crossing), None);
+        }
+        let above = Projection::Orthographic {
+            lat0: 0.0,
+            lon0: 180.0,
+        };
+        assert!(crop(above, [170.0, 0.0, 190.0, 10.0]).is_some());
+    }
+
+    /// The two halves of an area across 180° are the pixels of the same area drawn whole.
+    #[test]
+    fn halves_of_a_crossing_crop_join() {
+        let w = world();
+        let render = |bounds: [f64; 4], width: u32| {
+            let crop = crop_from_bounds(Projection::Equirectangular, bounds);
+            assert!(crop.is_some());
+            let mut rows = Vec::new();
+            render_projected(
+                &w,
+                Layer::Elevation,
+                Projection::Equirectangular,
+                width,
+                20,
+                crop,
+                |_, r| {
+                    rows.extend_from_slice(r);
+                    Ok(())
+                },
+            )
+            .expect("render");
+            rows
+        };
+        let (west, east) = (
+            render([170.0, 0.0, 180.0, 20.0], 10),
+            render([-180.0, 0.0, -170.0, 20.0], 10),
+        );
+        let mut sampler = Sampler::new(&w);
+        for py in 0..20usize {
+            for px in 0..20usize {
+                let (lat, lon) = (19.5 - py as f64, 170.5 + px as f64);
+                let want = sampler.pixel(Layer::Elevation, math::from_lat_lon(lat, lon));
+                let half = if px < 10 { &west } else { &east };
+                let at = (py * 10 + px % 10) * 4;
+                for c in 0..4 {
+                    assert!(half[at + c].abs_diff(want[c]) <= 1, "{lat} {lon}");
+                }
+            }
+        }
     }
 
     fn tallied() -> usize {

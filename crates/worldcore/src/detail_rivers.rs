@@ -545,10 +545,10 @@ pub fn tile_rivers(
     x: u32,
     y: u32,
 ) -> (Vec<RiverFeature>, BTreeMap<PatchId, Vec3>) {
-    grid_tile_rivers(world, detail, coarse, TileGrid::Mercator, z, x, y)
+    grid_tile_rivers(world, detail, coarse, TileGrid::Globe, z, x, y)
 }
 
-/// [`tile_rivers`] for a tile of either grid.
+/// [`tile_rivers`] for a tile of any grid.
 pub fn grid_tile_rivers(
     world: &World,
     detail: Option<(&DetailParams, &PatchSet, f64)>,
@@ -1038,12 +1038,12 @@ mod tests {
     fn cells_partition_tiles() {
         // Every cell centre of a region falls in exactly one of four sibling tiles.
         let grid = CubeGrid::new(6371.0, 40.0);
-        let parent = tile_cells(&grid, &Bounds::new(TileGrid::Mercator, 3, 4, 2));
+        let parent = tile_cells(&grid, &Bounds::new(TileGrid::Globe, 3, 4, 2));
         let mut kids: Vec<Cell> = Vec::new();
         for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
             kids.extend(tile_cells(
                 &grid,
-                &Bounds::new(TileGrid::Mercator, 4, 8 + dx, 4 + dy),
+                &Bounds::new(TileGrid::Globe, 4, 8 + dx, 4 + dy),
             ));
         }
         kids.sort_unstable();

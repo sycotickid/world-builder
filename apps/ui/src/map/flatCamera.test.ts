@@ -116,11 +116,31 @@ it("leaves longitude free, stops at the poles, and limits turning and tilting to
 it("removes tiles of the other grid before the projection changes, and only then", () => {
   const map = new FakeMap({ width: 1600, height: 800 });
   map.terrain = { source: "dem" };
-  map.show("mercator")();
+  map.show("globe")();
   expect(map.terrainRemovedDuring).toEqual([]);
-  map.show("equirectangular")();
-  expect(map.terrainRemovedDuring).toEqual(["mercator"]);
-  map.terrain = { source: "dem" };
-  map.show("globe");
-  expect(map.terrainRemovedDuring).toEqual(["mercator", "mercator"]);
+  for (const projection of ["mercator", "equirectangular", "mercator", "globe"] as const) {
+    map.terrain = { source: "dem" };
+    map.show(projection)();
+    expect(map.terrain).toBeNull();
+  }
+  expect(map.terrainRemovedDuring).toEqual(["globe", "mercator", "mercator", "mercator"]);
+});
+
+it("goes back to the asked zoom when a turned view turns back", () => {
+  const map = new FakeMap({ width: 1600, height: 800 });
+  map.show("equirectangular");
+  const full = fullZoom(map.size);
+  map.bearing = 60;
+  map.fire("rotate");
+  expect(map.zoom).toBeGreaterThan(full + 0.5);
+  map.jumpTo({ center: [10, 0] });
+  map.bearing = 0;
+  map.fire("rotate");
+  expect(map.zoom).toBeCloseTo(full, 6);
+  map.bearing = 60;
+  map.fire("rotate");
+  map.jumpTo({ zoom: 5 });
+  map.bearing = 0;
+  map.fire("rotate");
+  expect(map.zoom).toBe(5);
 });

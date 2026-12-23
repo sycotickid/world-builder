@@ -43,8 +43,14 @@ export function applyProjection(map: MlMap, projection: MapProjection, sizeBefor
     return () => undefined;
   }
 
+  // A turned view is held closer than asked for; the asked zoom comes back as the view turns back.
+  let asked = 0;
+  let given: number | null = null;
   const limit: NonNullable<Parameters<MlMap["setTransformConstrain"]>[0]> = (at, zoom) => {
-    const view = limitView(projection, sizeOf(map), at.lat, Math.min(zoom ?? map.getZoom(), map.getMaxZoom()), map.getBearing());
+    const wanted = zoom ?? map.getZoom();
+    if (wanted !== given) asked = wanted;
+    const view = limitView(projection, sizeOf(map), at.lat, Math.min(asked, map.getMaxZoom()), map.getBearing());
+    given = view.zoom;
     const allowed = map.getCenter();
     allowed.lng = at.lng;
     allowed.lat = view.mapLat;

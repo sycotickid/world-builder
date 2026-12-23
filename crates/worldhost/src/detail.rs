@@ -631,7 +631,7 @@ impl DetailService {
         y: u32,
         detail: bool,
     ) -> Vec<u8> {
-        self.render_grid_rivers(world_id, world, TileGrid::Mercator, z, x, y, detail)
+        self.render_grid_rivers(world_id, world, TileGrid::Globe, z, x, y, detail)
     }
 
     /// [`Self::render_rivers`] for a tile of either grid.
@@ -705,7 +705,7 @@ impl DetailService {
         y: u32,
         size: u32,
     ) -> Option<Vec<u8>> {
-        self.render_grid_tile(world_id, world, TileGrid::Mercator, layer, z, x, y, size)
+        self.render_grid_tile(world_id, world, TileGrid::Globe, layer, z, x, y, size)
     }
 
     /// [`Self::render_tile`] for a tile of either grid.

@@ -46,8 +46,9 @@ A true latitude φ is handed to MapLibre as the *map latitude* whose Mercator ro
 - `map/mapCoords.ts` is the one place where coordinates are converted (`toMap`, `fromMap`, `toMapData`). Everything outside `apps/ui/src/map` works in true longitude and latitude.
 - `map/slots.ts` keeps the true GeoJSON of every source and converts it again when the projection changes.
 - The engine renders tiles with the same rows for `?grid=equirectangular` (`worldcore::tile::TileGrid`): rasters, DEM and river tiles, with or without detail erosion. Without it, tiles are byte for byte what they were, so goldens and the engine version are unchanged.
+- The Mercator map asks for `?grid=mercator`. The globe's tiles blend into one color per pole from 80.5° on, which gives the globe clean pole caps (SPEC §7.4) but would show as smeared bands along the top and bottom of a flat map. The Mercator grid has the same rows without that blend.
 - MapLibre shades slopes and scales 3D terrain by the cosine of the latitude it knows. DEM tiles of the equirectangular grid therefore carry heights × sech φ (φ in radians), which cancels it.
-- Tiled sources of the other grid are removed *before* `setProjection`. MapLibre's image queue stalls when a source disappears just after it started reloading.
+- Each projection has its own tiles, so tiled sources of the other grids are removed *before* `setProjection`. MapLibre's image queue stalls when a source disappears just after it started reloading.
 
 ### Stretch
 
@@ -55,15 +56,15 @@ At full view rows are scaled by `2 · height / width`. This eases (smoothstep) t
 
 `installStretch` wraps `_calcMatrices` of MapLibre's Mercator transform and scales the rows about the center in every matrix, forward and inverse. Drawing, tile choice, `project`, `unproject` and picking all read those matrices, so they agree. Lines are widened in map space, so `installEvenLineWidths` adds one factor to the line vertex shaders to take the stretch out again. Circles use viewport alignment.
 
-These are MapLibre internals. `stretch.test.ts` checks the installed version for every name and shader pattern used, so an upgrade that changes them fails the tests instead of the map.
+These are MapLibre internals. `stretch.test.ts` checks the installed version for the names and shader patterns used, and `maplibre-gl` is pinned to that exact version, so an upgrade is a deliberate step that these tests guard.
 
 ### Limits
 
-`map/flatCamera.ts` sets the limits through `setTransformConstrain`, `setMinZoom` and `setMaxPitch`. World copies stay on, which is what makes the map revolve. Switching between maps keeps the place, and a full view stays full, also when the window changes size.
+`map/flatCamera.ts` sets the limits through `setTransformConstrain`, `setMinZoom` and `setMaxPitch`. World copies stay on, which is what makes the map revolve. Turning a zoomed-out map zooms it in as far as needed; turning it back restores the zoom that was asked for. Switching between maps keeps the place, and a full view stays full, also when the window changes size.
 
 ### Longitudes
 
-Clicks are wrapped to ±180°. While drawing or measuring, each new point continues from the one before, so a line crosses 180° the short way. The export crop of a view showing the whole world is −180° to 180°.
+Clicks are wrapped to ±180°. While drawing or measuring, each new point continues from the one before, so a line crosses 180° the short way. The export crop is the view with its true extent. An export crop cannot cross 180°, so for a view that does, the export dialog offers the parts on each side. A view showing the whole world gives −180° to 180°, wherever it is centered.
 
 ### Scale bar
 
@@ -74,4 +75,5 @@ MapLibre's scale bar assumes Earth's radius and Mercator rows. `map/scaleBar.ts`
 - An equirectangular map widens places near the poles; that is the projection. East–west slopes there are shaded as drawn, so weaker than on the globe.
 - Between full view and two zoom levels in, the equirectangular map's proportions change slightly with zoom in windows that are not 2:1.
 - Fully zoomed out a 2D map cannot be tilted, or turned without zooming in, because the view would then show some places twice. When tilted, background can show beyond the poles.
+- With 3D terrain on, heights are scaled exactly at the center of the view only: MapLibre uses the ground scale of the center latitude for the whole view.
 - With 3D terrain on, lines keep the stretch in their width while zoomed out.

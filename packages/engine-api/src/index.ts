@@ -509,10 +509,11 @@ export interface EngineAPI {
 export type LayerId = string;
 
 /**
- * How tile rows map to latitude: Web Mercator, or linear in latitude with the world, pole to pole, in
- * the middle half of the square pyramid (`worldcore::tile::TileGrid`; docs/design/2d-maps.md).
+ * Tiles for each projection of the map (`worldcore::tile::TileGrid`; docs/design/2d-maps.md): Web
+ * Mercator rows whose ends blend into the globe's pole caps, the same rows without that, or rows
+ * linear in latitude with the world, pole to pole, in the middle half of the square pyramid.
  */
-export type TileGrid = "mercator" | "equirectangular";
+export type TileGrid = "globe" | "mercator" | "equirectangular";
 
 export interface TileDetail {
   on: boolean;

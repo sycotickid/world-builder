@@ -18,12 +18,12 @@ export function setShownProjection(projection: MapProjection): void {
 
 export const isFlat = (projection: MapProjection): projection is FlatProjection => projection !== "globe";
 
-/** Rows of the tiles a projection draws. */
-export const tileGrid = (projection: MapProjection): TileGrid => (projection === "equirectangular" ? "equirectangular" : "mercator");
+/** The tiles a projection draws. */
+export const tileGrid = (projection: MapProjection): TileGrid => projection;
 
 /** Source limits keeping MapLibre from asking for tiles beyond the poles (a hair inside them). */
 export function gridBounds(grid: TileGrid): { bounds?: [number, number, number, number] } {
-  if (grid === "mercator") return {};
+  if (grid !== "equirectangular") return {};
   const pole = toMapLat("equirectangular", 90) - 1e-4;
   return { bounds: [-180, -pole, 180, pole] };
 }
@@ -52,7 +52,7 @@ function convertGeometry<G extends GeoJSON.Geometry | null>(g: G): G {
 
 /** GeoJSON in true coordinates → what MapLibre is given (the same object where nothing changes). */
 export function toMapData<T extends GeoJSON.FeatureCollection | GeoJSON.Feature>(data: T): T {
-  if (tileGrid(shown) === "mercator") return data;
+  if (shown !== "equirectangular") return data;
   if (data.type === "Feature") return { ...data, geometry: convertGeometry(data.geometry) };
   return { ...data, features: data.features.map((f) => ({ ...f, geometry: convertGeometry(f.geometry) })) };
 }

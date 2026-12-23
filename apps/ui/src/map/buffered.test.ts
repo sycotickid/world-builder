@@ -25,9 +25,10 @@ class FakeMap {
 describe("tiles of the two grids", () => {
   afterEach(() => vi.useRealTimers());
 
-  it("asks for equirectangular rows in the tile URL and leaves Mercator URLs unchanged", () => {
+  it("names the grid of the 2D maps in the tile URL and leaves globe URLs unchanged", () => {
     expect(tileQuery()).toBe("");
-    expect(tileQuery(undefined, "mercator")).toBe("");
+    expect(tileQuery(undefined, "globe")).toBe("");
+    expect(tileQuery(undefined, "mercator")).toBe("?grid=mercator");
     expect(tileQuery(undefined, "equirectangular")).toBe("?grid=equirectangular");
     expect(tileQuery({ on: true, version: 3 }, "equirectangular")).toBe("?detail=1&v=3&grid=equirectangular");
   });

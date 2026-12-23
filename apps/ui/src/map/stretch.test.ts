@@ -51,13 +51,33 @@ it("scales rows about the center in every matrix, inverses included, once per ca
 const dist = readFileSync(createRequire(import.meta.url).resolve("maplibre-gl").replace(/[^/\\]+$/, "maplibre-gl.js"), "utf8");
 
 it("finds the MapLibre internals it relies on in the installed version", () => {
-  const transform = dist.slice(dist.indexOf("this._mercatorMatrix=") - 3000, dist.indexOf("this._mercatorMatrix=") + 4000);
-  expect(transform).toContain("_calcMatrices(){");
+  const at = dist.indexOf("this._mercatorMatrix=");
+  const transform = dist.slice(dist.lastIndexOf("class ", at), at + 4000);
+  expect(transform.match(/_calcMatrices\(\)\{/g)).toHaveLength(1);
+  // The shared helper calls the method anew for every camera change, so a wrapped one is used.
+  expect(transform).toContain("calcMatrices:()=>this._calcMatrices()");
+  for (const setter of ["zoom", "center", "pitch", "bearing"]) {
+    const name = setter[0]!.toUpperCase() + setter.slice(1);
+    expect(transform).toContain(`set${name}(`);
+    expect(transform).toContain(`this._helper.set${name}(`);
+  }
   for (const key of ["_mercatorMatrix", "_cameraPosition", ...FORWARD_MATRICES, ...INVERSE_MATRICES]) expect(transform).toContain(`this.${key}=`);
   // Five line shaders: plain, dashed, patterned, gradient, dashed gradient.
-  expect(dist.match(LINE_WIDENING)).toHaveLength(5);
+  const shaders = dist.split(/["'`]/).filter((text) => text.search(LINE_WIDENING) >= 0);
+  expect(shaders).toHaveLength(5);
+  for (const shader of shaders) {
+    const main = shader.indexOf("void main(");
+    expect(shader.indexOf("uniform vec2 u_units_to_pixels;")).toBeGreaterThanOrEqual(0);
+    expect(shader.indexOf("uniform vec2 u_units_to_pixels;")).toBeLessThan(main);
+    expect(evenLineWidths(shader)).toContain("dist * vec2(1.0, rowUnstretch()) / u_ratio");
+  }
+  expect(dist).toContain("u_units_to_pixels:[1/");
+  expect(dist).toMatch(/uniform mat4 u_projection_matrix;/);
   expect(dist).toContain("#define PROJECTION_MERCATOR");
   expect(dist).toContain("#define TERRAIN3D");
+  expect(dist).toContain("setTransformConstrain(");
+  // A new limit is applied at once (flatCamera.ts relies on it after turns).
+  expect(dist).toMatch(/setConstrainOverride\(\w\)\{[^}]*this\.constrainInternal\(\)/);
 });
 
 it("evens out line widths in line shaders only", () => {

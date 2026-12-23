@@ -225,7 +225,8 @@ export function crossesAntimeridian([west, , east]: Bounds): boolean {
 /** A box as export crops: itself, or its parts west and east of the 180° meridian. */
 export function exportParts(bounds: Bounds): { label: string; bounds: Bounds }[] {
   if (!crossesAntimeridian(bounds)) return [{ label: "", bounds }];
-  const [west, south, east, north] = normalizeBounds(bounds);
+  const [west, , east] = normalizeBounds(bounds);
+  const [, south, , north] = bounds;
   return [
     { label: "west of 180°", bounds: [west, south, 180, north] },
     { label: "east of 180°", bounds: [-180, south, round(east - 360, 4), north] },

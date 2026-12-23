@@ -209,6 +209,17 @@ impl Projection {
         )
     }
 
+    /// Whether the image is cut along the 180° meridian, its west and east edges.
+    pub fn has_seam(&self) -> bool {
+        matches!(
+            self,
+            Projection::Equirectangular
+                | Projection::Mercator
+                | Projection::Robinson
+                | Projection::Mollweide
+        )
+    }
+
     /// Projects latitude/longitude (degrees) to normalised image coordinates, or `None`
     /// when the point is outside the projection's domain.
     pub fn forward(&self, lat: f64, lon: f64) -> Option<(f64, f64)> {

@@ -315,6 +315,22 @@ describe("export dialog high-detail row", () => {
     expect(button("Export").disabled).toBe(false);
   });
 
+  it("offers both sides, at their full height, when the crop comes from a view across the antimeridian", async () => {
+    setMapInstance({ getBounds: () => ({ getWest: () => 530, getSouth: () => -90, getEast: () => 560, getNorth: () => 90 }) } as unknown as MlMap);
+    useStore.getState().setExport({ ...fine, crop: undefined, outPath: "/tmp/h.png" });
+    act(() => root.render(<ExportPanel />));
+    const toggle = [...container.querySelectorAll("label")].find((label) => label.textContent?.includes("Crop to current map view"))!;
+    await act(async () => toggle.querySelector("input")!.click());
+    expect(useStore.getState().exportDraft.crop).toEqual([170, -90, 200, 90]);
+    expect(button("Export").disabled).toBe(true);
+    await click("Crop to the part west of 180°");
+    expect(useStore.getState().exportDraft.crop).toEqual([170, -90, 180, 90]);
+    expect(button("Export").disabled).toBe(false);
+    await act(async () => useStore.getState().setExport({ crop: [170, -90, 200, 90] }));
+    await click("Crop to the part east of 180°");
+    expect(useStore.getState().exportDraft.crop).toEqual([-180, -90, -160, 90]);
+  });
+
   it("exports an area across the antimeridian as its two sides", async () => {
     const across: [number, number, number, number] = [179.8, 10, 180.2, 10.2];
     useStore.setState({ detailRegions: [region({ state: "ready", bounds: across })] });

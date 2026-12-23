@@ -24,7 +24,7 @@ pub type RouteError = (TileError, String);
 pub struct TileOptions {
     /// Detail erosion (`detail=1`).
     pub detail: bool,
-    /// Tile rows: Web Mercator, or `grid=equirectangular`.
+    /// Tile rows: the globe's, `grid=mercator` or `grid=equirectangular`.
     pub grid: TileGrid,
 }
 
@@ -35,8 +35,10 @@ impl TileOptions {
             detail: has("detail=1"),
             grid: if has("grid=equirectangular") {
                 TileGrid::Equirectangular
-            } else {
+            } else if has("grid=mercator") {
                 TileGrid::Mercator
+            } else {
+                TileGrid::Globe
             },
         }
     }
@@ -215,7 +217,11 @@ mod tests {
         let both = TileOptions::parse("detail=1&v=7&grid=equirectangular");
         assert!(both.detail && both.grid == TileGrid::Equirectangular);
         let plain = TileOptions::parse("v=7&grid=other");
-        assert!(!plain.detail && plain.grid == TileGrid::Mercator);
+        assert!(!plain.detail && plain.grid == TileGrid::Globe);
+        assert_eq!(
+            TileOptions::parse("grid=mercator&detail=1").grid,
+            TileGrid::Mercator
+        );
     }
 
     #[test]

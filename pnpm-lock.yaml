@@ -26,7 +26,7 @@ importers:
         specifier: workspace:*
         version: link:../../packages/engine-api
       maplibre-gl:
-        specifier: ^5.24.2
+        specifier: 5.24.2
         version: 5.24.2
       react:
         specifier: ^19.3.1

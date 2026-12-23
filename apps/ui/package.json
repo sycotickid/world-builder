@@ -16,7 +16,7 @@
     "@tauri-apps/plugin-process": "^2.4.0",
     "@tauri-apps/plugin-updater": "^2.14.1",
     "@terraforge/engine-api": "workspace:*",
-    "maplibre-gl": "^5.24.2",
+    "maplibre-gl": "5.24.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "zustand": "^5.1.0"

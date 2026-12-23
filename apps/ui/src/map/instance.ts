@@ -41,12 +41,15 @@ export function viewBounds(): [number, number, number, number] | null {
   return [round3(west), round3(b.south), round3(west + Math.min(360, b.east - b.west)), round3(b.north)];
 }
 
-/** The view clamped to [-180, 180] longitude, for export crops (which cannot cross the antimeridian). */
+/**
+ * The view as an export crop: `viewBounds`, which may cross the antimeridian (the export dialog then
+ * offers the parts on each side), or -180 to 180 where the whole world is in view.
+ */
 export function viewCrop(): [number, number, number, number] | null {
-  const b = viewEdges();
-  if (!b) return null;
-  const whole = b.east - b.west > 359.99;
-  return [whole ? -180 : round3(Math.max(-180, b.west)), round3(b.south), whole ? 180 : round3(Math.min(180, b.east)), round3(b.north)];
+  const view = viewBounds();
+  if (!view) return null;
+  const [west, south, east, north] = view;
+  return east - west > 359.99 ? [-180, south, 180, north] : view;
 }
 
 export function flyTo(lon: number, lat: number, zoom?: number): void {
