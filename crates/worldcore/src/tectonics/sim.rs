@@ -252,9 +252,10 @@ const LOWER_CRUST_FLOW_MYR: f64 = 250.0;
 const IDLE_BELT_FLOW_MYR: f64 = 70.0;
 /// Relaxation time (Myr) of an arc's thick crust once subduction beneath it has stopped.
 const RELIC_ARC_MYR: f64 = 45.0;
-/// Share of distal (far-field, flat-slab, retroarc) shortening a craton takes compared with
-/// ordinary continental crust: the thick, cold, depleted keel is far stronger, so the strain
-/// localizes in the mobile belts around it (Lenardic et al. 2003).
+/// Share of distal (far-field, flat-slab, retroarc) shortening a craton takes compared with a
+/// mobile belt (orogen or rift crust, weight 1): the thick, cold, depleted keel is far stronger,
+/// so the strain localizes in the belts around it (Lenardic et al. 2003). Ordinary continental
+/// crust takes a noise-patchy share from 0 to 1.
 const CRATON_WEAKNESS: f32 = 0.1;
 
 /// Oceanic crust thicker than this (km) in an arc is island-arc crust and counts as continental.

@@ -1,6 +1,6 @@
 # Handoff: R30 late-history continent compactness (`feature/r30-continent-compactness`)
 
-Status: rebased onto master 6cbb082 (engine 0.16.13) and released as **engine 0.16.14**, SPEC v0.4.24,
+Status: rebased onto master 6cbb082 (engine 0.16.13) and released as **engine 0.16.14**, SPEC v0.4.25,
 at commit 1c20e12 (1341c64 after the rebase onto 6cbb082) plus docs. The PR has had cold review 1 and warm review 1 and is not merged. The owner delegated the
 decisions; they are in `decisions.md` and in §6 of the note. Design note:
 `docs/research/r30-continent-compactness.md`. §0 has the numbers on the new base; the "Numbers" section
@@ -106,5 +106,9 @@ Back-arc stretching (R27), accretion geometry and collision welding are steady a
 - Craton share 15 % at 3 Gyr; every clock starts at zero, so a third of new craton appears just after
   1400 Myr. Starting the clock from the initial craton ages is a candidate.
 - Plateau and terrane docking from the downgoing plate: research item F11.
+- Assembled share: −0.076 ± 0.024 on the cycle 2 reviewer's 24 unused seeds, up on this PR's 16;
+  pooled −0.032 ± 0.020. Re-measure with R28.
+- `RESAMPLE_EVERY`, the shard check and notch filling count steps, not Myr; 5–10 Myr steps give
+  unrealistic peaks (≈ 40 km) on master too. The default 2 Myr step is unaffected.
 - On rebase after R9, R25 or R29: re-run `compactness_trace` (16 seeds) and `supercontinent_cycle`
   (8 seeds).

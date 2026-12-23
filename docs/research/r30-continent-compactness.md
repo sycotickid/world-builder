@@ -1,7 +1,7 @@
 # R30: why continents lose compactness late in history (`feature/r30-continent-compactness`)
 
 Status: measured on master 3bfb51b (engine 0.16.13), then rebased onto 6cbb082 (after the high-detail regions and single world map merges,
-which touch no tectonics) and released as engine 0.16.14, SPEC v0.4.24. The owner delegated the
+which touch no tectonics) and released as engine 0.16.14, SPEC v0.4.25. The owner delegated the
 decisions (§6). §0 has the numbers on the new base; §3–§5 were measured on the original base (master
 0.16.7) and are kept for the diagnosis only.
 
@@ -13,7 +13,8 @@ formation, 0.16.14).
 ## 0. On master 0.16.13 → 0.16.14 (current numbers)
 
 Engine 0.16.14 has four changes in `tectonics/sim.rs`:
-1. **Strong cratons** (§4): craton crust takes a tenth of distal shortening, and neither distal
+1. **Strong cratons** (§4): craton crust takes a tenth of the distal shortening a mobile belt takes
+   (about a third of the ordinary-crust average, whose noise weight is 0 on ≈ 56 % of cells), and neither distal
    shortening nor the distal reach of a collision re-types it as orogen.
 2. **Forearc-only plateau joining** (§0.1): thick oceanic crust the arc did not build joins the arc
    only within one cell of the convergent boundary.
@@ -50,6 +51,12 @@ as the arc-defect build so that the correction is visible.
 - **Held-out seeds** nova, quill, ember and juniper, never used for tuning, core at 1/2/3 Gyr:
   master 0.722 / 0.702 / 0.706 (22 of 80 samples below 0.70); arcs restored 0.755 / 0.744 / 0.722 (5 of 80 samples below 0.70); 0.16.14
   0.755 / 0.747 / 0.732 (0 of 80).
+- **Reviewer's independent check** (cycle 2 cold review): 24 seeds unused by this PR, 3 Gyr, paired against master. Core over 2–3 Gyr 0.704 →
+  0.727 (+0.023 ± 0.004), thin share 0.0418 → 0.0386, worlds with core below 0.70 at 3 Gyr 12 of 24
+  → 0 of 24.
+- **Watch item: assembled share.** On those 24 seeds the share of time spent assembled fell 0.185 →
+  0.109 (−0.076 ± 0.024); on this PR's 16 seeds it rose. Pooled over 40 seeds the change is −0.032 ±
+  0.020: not established either way. To be re-measured with R28.
 
 **What each change does.** Strong cratons and restored arcs carry the improvement over master.
 Craton formation is kept for its physics, not for its effect on compactness:
@@ -172,24 +179,36 @@ that the clock moves with the crust (§0.3).
 
 ### 0.3 What the tests measure, and what changed
 
-Every `continent_shape` check below was changed in this PR, and the test changed in three rounds.
+Every `continent_shape` check below was changed in this PR. The test changed four times and failed
+four times along the way; each failure and change, in order:
 
 **History of the test.**
-1. **Four-seed form, bounds logged before the run.** Mean core and thin over terraforge, alpha,
-   kepler and beta, per-world core and thin bounds, area on all four, cadence 0.80–1.95 assemblies per
-   Gyr over eight seeds. Run once on dbc28e0 (arcs restored, no craton formation): **it failed**, mean
-   core 0.696 at 3 Gyr against 0.70.
-2. **Craton formation was then brought forward** from the research queue (it had been queued under
-   decision 2), with its rule logged before its run. The same four-seed test, unchanged, was run once
-   on 1c20e12 and **passed** (mean core 0.722 at 3 Gyr, worst world 0.696).
-3. **Warm review 1 changed the test again**, and this is the form now in the PR:
+1. **Single-seed form (as on master, with R9's four-seed mean core).** On the original base (master
+   0.16.7) with strong cratons, terraforge's minimum supercontinent spacing **failed**: 150 Myr
+   against 200.
+2. **First change (c912921):** the minimum-spacing check was replaced by a pooled four-seed mean
+   spacing of 400–900 Myr. After the rebase onto 0.16.13, the cratons-only build c912921 **failed**
+   two checks: the four-seed mean core at 3 Gyr (0.6999 against 0.70) and terraforge's single-seed
+   thin share (0.0436 against 0.042).
+3. **Second change (66e3ba2):** with the plateau rule (d198fe6) terraforge's single-seed thin share
+   **failed** again (0.04244 at 2 Gyr), and the thin check became the four-seed mean below 0.042 with
+   every world below 0.05. It passed, on what turned out to be the arc-defect build.
+4. **Third change (cold review 1, bounds logged before the run).** Cadence as 0.80–1.95 assemblies
+   per Gyr over eight seeds, per-world core ≥ 0.65, area on all four shape seeds. Run once on dbc28e0
+   (arcs restored, no craton formation): **it failed**, four-seed mean core 0.696 at 3 Gyr against
+   0.70.
+5. **Craton formation was then brought forward** from the research queue (it had been queued under
+   decision 2), with its rule logged before its run. The same test, unchanged, was run once on
+   1c20e12 and **passed** (mean core 0.722 at 3 Gyr, worst world 0.696).
+6. **Fourth change (warm review 1)**, the form now in the PR:
    - The cadence band 0.80–1.95 was documented as Earth's 1.0–1.67 per Gyr widened by two Poisson
      standard errors over 24 seed-Gyr, but it was one. Two standard errors are 1.0 − 2√24/24 = 0.59
      and 1.67 + 2√40/24 = 2.19, so the band is now **0.59–2.19**.
    - The mean and per-world core, thin and area checks now run over **all eight seeds** the test
      already simulates for the cadence, instead of four. A four-seed mean has a standard error of
      ≈ 0.011 against a 0.02–0.03 margin; eight seeds halve the variance at no extra run time.
-   - The bounds themselves are unchanged. The previous four-seed version passed on 1c20e12 as well.
+   - The bounds themselves are unchanged. The previous four-seed version passed on 1c20e12 as well,
+     and this one passes on the PR head.
 
 | check | first form | form in this PR | why |
 |---|---|---|---|
@@ -472,6 +491,10 @@ The 16-seed mean `core_frac` falls by 0.020 from 1–2 Gyr (0.734) to 2–3 Gyr 
   (far-field, flat-slab, retroarc) is 0.1 on craton crust. It is 1 on orogens and rifts, and a noise
   patch of 0–1 on ordinary continental crust. Intracontinental strain localizes in mobile belts
   around the strong keel (Lenardic et al. 2003; Tian Shan versus Tarim).
+  - Measured over the whole sphere for terraforge, alpha and kepler, the ordinary-crust weight
+    averages 0.28–0.29, is exactly 0 on 56 % of cells and below 0.1 on 62 %. A craton therefore takes
+    about a third of the ordinary-crust average and more than most ordinary cells; what keeps the
+    keel is mainly the next rule.
 - **Distal shortening never re-types a craton.** A craton thickened past 38 km by far-field,
   flat-slab or retroarc shortening keeps its craton type; the keel survives. Cratons are still
   reworked where it happens on Earth: by an arc at their margin (`VolcanicArc`), at a suture
@@ -615,6 +638,9 @@ The fails at 2000 Myr are Köppen D, ice-covered land and p99 seafloor age, on b
   one cell behind the convergent boundary in the first Gyr grow with the step: terraforge 240 / 297 /
   746 / 2315 and alpha 109 / 366 / 993 / 3137 at 0.5 / 2 / 5 / 10 Myr steps (the unit tests hold the
   rules step-independent in isolation; their interplay over a full history is not).
+- **Step counting.** `RESAMPLE_EVERY`, the shard check in `regularize` and notch filling count steps,
+  not Myr, so 5–10 Myr steps behave differently from 2 Myr steps; the cycle 2 reviewer found
+  unrealistic peaks of up to ≈ 40 km at those steps, on master too. The default 2 Myr step is unaffected. Follow-up item.
 - **Slow island arcs.** In a two-plate test, intra-oceanic arcs reach 14 km and turn continental only
   from ≈ 6 cm/yr of convergence (0.22 of the arc band after 400 Myr at 6 cm/yr, 0.65 after 200 Myr at
   8 cm/yr); at 5 cm/yr or slower they settle at 10–12 km.
