@@ -476,6 +476,7 @@ pub fn initial_state(config: &WorldConfig, mesh: &SphereMesh, key: Key) -> SimSt
         upwelling_center: [0.0, 0.0, 1.0],
         upwelling: 0.0,
         backarc: vec![0.0; n],
+        stable_myr: vec![0.0; n],
     };
     super::surface::init(
         &mut st,

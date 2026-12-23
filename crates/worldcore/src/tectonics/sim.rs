@@ -141,6 +141,10 @@ pub struct SimState {
     pub upwelling: f64,
     /// Back-arc extension rate (cm/yr) each cell took up in the last step (0 elsewhere).
     pub backarc: Vec<f32>,
+    /// Myr since the parcel's last tectonothermal event (orogeny, arc, rifting, eruption,
+    /// a plate boundary or active margin); ordinary continental crust quiet for
+    /// `CRATON_STABLE_MYR` becomes craton.
+    pub stable_myr: Vec<f32>,
 }
 
 /// The subduction girdle of every connected landmass (`SimState::landmass_girdle`).
@@ -261,6 +265,30 @@ const ISLAND_ARC_KM: f32 = 14.0;
 /// convergent boundary; farther behind the trench it stays an oceanic plateau.
 const ACCRETION_HOPS: u8 = 1;
 
+/// Myr ordinary continental crust must stay free of tectonothermal events to become craton:
+/// lithospheric thermal thickness grows ≈ 0.04 km per Myr of tectono-thermal age from ≈ 94 km
+/// (Artemieva 2006) and reaches the ≈ 150 km of a cratonic root (Pearson et al. 2021) after
+/// ≈ 1.4 Gyr.
+const CRATON_STABLE_MYR: f32 = 1400.0;
+
+/// Thinnest crust (km) that can become craton: stable shields and platforms carry ≈ 40 km,
+/// while stretched margins are thinner than 30 km.
+const CRATON_MIN_KM: f32 = 30.0;
+
+/// Whether a parcel's lithosphere is disturbed this step: belt, arc, rift or ocean crust, the
+/// reach of an active margin, a plate boundary, or an eruption.
+fn tectonothermal_event(
+    crust: CrustType,
+    in_active_margin: bool,
+    on_boundary: bool,
+    erupted: bool,
+) -> bool {
+    !matches!(crust, CrustType::Continental | CrustType::Craton)
+        || in_active_margin
+        || on_boundary
+        || erupted
+}
+
 /// Continental crust thinner than this (km) is over-thinned rift floor and becomes ocean.
 const OVER_THINNED_KM: f32 = 18.0;
 /// Crust thicker than this (km) spreads under its own weight even while convergence goes
@@ -354,6 +382,7 @@ pub struct CrustRef {
     pub sed: Vec<f32>,
     pub exhum: Vec<f32>,
     pub upl: Vec<f32>,
+    pub stable_myr: Vec<f32>,
     pub strata: Vec<super::strata::Column>,
     pub volc: Vec<Volc>,
 }
@@ -610,6 +639,7 @@ struct Cell {
     sed: f32,
     exhum: f32,
     upl: f32,
+    stable_myr: f32,
     /// Collision between (winner, loser) plates, if any.
     collision: Option<(u16, u16)>,
     src: u32,
@@ -825,6 +855,7 @@ impl SimState {
             sed: self.sed.clone(),
             exhum: self.exhum.clone(),
             upl: self.upl.clone(),
+            stable_myr: self.stable_myr.clone(),
             strata: self.strata.clone(),
             volc: self.volc.clone(),
         };
@@ -852,6 +883,7 @@ impl SimState {
             self.reference.sed[s] = self.sed[c];
             self.reference.exhum[s] = self.exhum[c];
             self.reference.upl[s] = self.upl[c];
+            self.reference.stable_myr[s] = self.stable_myr[c];
             if let (Some(&col), Some(r)) = (self.strata.get(c), self.reference.strata.get_mut(s)) {
                 *r = col;
             }
@@ -919,6 +951,7 @@ impl SimState {
                     sed: rf.sed[s],
                     exhum: rf.exhum[s],
                     upl: rf.upl[s],
+                    stable_myr: rf.stable_myr[s],
                     collision: None,
                     src: s as u32,
                     fill: u32::MAX,
@@ -956,6 +989,7 @@ impl SimState {
                                 sed: st.sed[c],
                                 exhum: st.exhum[c],
                                 upl: st.upl[c],
+                                stable_myr: st.stable_myr[c],
                                 collision: None,
                                 src: u32::MAX,
                                 fill: u32::MAX,
@@ -975,6 +1009,7 @@ impl SimState {
                                 sed: st.sed[c],
                                 exhum: st.exhum[c],
                                 upl: st.upl[c],
+                                stable_myr: 0.0,
                                 collision: None,
                                 src: u32::MAX,
                                 fill: u32::MAX,
@@ -995,6 +1030,7 @@ impl SimState {
                                 sed: st.sed[c],
                                 exhum: st.exhum[c],
                                 upl: st.upl[c],
+                                stable_myr: st.stable_myr[c],
                                 collision: None,
                                 src: u32::MAX,
                                 fill: c as u32,
@@ -1018,6 +1054,7 @@ impl SimState {
                                     sed: st.sed[f],
                                     exhum: 0.0,
                                     upl: 0.0,
+                                    stable_myr: 0.0,
                                     collision: None,
                                     src: u32::MAX,
                                     fill: f as u32,
@@ -1032,6 +1069,7 @@ impl SimState {
                                     sed: 0.0,
                                     exhum: 0.0,
                                     upl: 0.0,
+                                    stable_myr: 0.0,
                                     collision: None,
                                     src: u32::MAX,
                                     fill: u32::MAX,
@@ -1098,6 +1136,7 @@ impl SimState {
             self.sed[c] = cell.sed;
             self.exhum[c] = cell.exhum;
             self.upl[c] = cell.upl;
+            self.stable_myr[c] = cell.stable_myr;
             // Stratigraphy follows the parcel (looked up here rather than carried in `Cell`):
             // copied crust takes its reference column, a rift or a persisting gap keeps its
             // own, a filled gap takes its neighbour's, new ocean floor starts bare.
@@ -1143,6 +1182,7 @@ impl SimState {
         let n = mesh.len();
         let info = classify_boundaries(mesh, self, params.radius_km);
         let before = self.thick.clone();
+        let crust_before = self.crust.clone();
         let before_volume = self.cont_volume(mesh);
 
         // Arc and orogen growth: BFS (≤ 3 hops) into the overriding plate from convergent cells.
@@ -1486,9 +1526,38 @@ impl SimState {
         }
         self.spread_lower_crust(mesh, &outflow);
         self.boundary = info.kind;
+        self.stabilize(&crust_before, &hop, dt);
 
         // Long-term carbon cycle (`carbon`): steady-state CO₂ from outgassing vs. weathering.
         super::carbon::update(self, mesh, params);
+    }
+
+    /// Advances every parcel's tectonothermal clock and turns thick ordinary continental
+    /// crust that has stayed quiet for `CRATON_STABLE_MYR` into craton: undisturbed
+    /// lithosphere cools and grows a cratonic root (Artemieva 2006; Pearson et al. 2021).
+    fn stabilize(&mut self, crust_before: &[u8], hop: &[u8], dt: f64) {
+        for c in 0..self.crust.len() {
+            let crust = CrustType::from_u8(self.crust[c]);
+            let was = CrustType::from_u8(crust_before[c]);
+            if tectonothermal_event(was, false, false, false)
+                || tectonothermal_event(
+                    crust,
+                    hop[c] != u8::MAX,
+                    self.boundary[c] != Boundary::None as u8,
+                    self.volc[c].since <= 0.0,
+                )
+            {
+                self.stable_myr[c] = 0.0;
+                continue;
+            }
+            self.stable_myr[c] += dt as f32;
+            if crust == CrustType::Continental
+                && self.stable_myr[c] >= CRATON_STABLE_MYR
+                && self.thick[c] >= CRATON_MIN_KM
+            {
+                self.crust[c] = CrustType::Craton as u8;
+            }
+        }
     }
 
     /// Keeps continental crust coherent: removes one-cell spurs and tiny shards left by
@@ -3720,6 +3789,152 @@ mod tests {
             }
         }
         assert!(failures.is_empty(), "{failures:?}");
+    }
+
+    /// Plate 0 (z < 0) carries `crust` `thick_km` thick and quiet for `quiet_myr`; plate 1 is
+    /// ocean (or the same crust with `both`). The plates are at rest.
+    fn quiet_continent(
+        mesh: &SphereMesh,
+        crust: CrustType,
+        thick_km: f32,
+        quiet_myr: f32,
+        both: bool,
+    ) -> SimState {
+        let mut st = two_plate_ocean(mesh, 0.0, 0.0);
+        for c in 0..mesh.len() {
+            if st.plate[c] == 0 || both {
+                st.crust[c] = crust as u8;
+                st.thick[c] = thick_km;
+                st.stable_myr[c] = quiet_myr;
+            }
+        }
+        st
+    }
+
+    /// Cells 5 to 40 cell spacings from the plate boundary at the equator, on plate 0.
+    fn interior(mesh: &SphereMesh, st: &SimState) -> Vec<usize> {
+        (0..mesh.len())
+            .filter(|&c| {
+                let cells = -math::asin(mesh.points[c][2]) / mesh.spacing;
+                st.plate[c] == 0 && (5.0..40.0).contains(&cells)
+            })
+            .collect()
+    }
+
+    fn craton_share(st: &SimState, cells: &[usize]) -> f64 {
+        cells
+            .iter()
+            .filter(|&&c| st.crust[c] == CrustType::Craton as u8)
+            .count() as f64
+            / cells.len() as f64
+    }
+
+    #[test]
+    fn quiet_thick_crust_becomes_craton_on_time_at_any_step() {
+        let mesh = draft_mesh();
+        let quiet = CRATON_STABLE_MYR - 10.0;
+        for dt in [0.5, 2.0, 5.0, 10.0] {
+            let params = params_with_step(dt);
+            let mut st = quiet_continent(&mesh, CrustType::Continental, 36.0, quiet, false);
+            let cells = interior(&mesh, &st);
+            let mut early = 0.0f64;
+            let mut elapsed = 0.0;
+            interact_for(&mesh, &mut st, &params, 20.0, |st| {
+                elapsed += dt;
+                if elapsed < 10.0 - 1e-6 {
+                    early = early.max(craton_share(st, &cells));
+                }
+            });
+            assert_eq!(
+                early, 0.0,
+                "dt {dt} Myr: craton formed before its quiet time"
+            );
+            let share = craton_share(&st, &cells);
+            assert!(
+                share > 0.9,
+                "dt {dt} Myr: only {share:.2} of quiet crust became craton"
+            );
+        }
+    }
+
+    #[test]
+    fn disturbed_or_thin_crust_does_not_become_craton() {
+        let mesh = draft_mesh();
+        let params = params_with_step(2.0);
+        let quiet = CRATON_STABLE_MYR - 10.0;
+        let mut failures = Vec::new();
+        for crust in [CrustType::Orogen, CrustType::VolcanicArc, CrustType::Rift] {
+            let mut st = quiet_continent(&mesh, crust, 36.0, quiet, false);
+            let cells = interior(&mesh, &st);
+            interact_for(&mesh, &mut st, &params, 20.0, |_| {});
+            let kept = cells.iter().filter(|&&c| st.stable_myr[c] >= quiet).count();
+            if craton_share(&st, &cells) > 0.0 || kept > 0 {
+                failures.push(format!("{crust:?}: {kept} cells kept their quiet clock"));
+            }
+        }
+        let mut thin = quiet_continent(&mesh, CrustType::Continental, 25.0, quiet, false);
+        let cells = interior(&mesh, &thin);
+        interact_for(&mesh, &mut thin, &params, 20.0, |_| {});
+        if craton_share(&thin, &cells) > 0.0 {
+            failures.push(format!(
+                "25 km crust: {:.2} became craton",
+                craton_share(&thin, &cells)
+            ));
+        }
+        let mut split = quiet_continent(&mesh, CrustType::Continental, 36.0, quiet, true);
+        let seam: Vec<usize> = (0..mesh.len())
+            .filter(|&c| {
+                mesh.neighbors(c)
+                    .iter()
+                    .any(|&nb| split.plate[nb as usize] != split.plate[c])
+            })
+            .collect();
+        interact_for(&mesh, &mut split, &params, 20.0, |_| {});
+        if craton_share(&split, &seam) > 0.0 {
+            failures.push(format!(
+                "plate boundary: {:.2} became craton",
+                craton_share(&split, &seam)
+            ));
+        }
+        let mut margin = shortened_continent(&mesh, Shortening::Retroarc, 36.0);
+        for c in 0..mesh.len() {
+            if margin.crust[c] == CrustType::Craton as u8 {
+                margin.crust[c] = CrustType::Continental as u8;
+            }
+            margin.stable_myr[c] = quiet;
+        }
+        let (side, _) = convergence(&mesh, &margin, &params);
+        let active = band(&mesh, &margin, side, 0, 0.5..3.5);
+        interact_for(&mesh, &mut margin, &params, 20.0, |_| {});
+        if craton_share(&margin, &active) > 0.0 {
+            failures.push(format!(
+                "active margin: {:.2} became craton",
+                craton_share(&margin, &active)
+            ));
+        }
+        assert!(failures.is_empty(), "{failures:?}");
+    }
+
+    #[test]
+    fn eruptions_and_margins_are_tectonothermal_events() {
+        let quiet = |crust, margin, boundary, erupted| {
+            !tectonothermal_event(crust, margin, boundary, erupted)
+        };
+        assert!(quiet(CrustType::Continental, false, false, false));
+        assert!(quiet(CrustType::Craton, false, false, false));
+        assert!(
+            !quiet(CrustType::Continental, false, false, true),
+            "eruption"
+        );
+        assert!(
+            !quiet(CrustType::Continental, true, false, false),
+            "active margin"
+        );
+        assert!(
+            !quiet(CrustType::Continental, false, true, false),
+            "plate boundary"
+        );
+        assert!(!quiet(CrustType::Orogen, false, false, false), "belt crust");
     }
 
     #[test]
