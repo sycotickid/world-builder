@@ -1,10 +1,10 @@
 # Handoff: R30 late-history continent compactness (`feature/r30-continent-compactness`)
 
-Status: rebased onto master 327ba2d (engine 0.16.13) and released as **engine 0.16.14**, SPEC v0.4.24,
-at commit 1c20e12 (8e01c66 after the rebase onto 327ba2d) plus docs. The PR has had cold review 1 and is not merged. The owner delegated the
+Status: rebased onto master 6cbb082 (engine 0.16.13) and released as **engine 0.16.14**, SPEC v0.4.24,
+at commit 1c20e12 (1341c64 after the rebase onto 6cbb082) plus docs. The PR has had cold review 1 and warm review 1 and is not merged. The owner delegated the
 decisions; they are in `decisions.md` and in §6 of the note. Design note:
 `docs/research/r30-continent-compactness.md`. §0 has the numbers on the new base; the "Numbers" section
-below was measured on the old 0.16.7 base. The numbers first reported for this PR (commit 66e3ba2, now df1d5b4) came
+below was measured on the old 0.16.7 base. The numbers first reported for this PR (commit 66e3ba2, now 04415e2) came
 from a build in which island arcs had stopped maturing; note §0 replaces them.
 
 ## What

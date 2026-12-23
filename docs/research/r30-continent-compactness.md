@@ -1,13 +1,13 @@
 # R30: why continents lose compactness late in history (`feature/r30-continent-compactness`)
 
-Status: measured on master 3bfb51b (engine 0.16.13), then rebased onto 327ba2d (high-detail regions,
-which touches no tectonics) and released as engine 0.16.14, SPEC v0.4.24. The owner delegated the
+Status: measured on master 3bfb51b (engine 0.16.13), then rebased onto 6cbb082 (after the high-detail regions and single world map merges,
+which touch no tectonics) and released as engine 0.16.14, SPEC v0.4.24. The owner delegated the
 decisions (§6). §0 has the numbers on the new base; §3–§5 were measured on the original base (master
 0.16.7) and are kept for the diagnosis only.
 
-Commit ids in this note are those the measurements were made on, before the rebase onto 327ba2d:
-c912921 → c083791 (strong cratons), d198fe6 → 77352f0 (plateau rule), 66e3ba2 → df1d5b4 (thin
-check; the arc-defect build), dbc28e0 → a8392ee (arcs restored), 1c20e12 → 8e01c66 (craton
+Commit ids in this note are those the measurements were made on, before the rebase onto 6cbb082:
+c912921 → e987545 (strong cratons), d198fe6 → 9c84783 (plateau rule), 66e3ba2 → 04415e2 (thin
+check; the arc-defect build), dbc28e0 → a586c7c (arcs restored), 1c20e12 → 1341c64 (craton
 formation, 0.16.14).
 
 ## 0. On master 0.16.13 → 0.16.14 (current numbers)
@@ -230,7 +230,7 @@ eight seeds dilute the four test seeds' late drop (0.696) that craton formation 
 to fix. Master still fails, on the eight-seed mean core at 3 Gyr and on kepler's thin share. The
 assembly rates of all four builds fall inside the corrected band, so the cadence check no longer
 separates them: 0.75 against 1.08 is seed noise (on eight seeds not used for tuning, the PR head
-scores 0.75 and master 0.83).
+scores 0.88 and master 1.04; §0.4).
 
 In the first, single-seed form 0.16.14 also passes: terraforge's worst core 0.713, max thin 0.038,
 minimum spacing 740 Myr.
@@ -266,7 +266,7 @@ minimum spacing 740 Myr.
 | longest tenure (Myr) | 430 | 380 | 490 |
 
 These differences are seed noise, not an effect of the change: on eight seeds not used for tuning
-(UNUSED_CADENCE). No claim in this PR rests on them.
+(sigma, tau, rho, nu, mu, lambda, theta, epsilon) the order reverses: master 1.04 assemblies per Gyr per seed, 0.16.14 0.88. No claim in this PR rests on them.
 
 **Starting supercontinents.** alpha's starting supercontinent breaks up after 280 Myr on 0.16.14
 against 210 on master. That is seed noise too: over 48 other seeds run for 600 Myr, 31 start as a
