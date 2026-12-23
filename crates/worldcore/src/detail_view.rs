@@ -220,15 +220,19 @@ impl KnownPatches {
     }
 }
 
-/// Which detail resolutions an export's pixels really got: the share of sampled pixels
-/// whose relief comes from each level (finest first; shares sum to 1).
+/// Which detail resolutions an export's pixels really got: the share of its pixels whose
+/// relief comes from each level (finest first), and the share that gets no detail erosion
+/// at all (the gate of [`crate::render::detail_gate`]: low relief, low land or water).
+/// Shares sum to 1.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DetailCoverage {
     pub levels: Vec<(f64, f64)>,
+    pub plain: f64,
 }
 
 impl DetailCoverage {
-    /// The coarsest resolution (km) any sampled pixel has: what the whole raster is at least.
+    /// The coarsest resolution (km) any detail-eroded pixel has; `None` when no pixel is
+    /// detail eroded.
     pub fn coarsest_km(&self) -> Option<f64> {
         self.levels
             .iter()
@@ -326,29 +330,37 @@ impl StreamingDetail {
     }
 
     /// Which resolution the relief comes from, given a counting pass: `count` gets the
-    /// point classifier (the index of the level a point's relief comes from, finest region
-    /// level first, the source's own level last) and returns how many pixels fall in each.
+    /// point classifier and the number of classes, and returns how many pixels fall in
+    /// each. Classes are the levels (finest region level first, the source's own level
+    /// last), then one for points the detail-erosion gate leaves plain.
     pub fn coverage(
         &self,
         world: &World,
         count: impl FnOnce(&(dyn Fn(Vec3) -> usize + Sync), usize) -> Vec<u64>,
     ) -> DetailCoverage {
         let finer: Vec<FinerLevel<'_>> = self.finer_levels().collect();
-        let classify = |p: Vec3| covering_level(world, &finer, p);
-        let counts = count(&classify, finer.len() + 1);
+        let plain = finer.len() + 1;
+        let classify = |p: Vec3| {
+            if crate::render::detail_gate_at(world, p) > 0.0 {
+                covering_level(world, &finer, p)
+            } else {
+                plain
+            }
+        };
+        let counts = count(&classify, plain + 1);
         let n = counts.iter().sum::<u64>().max(1) as f64;
-        let mut levels: Vec<(f64, f64)> = finer
+        let levels: Vec<(f64, f64)> = finer
             .iter()
             .map(|(prm, _)| prm.res_km)
             .chain(std::iter::once(self.res_km()))
-            .zip(counts)
+            .zip(counts.iter().copied())
             .filter(|&(_, c)| c > 0)
             .map(|(km, c)| (km, c as f64 / n))
             .collect();
-        if levels.is_empty() {
-            levels.push((self.res_km(), 1.0));
+        DetailCoverage {
+            levels,
+            plain: counts.get(plain).copied().unwrap_or(0) as f64 / n,
         }
-        DetailCoverage { levels }
     }
 
     /// Solved patches currently held, and their size in bytes.

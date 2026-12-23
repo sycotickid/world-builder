@@ -204,6 +204,15 @@ impl Drop for RebuildGuard<'_> {
 
 pub const EMPTY_ANNOTATIONS: &str = r#"{"type":"FeatureCollection","features":[]}"#;
 
+/// Why a finished world is unloaded.
+#[derive(Clone, Copy)]
+enum Unload {
+    /// The UI released it: its high-detail regions go with it.
+    Released,
+    /// Making room for newer worlds: its regions stay listed as failed, so the user sees them lost.
+    FreeMemory,
+}
+
 /// Finished worlds kept in memory; older ones that can be rebuilt bit-identically are
 /// demoted to [`StoredFinished`] (listed as pending, re-finished on open) (HOST-02).
 pub const MAX_RESIDENT_FINISHED: usize = if cfg!(target_arch = "wasm32") { 2 } else { 4 };
@@ -337,10 +346,12 @@ impl AppState {
         }
     }
 
-    /// Demotes least-recently-used exact finished worlds above `cap` to pending
-    /// [`StoredFinished`] entries of their project (never `keep`). Returns the demoted ids.
+    /// Demotes exact finished worlds above `cap` to pending [`StoredFinished`] entries of
+    /// their project (never `keep`): worlds without high-detail regions first, each group
+    /// least recently used first. A demoted world's regions are listed as failed with the
+    /// reason ([`crate::detail::DetailService::unload_world`]). Returns the demoted ids.
     pub fn evict_finished(&self, cap: usize, keep: &str) -> Vec<String> {
-        let mut cands: Vec<(u64, String)> = {
+        let mut cands: Vec<(bool, u64, String)> = {
             let w = self.worlds.rd();
             let total = w.values().filter(|e| e.meta.finished).count();
             if total <= cap {
@@ -370,21 +381,27 @@ impl AppState {
                     .as_deref()
                     .is_some_and(|p| seen.get(&key(p, e.meta.branch, e.meta.time_myr)) == Some(&1))
             };
-            let mut c: Vec<(u64, String)> = w
+            let mut c: Vec<(bool, u64, String)> = w
                 .iter()
                 .filter(|(k, e)| e.exact && e.meta.finished && unique(e) && k.as_str() != keep)
-                .map(|(k, e)| (e.used.load(Ordering::Relaxed), k.clone()))
+                .map(|(k, e)| {
+                    (
+                        self.detail.has_regions(k),
+                        e.used.load(Ordering::Relaxed),
+                        k.clone(),
+                    )
+                })
                 .collect();
             c.sort();
             c.truncate(total - cap);
             c
         };
-        cands.retain(|(_, id)| self.demote(id));
-        cands.into_iter().map(|(_, id)| id).collect()
+        cands.retain(|(_, _, id)| self.demote(id, Unload::FreeMemory));
+        cands.into_iter().map(|(_, _, id)| id).collect()
     }
 
     /// Unloads a finished project world, keeping it listed as pending (rebuilt on open).
-    fn demote(&self, id: &str) -> bool {
+    fn demote(&self, id: &str, why: Unload) -> bool {
         let Some(e) = self.worlds.wr().remove(id) else {
             return false;
         };
@@ -404,7 +421,13 @@ impl AppState {
                 });
             }
         }
-        self.forget(id);
+        match why {
+            Unload::Released => self.forget(id),
+            Unload::FreeMemory => {
+                self.chronicles.lck().remove(id);
+                self.detail.unload_world(id);
+            }
+        }
         true
     }
 
@@ -417,7 +440,7 @@ impl AppState {
             None => return,
         };
         if finished {
-            self.demote(id);
+            self.demote(id, Unload::Released);
         } else {
             self.worlds.wr().remove(id);
             self.forget(id);

@@ -376,12 +376,14 @@ export interface ExportResult {
 }
 
 /**
- * Detail resolutions in an exported raster, from a sample of its pixels: `km` is the coarsest any
- * pixel has, `levels` each resolution present with its share of the pixels (finest first).
+ * Detail resolutions in an exported raster, counted over every pixel: `km` is the coarsest any
+ * detail-eroded pixel has (null when none is), `levels` each resolution present with its share of
+ * the pixels (finest first), then `km: null` for the share detail erosion leaves plain (low
+ * relief, low land or water).
  */
 export interface ExportDetail {
-  km: number;
-  levels: { km: number; share: number }[];
+  km: number | null;
+  levels: { km: number | null; share: number }[];
 }
 
 export interface SavedProject {
@@ -543,6 +545,11 @@ export interface DetailRegion {
   done: number;
   /** Why solving failed (state `failed`). */
   error?: string;
+  /** Ground size (km) on the region's own world: width along its widest parallel, and height. */
+  widthKm: number;
+  heightKm: number;
+  /** Share of the area where detail erosion applies at all (rugged land), 0–1. */
+  benefit: number;
 }
 
 /** What generating a high-detail region would take (`worldhost::detail::RegionPlan`). */
@@ -557,8 +564,13 @@ export interface DetailRegionPlan {
   /** Patches already held or on disk. */
   cached: number;
   estimateSeconds: number;
-  /** Memory the region's finest patches will hold (bytes). */
+  /** Memory the region adds to all regions' patches (every level; patches other regions hold counted once) (bytes). */
   bytes: number;
+  /**
+   * Share of the area where detail erosion applies at all (0–1): only land with more than 350 m
+   * of local relief, rising above 50 m. Plans under 1% are refused.
+   */
+  benefit: number;
   /** Why the region cannot be generated (absent or null = it can). */
   refused?: string | null;
 }

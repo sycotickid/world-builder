@@ -922,10 +922,10 @@ mod tests {
         let (fine, meta, report) = export(true);
         assert_eq!(meta["detailErosionKm"], serde_json::json!(0.0625), "{meta}");
         assert!(meta.get("detailLevels").is_none(), "{meta}");
-        assert_eq!(report.km, 0.0625);
+        assert_eq!(report.km, Some(0.0625));
         let (plain, meta, report) = export(false);
         assert_eq!(meta["detailErosionKm"], serde_json::json!(0.25), "{meta}");
-        assert_eq!(report.km, 0.25);
+        assert_eq!(report.km, Some(0.25));
         assert_ne!(fine, plain, "the region made no difference to the file");
     }
 

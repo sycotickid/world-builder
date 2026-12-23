@@ -75,33 +75,45 @@ thread_local! {
     static REPORT: std::cell::RefCell<Option<DetailReport>> = const { std::cell::RefCell::new(None) };
 }
 
-/// One detail resolution in an export and the share of its pixels that got it.
+/// One detail resolution in an export and the share of its pixels that got it; `km` is
+/// `None` for pixels that get no detail erosion (low relief, low land or water).
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DetailShare {
-    pub km: f64,
+    pub km: Option<f64>,
     pub share: f64,
 }
 
-/// What a detail-erosion export really contains (from a sample of its pixels): `km` is the
-/// coarsest resolution any pixel has, `levels` every resolution present, finest first.
+/// What a detail-erosion export really contains, counted over every pixel: `km` is the
+/// coarsest resolution any detail-eroded pixel has (`None` when no pixel is detail eroded),
+/// `levels` every resolution present, finest first, then the share left plain.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DetailReport {
-    pub km: f64,
+    pub km: Option<f64>,
     pub levels: Vec<DetailShare>,
 }
 
 impl DetailReport {
-    fn from_coverage(c: &DetailCoverage) -> Option<Self> {
-        Some(Self {
-            km: c.coarsest_km()?,
-            levels: c
-                .levels
-                .iter()
-                .map(|&(km, share)| DetailShare { km, share })
-                .collect(),
-        })
+    fn from_coverage(c: &DetailCoverage) -> Self {
+        let mut levels: Vec<DetailShare> = c
+            .levels
+            .iter()
+            .map(|&(km, share)| DetailShare {
+                km: Some(km),
+                share,
+            })
+            .collect();
+        if c.plain > 0.0 {
+            levels.push(DetailShare {
+                km: None,
+                share: c.plain,
+            });
+        }
+        Self {
+            km: c.coarsest_km(),
+            levels,
+        }
     }
 }
 
@@ -129,29 +141,6 @@ pub fn with_known_patches<T>(
     let out = f();
     let report = REPORT.with(|r| r.borrow_mut().take());
     (out, report)
-}
-
-/// Side (pixels) of the cells an export's detail coverage is measured in.
-const COVERAGE_CELL: u32 = 16;
-
-/// Cell corner positions along an axis of `n` pixels: every [`COVERAGE_CELL`]th pixel and
-/// the last one.
-fn coverage_nodes(n: u32) -> Vec<u32> {
-    let mut nodes: Vec<u32> = (0..n).step_by(COVERAGE_CELL as usize).collect();
-    if nodes.last() != Some(&(n - 1)) {
-        nodes.push(n - 1);
-    }
-    nodes
-}
-
-/// Pixel span `[start, end)` of cell `index` between `nodes` (the last cell ends at `n`).
-fn coverage_span(nodes: &[u32], index: usize, n: u32) -> (u32, u32) {
-    let end = if index + 2 >= nodes.len() {
-        n
-    } else {
-        nodes[index + 1]
-    };
-    (nodes[index], end)
 }
 
 impl RasterSpec {
@@ -197,64 +186,32 @@ impl RasterSpec {
         Some(km)
     }
 
-    /// Which detail resolutions this raster's pixels get, counted over every pixel, recorded
-    /// for the enclosing [`with_known_patches`] and returned. `None` without detail erosion.
-    ///
-    /// Counted per [`COVERAGE_CELL`]-pixel cell: a cell whose four corners get the same
-    /// level is counted whole, any other cell pixel by pixel. Covered areas are unions of
-    /// patches (20 km and more across), far wider than a cell at the pixel sizes that use
-    /// region levels, so this equals a per-pixel count at a fraction of its cost.
+    /// Which detail resolutions this raster's pixels get, counted over every pixel (pixels
+    /// the detail-erosion gate leaves plain counted apart), recorded for the enclosing
+    /// [`with_known_patches`] and returned. `None` without detail erosion.
     pub fn report_detail(&self, world: &World) -> Option<DetailReport> {
         let d = self.detail.as_ref()?;
-        if self.width == 0 || self.height == 0 {
-            return None;
-        }
-        let xs = coverage_nodes(self.width);
-        let ys = coverage_nodes(self.height);
-        let coverage = d.0.coverage(world, |classify, levels| {
-            let level_at = |x: u32, y: u32| self.point(f64::from(x), f64::from(y)).map(classify);
-            let corners: Vec<Vec<Option<usize>>> = ys
-                .par_iter()
-                .map(|&y| xs.iter().map(|&x| level_at(x, y)).collect())
-                .collect();
-            let cells = |nodes: &[u32]| nodes.len().saturating_sub(1).max(1);
-            let rows: Vec<Vec<u64>> = (0..cells(&ys))
+        let coverage = d.0.coverage(world, |classify, classes| {
+            let rows: Vec<Vec<u64>> = (0..self.height)
                 .into_par_iter()
-                .map(|j| {
-                    let mut counts = vec![0u64; levels];
-                    let (y0, y1) = coverage_span(&ys, j, self.height);
-                    let below = (j + 1).min(ys.len() - 1);
-                    for i in 0..cells(&xs) {
-                        let (x0, x1) = coverage_span(&xs, i, self.width);
-                        let right = (i + 1).min(xs.len() - 1);
-                        let corner = corners[j][i];
-                        let uniform = corner.is_some()
-                            && [corners[j][right], corners[below][i], corners[below][right]]
-                                .iter()
-                                .all(|&c| c == corner);
-                        if let (true, Some(level)) = (uniform, corner) {
-                            counts[level] += u64::from(x1 - x0) * u64::from(y1 - y0);
-                            continue;
-                        }
-                        for y in y0..y1 {
-                            for x in x0..x1 {
-                                if let Some(level) = level_at(x, y) {
-                                    counts[level] += 1;
-                                }
-                            }
+                .map(|y| {
+                    let mut counts = vec![0u64; classes];
+                    for x in 0..self.width {
+                        if let Some(p) = self.point(f64::from(x), f64::from(y)) {
+                            counts[classify(p)] += 1;
                         }
                     }
                     counts
                 })
                 .collect();
-            rows.iter().fold(vec![0u64; levels], |mut total, row| {
+            rows.iter().fold(vec![0u64; classes], |mut total, row| {
                 for (sum, count) in total.iter_mut().zip(row) {
                     *sum += count;
                 }
                 total
             })
         });
-        let report = DetailReport::from_coverage(&coverage)?;
+        let report = DetailReport::from_coverage(&coverage);
         REPORT.with(|r| *r.borrow_mut() = Some(report.clone()));
         Some(report)
     }

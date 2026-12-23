@@ -238,7 +238,7 @@ export function ExportPanel() {
                 onChange={(detailErosion) => set({ detailErosion })}
                 tip="Ridge-and-spur mountains with dendritic valleys from a stream-power erosion solve (≤ 2 km per pixel only). Much slower than a plain export."
               />
-              {d.detailErosion && <p className="hint">{detailEstimate(d, engineKind === "wasm").text}</p>}
+              {d.detailErosion && world && <p className="hint">{detailEstimate(d, engineKind === "wasm", world.radiusKm).text}</p>}
             </>
           )}
         </Section>

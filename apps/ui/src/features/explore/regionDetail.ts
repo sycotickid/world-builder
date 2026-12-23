@@ -46,7 +46,7 @@ export function boundsOf(a: [number, number], b: [number, number]): Bounds {
 }
 
 /** Ground size (km) of a box: width along its widest parallel, and height. */
-export function boxSizeKm([w, s, e, n]: Bounds, radiusKm = 6371): { widthKm: number; heightKm: number } {
+export function boxSizeKm([w, s, e, n]: Bounds, radiusKm: number): { widthKm: number; heightKm: number } {
   const kmPerDeg = (Math.PI * radiusKm) / 180;
   const widest = s <= 0 && n >= 0 ? 0 : Math.min(Math.abs(s), Math.abs(n));
   const span = e < w ? e + 360 - w : e - w;
@@ -171,7 +171,7 @@ export function setRegions(regions: DetailRegion[]): void {
  * Export size (px) that puts one pixel on one 62.5 m cell of `bounds` at its centre (where the
  * export dialog measures pixel size), capped at 8192 per side.
  */
-export function regionExportSize([w, s, e, n]: Bounds, radiusKm = 6371): { width: number; height: number } {
+export function regionExportSize([w, s, e, n]: Bounds, radiusKm: number): { width: number; height: number } {
   const kmPerDeg = (Math.PI * radiusKm) / 180;
   const span = e < w ? e + 360 - w : e - w;
   const widthPx = (span * kmPerDeg * Math.cos((((s + n) / 2) * Math.PI) / 180)) / REGION_KM;
@@ -184,6 +184,13 @@ export function regionExportSize([w, s, e, n]: Bounds, radiusKm = 6371): { width
  * "Export this area": the Export tab with the area as the crop, detail erosion on and one pixel per
  * 62.5 m cell. Keeps the chosen kind if it uses detail relief, else a 16-bit PNG heightmap.
  */
+/** Radius (km) of the world on the map; exports and sizes of areas are measured on it. */
+export function worldRadiusKm(): number {
+  const world = store().world;
+  if (!world) throw new Error("No world is open.");
+  return world.radiusKm;
+}
+
 export function exportRegion(region: DetailRegion, bounds: Bounds = region.bounds): void {
   const s = store();
   const current = s.exportDraft.kind;
@@ -195,7 +202,7 @@ export function exportRegion(region: DetailRegion, bounds: Bounds = region.bound
     crop: bounds,
     detailErosion: true,
     ...(exportUsesRelief({ ...s.exportDraft, kind }) ? {} : { hillshade: true }),
-    ...regionExportSize(bounds),
+    ...regionExportSize(bounds, worldRadiusKm()),
     outPath: kind === current ? s.exportDraft.outPath : "",
   });
   s.setExportResult(null);
@@ -227,9 +234,21 @@ export function formatDuration(seconds: number): string {
 export function planSummary(plan: DetailRegionPlan): string {
   const size = `${Math.round(plan.widthKm)} × ${Math.round(plan.heightKm)} km at ${plan.resM} m`;
   const solve = plan.patches.reduce((a, b) => a + b, 0);
-  if (solve === 0) return `${size}: already solved, ready at once.`;
+  const benefit = ` ${benefitText(plan.benefit)}`;
+  if (solve === 0) return `${size}: already solved, ready at once.${benefit}`;
   const mb = Math.round(plan.bytes / (1 << 20));
-  return `${size}: ${solve} patch${solve === 1 ? "" : "es"} to solve, about ${formatDuration(plan.estimateSeconds)}, ${mb} MB.`;
+  return `${size}: ${solve} patch${solve === 1 ? "" : "es"} to solve, about ${formatDuration(plan.estimateSeconds)}, ${mb} MB.${benefit}`;
+}
+
+/** Share of an area below which its plan warns that high detail changes little of it. */
+export const LOW_BENEFIT = 0.3;
+
+/** How much of an area detail erosion changes (only rugged land; see `render::detail_gate`), said of `subject`. */
+export function benefitText(benefit: number, subject = "it"): string {
+  const pct = Math.max(1, Math.round(benefit * 100));
+  if (benefit >= 0.995) return `All of ${subject} is rugged land that detail erosion sharpens.`;
+  if (benefit < LOW_BENEFIT) return `Only about ${pct}% of ${subject} is rugged enough for detail erosion: low land and water keep their plain surface.`;
+  return `About ${pct}% of ${subject} is rugged land that detail erosion sharpens; low land and water keep their plain surface.`;
 }
 
 /** Text for a resolution in km ("62.5 m", "250 m", "1 km"). */

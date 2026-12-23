@@ -117,7 +117,7 @@ export function projectionLabel(p: ProjectionId): string {
 export const DETAIL_MAX_PIXEL_KM = 2.6;
 
 /** Rough ground size (km) of one export pixel at the raster centre. */
-export function exportPixelKm(d: { projection: ProjectionId; width: number; crop?: [number, number, number, number]; radiusDeg?: number }, radiusKm = 6371): number {
+export function exportPixelKm(d: { projection: ProjectionId; width: number; crop?: [number, number, number, number]; radiusDeg?: number }, radiusKm: number): number {
   const kmPerDeg = (Math.PI * radiusKm) / 180;
   if (d.crop && projectionSupportsCrop(d.projection)) {
     const [w, s, e, n] = d.crop;
@@ -137,8 +137,9 @@ export function exportPixelKm(d: { projection: ProjectionId; width: number; crop
 export function detailEstimate(
   d: { projection: ProjectionId; width: number; height: number; crop?: [number, number, number, number]; radiusDeg?: number },
   web: boolean,
+  radiusKm: number,
 ): { ok: boolean; text: string } {
-  const px = exportPixelKm(d);
+  const px = exportPixelKm(d, radiusKm);
   if (px > DETAIL_MAX_PIXEL_KM) return { ok: false, text: `${px.toFixed(1)} km/px is too coarse: crop to a region or raise the resolution to ≤ 2 km/px.` };
   let level = px > 0.9 ? 0 : px > 0.35 ? 1 : 2;
   if (web) level = Math.min(level, 1);

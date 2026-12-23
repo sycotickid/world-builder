@@ -24,7 +24,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock, Weak};
 use rayon::prelude::*;
 use serde::Serialize;
 use worldcore::detail::{
-    Cascade, CascadeCache, CubeGrid, GeoBox, Patch, PatchId, PatchSet, patches_at, plan_cascade,
+    Cascade, CascadeCache, CubeGrid, GeoBox, Patch, PatchId, PatchSet, patches_at, plan_for_ids,
     solve_patch_interruptible,
 };
 use worldcore::detail_rivers::{CoarseRivers, tile_rivers};
@@ -64,6 +64,9 @@ pub const REGION_CAP_BYTES: usize = if cfg!(target_arch = "wasm32") {
 };
 /// Most regions kept at once (generating another is refused until one is removed).
 const MAX_REGIONS: usize = 8;
+/// Share of a box where detail erosion applies below which a region is refused (it would
+/// change almost nothing).
+const MIN_BENEFIT: f64 = 0.01;
 /// Region solves go in batches of at most this many patches per pool thread, so progress
 /// and cancelling stay responsive and tile jobs can run between batches.
 const REGION_BATCH_PER_THREAD: usize = 1;
@@ -123,6 +126,11 @@ pub struct RegionStatus {
     /// Why solving failed (state `Failed`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Share of the box where detail erosion applies at all ([`RegionPlan::benefit`]).
+    pub benefit: f64,
+    /// Ground size (km) on the region's world, as [`RegionPlan`] gives it.
+    pub width_km: f64,
+    pub height_km: f64,
 }
 
 /// What generating a region would take (`EngineAPI.detailRegionPlan`).
@@ -138,8 +146,12 @@ pub struct RegionPlan {
     pub cached: usize,
     /// Rough wall time (s) on this host.
     pub estimate_seconds: f64,
-    /// Memory the region's own finest patches will hold (bytes).
+    /// Memory the region adds to all regions' patches (every level, patches other regions
+    /// already hold counted once) (bytes).
     pub bytes: usize,
+    /// Share of the box where detail erosion applies at all (rugged land; see
+    /// [`render::detail_gate`]): the part of the area a region can change.
+    pub benefit: f64,
     /// Why the region cannot be generated (`None` = it can).
     pub refused: Option<String>,
 }
@@ -266,6 +278,8 @@ struct Shared {
     region_cap: AtomicUsize,
     /// Finest level tiles solve themselves ([`MAX_LEVEL`]; tests lower it to the web's).
     max_level: AtomicUsize,
+    /// Leave out region patches that cannot change a pixel (tests turn it off to compare).
+    skip_plain: std::sync::atomic::AtomicBool,
 }
 
 /// Background detail-erosion solver and patch cache shared by every world.
@@ -306,6 +320,7 @@ impl DetailService {
                 patch_cap: AtomicUsize::new(CAP_BYTES),
                 region_cap: AtomicUsize::new(REGION_CAP_BYTES),
                 max_level: AtomicUsize::new(MAX_LEVEL),
+                skip_plain: std::sync::atomic::AtomicBool::new(true),
             }),
         }
     }
@@ -386,6 +401,80 @@ impl DetailService {
 
     /// Drops a world's detail state (patches, coarse fields) and its queued work.
     pub fn release_world(&self, id: &str) {
+        self.drop_world(id);
+        self.shared
+            .regions
+            .lck()
+            .retain(|r| r.status.world_id != id);
+    }
+
+    /// Drops a world unloaded to free memory, like [`DetailService::release_world`], but
+    /// keeps its high-detail regions listed as failed with the reason, so the user sees what
+    /// was lost. Returns how many regions were ready or solving.
+    pub fn unload_world(&self, id: &str) -> usize {
+        let mut lost = 0;
+        for r in self
+            .shared
+            .regions
+            .lck()
+            .iter_mut()
+            .filter(|r| r.status.world_id == id)
+        {
+            if r.status.state != RegionState::Failed {
+                lost += 1;
+            }
+            r.status.state = RegionState::Failed;
+            r.status.error = Some(
+                "Dropped: the world was unloaded to free memory. Open it again and generate \
+                 this area again."
+                    .into(),
+            );
+            r.needs = Vec::new();
+        }
+        // Marked failed before the world's jobs go, so a batch that ends meanwhile keeps them.
+        self.drop_world(id);
+        if lost > 0 {
+            eprintln!("Unloaded world {id} and dropped its {lost} high-detail regions.");
+            self.shared.version.fetch_add(1, Ordering::Relaxed);
+        }
+        lost
+    }
+
+    /// Lists a ready region over `bounds` without solving anything (tests of the host).
+    #[cfg(test)]
+    pub(crate) fn add_ready_region(&self, world_id: &str, world: &Arc<World>, bounds: [f64; 4]) {
+        let mut regions = self.shared.regions.lck();
+        let id = regions.iter().map(|r| r.status.id).max().unwrap_or(0) + 1;
+        regions.push(Region {
+            status: RegionStatus {
+                id,
+                world_id: world_id.to_string(),
+                bounds,
+                res_m: 62.5,
+                state: RegionState::Ready,
+                total: 0,
+                done: 0,
+                error: None,
+                benefit: 1.0,
+                width_km: 0.0,
+                height_km: 0.0,
+            },
+            world: Arc::downgrade(world),
+            needs: Vec::new(),
+            retried: false,
+        });
+    }
+
+    /// Whether a world has high-detail regions that are ready or still solving.
+    pub fn has_regions(&self, id: &str) -> bool {
+        self.shared
+            .regions
+            .lck()
+            .iter()
+            .any(|r| r.status.world_id == id && r.status.state != RegionState::Failed)
+    }
+
+    fn drop_world(&self, id: &str) {
         let removed = self.shared.worlds.lck().remove(id);
         let mut q = self.shared.queue.lck();
         q.jobs.retain(|j| j.world_id != id);
@@ -400,10 +489,6 @@ impl DetailService {
             self.shared.interrupts.fetch_add(1, Ordering::Relaxed);
         }
         drop(q);
-        self.shared
-            .regions
-            .lck()
-            .retain(|r| r.status.world_id != id);
         drop(removed);
     }
 
@@ -443,12 +528,30 @@ impl DetailService {
 
     /// Reads a job's own patches from the persistent cache before planning it, so stored
     /// patches do not pull in their (unneeded) parents.
+    /// The patches of a job's own level: a region's (planned once, see
+    /// [`DetailService::region_needs`]), or those under a tile job's points.
+    fn job_ids(&self, world: &World, job: &Job) -> Vec<PatchId> {
+        match job.region {
+            Some(id) => self
+                .shared
+                .regions
+                .lck()
+                .iter()
+                .find(|r| r.status.id == id)
+                .and_then(|r| r.needs.get(job.level))
+                .map(|ids| ids.iter().copied().collect())
+                .unwrap_or_default(),
+            None => patches_at(world, &self.shared.cascade.levels[job.level], &job.points),
+        }
+    }
+
     fn preload(&self, wd: &WorldDetail, world: &World, job: &Job) {
         let Some(store) = self.store() else { return };
         let prm = &self.shared.cascade.levels[job.level];
         let ids: Vec<PatchId> = {
+            let wanted = self.job_ids(world, job);
             let c = wd.cache.rd();
-            patches_at(world, prm, &job.points)
+            wanted
                 .into_iter()
                 .filter(|id| !c.sets[job.level].contains_key(id))
                 .collect()
@@ -818,7 +921,7 @@ impl DetailService {
                         Self::finish(&mut q, &job);
                         if let Some(id) = job.region {
                             drop(q);
-                            self.remove_region(id);
+                            self.remove_orphan_region(id);
                             q = self.shared.queue.lck();
                         }
                         continue;
@@ -835,8 +938,9 @@ impl DetailService {
                     // the job's region is failed here.
                     let planned = crate::sync::catch("detail planning", || {
                         self.preload(&wd, &world, &job);
+                        let ids = self.job_ids(&world, &job);
                         let c = wd.cache.rd();
-                        plan_cascade(&world, &self.shared.cascade, job.level, &job.points, &c)
+                        plan_for_ids(&world, &self.shared.cascade, job.level, ids, &c)
                     });
                     let plan = match planned {
                         Ok(plan) => plan,
@@ -871,7 +975,7 @@ impl DetailService {
                             Some(_) if !released => q.regions.insert(0, job),
                             Some(id) => {
                                 drop(q);
-                                self.remove_region(id);
+                                self.remove_orphan_region(id);
                                 q = self.shared.queue.lck();
                             }
                             None => {}
@@ -908,7 +1012,7 @@ impl DetailService {
                         if world.is_some() {
                             self.region_ready(id);
                         } else {
-                            self.remove_region(id);
+                            self.remove_orphan_region(id);
                         }
                         q = self.shared.queue.lck();
                     }
@@ -1216,6 +1320,12 @@ impl DetailService {
         self.shared.region_cap.store(regions, Ordering::Relaxed);
     }
 
+    /// Turns leaving out region patches that cannot change a pixel on or off (tests).
+    #[cfg(test)]
+    fn set_skip_plain(&self, on: bool) {
+        self.shared.skip_plain.store(on, Ordering::Relaxed);
+    }
+
     /// Lowers the finest level tiles solve themselves (tests: the web's on desktop).
     #[cfg(test)]
     fn set_max_level(&self, level: usize) {
@@ -1270,6 +1380,9 @@ impl DetailService {
         {
             let mut regions = self.shared.regions.lck();
             for r in regions.iter_mut() {
+                if r.status.state == RegionState::Failed {
+                    continue;
+                }
                 let Some(world) = r.world.upgrade() else {
                     gone.push(r.status.id);
                     continue;
@@ -1326,18 +1439,12 @@ impl DetailService {
         let jobs: Vec<Job> = requeue
             .into_iter()
             .filter_map(|(id, world_id, weak)| {
-                let world = weak.upgrade()?;
-                let bbox = {
-                    let regions = self.shared.regions.lck();
-                    let r = regions.iter().find(|r| r.status.id == id)?;
-                    GeoBox::from_bounds(r.status.bounds)
-                };
-                let (points, _) = self.region_needs(&world, bbox);
+                weak.upgrade()?;
                 Some(Job {
                     world_id,
                     world: weak,
                     level: REGION_LEVEL,
-                    points,
+                    points: Vec::new(),
                     ids: Vec::new(),
                     region: Some(id),
                 })
@@ -1353,26 +1460,265 @@ impl DetailService {
         self.shared.wake.notify_one();
     }
 
-    /// Every patch per level that a region over `bbox` needs, and the sample points that
-    /// find its finest patches.
-    fn region_needs(&self, world: &World, bbox: GeoBox) -> (Vec<Vec3>, Vec<Vec<PatchId>>) {
+    /// Every patch per level that a region over `bbox` needs: each finest patch with
+    /// non-zero weight anywhere in the box that can change a pixel (see
+    /// [`DetailService::can_change_pixels`]), plus the coarser patches they depend on.
+    fn region_needs(&self, world: &World, bbox: GeoBox) -> Vec<Vec<PatchId>> {
         let cascade = &self.shared.cascade;
         let prm = &cascade.levels[REGION_LEVEL];
-        // Every few finest cells: far closer than a patch's blend band.
-        let points = bbox.cover_points(prm.res_km * f64::from(prm.blend) / 4.0, world.radius_km());
-        let plan = plan_cascade(
-            world,
-            cascade,
-            REGION_LEVEL,
-            &points,
-            &CascadeCache::default(),
+        let finest = patches_at(world, prm, &Self::region_points(world, prm, &bbox));
+        let kept = if self.shared.skip_plain.load(Ordering::Relaxed) {
+            Self::can_change_pixels(world, prm, finest)
+        } else {
+            finest
+        };
+        plan_for_ids(world, cascade, REGION_LEVEL, kept, &CascadeCache::default())
+    }
+
+    /// Sample points that find every finest patch with non-zero weight at any point of the
+    /// box. A patch's support is an open rectangle on its cube face, at least a core wide;
+    /// a point of the box inside it has a square of side `L` of the support at its corner
+    /// (any `L` up to the core), and a lattice of spacing `s` < `L` / 2.5 puts a point in
+    /// every such square (cells are at least half the level's resolution). So: the box
+    /// every few finest cells (`s₁`), whose squares fit for points more than `4 s₁` inside
+    /// it, and every cell (`s₂`) in a band from `4 (s₁ + s₂)` inside the edges to `4 s₂`
+    /// outside them, where the squares of points near the edges fit.
+    fn region_points(
+        world: &World,
+        prm: &worldcore::detail::DetailParams,
+        bbox: &GeoBox,
+    ) -> Vec<Vec3> {
+        let radius = world.radius_km();
+        let coarse = prm.res_km * f64::from(prm.blend) / 4.0;
+        let fine = prm.res_km;
+        let inside = 4.0 * (coarse + fine);
+        let outside = 4.0 * fine;
+        let mut points = bbox.cover_points(coarse, radius);
+        let deg_lat = |km: f64| km / radius * 180.0 / math::PI;
+        let pole = bbox.lat_min.abs().max(bbox.lat_max.abs()) + deg_lat(outside);
+        let deg_lon = |km: f64| deg_lat(km) / math::cos(pole.min(89.0).to_radians());
+        let (lat_in, lon_in) = (deg_lat(inside), deg_lon(inside));
+        let (lat_out, lon_out) = (deg_lat(outside), deg_lon(outside));
+        let outer = GeoBox {
+            lat_min: (bbox.lat_min - lat_out).max(-89.95),
+            lat_max: (bbox.lat_max + lat_out).min(89.95),
+            lon_min: bbox.lon_min - lon_out,
+            lon_max: bbox.lon_max + lon_out,
+        };
+        let strip = |lat_min: f64, lat_max: f64, lon_min: f64, lon_max: f64| GeoBox {
+            lat_min,
+            lat_max: lat_max.max(lat_min),
+            lon_min,
+            lon_max: lon_max.max(lon_min),
+        };
+        for band in [
+            strip(
+                outer.lat_min,
+                (bbox.lat_min + lat_in).min(outer.lat_max),
+                outer.lon_min,
+                outer.lon_max,
+            ),
+            strip(
+                (bbox.lat_max - lat_in).max(outer.lat_min),
+                outer.lat_max,
+                outer.lon_min,
+                outer.lon_max,
+            ),
+            strip(
+                outer.lat_min,
+                outer.lat_max,
+                outer.lon_min,
+                (bbox.lon_min + lon_in).min(outer.lon_max),
+            ),
+            strip(
+                outer.lat_min,
+                outer.lat_max,
+                (bbox.lon_max - lon_in).max(outer.lon_min),
+                outer.lon_max,
+            ),
+        ] {
+            points.extend(band.cover_points(fine, radius));
+        }
+        points
+    }
+
+    /// The finest patches, of `ids`, that can change a pixel. A pixel `p` takes eroded
+    /// heights only where [`render::detail_gate`] opens at its coast-warped point `p'`
+    /// (under `0.22·√3` mesh spacings away; half a spacing is allowed): where the elevation
+    /// and relief interpolated in `p'`'s mesh triangle are both above their floors. Within a
+    /// triangle each is above its floor on one side of a great circle, so the gate can open
+    /// only in each triangle clipped by those two circles ([`DetailService::clip_above`]), or,
+    /// where the mesh falls back to the nearest cell, near a cell above both floors. A patch's
+    /// support is a spherical quadrilateral bounded by great circles (equi-angular grid
+    /// lines), inside the cap through its corners; a patch whose cap stays farther than the
+    /// warp from the caps of all those pieces has weight only where the gate is shut, and
+    /// leaving it out changes no pixel and no seam. Patches on a face's edge row or column
+    /// reach across the edge and are always kept.
+    fn can_change_pixels(
+        world: &World,
+        prm: &worldcore::detail::DetailParams,
+        ids: Vec<PatchId>,
+    ) -> Vec<PatchId> {
+        let mesh = &world.mesh;
+        let relief = world.relief();
+        let grid = CubeGrid::new(world.radius_km(), prm.res_km);
+        let cap = |corners: &[Vec3]| {
+            let centre = math::normalize(corners.iter().fold([0.0; 3], |a, &c| math::add(a, c)));
+            let radius = corners
+                .iter()
+                .map(|&c| math::angle(centre, c))
+                .fold(0.0, f64::max);
+            (centre, radius)
+        };
+        let np = grid.patches_per_side(prm.patch);
+        let ps = f64::from(prm.patch);
+        let half = f64::from(prm.blend) * 0.5;
+        let on_edge = |id: &PatchId| id.pi == 0 || id.pj == 0 || id.pi + 1 >= np || id.pj + 1 >= np;
+        let patch_cap = |id: &PatchId| {
+            let (x0, x1) = (
+                f64::from(id.pi) * ps - half,
+                f64::from(id.pi + 1) * ps + half,
+            );
+            let (y0, y1) = (
+                f64::from(id.pj) * ps - half,
+                f64::from(id.pj + 1) * ps + half,
+            );
+            cap(&[
+                grid.point(id.face, x0, y0),
+                grid.point(id.face, x1, y0),
+                grid.point(id.face, x0, y1),
+                grid.point(id.face, x1, y1),
+            ])
+        };
+        let caps: Vec<(Vec3, f64)> = ids
+            .iter()
+            .filter(|id| !on_edge(id))
+            .map(patch_cap)
+            .collect();
+        let Some(&(centre, _)) = caps.first() else {
+            return ids;
+        };
+        let reach = caps
+            .iter()
+            .map(|&(c, r)| math::angle(centre, c) + r)
+            .fold(0.0, f64::max);
+        let warp = 0.5 * mesh.spacing;
+        let min_dot = mesh
+            .triangles
+            .iter()
+            .flat_map(|t| {
+                let p = t.map(|c| mesh.points[c as usize]);
+                [
+                    math::dot(p[0], p[1]),
+                    math::dot(p[1], p[2]),
+                    math::dot(p[2], p[0]),
+                ]
+            })
+            .fold(1.0, f64::min);
+        // Longest mesh edge: bounds every triangle's cap and the distance to the nearest cell.
+        let widest = math::acos(min_dot.clamp(-1.0, 1.0));
+        let near = |extra: f64| math::cos((reach + warp + extra).min(math::PI));
+        let (near_triangle, near_cell) = (near(2.0 * widest), near(widest));
+        let open: Vec<(Vec3, f64)> = mesh
+            .triangles
+            .iter()
+            .filter(|t| math::dot(centre, mesh.points[t[0] as usize]) >= near_triangle)
+            .filter_map(|t| {
+                let corners = t.map(|c| c as usize);
+                let mut part = corners.map(|i| mesh.points[i]).to_vec();
+                for (field, floor) in [
+                    (&world.elevation[..], render::DETAIL_BASE_M.0),
+                    (relief, render::DETAIL_RELIEF_M.0),
+                ] {
+                    part = Self::clip_above(
+                        &part,
+                        &corners.map(|i| mesh.points[i]),
+                        corners.map(|i| f64::from(field[i]) - floor),
+                    );
+                }
+                (!part.is_empty()).then(|| cap(&part))
+            })
+            .chain(
+                (0..mesh.len())
+                    .filter(|&c| math::dot(centre, mesh.points[c]) >= near_cell)
+                    .filter(|&c| render::detail_gate_possible(world.elevation[c], relief[c]))
+                    .map(|c| (mesh.points[c], widest)),
+            )
+            .collect();
+        ids.into_iter()
+            .filter(|id| {
+                if on_edge(id) {
+                    return true;
+                }
+                let (c, r) = patch_cap(id);
+                open.iter()
+                    .any(|&(o, ro)| math::angle(c, o) <= r + ro + warp)
+            })
+            .collect()
+    }
+
+    /// The part of the convex spherical polygon `polygon` (inside triangle `corners`) where
+    /// the field interpolated like the sampler does (barycentric weights from the corners'
+    /// cross products, so its level sets are great circles) with corner values `values` is
+    /// not negative: the polygon clipped by that great circle (vertices on chords; their
+    /// directions span the same spherical polygon). Empty when the field is negative all over.
+    fn clip_above(polygon: &[Vec3], corners: &[Vec3; 3], values: [f64; 3]) -> Vec<Vec3> {
+        let [a, b, c] = *corners;
+        let normal = math::add(
+            math::scale(math::cross(b, c), values[0]),
+            math::add(
+                math::scale(math::cross(c, a), values[1]),
+                math::scale(math::cross(a, b), values[2]),
+            ),
         );
-        (points, plan)
+        let g = |p: Vec3| math::dot(normal, p);
+        let mut out = Vec::with_capacity(polygon.len() + 1);
+        for (k, &p) in polygon.iter().enumerate() {
+            let q = polygon[(k + 1) % polygon.len()];
+            let (gp, gq) = (g(p), g(q));
+            if gp >= 0.0 {
+                out.push(p);
+            }
+            if (gp >= 0.0) != (gq >= 0.0) {
+                out.push(math::add(p, math::scale(math::sub(q, p), gp / (gp - gq))));
+            }
+        }
+        out
+    }
+
+    /// Share of the box where the detail-erosion gate is open (sampled on a 64 × 64 grid):
+    /// the part of the area a region can change.
+    fn region_benefit(world: &World, bbox: &GeoBox) -> f64 {
+        const N: usize = 64;
+        let mut open = 0usize;
+        let mut sampler = render::Sampler::new(world);
+        for y in 0..N {
+            let lat = bbox.lat_min + (bbox.lat_max - bbox.lat_min) * (y as f64 + 0.5) / N as f64;
+            for x in 0..N {
+                let lon =
+                    bbox.lon_min + (bbox.lon_max - bbox.lon_min) * (x as f64 + 0.5) / N as f64;
+                if sampler.detail_gate(math::from_lat_lon(lat, lon)) > 0.0 {
+                    open += 1;
+                }
+            }
+        }
+        open as f64 / (N * N) as f64
     }
 
     /// What generating a high-detail region over `bounds` (`[west, south, east, north]`
     /// degrees) would take, or why it is refused.
     pub fn plan_region(&self, world_id: &str, world: &Arc<World>, bounds: [f64; 4]) -> RegionPlan {
+        self.plan_with_needs(world_id, world, bounds).0
+    }
+
+    /// [`DetailService::plan_region`], with the patches the region needs when it is not
+    /// refused.
+    fn plan_with_needs(
+        &self,
+        world_id: &str,
+        world: &Arc<World>,
+        bounds: [f64; 4],
+    ) -> (RegionPlan, Option<Vec<Vec<PatchId>>>) {
         let bbox = GeoBox::from_bounds(bounds);
         let (w, h) = bbox.size_km(world.radius_km());
         let cascade = &self.shared.cascade;
@@ -1386,18 +1732,19 @@ impl DetailService {
             cached: 0,
             estimate_seconds: 0.0,
             bytes: 0,
+            benefit: 0.0,
             refused: None,
         };
         if !(w.is_finite() && h.is_finite()) || w <= 0.0 || h <= 0.0 {
             plan.refused = Some("The area is empty.".into());
-            return plan;
+            return (plan, None);
         }
         if w.max(h) > REGION_MAX_KM {
             plan.refused = Some(format!(
                 "The area is {:.0} km across; high detail covers at most {REGION_MAX_KM:.0} km. Zoom in further.",
                 w.max(h)
             ));
-            return plan;
+            return (plan, None);
         }
         {
             let regions = self.shared.regions.lck();
@@ -1411,17 +1758,26 @@ impl DetailService {
                     } else {
                         "High detail for this area is already being solved.".into()
                     });
-                    return plan;
+                    return (plan, None);
                 }
             }
             if regions.len() >= MAX_REGIONS {
                 plan.refused = Some(format!(
                     "At most {MAX_REGIONS} high-detail areas are kept. Remove one first."
                 ));
-                return plan;
+                return (plan, None);
             }
         }
-        let (_, needs) = self.region_needs(world, bbox);
+        plan.benefit = Self::region_benefit(world, &bbox);
+        if plan.benefit < MIN_BENEFIT {
+            plan.refused = Some(format!(
+                "Almost none of this area is rugged land: detail erosion changes only land with \
+                 more than {:.0} m of local relief, so high detail would change nothing here.",
+                render::DETAIL_RELIEF_M.0
+            ));
+            return (plan, None);
+        }
+        let needs = self.region_needs(world, bbox);
         let wd = self.world_detail(world_id, world);
         let store = self.store();
         let wkey = store.as_ref().map(|_| Self::world_key(&wd, world, cascade));
@@ -1466,7 +1822,8 @@ impl DetailService {
                 cap >> 20
             ));
         }
-        plan
+        let accepted = plan.refused.is_none();
+        (plan, accepted.then_some(needs))
     }
 
     /// Memory every region's patches (all levels, overlaps counted once) hold, with
@@ -1501,12 +1858,11 @@ impl DetailService {
         world: &Arc<World>,
         bounds: [f64; 4],
     ) -> Result<RegionStatus, String> {
-        let plan = self.plan_region(world_id, world, bounds);
+        let (plan, needs) = self.plan_with_needs(world_id, world, bounds);
         if let Some(why) = plan.refused {
             return Err(why);
         }
-        let bbox = GeoBox::from_bounds(bounds);
-        let (points, needs) = self.region_needs(world, bbox);
+        let needs = needs.expect("accepted plans carry their patches");
         let id = self.shared.next_region.fetch_add(1, Ordering::Relaxed);
         let status = RegionStatus {
             id,
@@ -1517,6 +1873,9 @@ impl DetailService {
             total: plan.patches.iter().sum(),
             done: 0,
             error: None,
+            benefit: plan.benefit,
+            width_km: plan.width_km,
+            height_km: plan.height_km,
         };
         {
             let mut regions = self.shared.regions.lck();
@@ -1537,13 +1896,27 @@ impl DetailService {
             world_id: world_id.to_string(),
             world: Arc::downgrade(world),
             level: REGION_LEVEL,
-            points,
+            points: Vec::new(),
             ids: Vec::new(),
             region: Some(id),
         });
         self.start_worker(&mut q);
         self.shared.wake.notify_one();
         Ok(status)
+    }
+
+    /// Removes a region whose world is gone, unless it is listed as failed to tell the user
+    /// it was lost ([`DetailService::unload_world`]).
+    fn remove_orphan_region(&self, id: u64) {
+        let reported = self
+            .shared
+            .regions
+            .lck()
+            .iter()
+            .any(|r| r.status.id == id && r.status.state == RegionState::Failed);
+        if !reported {
+            self.remove_region(id);
+        }
     }
 
     /// Cancels (if still solving) and removes a high-detail region. Its finest patches are
@@ -1713,6 +2086,17 @@ pub(crate) mod test_support {
         Arc::new(worldcore::terrain::noise_world(&cfg))
     }
 
+    /// A world on the High mesh (about 28 km between cells), where sea and flat land lie far
+    /// enough from rugged land for patches to be skipped.
+    pub(crate) fn fine_world() -> Arc<World> {
+        let cfg = WorldConfig {
+            seed: "detail-cache".into(),
+            quality: Quality::High,
+            ..Default::default()
+        };
+        Arc::new(worldcore::terrain::noise_world(&cfg))
+    }
+
     /// The product's levels with small patches and few iterations, so whole regions solve
     /// in well under a second. Level selection, planning and blending are the product's.
     pub(crate) fn small_cascade() -> Cascade {
@@ -1743,6 +2127,77 @@ pub(crate) mod test_support {
         let b = GeoBox::around(lat, lon + shift, km, w.radius_km());
         [b.lon_min, b.lat_min, b.lon_max, b.lat_max]
     }
+
+    /// `[west, south, east, north]` of a `km` box around a point.
+    pub(crate) fn box_around(w: &World, p: Vec3, km: f64) -> [f64; 4] {
+        let (lat, lon) = math::to_lat_lon(p);
+        let b = GeoBox::around(lat, lon, km, w.radius_km());
+        [b.lon_min, b.lat_min, b.lon_max, b.lat_max]
+    }
+
+    /// The first mesh cell whose own and neighbouring values pass `keep`.
+    pub(crate) fn cell_where(w: &World, keep: impl Fn(usize) -> bool) -> Vec3 {
+        let m = &w.mesh;
+        let c = (0..m.len())
+            .find(|&c| {
+                keep(c)
+                    && m.nbr[m.off[c] as usize..m.off[c + 1] as usize]
+                        .iter()
+                        .all(|&n| keep(n as usize))
+            })
+            .expect("a cell like that");
+        m.points[c]
+    }
+
+    /// `[west, south, east, north]` of a `km` box on a coast below rugged land, where
+    /// detail erosion applies to between a fifth and four fifths of the box.
+    pub(crate) fn mixed_bounds(w: &World, km: f64) -> [f64; 4] {
+        coast_bounds(w, km, 0.0, 0.2..0.8)
+    }
+
+    /// `[west, south, east, north]` of a `km` box whose centre is `beyond_km` seawards of a
+    /// coast below rugged land, where detail erosion applies to a share of it in `benefit`.
+    pub(crate) fn coast_bounds(
+        w: &World,
+        km: f64,
+        beyond_km: f64,
+        benefit: std::ops::Range<f64>,
+    ) -> [f64; 4] {
+        let relief = w.relief();
+        let m = &w.mesh;
+        for c in 0..m.len() {
+            if w.elevation[c] < 400.0 || relief[c] < 800.0 {
+                continue;
+            }
+            for &n in &m.nbr[m.off[c] as usize..m.off[c + 1] as usize] {
+                if w.elevation[n as usize] >= 0.0 {
+                    continue;
+                }
+                let (a, b) = (m.points[c], m.points[n as usize]);
+                let along =
+                    |t: f64| math::normalize(math::add(math::scale(a, 1.0 - t), math::scale(b, t)));
+                let Some(k) = (0..=400)
+                    .find(|&k| render::detail_gate_at(w, along(f64::from(k) / 400.0)) <= 0.0)
+                else {
+                    continue;
+                };
+                let coast = along(f64::from(k) / 400.0);
+                let seawards =
+                    math::normalize(math::sub(b, math::scale(coast, math::dot(b, coast))));
+                let turn = beyond_km / w.radius_km();
+                let centre = math::add(
+                    math::scale(coast, math::cos(turn)),
+                    math::scale(seawards, math::sin(turn)),
+                );
+                let bounds = box_around(w, centre, km);
+                let share = DetailService::region_benefit(w, &GeoBox::from_bounds(bounds));
+                if benefit.contains(&share) {
+                    return bounds;
+                }
+            }
+        }
+        panic!("no coast below rugged land with a box like that");
+    }
 }
 
 #[cfg(test)]
@@ -1750,7 +2205,7 @@ mod tests {
     use super::test_support::*;
     use super::*;
     use std::sync::atomic::AtomicUsize;
-    use worldcore::detail::solve_patch;
+    use worldcore::detail::{patch_weights, solve_patch};
 
     /// z6 tile over the most rugged land cell.
     fn rugged_tile(w: &World) -> (u8, u32, u32) {
@@ -2244,11 +2699,11 @@ mod tests {
         });
         assert_eq!(km, Some(0.25), "the level the export solves itself");
         let report = report.expect("report");
-        assert_eq!(report.km, 0.0625, "{report:?}");
+        assert_eq!(report.km, Some(0.0625), "{report:?}");
         assert_eq!(
             report.levels,
             vec![DetailShare {
-                km: 0.0625,
+                km: Some(0.0625),
                 share: 1.0
             }]
         );
@@ -2278,9 +2733,9 @@ mod tests {
             spec.report_detail(&w);
         });
         let report = report.expect("report");
-        assert_eq!(report.km, 0.25, "{report:?}");
+        assert_eq!(report.km, Some(0.25), "{report:?}");
         assert_eq!(report.levels.len(), 2, "{report:?}");
-        assert!(report.levels[0].km == 0.0625 && report.levels[0].share > 0.05);
+        assert!(report.levels[0].km == Some(0.0625) && report.levels[0].share > 0.05);
 
         let mut coarse = RasterSpec::new(Projection::Equirectangular, 16, 16).with_crop(Some(crop));
         let km = with_known_patches(Some(known), || coarse.enable_detail(&w)).0;
@@ -2364,8 +2819,8 @@ mod tests {
         );
         let total = f64::from(width * height);
         assert_eq!(report.levels.len(), 2, "{report:?}");
-        assert_eq!(report.km, 0.25, "{report:?}");
-        assert_eq!(report.levels[0].km, 0.0625);
+        assert_eq!(report.km, Some(0.25), "{report:?}");
+        assert_eq!(report.levels[0].km, Some(0.0625));
         assert_eq!(
             report.levels[0].share,
             (total - outside as f64) / total,
@@ -2400,13 +2855,13 @@ mod tests {
             spec.enable_detail(&w);
             spec.report_detail(&w)
         });
-        assert_eq!(report.expect("report").km, 0.25);
+        assert_eq!(report.expect("report").km, Some(0.25));
         svc.drain();
         let (_, report) = with_known_patches(svc.known_patches("w1"), || {
             spec.enable_detail(&w);
             spec.report_detail(&w)
         });
-        assert_eq!(report.expect("report").km, 0.0625);
+        assert_eq!(report.expect("report").km, Some(0.0625));
 
         // Cancelled (removed) halfway: nothing is left to export either.
         let other = rugged_bounds(&w, 3.0, 6.0);
@@ -2710,31 +3165,213 @@ mod tests {
         assert_eq!(svc.status().pending, 0);
     }
 
+    /// Heights and detail report of a `size` px export of `bounds` with `known` patches.
+    fn export_box(
+        w: &World,
+        known: Option<Arc<KnownPatches>>,
+        bounds: [f64; 4],
+        size: u32,
+    ) -> (Vec<f32>, worldexport::raster::DetailReport) {
+        use worldcore::project::Projection;
+        use worldexport::raster::{RasterSpec, height_rows, with_known_patches};
+        let crop = worldexport::raster::crop_from_bounds(Projection::Equirectangular, bounds)
+            .expect("crop");
+        let mut spec =
+            RasterSpec::new(Projection::Equirectangular, size, size).with_crop(Some(crop));
+        let (heights, report) = with_known_patches(known, || {
+            spec.enable_detail(w).expect("detail applies");
+            spec.report_detail(w);
+            height_rows(w, &spec, 0, i64::from(size))
+        });
+        (heights, report.expect("report"))
+    }
+
+    fn gate_shut_over(w: &World, bounds: [f64; 4]) -> bool {
+        let b = GeoBox::from_bounds(bounds);
+        b.cover_points(0.05, w.radius_km())
+            .into_iter()
+            .all(|p| render::detail_gate_at(w, p) <= 0.0)
+    }
+
+    /// Flat land and open sea get no detail erosion: their plan says so and is refused, and
+    /// an export of them reports no detail-eroded pixel at all.
+    #[test]
+    fn flat_and_sea_areas_are_refused_and_reported_plain() {
+        let w = fine_world();
+        let relief = w.relief();
+        let flat = box_around(
+            &w,
+            cell_where(&w, |c| w.elevation[c] > 60.0 && relief[c] < 300.0),
+            5.0,
+        );
+        let sea = box_around(&w, cell_where(&w, |c| w.elevation[c] < -1500.0), 5.0);
+        let svc = small_service();
+        for (name, bounds) in [("flat", flat), ("sea", sea)] {
+            assert!(
+                gate_shut_over(&w, bounds),
+                "{name}: the box has rugged land"
+            );
+            let plan = svc.plan_region("w1", &w, bounds);
+            assert_eq!(plan.benefit, 0.0, "{name}");
+            let why = plan.refused.expect("refused");
+            assert!(why.contains("rugged land"), "{name}: {why}");
+            assert_eq!(svc.generate_region("w1", &w, bounds).expect_err(name), why);
+            let (_, report) = export_box(&w, None, bounds, 32);
+            assert_eq!(report.km, None, "{name}: {report:?}");
+            assert_eq!(
+                report.levels,
+                vec![worldexport::raster::DetailShare {
+                    km: None,
+                    share: 1.0
+                }],
+                "{name}"
+            );
+        }
+    }
+
+    /// A box half on rugged land and half on sea: the plan states the share that benefits,
+    /// and the export report splits the file into 62.5 m pixels and plain ones in about that
+    /// proportion, with the 62.5 m level as the coarsest detail it claims.
+    #[test]
+    fn mixed_areas_report_detail_and_plain_shares() {
+        let w = world();
+        let bounds = mixed_bounds(&w, 10.0);
+        let svc = small_service();
+        let plan = svc.plan_region("w1", &w, bounds);
+        assert!(plan.refused.is_none(), "{plan:?}");
+        assert!((0.2..0.8).contains(&plan.benefit), "{plan:?}");
+        let status = svc.generate_region("w1", &w, bounds).expect("region");
+        assert_eq!(status.benefit, plan.benefit);
+        svc.drain();
+        let (_, report) = export_box(&w, svc.known_patches("w1"), bounds, 160);
+        assert_eq!(report.km, Some(0.0625), "{report:?}");
+        assert_eq!(report.levels.len(), 2, "{report:?}");
+        assert_eq!(report.levels[0].km, Some(0.0625));
+        assert_eq!(report.levels[1].km, None);
+        assert!(
+            (report.levels[0].share - plan.benefit).abs() < 0.1,
+            "{report:?} vs {plan:?}"
+        );
+        assert!((report.levels[0].share + report.levels[1].share - 1.0).abs() < 1e-12);
+    }
+
+    /// A box on the sea off a rugged coast (about 1% of it benefits): the region leaves out
+    /// patches that cannot change a pixel, and its export (heights and report) and a tile
+    /// over it are bit for bit those with every patch solved.
+    #[test]
+    fn skipped_patches_change_no_pixel() {
+        let w = fine_world();
+        let bounds = coast_bounds(&w, 60.0, 45.0, MIN_BENEFIT..0.05);
+        let all = small_service();
+        all.set_skip_plain(false);
+        let some = small_service();
+        let plan = some.plan_region("w1", &w, bounds);
+        assert!(plan.refused.is_none(), "{plan:?}");
+        let finest = |svc: &DetailService| {
+            svc.generate_region("w1", &w, bounds).expect("region");
+            svc.drain();
+            svc.shared.regions.lck()[0].needs[REGION_LEVEL].len()
+        };
+        let (n_all, n_some) = (finest(&all), finest(&some));
+        assert!(
+            n_some < n_all,
+            "nothing skipped ({n_some} of {n_all}); the test proves nothing"
+        );
+        assert_eq!(plan.patches[REGION_LEVEL], n_some);
+
+        let (h_all, r_all) = export_box(&w, all.known_patches("w1"), bounds, 1024);
+        let (h_some, r_some) = export_box(&w, some.known_patches("w1"), bounds, 1024);
+        let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        assert!(
+            bits(&h_all) == bits(&h_some),
+            "skipping changed exported heights"
+        );
+        assert_eq!(r_all, r_some);
+        assert_eq!(r_some.km, Some(0.0625), "{r_some:?}");
+
+        let (z, x, y) = tile_at(
+            0.5 * (bounds[1] + bounds[3]),
+            0.5 * (bounds[0] + bounds[2]),
+            11,
+        );
+        let tile = |svc: &DetailService| {
+            svc.render_tile("w1", &w, Layer::Elevation, z, x, y, 128);
+            svc.drain();
+            svc.render_tile("w1", &w, Layer::Elevation, z, x, y, 128)
+        };
+        assert!(tile(&all) == tile(&some), "skipping changed a tile");
+    }
+
+    /// The sample points of a region find every finest patch with weight anywhere in the
+    /// box, up to its edges and corners, for boxes of many sizes and places.
+    #[test]
+    fn region_points_find_every_patch_with_weight_in_the_box() {
+        let w = world();
+        let cascade = detail_view::cascade();
+        let prm = &cascade.levels[REGION_LEVEL];
+        let grid = CubeGrid::new(w.radius_km(), prm.res_km);
+        let radius = w.radius_km();
+        let mut checked = 0usize;
+        for (k, km) in [0.7, 3.3, 11.0, 37.0, 100.0].into_iter().enumerate() {
+            for (lat, lon) in [(3.0, 7.0), (41.3, -45.2), (-35.26, 135.0), (62.0, 100.0)] {
+                let lon = lon + 1.7 * k as f64;
+                let b = GeoBox::around(lat, lon, km, radius);
+                let found: BTreeSet<PatchId> =
+                    patches_at(&w, prm, &DetailService::region_points(&w, prm, &b))
+                        .into_iter()
+                        .collect();
+                let step = prm.res_km / 8.0;
+                let deg = |d: f64| d / radius * 180.0 / math::PI;
+                let mut probe = |lat: f64, lon: f64| {
+                    for (id, weight, _, _) in
+                        patch_weights(&grid, prm, math::from_lat_lon(lat, lon))
+                    {
+                        assert!(
+                            weight <= 0.0 || found.contains(&id),
+                            "{km} km box at {lat},{lon}: patch {id:?} has weight {weight} at an unsampled place"
+                        );
+                    }
+                    checked += 1;
+                };
+                let (h, wd) = (b.lat_max - b.lat_min, b.lon_max - b.lon_min);
+                for depth_km in [
+                    0.0,
+                    prm.res_km / 4.0,
+                    prm.res_km,
+                    4.0 * prm.res_km,
+                    1.0,
+                    3.0,
+                    5.0,
+                ] {
+                    let dl = deg(depth_km).min(h / 2.0);
+                    let dw = (deg(depth_km) / math::cos(lat.to_radians())).min(wd / 2.0);
+                    let along = (km / step).ceil() as usize;
+                    for i in 0..=along {
+                        let t = i as f64 / along as f64;
+                        probe(b.lat_min + dl, b.lon_min + t * wd);
+                        probe(b.lat_max - dl, b.lon_min + t * wd);
+                        probe(b.lat_min + t * h, b.lon_min + dw);
+                        probe(b.lat_min + t * h, b.lon_max - dw);
+                    }
+                }
+            }
+        }
+        assert!(checked > 100_000);
+    }
+
     /// A region that is still missing pinned patches after solving it again fails instead
     /// of being queued over and over (one web step at a time, or inside one desktop step).
     #[test]
     fn regions_fail_after_one_unsuccessful_retry() {
         let w = world();
         let svc = small_service();
-        let st = svc
-            .generate_region("w1", &w, rugged_bounds(&w, 3.0, 0.0))
+        svc.generate_region("w1", &w, rugged_bounds(&w, 3.0, 0.0))
             .expect("region");
-        let unreachable = PatchId {
-            face: 5,
-            pi: 0,
-            pj: 0,
-        };
-        {
-            let mut regions = svc.shared.regions.lck();
-            let r = regions
-                .iter_mut()
-                .find(|r| r.status.id == st.id)
-                .expect("region");
-            assert!(!r.needs[REGION_LEVEL].contains(&unreachable));
-            r.needs[REGION_LEVEL].insert(unreachable);
-        }
         let mut steps = 0;
         while svc.step_batch_with(usize::MAX, false, true, &|| false) {
+            let wd = svc.shared.worlds.lck()["w1"].clone();
+            wd.cache.wr().sets[REGION_LEVEL].clear();
+            svc.check_regions();
             steps += 1;
             assert!(steps < 100, "the region is queued again forever");
         }

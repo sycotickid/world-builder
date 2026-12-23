@@ -3,7 +3,7 @@ import type { DetailRegion } from "@terraforge/engine-api";
 import { ProgressBar } from "../../components/controls";
 import { fitBounds, viewBounds } from "../../map/instance";
 import { useStore } from "../../store";
-import { boxSizeKm, discardCandidate, exportParts, exportRegion, generateCandidate, planSummary, proposeRegion, removeRegion } from "./regionDetail";
+import { benefitText, boxSizeKm, discardCandidate, exportParts, exportRegion, generateCandidate, LOW_BENEFIT, planSummary, proposeRegion, removeRegion } from "./regionDetail";
 
 function regionLabel(r: DetailRegion): string {
   if (r.state === "ready") return `High detail ready · ${r.resM} m`;
@@ -22,6 +22,7 @@ export function RegionDetailControls() {
   const s = useStore(
     useShallow((st) => ({
       worldId: st.world?.id,
+      radiusKm: st.world?.radiusKm,
       candidate: st.regionCandidate,
       regions: st.detailRegions,
       drag: st.regionDrag,
@@ -32,13 +33,13 @@ export function RegionDetailControls() {
   );
   const drawing = s.tool === "detail-area";
   const c = s.candidate;
-  const dragSize = s.drag ? boxSizeKm(s.drag) : null;
+  const dragSize = s.drag && s.radiusKm ? boxSizeKm(s.drag, s.radiusKm) : null;
 
   return (
     <div className="region-detail" aria-label="High-detail areas">
-      <p className="hint">Zoomed in on a small area? Solve its terrain at 62.5 m so deep zoom and exports of it stay sharp.</p>
+      <p className="hint">Zoomed in on a small area? Solve its terrain at 62.5 m so deep zoom and exports of it stay sharp. Only rugged land changes; low land and water keep their plain surface.</p>
       {!s.detailRelief && <p className="hint">Turn on Detailed mountains to see high-detail areas on the map; exports use them either way.</p>}
-      <div className="row gap">
+      <div className="region-actions">
         <button
           disabled={!s.worldId}
           onClick={() => {
@@ -56,9 +57,9 @@ export function RegionDetailControls() {
       {c && (
         <div className="region-candidate" role="group" aria-label="Proposed high-detail area">
           {!c.plan && !c.error && <p className="hint">Estimating…</p>}
-          {c.plan && !c.plan.refused && <p className="small">{planSummary(c.plan)}</p>}
+          {c.plan && !c.plan.refused && <p className={c.plan.benefit < LOW_BENEFIT ? "small warn" : "small"}>{planSummary(c.plan)}</p>}
           {(c.plan?.refused || c.error) && <p className="hint error">{c.plan?.refused ?? c.error}</p>}
-          <div className="row gap">
+          <div className="region-actions">
             <button className="primary" disabled={!c.plan || !!c.plan.refused || !!c.generating} onClick={() => void generateCandidate()}>
               {c.generating ? "Starting…" : "Generate"}
             </button>
@@ -70,21 +71,20 @@ export function RegionDetailControls() {
         <ul className="region-list">
           {s.regions.map((r) => {
             const mine = r.worldId === s.worldId;
-            const { widthKm, heightKm } = boxSizeKm(r.bounds);
-            const size = `${Math.round(widthKm)} × ${Math.round(heightKm)} km`;
+            const size = `${Math.round(r.widthKm)} × ${Math.round(r.heightKm)} km`;
             const busy = r.state === "queued" || r.state === "solving";
             return (
-              <li key={r.id}>
-                <div className="row gap">
-                  {mine ? (
-                    <button className={`link grow${r.state === "failed" ? " error" : ""}`} onClick={() => fitBounds(r.bounds)} title="Zoom to this area">
-                      {regionLabel(r)} · {size}
-                    </button>
-                  ) : (
-                    <span className="muted small grow">
-                      Another world: {regionLabel(r)} · {size}
-                    </span>
-                  )}
+              <li key={r.id} className="region-row">
+                {mine ? (
+                  <button className={`link region-label${r.state === "failed" ? " error" : ""}`} onClick={() => fitBounds(r.bounds)} title="Zoom to this area">
+                    {regionLabel(r)} · {size}
+                  </button>
+                ) : (
+                  <span className="muted small region-label">
+                    Another world: {regionLabel(r)} · {size}
+                  </span>
+                )}
+                <div className="region-actions">
                   {mine &&
                     r.state === "ready" &&
                     exportParts(r.bounds).map((part) => (
@@ -104,6 +104,7 @@ export function RegionDetailControls() {
                     <ProgressBar fraction={r.total ? r.done / r.total : 0} label="High-detail progress" />
                   </div>
                 )}
+                {mine && r.state === "ready" && r.benefit < LOW_BENEFIT && <p className="hint">{benefitText(r.benefit, "this area")}</p>}
               </li>
             );
           })}

@@ -85,7 +85,7 @@ Cost is about `n_L3 × 6.7 s + parents` of one core; a desktop with 8 cores (4-t
 does 100 km in ~1.5–2 min. Coarser levels already solved by map tiles (or on disk) are not
 solved again: the plan counts them as `cached`, and the estimate only includes the rest. The
 time estimate uses `PATCH_SECONDS = [2.4, 5.0, 5.5, 5.5]` s per patch and level divided by the
-solver threads (web: one thread, × 1.6 for wasm).
+solver threads (web: one thread, × 2.8 for wasm, `WASM_SLOWDOWN`).
 
 ## Limits per platform
 
@@ -107,7 +107,14 @@ memory over the cap ("Remove a region first").
   grid, keyed `(world, cascade, level, PatchId)` like every other level. A patch is a pure
   function of the world and its id (`docs/design/detail-erosion.md` §3). The user's box only
   chooses *which* level-3 patches are solved: every patch whose blend window reaches into the
-  box, found by `GeoBox::cover_points` every 1 km (a quarter of the blend band).
+  box and that can change a pixel (below). The box is sampled every 1 km (a quarter of the
+  blend band) plus every 62.5 m in a band from 4.25 km inside its edges to 250 m outside them
+  (`region_points`): a patch's support is an open quadrilateral at least a core wide, so any
+  point of the box where it has weight has a square of its support next to it that one of
+  those samples falls in. Sampling only the edges cannot be exact (a support can clip a corner
+  of the box), hence the outer margin. Test: `region_points_find_every_patch_with_weight_in_the_box`
+  (dense probes along and just inside the edges of 0.7–100 km boxes; the old 1 km sampling
+  missed patches at the edges of 3 of 40 boxes of 100 km, up to 1.4e-5 of a pixel's weight).
 - Adding the level did not change levels 0–2: `Cascade::new(0.0625)` has the same parameters for
   them as `Cascade::new(0.25)` (unit test `cascade_levels`), so in-memory and on-disk patches of
   those levels, and every tile and export that does not use a region, are unchanged. The disk
@@ -125,13 +132,52 @@ memory over the cap ("Remove a region first").
 - **Two budgets.** Pinned patches are budgeted by `plan_region` (all regions' patches at every
   level, overlaps counted once, against 640 MB desktop / 192 MB web) and never count against
   the tile-patch cap (`CAP_BYTES`, 640 / 96 MB), so a region larger than the tile cap cannot
-  make the LRU evict every unpinned patch each round (endless re-solves), and a world with
-  regions is never dropped whole. Worst case held: both budgets (1.28 GB desktop, 288 MB web).
+  make the LRU evict every unpinned patch each round (endless re-solves). Pinning protects
+  patches, not worlds: only 2 finished worlds stay resident on the web (4 on desktop), and
+  making room for a new one unloads worlds without regions first; when every candidate has
+  regions, the least recently used goes and its regions stay listed as failed ("Dropped: the
+  world was unloaded to free memory…"), so the user sees what was lost
+  (`eviction_spares_worlds_with_high_detail_areas_and_reports_lost_ones`). Worst case held: both budgets (1.28 GB desktop, 288 MB web).
   Tests lower both caps (`set_caps`): `eviction_keeps_pinned_region_patches`.
 - **Ready means held.** Every status poll checks each ready region's pinned patches against the
   cache; a region missing one is queued again (`ready_regions_missing_patches_are_solved_again`).
   A region whose world was released, dropped or replaced under its id is removed, and a
   panicking solve marks the region `failed` with the reason.
+
+## Only rugged land gets detail erosion
+
+Detail erosion changes a pixel only where the gate in `render::detail_gate` opens: interpolated
+coarse relief above 350 m (full at 650 m) and base elevation above 50 m (full at 250 m), on land.
+Rendering, planning and reporting share that one function (`render::detail_gate`,
+`detail_gate_possible`, `detail_gate_at`), so they cannot drift apart:
+
+- **Plan.** `RegionPlan.benefit` is the share of the box where the gate is open (64 × 64
+  samples). The dialog shows it before Generate and warns under 30%; under 1% the plan is refused
+  ("Almost none of this area is rugged land…"). A flat or sea box therefore cannot be generated.
+- **Skipped patches.** A level-3 patch is left out when it cannot change any pixel
+  (`can_change_pixels`): the gate can only open inside mesh triangles with a corner above each
+  floor (or, where the mesh falls back to the nearest cell, near a cell above both), sampled at
+  the coast-warped point (under 0.38 mesh spacings away). A patch whose support (a spherical
+  quadrilateral bounded by grid lines, inside the cap through its corners) stays farther than
+  half a spacing from all such triangles has weight only where the gate is shut. Patches on a
+  face's edge row are always kept. The rule is conservative (on a Standard world it skips only
+  patches tens of km from any rugged cell); `mixed_areas_skip_patches_that_change_nothing`
+  solves a coast box with and without skipping and checks the export heights, the report and a
+  tile are bit-identical.
+- **Report.** `detailErosionKm` is the coarsest resolution among detail-eroded pixels (null
+  when none is), and `detailLevels` adds `{km: null, share}` for the pixels the gate leaves
+  plain ("no detail erosion (low relief or water)"). It never claims more than the file holds:
+  a sea pixel inside a region is reported plain, not 62.5 m.
+
+**Why the gate exists.** The stream-power solver works on the coarse surface's relief: on low
+relief its incision and diffusion add noise-scale channels that look like artifacts (terraced
+plains, channels on lakes and in the sea), and the base elevation floor keeps coastlines exactly
+those of the plain sampler. **A physically based low-relief approach** (a separate change) would
+need: a depositional model (floodplains, alluvial fans, deltas: sediment transport capacity
+with deposition where slope drops), meandering and avulsion for channels on gentle slopes,
+lakes as filled depressions with outlets instead of breached sinks, coastal processes (beach
+ridges, dunes) at the land edge, and calibration of the relief threshold against those, so
+that the gate can fade out instead of acting as an on/off switch.
 
 ## How tiles and exports use them
 

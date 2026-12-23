@@ -3,7 +3,7 @@ import { ProgressBar } from "../../components/controls";
 import { engineKind } from "../../engine";
 import { useStore } from "../../store";
 import type { Bounds } from "../../store/types";
-import { areaDetail, boxSizeKm, crossesAntimeridian, exportParts, exportRegion, generateRegion, planSummary, regionExportSize, regionsSupported, removeRegion, resolutionText } from "../explore/regionDetail";
+import { areaDetail, benefitText, LOW_BENEFIT, boxSizeKm, coveredShare, crossesAntimeridian, exportParts, exportRegion, generateRegion, planSummary, regionExportSize, regionsSupported, removeRegion, resolutionText } from "../explore/regionDetail";
 import { cropApplies, exportPixelKm, exportUsesRelief, KINDS, REGION_MAX_PIXEL_KM } from "./kinds";
 
 const sameBounds = (a: Bounds | null | undefined, b: Bounds | null | undefined) => !!a && !!b && a.every((v, i) => v === b[i]);
@@ -24,10 +24,12 @@ export function ExportRegionDetail() {
       draft: st.exportDraft,
       setExport: st.setExport,
       worldId: st.world?.id,
+      radiusKm: st.world?.radiusKm,
       regions: st.detailRegions,
     })),
   );
-  if (!s.worldId || !regionsSupported()) return null;
+  if (!s.worldId || !s.radiusKm || !regionsSupported()) return null;
+  const radiusKm = s.radiusKm;
   const d = s.draft;
   const meta = KINDS[d.kind];
   const area: Bounds | null = cropApplies(d) && d.crop ? d.crop : null;
@@ -42,7 +44,7 @@ export function ExportRegionDetail() {
         <p className="hint">High-detail areas sharpen only an export cropped to them.</p>
         {ready.flatMap((r, index) =>
           exportParts(r.bounds).map((part) => {
-            const { widthKm, heightKm } = boxSizeKm(part.bounds);
+            const { widthKm, heightKm } = boxSizeKm(part.bounds, radiusKm);
             return (
               <button key={`${r.id}${part.label}`} className="small" onClick={() => exportRegion(r, part.bounds)}>
                 Export high-detail area {index + 1}
@@ -58,7 +60,7 @@ export function ExportRegionDetail() {
   if (crossesAntimeridian(area)) return null;
   const { ready: share, solving } = areaDetail(s.regions, s.worldId, area);
   const usesDetail = meta.opts.includes("detail");
-  const px = exportPixelKm(d);
+  const px = exportPixelKm(d, radiusKm);
 
   if (share > 0 && !usesDetail) return <NoDetailRelief label={meta.label} />;
   if (!usesDetail) return null;
@@ -90,7 +92,9 @@ export function ExportRegionDetail() {
   }
 
   if (share > 0) {
-    const size = regionExportSize(area);
+    const size = regionExportSize(area, radiusKm);
+    const sizeReaches = exportPixelKm({ ...d, ...size }, radiusKm) <= REGION_MAX_PIXEL_KM;
+    const covering = ready.filter((r) => coveredShare([r], area) > 0);
     if (!d.detailErosion)
       return (
         <div className="region-export">
@@ -102,7 +106,7 @@ export function ExportRegionDetail() {
           </button>
         </div>
       );
-    if (px > REGION_MAX_PIXEL_KM)
+    if (px > REGION_MAX_PIXEL_KM && sizeReaches)
       return (
         <div className="region-export">
           <p className="hint warn" role="status">
@@ -113,14 +117,33 @@ export function ExportRegionDetail() {
           </button>
         </div>
       );
+    if (px > REGION_MAX_PIXEL_KM)
+      return (
+        <div className="region-export">
+          <p className="hint warn" role="status">
+            At {Math.round(px * 1000)} m per pixel the 62.5 m detail is not used, and this crop is too wide for ≤ {REGION_MAX_PIXEL_KM * 1000} m per pixel within {size.width} × {size.height} px. Export just the high-detail area instead.
+          </p>
+          {covering.flatMap((r) =>
+            exportParts(r.bounds).map((part) => {
+              const { widthKm, heightKm } = boxSizeKm(part.bounds, radiusKm);
+              return (
+                <button key={`${r.id}${part.label}`} className="small" onClick={() => exportRegion(r, part.bounds)}>
+                  Export just the high-detail area{part.label && ` ${part.label}`} ({Math.round(widthKm)} × {Math.round(heightKm)} km)
+                </button>
+              );
+            }),
+          )}
+        </div>
+      );
     const pct = Math.round(share * 100);
+    const rugged = covering.length === 1 ? ` ${benefitText(covering[0]!.benefit, "that area")}` : " Only rugged land gets it; low land and water keep their plain surface.";
     if (pct >= 100)
       return (
         <p className="hint" role="status">
-          62.5 m high-detail relief over the whole image.
+          The high-detail area covers the whole image: 62.5 m detail erosion.{rugged} The export result says exactly what the file contains.
         </p>
       );
-    return <GenerateOffer area={area} text={`62.5 m high-detail relief over about ${pct}% of the image; the rest at ${base}. Generate high detail for the whole crop for a sharp export.`} />;
+    return <GenerateOffer area={area} text={`The high-detail area covers about ${pct}% of the image (62.5 m detail erosion); the rest gets ${base}.${rugged} Generate high detail for the whole crop for a sharp export.`} />;
   }
 
   if (px > REGION_MAX_PIXEL_KM) return null;
@@ -146,15 +169,16 @@ function GenerateOffer({ area, text }: { area: Bounds; text: string }) {
       <button className="small" disabled={!!c?.generating} onClick={() => void generateRegion(area)}>
         Generate high detail for this area
       </button>
-      {c?.plan && !c.plan.refused && <p className="hint">{planSummary(c.plan)}</p>}
+      {c?.plan && !c.plan.refused && <p className={c.plan.benefit < LOW_BENEFIT ? "hint warn" : "hint"}>{planSummary(c.plan)}</p>}
       {problem && <p className="hint error">{problem}</p>}
     </div>
   );
 }
 
 /** What an exported file's relief really is (from the engine's report). */
-export function exportDetailText(detail: { km: number; levels: { km: number; share: number }[] }): string {
-  if (detail.levels.length <= 1) return `Relief in the file: ${resolutionText(detail.km)} detail erosion.`;
-  const parts = detail.levels.map((l) => `${resolutionText(l.km)} over ${Math.round(l.share * 100)}%`);
+export function exportDetailText(detail: { km: number | null; levels: { km: number | null; share: number }[] }): string {
+  const name = (km: number | null) => (km === null ? "no detail erosion (low relief or water)" : `${resolutionText(km)} detail erosion`);
+  if (detail.levels.length <= 1) return `Relief in the file: ${name(detail.km)}.`;
+  const parts = detail.levels.map((l) => `${name(l.km)} over ${Math.round(l.share * 100)}%`);
   return `Relief in the file: ${parts.join(", ")}.`;
 }

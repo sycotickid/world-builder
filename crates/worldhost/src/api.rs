@@ -1084,6 +1084,69 @@ mod memory_tests {
         assert_eq!(state.world_count(), crate::state::MAX_PREVIEWS);
     }
 
+    /// Making room for a new finished world unloads worlds without high-detail areas
+    /// first; when only worlds with areas are left, the least recently used goes and its
+    /// areas stay listed as failed with the reason, so the user sees what was lost.
+    #[test]
+    fn eviction_spares_worlds_with_high_detail_areas_and_reports_lost_ones() {
+        let state = AppState::default();
+        let info = create_project(&state, draft(), "T".into());
+        let pid = info.id.clone();
+        let p = state.project(&pid).unwrap();
+        let rep = |_: &str, _: f64, _: Option<f64>| {};
+        let never = AtomicBool::new(false);
+        run_branch(&p, 0, 40.0, &rep, &never, &|| {}).unwrap();
+        let mut finish = |k: usize| {
+            finish_world(&state, &pid, 0, 2.0 + 2.0 * k as f64, None, &rep, &never)
+                .unwrap()
+                .id
+        };
+        let mut ids: Vec<String> = (0..MAX_RESIDENT_FINISHED).map(&mut finish).collect();
+        let bounds = [10.0, 10.0, 11.0, 11.0];
+        state
+            .detail
+            .add_ready_region(&ids[0], &state.get(&ids[0]).unwrap(), bounds);
+        for id in &ids[1..] {
+            state.get(id);
+        }
+        ids.push(finish(MAX_RESIDENT_FINISHED));
+        assert!(
+            state.get(&ids[0]).is_some(),
+            "the world with an area was unloaded"
+        );
+        assert!(
+            state.get(&ids[1]).is_none(),
+            "the oldest world without areas stayed"
+        );
+        assert!(state.detail.has_regions(&ids[0]));
+
+        for id in &ids[2..] {
+            state
+                .detail
+                .add_ready_region(id, &state.get(id).unwrap(), bounds);
+        }
+        ids.push(finish(MAX_RESIDENT_FINISHED + 1));
+        assert!(state.get(&ids[0]).is_none(), "no world was unloaded");
+        let lost: Vec<_> = state
+            .detail
+            .status()
+            .regions
+            .into_iter()
+            .filter(|r| r.world_id == ids[0])
+            .collect();
+        assert_eq!(lost.len(), 1);
+        assert_eq!(lost[0].state, crate::detail::RegionState::Failed);
+        assert!(
+            lost[0]
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("unloaded to free memory")),
+            "{:?}",
+            lost[0].error
+        );
+        assert!(!state.detail.has_regions(&ids[0]));
+    }
+
     /// Malformed project files and recipes are rejected with an error — no panic, and the
     /// host keeps working afterwards (HOST-03).
     #[test]

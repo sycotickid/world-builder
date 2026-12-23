@@ -33,7 +33,7 @@ use std::sync::Arc;
 use crate::detail::trunks::{NONE, Trunks};
 use crate::detail::{CubeGrid, DetailParams, PatchId, PatchSet, patches_at, try_sample_area};
 use crate::math::{self, Vec3};
-use crate::render::DETAIL_RELIEF_M;
+use crate::render::{DETAIL_BASE_M, DETAIL_RELIEF_M};
 use crate::tile;
 use crate::world::World;
 
@@ -304,11 +304,12 @@ fn in_zone(world: &World, p: Vec3, hint: &mut Option<u32>) -> bool {
     }
     let interp = |f: &[f32]| -> f64 { (0..3).map(|k| f64::from(f[t[k] as usize]) * w[k]).sum() };
     let base = interp(&world.elevation);
-    if base < 50.0 {
+    if base < DETAIL_BASE_M.0 {
         return false;
     }
     let r = interp(world.relief());
-    math::smoothstep(DETAIL_RELIEF_M.0, DETAIL_RELIEF_M.1, r) * math::smoothstep(50.0, 250.0, base)
+    math::smoothstep(DETAIL_RELIEF_M.0, DETAIL_RELIEF_M.1, r)
+        * math::smoothstep(DETAIL_BASE_M.0, DETAIL_BASE_M.1, base)
         >= 0.5
 }
 

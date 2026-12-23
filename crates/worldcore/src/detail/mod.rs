@@ -337,7 +337,7 @@ impl CubeGrid {
         ))
     }
 
-    fn patches_per_side(&self, patch: u32) -> u32 {
+    pub fn patches_per_side(&self, patch: u32) -> u32 {
         self.n.div_ceil(patch)
     }
 }
@@ -1409,6 +1409,26 @@ pub fn plan_cascade(
     let mut plan = vec![Vec::new(); level + 1];
     let prm = &cascade.levels[level];
     let need = needed(world, prm, points, cache.sets.get(level).unwrap_or(&empty));
+    plan_ids(world, cascade, level, need, cache, &mut plan);
+    plan
+}
+
+/// Like [`plan_cascade`], for a given set of `level` patches: those (minus held ones) and
+/// the coarser patches they depend on, per level.
+pub fn plan_for_ids(
+    world: &World,
+    cascade: &Cascade,
+    level: usize,
+    need: Vec<PatchId>,
+    cache: &CascadeCache,
+) -> Vec<Vec<PatchId>> {
+    let empty = PatchSet::new();
+    let have = cache.sets.get(level).unwrap_or(&empty);
+    let need: Vec<PatchId> = need
+        .into_iter()
+        .filter(|id| !have.contains_key(id))
+        .collect();
+    let mut plan = vec![Vec::new(); level + 1];
     plan_ids(world, cascade, level, need, cache, &mut plan);
     plan
 }

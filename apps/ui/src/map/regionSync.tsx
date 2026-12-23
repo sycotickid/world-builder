@@ -125,6 +125,8 @@ export function RegionSync({ map }: { map: MlMap }) {
   useEffect(() => {
     const s = store();
     if (s.regionCandidate) s.setMap({ regionCandidate: null });
+    // Opening or finishing a world can unload another one and drop its areas.
+    if (worldId && s.detailRegions.length) void refreshRegions();
   }, [worldId]);
 
   useEffect(() => {

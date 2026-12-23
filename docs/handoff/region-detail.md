@@ -26,13 +26,23 @@ are unchanged.
   test checked by mutation (PR body). Batches solve without holding the cache lock; export
   reports count every pixel and only for files with relief; drawing works with mouse and touch
   in the built web app.
+- Cold review 2: detail erosion changes only rugged land, and rendering, planning and the
+  export report now share one gate (`render::detail_gate`). Plans state the share that
+  benefits (refused under 1%, warned under 30%), reports count plain pixels separately
+  (`km: null`), and patches that provably change no pixel are skipped (rarely: see the design
+  doc). Exact box coverage at the edges; sizes on the world's own radius; worlds without
+  regions are unloaded first and lost regions are reported; "Export just the high-detail area"
+  for crops too wide for 62.5 m pixels; panel layout wraps at 320 px.
 
 ## Owner decisions (defaults chosen)
 
 - Finest resolution 62.5 m (alternative 31.25 m: same cost per patch, 4× per area).
 - Limits: 200 km desktop / 100 km web per side; 640 / 192 MB for all regions' patches; 8 regions;
   regions are session state (not saved in the project).
-- Exports use only ready regions; `detailErosionKm` is the coarsest resolution in the file.
+- Exports use only ready regions; `detailErosionKm` is the coarsest resolution among the
+  file's detail-eroded pixels (null when none is).
+- Low-relief land keeps its plain surface; real detail there is the next PR (design doc lists
+  what a physically based approach needs).
 
 ## Left
 
