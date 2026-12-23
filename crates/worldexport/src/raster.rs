@@ -87,12 +87,16 @@ thread_local! {
 }
 
 /// One detail resolution in an export and the share of its pixels that got it; `km` is
-/// `None` for pixels that get no detail erosion (low relief, low land or water).
+/// `None` for pixels that get no detail (flat land, water, and land outside high-detail
+/// areas without enough relief for detail erosion). `lowland` marks the share whose relief
+/// is the lowland layer's valleys and floodplains (low-relief land in high-detail areas).
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DetailShare {
     pub km: Option<f64>,
     pub share: f64,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub lowland: bool,
 }
 
 /// What a detail-erosion export really contains, counted over every pixel: `km` is the
@@ -113,12 +117,21 @@ impl DetailReport {
             .map(|&(km, share)| DetailShare {
                 km: Some(km),
                 share,
+                lowland: false,
             })
             .collect();
+        if let Some((km, share)) = c.lowland {
+            levels.push(DetailShare {
+                km: Some(km),
+                share,
+                lowland: true,
+            });
+        }
         if c.plain > 0.0 {
             levels.push(DetailShare {
                 km: None,
                 share: c.plain,
+                lowland: false,
             });
         }
         Self {
@@ -187,10 +200,14 @@ impl RasterSpec {
         let level = detail_view::level_for_pixel_km(px, DETAIL_MAX_LEVEL)?;
         let mut d = StreamingDetail::new(level, DETAIL_CAP_BYTES);
         if let Some(known) = KNOWN.with(|k| k.borrow().clone()) {
-            let finer = detail_view::level_for_pixel_km(px, detail_view::REGION_LEVEL)
+            let want = detail_view::level_for_pixel_km(px, detail_view::REGION_LEVEL);
+            let finer = want
                 .map(|want| known.finer_levels(level, want))
                 .unwrap_or_default();
-            d = d.with_known(known, &finer);
+            d = d.with_known(known.clone(), &finer);
+            if let Some(want) = want {
+                d = d.with_lowland(known, want);
+            }
         }
         let km = d.res_km();
         self.detail = Some(DetailRef(Arc::new(d), Arc::default()));

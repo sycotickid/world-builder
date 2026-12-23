@@ -12,7 +12,9 @@
 //! A patch is a pure function of `(world, PatchId, params)`, so any region, tile or export
 //! that asks for a point gets the same value no matter which patches were solved first.
 
+pub mod lowland;
 pub mod solver;
+pub mod stats;
 pub mod trunks;
 
 use std::collections::BTreeMap;
@@ -1180,6 +1182,9 @@ pub fn sample(world: &World, prm: &DetailParams, patches: &PatchSet, p: Vec3) ->
 #[derive(Clone, Debug)]
 pub struct Cascade {
     pub levels: Vec<DetailParams>,
+    /// The lowland layer ([`lowland`]): low-relief land's valleys and floodplains on the
+    /// finest level's grid, kept as one more level after `levels` ([`Cascade::lowland_level`]).
+    pub lowland: Option<lowland::LowlandModel>,
 }
 
 impl Cascade {
@@ -1210,11 +1215,34 @@ impl Cascade {
             }
             levels.push(p);
         }
-        Self { levels }
+        Self {
+            levels,
+            lowland: None,
+        }
     }
 
     pub fn finest(&self) -> &DetailParams {
         &self.levels[self.levels.len() - 1]
+    }
+
+    /// The level index of the lowland layer, when the cascade has one.
+    pub fn lowland_level(&self) -> Option<usize> {
+        self.lowland.map(|_| self.levels.len())
+    }
+
+    /// Whether `level` is the lowland layer.
+    pub fn is_lowland(&self, level: usize) -> bool {
+        self.lowland_level() == Some(level)
+    }
+
+    /// Grid parameters of `level`; the lowland layer uses the finest level's.
+    pub fn params(&self, level: usize) -> &DetailParams {
+        &self.levels[level.min(self.levels.len() - 1)]
+    }
+
+    /// Number of levels, the lowland layer included.
+    pub fn level_count(&self) -> usize {
+        self.levels.len() + usize::from(self.lowland.is_some())
     }
 }
 
@@ -1231,7 +1259,9 @@ impl CascadeCache {
     /// (hosts that call [`solve_patch`] themselves pass `cache.coarse`).
     pub fn for_world(world: &World, cascade: &Cascade) -> Self {
         Self {
-            sets: (0..cascade.levels.len()).map(|_| PatchSet::new()).collect(),
+            sets: (0..cascade.level_count())
+                .map(|_| PatchSet::new())
+                .collect(),
             coarse: Some(std::sync::Arc::new(Coarse::new(
                 world,
                 &cascade.levels[0].relief,
@@ -1429,6 +1459,11 @@ pub fn plan_for_ids(
         .filter(|id| !have.contains_key(id))
         .collect();
     let mut plan = vec![Vec::new(); level + 1];
+    if cascade.is_lowland(level) {
+        // Lowland patches are built from the coarse world alone.
+        plan[level] = need;
+        return plan;
+    }
     plan_ids(world, cascade, level, need, cache, &mut plan);
     plan
 }

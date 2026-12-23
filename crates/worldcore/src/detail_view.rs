@@ -15,9 +15,7 @@ use crate::detail::{
     patches_at, try_sample,
 };
 use crate::math::{self, Vec3};
-use crate::render::ElevationDetail;
-#[cfg(doc)]
-use crate::render::Sampler;
+use crate::render::{ElevationDetail, Sampler};
 use crate::world::World;
 
 /// Finest cascade resolution (km) solved on demand for map tiles and exports anywhere on
@@ -37,8 +35,12 @@ pub const MAX_PIXEL_KM: f64 = 2.6;
 pub fn cascade() -> Cascade {
     let mut c = Cascade::new(REGION_FINEST_KM);
     c.levels[REGION_LEVEL].solver.smooth = REGION_SMOOTH_PASSES;
+    c.lowland = Some(crate::detail::lowland::LowlandModel::default());
     c
 }
+
+/// The lowland layer's level in [`cascade`] (after the region level).
+pub const LOWLAND_LEVEL: usize = REGION_LEVEL + 1;
 
 /// Hillslope-diffusion passes on the region level's final surface (one on coarser levels).
 /// Each pass is explicit linear diffusion with `D·dt = 0.05 cell²`, so 12 passes relax
@@ -162,6 +164,38 @@ pub fn blend_finer<'a>(
     below.map(|b| (h + missing * f64::from(b)) as f32)
 }
 
+/// The lowland surface at `p` from a lowland layer's patches, cross-faded into the plain
+/// elevation `plain` over the patch blend band where only some of its patches exist (so it
+/// meets the plain surface without a step at the edge of a high-detail region); `None`
+/// where none exists.
+pub fn lowland_height(
+    world: &World,
+    prm: &DetailParams,
+    set: &PatchSet,
+    p: Vec3,
+    plain: f32,
+) -> Option<f32> {
+    if set.is_empty() {
+        return None;
+    }
+    let (h, missing) = partial_sample(world, prm, set, p);
+    if missing >= 1.0 - 1e-9 {
+        return None;
+    }
+    Some((h + missing * f64::from(plain)) as f32)
+}
+
+/// Share (0–1) of the lowland layer's patches with weight at `p` that exist.
+fn lowland_cover(world: &World, lowland: Option<FinerLevel<'_>>, p: Vec3) -> f64 {
+    lowland.map_or(0.0, |(prm, set)| {
+        if set.is_empty() {
+            0.0
+        } else {
+            1.0 - partial_sample(world, prm, set, p).1
+        }
+    })
+}
+
 /// Index into `finer` (finest first) of the first level whose patches fully cover `p`, or
 /// `finer.len()` when none does (the source's own level supplies the height).
 pub fn covering_level(world: &World, finer: &[FinerLevel<'_>], p: Vec3) -> usize {
@@ -177,12 +211,23 @@ pub fn covering_level(world: &World, finer: &[FinerLevel<'_>], p: Vec3) -> usize
 pub struct RegionSource<'a> {
     base: PatchSource<'a>,
     finer: Vec<FinerLevel<'a>>,
+    lowland: Option<FinerLevel<'a>>,
 }
 
 impl<'a> RegionSource<'a> {
     /// `finer`: the region levels to blend in, finest first.
     pub fn new(base: PatchSource<'a>, finer: Vec<FinerLevel<'a>>) -> Self {
-        Self { base, finer }
+        Self {
+            base,
+            finer,
+            lowland: None,
+        }
+    }
+
+    /// Adds the lowland layer's patches (see [`lowland_height`]).
+    pub fn with_lowland(mut self, lowland: Option<FinerLevel<'a>>) -> Self {
+        self.lowland = lowland;
+        self
     }
 
     /// Missing base-level patches, each with one point that needs it.
@@ -196,6 +241,11 @@ impl ElevationDetail for RegionSource<'_> {
         blend_finer(world, self.finer.iter().copied(), p, || {
             self.base.eroded(world, p)
         })
+    }
+
+    fn lowland(&self, world: &World, p: Vec3, plain: f32) -> Option<f32> {
+        let (prm, set) = self.lowland?;
+        lowland_height(world, prm, set, p, plain)
     }
 }
 
@@ -215,8 +265,17 @@ impl KnownPatches {
     pub fn finer_levels(&self, level: usize, max_level: usize) -> Vec<usize> {
         (level + 1..self.sets.len().min(max_level + 1))
             .rev()
-            .filter(|&l| !self.sets[l].is_empty())
+            .filter(|&l| !self.sets[l].is_empty() && !self.cascade.is_lowland(l))
             .collect()
+    }
+
+    /// The lowland layer's patches, for a raster or tile whose pixel size calls for levels
+    /// up to `max_level`: only where that reaches the cascade's finest level (the lowland
+    /// layer's grid) and the layer has patches.
+    pub fn lowland(&self, max_level: usize) -> Option<FinerLevel<'_>> {
+        let l = self.cascade.lowland_level()?;
+        let set = self.sets.get(l).filter(|s| !s.is_empty())?;
+        (max_level + 1 >= self.cascade.levels.len()).then(|| (self.cascade.params(l), set))
     }
 }
 
@@ -228,6 +287,10 @@ impl KnownPatches {
 #[derive(Clone, Debug, PartialEq)]
 pub struct DetailCoverage {
     pub levels: Vec<(f64, f64)>,
+    /// The lowland layer's resolution (km) and share: the mean, over pixels it covers, of
+    /// its weight ([`crate::detail::lowland::LowlandModel::weight_at`]) times what the gate
+    /// leaves; `None` without lowland detail.
+    pub lowland: Option<(f64, f64)>,
     pub plain: f64,
 }
 
@@ -264,6 +327,8 @@ pub struct StreamingDetail {
     /// Finer levels' already-solved patches (high-detail regions) blended over `level`:
     /// their levels, finest first, and the patches.
     finer: Option<(Vec<usize>, std::sync::Arc<KnownPatches>)>,
+    /// High-detail regions' lowland layer (see [`StreamingDetail::with_lowland`]).
+    lowland: Option<std::sync::Arc<KnownPatches>>,
 }
 
 impl StreamingDetail {
@@ -278,7 +343,22 @@ impl StreamingDetail {
             missing: Missing::default(),
             stamps: Mutex::new((0, BTreeMap::new())),
             finer: None,
+            lowland: None,
         }
+    }
+
+    /// Uses `known`'s lowland layer where it has patches, when the export's pixel size calls
+    /// for levels up to `max_level` and that reaches the lowland layer's grid
+    /// ([`KnownPatches::lowland`]).
+    pub fn with_lowland(mut self, known: std::sync::Arc<KnownPatches>, max_level: usize) -> Self {
+        self.lowland = known.lowland(max_level).is_some().then_some(known);
+        self
+    }
+
+    fn lowland_layer(&self) -> Option<FinerLevel<'_>> {
+        self.lowland
+            .as_ref()
+            .and_then(|k| k.lowland(k.cascade.levels.len()))
     }
 
     /// Seeds the cache with `known`'s patches of levels up to this source's level (patches
@@ -331,31 +411,42 @@ impl StreamingDetail {
     }
 
     /// Classes of [`StreamingDetail::tally`]: the levels (finest region level first, the
-    /// source's own level last), then the plain surface.
+    /// source's own level last), then the lowland layer, then the plain surface.
     pub fn tally_classes(&self) -> usize {
-        self.finer_levels().count() + 2
+        self.finer_levels().count() + 3
     }
 
     /// Adds, for each point, its detail-erosion weight (the gate of
-    /// [`crate::render::detail_gate`], 0–1) to the level its relief comes from and the rest
+    /// [`crate::render::detail_gate`], 0–1) to the level its relief comes from, of the rest
+    /// the lowland weight where lowland patches exist to the lowland class, and what is left
     /// to the plain surface, so `sums` measures how much of the image's relief is eroded at
-    /// each level (see [`DetailCoverage`]).
+    /// each level or built by the lowland layer (see [`DetailCoverage`]).
     pub fn tally(&self, world: &World, points: impl IntoIterator<Item = Vec3>, sums: &mut [f64]) {
         let finer: Vec<FinerLevel<'_>> = self.finer_levels().collect();
-        let plain = finer.len() + 1;
-        let mut sampler = crate::render::Sampler::new(world);
+        let lowland_class = finer.len() + 1;
+        let plain = finer.len() + 2;
+        let lowland = self.lowland_layer();
+        let model = self.cascade.lowland.unwrap_or_default();
+        let mut sampler = Sampler::new(world);
         for p in points {
-            let weight = sampler.detail_gate(p);
+            let inputs = lowland.map(|_| sampler.detail_inputs(p));
+            let weight = inputs.map_or_else(|| sampler.detail_gate(p), |i| i.gate);
             if weight > 0.0 {
                 sums[covering_level(world, &finer, p)] += weight;
             }
-            sums[plain] += 1.0 - weight;
+            let low = match inputs {
+                Some(i) => lowland_cover(world, lowland, p) * model.share_of(&i),
+                None => 0.0,
+            };
+            sums[lowland_class] += low;
+            sums[plain] += 1.0 - weight - low;
         }
     }
 
     /// Shares from [`StreamingDetail::tally`] sums.
     pub fn coverage(&self, sums: &[f64]) -> DetailCoverage {
         let plain = sums.len() - 1;
+        let lowland = sums.len() - 2;
         let n = sums.iter().sum::<f64>().max(f64::MIN_POSITIVE);
         let levels: Vec<(f64, f64)> = self
             .finer_levels()
@@ -367,6 +458,8 @@ impl StreamingDetail {
             .collect();
         DetailCoverage {
             levels,
+            lowland: (sums[lowland] > 0.0)
+                .then(|| (self.cascade.finest().res_km, sums[lowland] / n)),
             plain: sums[plain] / n,
         }
     }
@@ -498,6 +591,11 @@ impl ElevationDetail for StreamingDetail {
             return self.base_eroded(world, p);
         }
         blend_finer(world, self.finer_levels(), p, || self.base_eroded(world, p))
+    }
+
+    fn lowland(&self, world: &World, p: Vec3, plain: f32) -> Option<f32> {
+        let (prm, set) = self.lowland_layer()?;
+        lowland_height(world, prm, set, p, plain)
     }
 }
 

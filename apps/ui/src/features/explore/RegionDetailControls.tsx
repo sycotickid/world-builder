@@ -3,7 +3,7 @@ import type { DetailRegion } from "@terraforge/engine-api";
 import { ProgressBar } from "../../components/controls";
 import { fitBounds, viewBounds } from "../../map/instance";
 import { useStore } from "../../store";
-import { benefitText, boxSizeKm, discardCandidate, exportParts, exportRegion, generateAgain, generateCandidate, LOW_BENEFIT, planSummary, proposeRegion, removeRegion } from "./regionDetail";
+import { benefitText, boxSizeKm, discardCandidate, exportParts, exportRegion, generateAgain, generateCandidate, LOW_BENEFIT, planSummary, proposeRegion, removeRegion, totalBenefit } from "./regionDetail";
 
 function regionLabel(r: DetailRegion): string {
   if (r.state === "ready") return `High detail ready · ${r.resM} m`;
@@ -37,7 +37,7 @@ export function RegionDetailControls() {
 
   return (
     <div className="region-detail" aria-label="High-detail areas">
-      <p className="hint">Zoomed in on a small area? Solve its terrain at 62.5 m so deep zoom and exports of it stay sharp. Only rugged land changes; low land and water keep their plain surface.</p>
+      <p className="hint">Zoomed in on a small area? Solve its terrain at 62.5 m so deep zoom and exports of it stay sharp. Rugged land gets detail erosion, and lower land with relief gets valleys and floodplains; water and flat land keep their plain surface.</p>
       {!s.detailRelief && <p className="hint">Turn on Detailed mountains to see high-detail areas on the map; exports use them either way.</p>}
       <div className="region-actions">
         <button
@@ -57,7 +57,7 @@ export function RegionDetailControls() {
       {c && (
         <div className="region-candidate" role="group" aria-label="Proposed high-detail area">
           {!c.plan && !c.error && <p className="hint">Estimating…</p>}
-          {c.plan && !c.plan.refused && <p className={c.plan.benefit < LOW_BENEFIT ? "small warn" : "small"}>{planSummary(c.plan)}</p>}
+          {c.plan && !c.plan.refused && <p className={totalBenefit(c.plan) < LOW_BENEFIT ? "small warn" : "small"}>{planSummary(c.plan)}</p>}
           {(c.plan?.refused || c.error) && <p className="hint error">{c.plan?.refused ?? c.error}</p>}
           <div className="region-actions">
             <button className="primary" disabled={!c.plan || !!c.plan.refused || !!c.generating} onClick={() => void generateCandidate()}>
@@ -109,7 +109,7 @@ export function RegionDetailControls() {
                     <ProgressBar fraction={r.total ? r.done / r.total : 0} label="High-detail progress" />
                   </div>
                 )}
-                {mine && r.state === "ready" && r.benefit < LOW_BENEFIT && <p className="hint">{benefitText(r.benefit, "this area")}</p>}
+                {mine && r.state === "ready" && totalBenefit(r) < LOW_BENEFIT && <p className="hint">{benefitText(r.benefit, "this area", r.lowland)}</p>}
               </li>
             );
           })}

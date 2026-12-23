@@ -62,6 +62,16 @@ pub struct CoarseLine {
     radius: f64,
 }
 
+impl CoarseLine {
+    /// Centre and angular radius of a cap holding the line.
+    pub fn centre(&self) -> Vec3 {
+        self.centre
+    }
+    pub fn radius(&self) -> f64 {
+        self.radius
+    }
+}
+
 /// The coarse river network of a world, indexed for tile queries (build once per world).
 #[derive(Clone, Debug)]
 pub struct CoarseRivers {
@@ -175,9 +185,14 @@ impl CoarseRivers {
         }
     }
 
+    /// The rivers-first trunks drawn along their planform, if any.
+    pub fn trunks(&self) -> Option<&Trunks> {
+        self.trunks.as_deref()
+    }
+
     /// Whether point `p` of coarse line `li` is drawn by a trunk instead (within half a mesh
     /// spacing of a trunk piece that follows this line).
-    fn trunk_covers(&self, li: u32, p: Vec3, r: f64) -> bool {
+    pub fn trunk_covers(&self, li: u32, p: Vec3, r: f64) -> bool {
         let (Some(t), Some(ps)) = (self.trunks.as_ref(), self.line_pieces.get(li as usize)) else {
             return false;
         };

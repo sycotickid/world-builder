@@ -3,7 +3,7 @@ import { ProgressBar } from "../../components/controls";
 import { engineKind } from "../../engine";
 import { useStore } from "../../store";
 import type { Bounds } from "../../store/types";
-import { areaDetail, benefitText, LOW_BENEFIT, boxSizeKm, coveredShare, crossesAntimeridian, exportParts, exportRegion, generateRegion, planSummary, regionExportSize, regionsSupported, removeRegion, resolutionText } from "../explore/regionDetail";
+import { areaDetail, benefitText, LOW_BENEFIT, totalBenefit, boxSizeKm, coveredShare, crossesAntimeridian, exportParts, exportRegion, generateRegion, planSummary, regionExportSize, regionsSupported, removeRegion, resolutionText } from "../explore/regionDetail";
 import { cropApplies, exportPixelKm, exportUsesRelief, KINDS, REGION_MAX_PIXEL_KM } from "./kinds";
 
 const sameBounds = (a: Bounds | null | undefined, b: Bounds | null | undefined) => !!a && !!b && a.every((v, i) => v === b[i]);
@@ -136,7 +136,7 @@ export function ExportRegionDetail() {
         </div>
       );
     const pct = Math.round(share * 100);
-    const rugged = covering.length === 1 ? ` ${benefitText(covering[0]!.benefit, "that area")}` : " Only rugged land gets it; low land and water keep their plain surface.";
+    const rugged = covering.length === 1 ? ` ${benefitText(covering[0]!.benefit, "that area", covering[0]!.lowland)}` : covering.some((r) => (r.lowland ?? 0) > 0) ? " Water and flat land keep their plain surface." : " Only rugged land gets it; low land and water keep their plain surface.";
     if (pct >= 100)
       return (
         <p className="hint" role="status">
@@ -169,16 +169,18 @@ function GenerateOffer({ area, text }: { area: Bounds; text: string }) {
       <button className="small" disabled={!!c?.generating} onClick={() => void generateRegion(area)}>
         Generate high detail for this area
       </button>
-      {c?.plan && !c.plan.refused && <p className={c.plan.benefit < LOW_BENEFIT ? "hint warn" : "hint"}>{planSummary(c.plan)}</p>}
+      {c?.plan && !c.plan.refused && <p className={totalBenefit(c.plan) < LOW_BENEFIT ? "hint warn" : "hint"}>{planSummary(c.plan)}</p>}
       {problem && <p className="hint error">{problem}</p>}
     </div>
   );
 }
 
 /** What an exported file's relief really is (from the engine's report). */
-export function exportDetailText(detail: { km: number | null; levels: { km: number | null; share: number }[] }): string {
-  const name = (km: number | null) => (km === null ? "no detail erosion (low relief or water)" : `${resolutionText(km)} detail erosion`);
-  if (detail.levels.length <= 1) return `Relief in the file: ${name(detail.km)}.`;
-  const parts = detail.levels.map((l) => `${name(l.km)} over ${Math.round(l.share * 100)}%`);
+export function exportDetailText(detail: { km: number | null; levels: { km: number | null; share: number; lowland?: boolean }[] }): string {
+  const lowland = detail.levels.some((l) => l.lowland);
+  const plain = lowland ? "plain surface (flat land, water, or low relief outside high-detail areas)" : "no detail erosion (low relief or water)";
+  const name = (l: { km: number | null; lowland?: boolean }) => (l.km === null ? plain : l.lowland ? `${resolutionText(l.km)} lowland valleys and floodplains` : `${resolutionText(l.km)} detail erosion`);
+  if (detail.levels.length <= 1) return `Relief in the file: ${name(detail.levels[0] ?? { km: detail.km })}.`;
+  const parts = detail.levels.map((l) => `${name(l)} over ${Math.round(l.share * 100)}%`);
   return `Relief in the file: ${parts.join(", ")}.`;
 }

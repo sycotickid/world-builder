@@ -259,6 +259,18 @@ describe("export dialog high-detail row", () => {
     expect(container.textContent).toContain("Relief in the file: no detail erosion (low relief or water).");
   });
 
+  it("names lowland valleys and floodplains in the file apart from detail erosion", () => {
+    useStore.getState().setExport(fine);
+    const levels = [
+      { km: 0.0625, share: 0.3 },
+      { km: 0.0625, share: 0.55, lowland: true },
+      { km: null, share: 0.15 },
+    ];
+    useStore.setState({ exportResult: { files: ["h.png"], millis: 10, detail: { km: 0.0625, levels } } });
+    act(() => root.render(<ExportPanel />));
+    expect(container.textContent).toContain("Relief in the file: 62.5 m detail erosion over 30%, 62.5 m lowland valleys and floodplains over 55%, plain surface (flat land, water, or low relief outside high-detail areas) over 15%.");
+  });
+
   it("states partial coverage, offers to generate the whole crop, and names kinds that ignore detail relief", async () => {
     useStore.setState({ detailRegions: [region({ state: "ready", bounds: [147.0, 47.8, 147.2, 48.0] })] });
     useStore.getState().setExport(fine);
@@ -561,6 +573,8 @@ describe("region helpers", () => {
   it("summarizes plans and measures coverage", () => {
     expect(planSummary(plan({ patches: [0, 0, 0, 0] }))).toBe("90 × 89 km at 62.5 m: already solved, ready at once. Detail erosion reshapes all of it: it is rugged land throughout.");
     expect(planSummary(plan({ benefit: 0.12 }))).toContain("Detail erosion reshapes only about 12% of it: it changes rugged land only, and low land and water keep their plain surface.");
+    expect(planSummary(plan({ benefit: 0.3, lowland: 0.55 }))).toContain("High detail reshapes about 85% of it (detail erosion on rugged land about 30%, valleys and floodplains on lower land about 55%); water and flat land keep their plain surface.");
+    expect(planSummary(plan({ benefit: 0, lowland: 1 }))).toContain("High detail reshapes about 100% of it (valleys and floodplains on lower land about 100%).");
     expect(coveredShare([region()], [146.7, 47.6, 147.0, 48.0])).toBe(1);
     expect(coveredShare([region()], [146.0, 47.6, 147.2, 48.0])).toBeCloseTo(0.5, 1);
     expect(coveredShare([region({ bounds: [179, 0, 181, 2] })], [-180, 0, -179, 2])).toBe(1);
