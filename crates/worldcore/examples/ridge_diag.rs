@@ -20,6 +20,9 @@
 //! - `ocean`: ocean share of the surface, `sea`: sea level on the isostasy datum (m), and `sc`:
 //!   1 while a supercontinent is assembled.
 //! - With `EVENTS=1`, the tectonic events of each interval by kind.
+//! - With `OLD_FLOOR=1`, where ocean floor older than 180 Myr sits: its share of the floor, the
+//!   share in oceanic regions enclosed by their own plate's continent, and its distance in cells
+//!   to its plate's edge and to its own coast.
 
 use std::collections::BTreeMap;
 
@@ -207,7 +210,105 @@ fn main() {
             println!("      events {counts:?}");
         }
         sums = Sums::default();
+        if std::env::var("OLD_FLOOR").is_ok() {
+            old_floor(&mesh, &st);
+        }
     }
+}
+
+/// Where ocean floor older than 180 Myr sits: share by enclosure of its oceanic
+/// region on its plate, distance (cells) to the plate's edge and to its own continent.
+fn old_floor(mesh: &SphereMesh, st: &SimState) {
+    let n = mesh.len();
+    let ocean = |c: usize| !is_cont(st.crust[c]);
+    let mut comp = vec![u32::MAX; n];
+    let mut enclosed = Vec::new();
+    for s in 0..n {
+        if !ocean(s) || comp[s] != u32::MAX {
+            continue;
+        }
+        let id = enclosed.len() as u32;
+        let mut open = false;
+        let mut stack = vec![s];
+        comp[s] = id;
+        while let Some(c) = stack.pop() {
+            for &nb in mesh.neighbors(c) {
+                let nb = nb as usize;
+                if st.plate[nb] != st.plate[c] {
+                    open = true;
+                } else if ocean(nb) && comp[nb] == u32::MAX {
+                    comp[nb] = id;
+                    stack.push(nb);
+                }
+            }
+        }
+        enclosed.push(!open);
+    }
+    let hops = |seed: &dyn Fn(usize) -> bool| {
+        let mut d = vec![u16::MAX; n];
+        let mut q = std::collections::VecDeque::new();
+        for c in 0..n {
+            if seed(c) {
+                d[c] = 0;
+                q.push_back(c);
+            }
+        }
+        while let Some(c) = q.pop_front() {
+            for &nb in mesh.neighbors(c) {
+                let nb = nb as usize;
+                if st.plate[nb] == st.plate[c] && d[nb] == u16::MAX {
+                    d[nb] = d[c] + 1;
+                    q.push_back(nb);
+                }
+            }
+        }
+        d
+    };
+    let edge = hops(&|c| {
+        mesh.neighbors(c)
+            .iter()
+            .any(|&nb| st.plate[nb as usize] != st.plate[c])
+    });
+    let coast = hops(&|c| is_cont(st.crust[c]));
+    let (mut total, mut old, mut encl) = (0.0, 0.0, 0.0);
+    let mut by_edge = [0.0; 4];
+    let mut by_coast = [0.0; 4];
+    let bin = |d: u16| match d {
+        0..=2 => 0,
+        3..=6 => 1,
+        7..=15 => 2,
+        _ => 3,
+    };
+    for c in 0..n {
+        if !ocean(c) {
+            continue;
+        }
+        total += mesh.area[c];
+        if st.age[c] <= 180.0 {
+            continue;
+        }
+        let a = mesh.area[c];
+        old += a;
+        if enclosed[comp[c] as usize] {
+            encl += a;
+        }
+        by_edge[bin(edge[c])] += a;
+        by_coast[bin(coast[c])] += a;
+    }
+    let pct = |x: f64| 100.0 * x / old.max(1e-12);
+    println!(
+        "      old>180: {:.2}% of floor; enclosed {:.0}%; edge hops ≤2/3-6/7-15/>15: {:.0}/{:.0}/{:.0}/{:.0}%; own-coast hops: {:.0}/{:.0}/{:.0}/{:.0}%",
+        100.0 * old / total,
+        pct(encl),
+        pct(by_edge[0]),
+        pct(by_edge[1]),
+        pct(by_edge[2]),
+        pct(by_edge[3]),
+        pct(by_coast[0]),
+        pct(by_coast[1]),
+        pct(by_coast[2]),
+        pct(by_coast[3]),
+    );
 }
 
 fn tangent(p: Vec3, q: Vec3) -> Vec3 {
