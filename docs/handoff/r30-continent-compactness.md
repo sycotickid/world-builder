@@ -79,23 +79,32 @@ Back-arc stretching (R27), accretion geometry and collision welding are steady a
 - **R7 aggregate:** 0.841 → 0.893 at 400 Myr and 0.846 → 0.872 at 2000 Myr; no hard failures.
 
 ## Test (`tests/continent_shape.rs`)
-- Compactness: the four-seed mean core share at 1, 2 and 3 Gyr above 0.70 (R9), and every world at
-  least 0.65.
-- Thin strips: the four-seed mean thin share below 0.042, and every world below 0.05 (top of ETOPO1 on
-  the same mesh).
-- Area drift below 0.02 on every world.
-- Cadence over eight seeds × 3 Gyr: 0.80–1.95 assemblies per Gyr per seed (excluding the starting one),
-  at least four spacings, at most a fifth under 200 Myr.
+- Over the eight seeds terraforge, alpha, kepler, beta, gamma, delta, omega and zeta:
+  - compactness: mean core share at 1, 2 and 3 Gyr above 0.70 (R9), and every world at least 0.65;
+  - thin strips: mean thin share below 0.042, and every world below 0.05 (top of ETOPO1 on the same
+    mesh);
+  - area drift below 0.02 on every world;
+  - cadence: 0.59–2.19 assemblies per Gyr per seed (excluding the starting one; Earth's 1.0–1.67
+    widened by two Poisson standard errors over 24 seed-Gyr), at least four spacings, at most a fifth
+    under 200 Myr.
 - Tenure, assembled-share and fatness checks stay on terraforge.
-- Old and new forms of every changed check, and their readings on master, 66e3ba2 and 0.16.14, are in
-  note §0.3. The final form was run once, at 1c20e12 (8e01c66 after the rebase), and passed (4m34 locally).
+- History: the four-seed form (bounds logged first) failed on dbc28e0 (mean core 0.696 at 3 Gyr), so
+  craton formation was brought forward; it passed on 1c20e12. Warm review 1 corrected the cadence band
+  (0.80–1.95 was one standard error) and moved the shape checks to all eight seeds; the four-seed form
+  had passed on 1c20e12 too, and in the eight-seed form dbc28e0 would pass as well. Note §0.3 has
+  every form and its readings.
+- Unit tests for the clock: `the_quiet_clock_travels_with_the_crust_and_restarts_in_new_crust`; the
+  island-arc test also runs at 8 cm/yr.
 
 ## Left (reassessment list)
 - Theta breaks both per-world bounds at 3 Gyr (core 0.640, thin 0.052); not a shape-checked seed.
 - Relief gate: three coast-band misses at 400 Myr (master two). R7 at 400 Myr 0.867 with 4 fails
-  (master 0.897 with 2), mostly kepler's climate.
-- Alpha's starting supercontinent lasts 280 Myr (master 210).
-- Craton share 15 % at 3 Gyr; starting the craton clock from the initial craton ages is a candidate.
-- Plateau and terrane docking from the downgoing plate: research item.
+  (master 0.897 with 2), mostly kepler's climate. Both come from the review-1 fixes; craton formation
+  is inert before 1400 Myr.
+- Full histories still depend on the step length (island-arc conversions beyond one cell grow with
+  longer steps; note §7). Island arcs mature only from ≈ 6 cm/yr of convergence.
+- Craton share 15 % at 3 Gyr; every clock starts at zero, so a third of new craton appears just after
+  1400 Myr. Starting the clock from the initial craton ages is a candidate.
+- Plateau and terrane docking from the downgoing plate: research item F11.
 - On rebase after R9, R25 or R29: re-run `compactness_trace` (16 seeds) and `supercontinent_cycle`
   (8 seeds).
