@@ -1,8 +1,14 @@
 # R30: why continents lose compactness late in history (`feature/r30-continent-compactness`)
 
-Status: rebased onto master 3bfb51b (engine 0.16.13) and released as engine 0.16.14 at commit
-1c20e12. The owner delegated the decisions (§6). §0 has the numbers on the new base; §3–§5 were
-measured on the original base (master 0.16.7) and are kept for the diagnosis only.
+Status: measured on master 3bfb51b (engine 0.16.13), then rebased onto 327ba2d (high-detail regions,
+which touches no tectonics) and released as engine 0.16.14, SPEC v0.4.24. The owner delegated the
+decisions (§6). §0 has the numbers on the new base; §3–§5 were measured on the original base (master
+0.16.7) and are kept for the diagnosis only.
+
+Commit ids in this note are those the measurements were made on, before the rebase onto 327ba2d:
+c912921 → c083791 (strong cratons), d198fe6 → 77352f0 (plateau rule), 66e3ba2 → df1d5b4 (thin
+check; the arc-defect build), dbc28e0 → a8392ee (arcs restored), 1c20e12 → 8e01c66 (craton
+formation, 0.16.14).
 
 ## 0. On master 0.16.13 → 0.16.14 (current numbers)
 

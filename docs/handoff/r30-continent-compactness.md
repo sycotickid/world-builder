@@ -1,10 +1,10 @@
 # Handoff: R30 late-history continent compactness (`feature/r30-continent-compactness`)
 
-Status: rebased onto master 3bfb51b (engine 0.16.13) and released as **engine 0.16.14**, SPEC v0.4.23,
-at commit 1c20e12 plus docs. The PR has had cold review 1 and is not merged. The owner delegated the
+Status: rebased onto master 327ba2d (engine 0.16.13) and released as **engine 0.16.14**, SPEC v0.4.24,
+at commit 1c20e12 (8e01c66 after the rebase onto 327ba2d) plus docs. The PR has had cold review 1 and is not merged. The owner delegated the
 decisions; they are in `decisions.md` and in §6 of the note. Design note:
 `docs/research/r30-continent-compactness.md`. §0 has the numbers on the new base; the "Numbers" section
-below was measured on the old 0.16.7 base. The numbers first reported for this PR (commit 66e3ba2) came
+below was measured on the old 0.16.7 base. The numbers first reported for this PR (commit 66e3ba2, now df1d5b4) came
 from a build in which island arcs had stopped maturing; note §0 replaces them.
 
 ## What
@@ -88,7 +88,7 @@ Back-arc stretching (R27), accretion geometry and collision welding are steady a
   at least four spacings, at most a fifth under 200 Myr.
 - Tenure, assembled-share and fatness checks stay on terraforge.
 - Old and new forms of every changed check, and their readings on master, 66e3ba2 and 0.16.14, are in
-  note §0.3. The final form was run once, at 1c20e12, and passed (4m34 locally).
+  note §0.3. The final form was run once, at 1c20e12 (8e01c66 after the rebase), and passed (4m34 locally).
 
 ## Left (reassessment list)
 - Theta breaks both per-world bounds at 3 Gyr (core 0.640, thin 0.052); not a shape-checked seed.
