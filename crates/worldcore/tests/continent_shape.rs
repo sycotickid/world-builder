@@ -10,11 +10,11 @@
 //! spent roughly a quarter to two fifths of the last 2 Gyr assembled. A supercontinent holds
 //! about three quarters of the continental crust (Meert 2012).
 //!
-//! Compactness is the mean core share over several seeds at each checked time, because one
-//! seed's late history is a single chaotic realization that small surface changes push either
-//! way. Supercontinent spacing is pooled over the same seeds for the same reason: one seed's
-//! 3 Gyr holds only a handful of assemblies. Area, strip, tenure and fatness checks follow one
-//! seed through every sample.
+//! Compactness is the mean core and strip shares over several seeds at each checked time, because
+//! one seed's late history is a single chaotic realization that small surface changes push either
+//! way; no single world may exceed the top of Earth's strip range. Supercontinent spacing is
+//! pooled over the same seeds for the same reason: one seed's 3 Gyr holds only a handful of
+//! assemblies. Area, tenure and fatness checks follow one seed through every sample.
 
 use std::thread;
 
@@ -51,6 +51,21 @@ fn long_run_cycles_supercontinents_and_keeps_continents_compact() {
         assert!(
             mean > CORE_MIN,
             "continental cores eroded at {time} Myr: mean core_frac {mean:.3} over {SEEDS:?} ({core_fracs:?})"
+        );
+        let thin_fracs: Vec<f64> = runs
+            .iter()
+            .map(|run| run.checked[index].thin_frac)
+            .collect();
+        let mean_thin = thin_fracs.iter().sum::<f64>() / thin_fracs.len() as f64;
+        eprintln!("t={time}: thin_frac {thin_fracs:?} over {SEEDS:?}, mean {mean_thin:.4}");
+        assert!(
+            mean_thin < THIN_MAX,
+            "continents in thin strips at {time} Myr: mean thin_frac {mean_thin:.4} over {SEEDS:?} ({thin_fracs:?})"
+        );
+        let worst_thin = thin_fracs.iter().copied().fold(0.0, f64::max);
+        assert!(
+            worst_thin < THIN_WORLD_MAX,
+            "a world in thin strips at {time} Myr: thin_frac {worst_thin:.4} over {SEEDS:?} ({thin_fracs:?})"
         );
     }
 
@@ -89,12 +104,6 @@ fn long_run_cycles_supercontinents_and_keeps_continents_compact() {
             metrics.cont_frac
         );
     }
-    let max_thin = cycle_run
-        .checked
-        .iter()
-        .map(|metrics| metrics.thin_frac)
-        .fold(0.0, f64::max);
-    assert!(max_thin < THIN_MAX, "continents in thin strips: {max_thin}");
     let summary = &cycle_run.cycle;
     eprintln!("{summary:?}");
     assert!(
@@ -165,6 +174,9 @@ const DURATION_MYR: f64 = 3000.0;
 const SAMPLE_MYR: f64 = 10.0;
 const CORE_MIN: f64 = 0.70;
 const THIN_MAX: f64 = 0.042;
+// ETOPO1 on the same Draft mesh scores 0.04–0.05 for contours from −200 to −2000 m; no single
+// world may be stringier than the top of Earth's range.
+const THIN_WORLD_MAX: f64 = 0.05;
 // Earth: ≈ 0.25–0.4 of the last 2 Gyr; one seed's 3 Gyr may run longer, but not most of it.
 const ASSEMBLED_SHARE_MAX: f64 = 0.45;
 // Earth's supercontinents since Kenorland/Superia (≈ 2.6 Ga): Nuna ≈ 1.75 Ga, Rodinia ≈ 1.0 Ga,
