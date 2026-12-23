@@ -667,7 +667,7 @@ Eras are a **post-processing layer over the population run**. They are derived f
 ## 7. Explorer
 
 ### 7.1 Views
-- **Globe** (MapLibre globe projection) and **flat map** (mercator). Extra projections are available in export and in the poster view.
+- **Globe** (MapLibre globe projection) and **flat map** (mercator). The flat map shows a single copy of the world that always fills the window: zooming out stops when the world spans it, and panning stops at 180° and at the top and bottom edges. Extra projections are available in export and in the poster view.
 - **3D terrain** via terrain-RGB (Terrarium) DEM tiles, with hillshade lit by the planet's real sun position for a chosen date and time.
 - **Timeline panel** (§6.3), docked at the bottom. In a Finished World it highlights that world's point on its branch.
 
