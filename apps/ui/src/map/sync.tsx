@@ -17,7 +17,7 @@ import { setRegions } from "../features/explore/regionDetail";
 import { ELEVATION_LAYER } from "../features/export/kinds";
 import { store, useStore } from "../store";
 import type { VectorToggle } from "../store/types";
-import { allLayers, swapSource } from "./buffered";
+import { allLayers, isReplacing, swapSource } from "./buffered";
 import { applyProjection } from "./flatCamera";
 import type { Size } from "./flatMaps";
 import { fromMap, gridBounds, tileGrid } from "./mapCoords";
@@ -375,7 +375,8 @@ export function ViewSync() {
  * Detail-erosion refresh: polls the engine's background solver and, when newly solved patches
  * are available, bumps the tile-URL version so deep-zoom tiles re-render (double-buffered, no
  * flash). While work is still pending, refreshes are spaced out so panning does not reload the
- * view every second; the last refresh happens as soon as the queue drains.
+ * view every second; the last refresh happens as soon as the queue drains. A refresh waits for the
+ * previous one to load: replacing it halfway would take the detail it already shows away again.
  *
  * Map gestures are reported to the engine so a patch solve (which blocks the web worker serving
  * tiles) never starts mid-gesture, and the queue is dropped when the displayed world changes so
@@ -426,7 +427,7 @@ export function DetailSync({ map }: Props) {
         const now = performance.now();
         // Shallow views have no detail tiles: keep their URLs (and tile cache) stable.
         const deep = map.getZoom() >= 5;
-        if (deep && st.version !== s.detailVersion && (st.pending === 0 || now - lastSwap > 4000)) {
+        if (deep && st.version !== s.detailVersion && !isReplacing(map) && (st.pending === 0 || now - lastSwap > 4000)) {
           lastSwap = now;
           s.setMap({ detailVersion: st.version });
         }
