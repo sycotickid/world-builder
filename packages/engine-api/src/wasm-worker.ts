@@ -5,9 +5,10 @@
  * Protocol (see `wasm.ts`):
  *   → { type: "init", glueUrl, wasmUrl, cancel?: Int32Array }
  *     (cancel[0]: cancel the running job; cancel[1]: messages posted and not yet received, which
- *     interrupt a detail solve — the page adds 1 per message, the worker subtracts 1 on receipt)
+ *     interrupt a detail solve — the page adds 1 per message, the worker subtracts 1 on receipt;
+ *     `quiet` calls such as status polls are not counted)
  *   ← { type: "ready", info } | { type: "error", id: 0, message }
- *   → { type: "call", id, fn, args, progress?: boolean }
+ *   → { type: "call", id, fn, args, progress?: boolean, quiet?: boolean }
  *   ← { type: "progress", id, event } (JSON ProgressEvent string)
  *   ← { type: "result", id, value } | { type: "error", id, message }
  *   → { type: "interaction" } (the user is panning/zooming: postpone detail solving)
@@ -110,7 +111,7 @@ function scheduleDetail(delayMs = 40): void {
 scope.onmessage = async (e: MessageEvent) => {
   const msg = e.data as
     | { type: "init"; glueUrl: string; wasmUrl: string; cancel?: Int32Array }
-    | { type: "call"; id: number; fn: string; args: unknown[] }
+    | { type: "call"; id: number; fn: string; args: unknown[]; quiet?: boolean }
     | { type: "interaction" };
   if (msg.type === "init") {
     try {
@@ -126,7 +127,7 @@ scope.onmessage = async (e: MessageEvent) => {
     }
     return;
   }
-  received();
+  if (msg.type !== "call" || !msg.quiet) received();
   if (msg.type === "interaction") {
     postpone(INTERACTION_QUIET_MS);
     return;

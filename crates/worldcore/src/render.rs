@@ -243,6 +243,33 @@ pub trait ElevationDetail: Sync {
 /// used in full (smooth ramp in between). Flat land keeps the cheaper noise detail.
 pub const DETAIL_RELIEF_M: (f64, f64) = (350.0, 650.0);
 
+/// Coarse elevation (m) below which detail erosion is not used, and above which it is used
+/// in full (smooth ramp in between): coasts and the sea keep their plain surface.
+pub const DETAIL_BASE_M: (f64, f64) = (50.0, 250.0);
+
+/// The detail-erosion gate: how much of the eroded surface a point gets (0–1), from its
+/// plain detailed elevation `e`, its coarse elevation `base` and coarse relief (all m).
+/// Rendering, region planning and export reports all use this one function.
+pub fn detail_gate(e: f32, base: f32, relief: f64) -> f64 {
+    if e <= 0.0 || f64::from(base) < DETAIL_BASE_M.0 {
+        return 0.0;
+    }
+    math::smoothstep(DETAIL_RELIEF_M.0, DETAIL_RELIEF_M.1, relief)
+        * math::smoothstep(DETAIL_BASE_M.0, DETAIL_BASE_M.1, f64::from(base))
+}
+
+/// Whether [`detail_gate`] can be above 0 anywhere a coarse surface reaches at most
+/// `max_base` elevation and `max_relief` relief (m): the gate's bound for inputs that are
+/// interpolated between mesh cells (an interpolated value never exceeds its largest corner).
+pub fn detail_gate_possible(max_base: f32, max_relief: f32) -> bool {
+    f64::from(max_relief) > DETAIL_RELIEF_M.0 && f64::from(max_base) > DETAIL_BASE_M.0
+}
+
+/// [`detail_gate`] at `p`, from a fresh sampler (planning and reports).
+pub fn detail_gate_at(world: &World, p: Vec3) -> f64 {
+    Sampler::new(world).detail_gate(p)
+}
+
 /// Per-pixel sampler with a coherent cell hint.
 pub struct Sampler<'w> {
     pub world: &'w World,
@@ -306,6 +333,23 @@ impl<'w> Sampler<'w> {
         }
     }
 
+    /// [`detail_gate`] at `p`: how much of the eroded surface this sampler's elevation
+    /// would take there.
+    pub fn detail_gate(&mut self, p: Vec3) -> f64 {
+        let (t, w, c) = self.locate(self.world.coast_warp(p));
+        let base = self.interp(t, w, |i| self.world.elevation[i]);
+        let e = base + self.world.detail_at(p, c as usize, base);
+        self.gate(t, w, base, e)
+    }
+
+    fn gate(&self, t: [u32; 3], w: [f64; 3], base: f32, e: f32) -> f64 {
+        if e <= 0.0 || f64::from(base) < DETAIL_BASE_M.0 {
+            return 0.0;
+        }
+        let relief = self.world.relief();
+        detail_gate(e, base, f64::from(self.interp(t, w, |i| relief[i])))
+    }
+
     /// Cross-fades the plain detailed elevation `e` towards the eroded surface where the
     /// coarse surface is land with notable relief. Land stays land and sea is untouched,
     /// so coastlines are exactly those of the plain sampler.
@@ -319,13 +363,7 @@ impl<'w> Sampler<'w> {
         base: f32,
         e: f32,
     ) -> f32 {
-        if e <= 0.0 || base < 50.0 {
-            return e;
-        }
-        let relief = self.world.relief();
-        let r = f64::from(self.interp(t, w, |i| relief[i]));
-        let k = math::smoothstep(DETAIL_RELIEF_M.0, DETAIL_RELIEF_M.1, r)
-            * math::smoothstep(50.0, 250.0, f64::from(base));
+        let k = self.gate(t, w, base, e);
         if k <= 0.0 {
             return e;
         }

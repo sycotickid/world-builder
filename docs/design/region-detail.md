@@ -1,0 +1,318 @@
+# High-detail regions: 62.5 m terrain for an area the user picks
+
+Status: implemented on `feature/region-detail` (render and export time only; world generation,
+goldens and default exports are unchanged). Code: `worldcore::detail_view` (`REGION_LEVEL`,
+`blend_finer`, `RegionSource`, `KnownPatches`), `worldhost::detail` (`plan_region`,
+`generate_region`, `remove_region`, `known_patches`), `worldexport::raster::with_known_patches`,
+UI `apps/ui/src/features/explore/RegionDetailControls.tsx`, `features/export/ExportRegionDetail.tsx`,
+`map/regionSync.tsx`. Measurements: `cargo run -p terraforge-worldcore --release --example
+region_bench -- <out> terraforge 100,50,25 2`.
+
+## Problem
+
+The detail-erosion cascade ([detail-erosion.md](detail-erosion.md)) stops at 250 m on desktop and
+1 km on the web. A 100 km area exported at 4096 px is ~25 m/px, so every output pixel is
+interpolated from a 250 m grid (10 × 10 px per cell): ridges look blocky and valleys soft. Map
+tiles from zoom 11 (76 m/px at the equator) magnify the same 250 m level.
+
+The fix cannot be "solve finer everywhere": the cost is 16× per 4× refinement, and a planet at
+62.5 m is ~10⁷ patches. The user picks the area instead.
+
+## Target resolution
+
+**Default: one more cascade level at 62.5 m** (4× below 250 m, `detail_view::REGION_LEVEL = 3`).
+
+- Real DEMs that users compare against are SRTM-3 (90 m), SRTM-1 / Copernicus GLO-30 (30 m).
+  62.5 m sits between them; exports up to ~3 px per cell (≈ 20 m/px) still look sharp.
+- **What changes physically at this scale.** The channel head moves from sub-cell to resolved:
+  - Channel-head source areas on soil-mantled slopes are 10³–10⁵ m² (Montgomery & Dietrich 1988,
+    1992). The solver's channel-head area `A_crit` is 1.2 × 10⁵ m² on active ranges and up to
+    ~3 × 10⁶ m² on old ones (`ReliefModel`). At 250 m that is 2–50 cells, so in active ranges
+    nearly every cell is a channel. At 62.5 m it is 30–770 cells: hillslopes with the
+    diffusive slope law (slope ∝ distance from the divide) above the channel head, and
+    stream-power channels below it, are both resolved.
+  - Grid-size studies (Zhang & Montgomery 1994; Montgomery & Foufoula-Georgiou 1993) find that
+    channel networks and hillslope gradients are represented from ~30 m grids and badly
+    biased at 90 m and coarser.
+  - **Hillslope diffusion across flow paths.** The steady-state solve integrates heights along
+    flow paths only; neighbouring paths are independent, which at 62.5 m shows as one-cell
+    notches and parallel streaks on planar slopes. Real slopes are smoothed laterally by soil
+    creep, which sets a minimum valley spacing of a few hundred metres (Perron, Kirchner &
+    Dietrich 2009; Roering et al. 1999). The region level therefore ends with 12 explicit
+    linear-diffusion passes (`REGION_SMOOTH_PASSES`, `D·dt = 0.05 cell²` per pass, Gaussian
+    σ ≈ 1.1 cells ≈ 70 m; coarser levels keep 1 pass). With `D ≈ 5 × 10⁻³ m²/yr` this is the
+    relaxation of ~0.5 Myr of creep, the timescale on which sub-100 m relief decays.
+    Measured: the mean 62.5 m elevation step falls from 20.4 m (1 pass) to 17.1 m (12 passes)
+    against 12.0 m for the interpolated 250 m level; the streaks are gone and valleys are V-shaped.
+  - Trunk rivers (R14) are rasterised at every level, so they keep their paths at 62.5 m.
+- **Not modelled yet:** alluvial fans and debris-flow channels. Fans (radius 1–10 km, Blair &
+  McPherson 1994) need a deposition step where confined channels exit onto low gradients; the
+  solver is detachment-limited (incision only). This is the next process to add for this level.
+
+**Alternative: 31.25 m** (a 2× step below 62.5 m, constrained at 3 × 62.5 m). A patch costs the
+same (512² cells, 6.5 s single-threaded vs 6.7 s at 62.5 m on this machine) but covers a quarter
+of the area, so a region costs ~4× (100 km ≈ 200 finest patches, ~25 min on 2 busy threads,
+~480 MB). Left as an owner decision; switching is one `DetailParams` in `detail_view::cascade`.
+
+Iterations stay at 40: with 24 the 62.5 m network is visibly less dissected and shows a straight
+seam-aligned streak, for ~35 % less time.
+
+## Cost (measured)
+
+Machine: 4 cores shared by ~6 agents (load average 18–20), so times are ~1.5–2× an idle desktop
+(compare `detail-erosion.md`: 1.6 / 4.0 / 4.3 s for levels 0–2). Seed `terraforge`, Standard,
+highest range (47.9° N, 147.2° E), 1 pass of smoothing except where noted.
+
+Single patch, single thread:
+
+| Level | Cells | Core | Solve | Scratch | Result |
+|---|---|---|---|---|---|
+| 0 (4 km) | 384² | 1024 km | 3.3 s | 17.5 MB | 1.3 MB |
+| 1 (1 km) | 512² | 320 km | 6.1 s | 31.2 MB | 2.4 MB |
+| 2 (250 m) | 512² | 80 km | 7.3 s | 31.2 MB | 2.4 MB |
+| 3 (62.5 m) | 512² | 20 km | 6.7 s | 31.2 MB | 2.4 MB |
+| (31.25 m) | 512² | 10 km | 6.5 s | 31.2 MB | 2.4 MB |
+
+Whole regions (square, from empty caches, 2 threads):
+
+| Region | Patches L0 / L1 / L2 / L3 | Wall | Held (all levels) | Held (62.5 m only) | Peak scratch |
+|---|---|---|---|---|---|
+| 25 km | 4 / 2 / 4 / 8 (18) | 104 s (95 s with 12 passes) | 38 MB | 19 MB | 62 MB |
+| 50 km | 4 / 2 / 6 / 18 (30) | 201 s | 66 MB | 42 MB | 62 MB |
+| 100 km | 4 / 4 / 9 / 51 (68) | 385 s | 156 MB | 120 MB | 62 MB |
+
+Cost is about `n_L3 × 6.7 s + parents` of one core; a desktop with 8 cores (4-thread half pool)
+does 100 km in ~1.5–2 min. Coarser levels already solved by map tiles (or on disk) are not
+solved again: the plan counts them as `cached`, and the estimate only includes the rest. The
+time estimate uses `PATCH_SECONDS = [2.4, 5.0, 5.5, 5.5]` s per patch and level divided by the
+solver threads (web: one thread, × 2.8 for wasm, `WASM_SLOWDOWN`).
+
+## Limits per platform
+
+| | Desktop | Web |
+|---|---|---|
+| Longest side | 200 km (~150–200 L3 patches, ~470 MB, ~5 min on 4 threads) | 100 km (~51 L3 patches + 17 coarser, ~10–20 min in the worker) |
+| Memory for all regions' patches (every level, overlaps once) | 640 MB | 192 MB |
+| Regions kept | 8 (a ninth is refused) | 8 |
+| Solver | the background detail thread (half the cores) | one patch per idle tick of the engine worker |
+| Persistence | 62.5 m patches go to the disk patch cache like other levels; regenerating a region after reopening the project reads them back | none (as for other levels) |
+| Levels shown in a region | 62.5 m from z11 | 250 m from z9 and 62.5 m from z11 (the web's own tiles stop at 1 km) |
+
+`plan_region` refuses larger areas ("Zoom in further") and areas that would push the regions'
+memory over the cap ("Remove a region first").
+
+## Determinism and caching
+
+- **A region does not own values.** Region-level patches are patches of the same global cube
+  grid, keyed `(world, cascade, level, PatchId)` like every other level. A patch is a pure
+  function of the world and its id (`docs/design/detail-erosion.md` §3). The user's box only
+  chooses *which* level-3 patches are solved: every patch whose blend window reaches into the
+  box and that can change a pixel (below). The box is sampled every 1 km (a quarter of the
+  blend band) plus every 62.5 m in a band from 4.25 km inside its edges to 250 m outside them
+  (`region_points`): a patch's support is an open quadrilateral at least a core wide, so any
+  point of the box where it has weight has a square of its support next to it that one of
+  those samples falls in. Sampling only the edges cannot be exact (a support can clip a corner
+  of the box), hence the outer margin. Test: `region_points_find_every_patch_with_weight_in_the_box`
+  (dense probes along and just inside the edges of 0.7–100 km boxes; the old 1 km sampling
+  missed patches at the edges of 3 of 40 boxes of 100 km, up to 1.4e-5 of a pixel's weight).
+- Adding the level did not change levels 0–2: `Cascade::new(0.0625)` has the same parameters for
+  them as `Cascade::new(0.25)` (unit test `cascade_levels`), so in-memory and on-disk patches of
+  those levels, and every tile and export that does not use a region, are unchanged. The disk
+  cache key includes the level parameters, so level-3 entries are distinct.
+- Tests (`worldhost::detail::tests`, with small patches so whole regions solve in < 1 s):
+  `region_patches_are_pure_functions_of_the_world` (a region's patches are bit-identical to a
+  direct `ensure_cascade` solve, its 250 m patches to those map tiles solve, and its 62.5 m
+  patches to those of the same box generated after an overlapping region);
+  `region_edge_is_continuous_and_tiles_use_it`; `exports_use_region_patches`.
+- **Pinning.** Region patches finer than tiles solve (62.5 m; on the web also 250 m) are never
+  evicted by the LRU while their region exists, since nothing else would bring them back. While
+  a region is being solved, all its levels are pinned (the next level needs its parents).
+  Removing or cancelling a region drops its finest patches unless another region needs them,
+  including patches that arrive from a batch or a store read after the removal.
+- **Two budgets.** Pinned patches are budgeted by `plan_region` (all regions' patches at every
+  level, overlaps counted once, against 640 MB desktop / 192 MB web) and never count against
+  the tile-patch cap (`CAP_BYTES`, 640 / 96 MB), so a region larger than the tile cap cannot
+  make the LRU evict every unpinned patch each round (endless re-solves). Pinning protects
+  patches, not worlds: only 2 finished worlds stay resident on the web (4 on desktop), and
+  making room for a new one unloads worlds without regions first; when every candidate has
+  regions, the least recently used goes and its regions stay listed as failed ("Dropped: the
+  world was unloaded to free memory…"), so the user sees what was lost
+  (`eviction_spares_worlds_with_high_detail_areas_and_reports_lost_ones`). The rows survive
+  reopening that world (`DetailService::replace_world` keeps failed regions; the test reopens
+  it), and a batch still in flight never moves a failed region back to solving or ready
+  (`dropped_regions_stay_failed`). Worst case held: both budgets (1.28 GB desktop, 288 MB web).
+  Tests lower both caps (`set_caps`): `eviction_keeps_pinned_region_patches`.
+- **Ready means held.** Every status poll checks each ready region's pinned patches against the
+  cache; a region missing one is queued again (`ready_regions_missing_patches_are_solved_again`).
+  A region whose world was released or replaced under its id is removed (a failed one stays
+  through a replace), and a panicking solve marks the region `failed` with the reason.
+
+## Only rugged land gets detail erosion
+
+Detail erosion changes a pixel only where the gate in `render::detail_gate` opens: interpolated
+coarse relief above 350 m (full at 650 m) and base elevation above 50 m (full at 250 m), on land.
+Rendering, planning and reporting share that one function (`render::detail_gate`,
+`detail_gate_possible`, `detail_gate_at`), so they cannot drift apart:
+
+One measure says how much detail erosion changes an area, in the plan and in the report: the
+**mean detail-erosion weight**, the gate's value (0 to 1) averaged over the area. A pixel where
+the gate is half open counts as half detail eroded and half plain. A share of pixels where the
+gate is open at all would overstate it: a box full of foothills with the gate barely open
+would say "30% rugged" while its relief changed by under 5%.
+
+- **Plan.** `RegionPlan.benefit` is the mean weight over 64 × 64 samples of the box. The dialog
+  shows it before Generate ("Detail erosion reshapes about 12% of it…") and warns under 30%.
+  At 0 the plan is refused ("None of this area is rugged land…"); above 0 but under 1% it is
+  refused with "Only a small part of this area is rugged land… Zoom in on the rugged part or
+  draw a smaller area around it." A flat or sea box therefore cannot be generated. Every
+  level-3 patch with weight anywhere in the box is solved.
+- **Report.** The export adds up the weight per level (`DetailView::tally`), so `detailLevels`
+  gives each level the mean weight of the pixels it covers and `{km: null, share}` the rest
+  ("no detail erosion (low relief or water)"); `detailErosionKm` is the coarsest level with any
+  weight (null when none has). It never claims more than the file holds: a sea pixel inside a
+  region is reported plain, not 62.5 m.
+
+**Why the gate exists.** The stream-power solver works on the coarse surface's relief: on low
+relief its incision and diffusion add noise-scale channels that look like artifacts (terraced
+plains, channels on lakes and in the sea), and the base elevation floor keeps coastlines exactly
+those of the plain sampler. **A physically based low-relief approach** (a separate change) would
+need: a depositional model (floodplains, alluvial fans, deltas: sediment transport capacity
+with deposition where slope drops), meandering and avulsion for channels on gentle slopes,
+lakes as filled depressions with outlets instead of breached sinks, coastal processes (beach
+ridges, dunes) at the land edge, and calibration of the relief threshold against those, so
+that the gate can fade out instead of acting as an on/off switch.
+
+## How tiles and exports use them
+
+**Blend at the region edge (`detail_view::blend_finer`).** At a point, a region level's
+patches that exist give `Σ wᵢ hᵢ` and the missing ones a weight `m` (the blend weights are a
+partition of unity). The height is `Σ wᵢ hᵢ + m · h_below`, where `h_below` is the same blend
+of the next coarser region level, and finally the base level: the finest level where it is
+complete (`m = 0`, identical to sampling that level), the next level where nothing of it
+exists (`m = 1`), and a smooth cross-fade over the level's blend band in between. So the
+surface is continuous across the region's edge (test: at a quarter of the sample spacing the
+largest step across the edge shrinks below 0.6× of it, which a hard switch would not), the
+region level keeps the 250 m level's mean (it is constrained to it at 750 m), and a region
+with only 250 m patches keeps them next to a region with 62.5 m ones (the chain does not fall
+straight to the 1 km base on the web).
+
+**Tiles.** `level_for_pixel_km` gains level 3 below 87.5 m/px (z ≥ 11 on an Earth-sized planet).
+`render_tile` renders z ≥ 11 from `RegionSource`: every region level the zoom calls for that
+has patches, finest first, blended into the tile level (250 m; 1 km on the web). Tiles never
+queue region-level patches; only the base level's missing patches are queued, as before.
+Outside regions z ≥ 11 tiles are exactly the 250 m tiles. Each solved batch bumps the detail
+version, so tiles refine as the region fills in.
+
+**Exports.** The host hands the export the patches it holds for the world's *ready* regions
+(`known_patches`, through `worldexport::raster::with_known_patches`; only for `detailErosion`
+exports). Patches are `Arc`-shared with the host cache, not copied. A region still solving
+contributes nothing, so a file never mixes 62.5 m and 250 m inside one area; the dialog says
+to wait. `RasterSpec::enable_detail` picks the base level from the pixel size as before and,
+below 87.5 m/px, blends in the region levels where they exist (`StreamingDetail::with_known`).
+The held coarser patches seed the export's own cache, which only saves solves (patches are pure
+functions). Exports never solve the region levels themselves, so a fine export outside regions
+uses 250 m as before and export cost stays bounded by the existing cascade.
+
+**What the file contains.** A detail raster that contains relief (heightmaps, normal maps,
+color maps of an elevation layer or with hillshade; a biome or climate map without hillshade
+reports nothing) is counted while it renders: each chunk of rows, once its patches are solved,
+adds every pixel's weight to the finest level whose patches fully cover it
+(`RasterSpec::tally_rows`, parallel per row and folded in order). So the report costs about as
+much as sampling the gate once per pixel, progress reaches 100% only when the count is done, and
+Cancel stops the count with the rows (`detail_reports_are_counted_while_rows_render`,
+`cancelling_stops_the_detail_count`). Heightmap metadata gets `detailErosionKm` = the coarsest
+resolution any pixel has (0.0625 only when the whole raster is covered) and, when the file
+mixes resolutions, `detailLevels` (`[{km, share}]`, finest first). The export result
+(`ExportResult.detail`) carries the same for heightmaps, colour maps and normal maps, and the
+dialog shows it ("Relief in the file: 62.5 m over 80%, 250 m over 20%.").
+
+**Hillshade in exports.** A shaded color map multiplies land by a Lambertian light factor with
+a vertical exaggeration of `3·√px` (pixel size in km) from 1 to 30 (`maps::hillshade`). Crops
+and azimuthal views use their real pixel size at the center (`RasterSpec::pixel_km`); other
+full maps keep the equatorial one (circumference / width), so their output is unchanged. Under
+1 km a pixel shows nearly true slopes, and a 62.5 m crop of steep rugged land has many slopes
+the old clamp to [0.45, 1.25] would flatten to its limits (13% of land pixels at 1×, 54% at the
+26.6× the full-map rule gave such a crop). For those the light factor rolls off with `tanh`
+towards 0.35 and 1.3 instead, so steep slopes keep their texture: 1.3% / 1.5% of land pixels
+sit within 0.01 of the old limits, like a full map's 0.6% / 2%
+(`crops_and_full_maps_with_equal_pixels_shade_alike`,
+`fine_crops_use_true_slopes_and_full_maps_are_unchanged`, `soft_shading_keeps_steep_slopes_apart`).
+
+**Rivers.** River vector tiles keep using the tile level (250 m); trunk rivers follow the same
+fixed paths at 62.5 m. Drawing channels from the region level is a follow-up.
+
+## UI flow
+
+- **Layers → Relief & view** (shown whenever the engine supports regions; with "Detailed
+  mountains" off a hint says the map needs it, exports use regions either way):
+  - *Generate high detail for this area* plans the current view; *Draw area* turns on a
+    rectangle tool (mouse, pen or touch; pointer capture, so releasing outside the map still
+    ends the drag; the live rectangle and its size in km are shown; Esc cancels wherever the
+    focus is). Boxes across the antimeridian keep their true width.
+  - The engine's plan is shown for confirmation ("90 × 89 km at 62.5 m: 37 patches to solve,
+    about 2 min, 68 MB."), or its refusal; *Generate* (disabled while starting) / *Discard*.
+    A proposal is dropped when the world changes.
+  - Every region is listed with its progress bar ("Solving 20/37") and *Cancel*, then "High
+    detail ready" with *Export this area* and *Remove*; a failed one shows its reason with
+    *Generate again*, which plans the same bounds (shown like any proposal) and, once
+    generated, removes the failed row. Regions
+    of other worlds are listed too ("Another world: …", *Remove*), since they share the memory
+    budget. Clicking an entry of the current world frames it.
+- **Map:** regions are outlined (dashed orange while solving, solid yellow when ready, dotted
+  red when solving failed; the proposed area and the drag rectangle dashed white). While
+  drawing, map panning and the browser's touch panning (`touch-action: none` on the canvas) are
+  off; the click the browser sends after a mouse drag is swallowed (for 300 ms) so it does not
+  inspect the point and leave the Layers panel.
+- **Export this area** opens the Export tab with the area as crop, *Detail erosion* on and one
+  pixel per 62.5 m cell at the centre (at most 8192 px a side). It keeps the chosen kind if it
+  uses detail relief (heightmaps, colour map, normal map), else picks a 16-bit PNG heightmap,
+  and switches to equirectangular unless the projection is already Mercator. A colour map of a
+  layer without relief gets *Blend hillshade*, so the file shows the relief. An area across the
+  antimeridian offers its two sides instead (*Export the part west of 180°* / *east of 180°*).
+- **Export dialog** (Geometry section), for the crop:
+  - overlapping a ready area: "62.5 m high-detail relief over the whole image" (or "over about
+    N% of the image; the rest at 250 m"); or, when the file would not get it, why and the fix:
+    *Detail erosion* off (*Use high detail*), pixels coarser than 87.5 m (*Set W × H px*), a
+    kind without detail relief (which kinds have it; also for tiles and cube maps, which
+    cannot be cropped), a colour map layer without relief (*Blend hillshade*); a partly
+    covered crop also offers *Generate high detail for this area* for the whole crop;
+  - overlapping an area still solving: its progress, *Cancel*, and "exporting now gives 250 m
+    there; wait until it is ready";
+  - no area, ≤ 87.5 m/px: "exported from 250 m relief (1 km on the web), interpolated" and
+    *Generate high detail for this area* with the plan or refusal;
+  - nothing cropped (or an azimuthal / orthographic export): the ready areas as *Export
+    high-detail area N* buttons (two per area across the antimeridian).
+  - a crop across the antimeridian: *Export* is off, with "the crop crosses the 180° meridian,
+    which an export crop cannot", and *Crop to the part west / east of 180°*.
+- Progress comes from `EngineAPI.detailStatus().regions`: the existing detail poll, plus a 1 s
+  poll while any region is queued or solving, whatever the detail-relief setting or zoom (one
+  request at a time).
+  Regions live for the session (per world id); they are not saved in the project file. On
+  desktop, regenerating one after reopening reads its patches back from the disk cache.
+
+## Web vs desktop
+
+Both run the same code. Desktop solves regions on the background detail thread in batches of one
+patch per pool thread (tile jobs run between batches, so panning stays responsive; a parked
+region resumes when they are done). A batch solves from a snapshot of the shared patches and
+coarse fields and holds no cache lock, so tiles, the status poll and removing an area never wait
+for it; the desktop's detail commands run off the main thread. A panic while a region's job is
+planned fails the region; a ready region that loses patches is solved once more and fails if it
+still misses them, so it can never be queued over and over. The web worker solves one patch per idle tick and yields to
+calls, so a 100 km region takes 10–20 minutes of idle time; the progress bar and Cancel work the same.
+Measured in the web build (headless Chromium, swiftshader, machine load ≈ 18 on 4 cores): a
+95 × 50 km region at 46 N, 145 E took 603 s for 36 patches (≈ 17 s per patch; the plan said
+"about 6 min"). Status polls used to count as waiting calls and restarted every patch solve
+longer than the 1 s poll interval, so web regions (and long 250 m solves) never finished; polls
+are now `quiet` calls that do not interrupt a solve.
+The web's base level stays 1 km; inside a region it shows the region's 250 m patches from z9 and
+62.5 m from z11.
+
+## Open items
+
+- Alluvial fans and debris-flow channels at the region level (deposition at mountain fronts).
+- River vector tiles from the region level.
+- Saving regions with the project (the box list is tiny; patches stay a cache).
+- An IndexedDB patch cache on the web (see detail-erosion.md).
+- Export crops across the antimeridian (an existing export limitation: such a crop maps to the
+  full width). Regions across it work on the map and export as their two sides.

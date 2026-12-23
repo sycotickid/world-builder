@@ -6,6 +6,7 @@ import { ChronicleSync } from "./chronicleSync";
 import { setMapInstance } from "./instance";
 import { attachInteractions } from "./interactions";
 import { overlayLayers } from "./layerSpecs";
+import { RegionSync } from "./regionSync";
 import { addLayerAt, ensureGeoJson, SLOT_LAYERS } from "./slots";
 import { AnnotationSync, DetailSync, InspectSync, RasterSync, RiverDetailSync, SetupSync, SunSync, VectorSync, ViewSync } from "./sync";
 
@@ -72,6 +73,7 @@ export function MapView() {
         <>
           <RasterSync map={map} />
           <DetailSync map={map} />
+          <RegionSync map={map} />
           <VectorSync map={map} fonts={fonts} />
           <RiverDetailSync map={map} />
           <AnnotationSync map={map} />

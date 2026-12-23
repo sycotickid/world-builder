@@ -1684,3 +1684,55 @@ button.lane-name.active {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
+
+.region-detail,
+.region-candidate,
+.region-export {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  min-width: 0;
+}
+
+.region-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.region-actions > button,
+.region-export > button {
+  max-width: 100%;
+  white-space: normal;
+  text-align: left;
+}
+
+.region-list {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.region-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.region-label {
+  display: block;
+  max-width: 100%;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.region-export > button {
+  align-self: flex-start;
+}

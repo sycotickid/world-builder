@@ -5,8 +5,8 @@
 //! the carved valleys. This module extracts, per XYZ tile, the channel network of the solved
 //! detail patches and stitches it to the coarse network:
 //!
-//! - **Where detail relief is shown in full** (the "detail zone": coarse relief blend
-//!   `k ≥ ½`, same ramp as [`crate::render::DETAIL_RELIEF_M`], land, not lake) rivers are the
+//! - **Where detail relief is shown in full** (the "detail zone": the detail-erosion gate
+//!   [`crate::render::detail_gate`] at least ½, land, not lake) rivers are the
 //!   cells of the level's global cube grid whose blended drainage area is at least a zoom-
 //!   scaled threshold. Each channel cell flows to the neighbour with the largest drainage area
 //!   above its own (area grows strictly downstream, so this never cycles and follows the
@@ -33,7 +33,7 @@ use std::sync::Arc;
 use crate::detail::trunks::{NONE, Trunks};
 use crate::detail::{CubeGrid, DetailParams, PatchId, PatchSet, patches_at, try_sample_area};
 use crate::math::{self, Vec3};
-use crate::render::DETAIL_RELIEF_M;
+use crate::render::detail_gate;
 use crate::tile;
 use crate::world::World;
 
@@ -303,13 +303,8 @@ fn in_zone(world: &World, p: Vec3, hint: &mut Option<u32>) -> bool {
         return false;
     }
     let interp = |f: &[f32]| -> f64 { (0..3).map(|k| f64::from(f[t[k] as usize]) * w[k]).sum() };
-    let base = interp(&world.elevation);
-    if base < 50.0 {
-        return false;
-    }
-    let r = interp(world.relief());
-    math::smoothstep(DETAIL_RELIEF_M.0, DETAIL_RELIEF_M.1, r) * math::smoothstep(50.0, 250.0, base)
-        >= 0.5
+    let base = interp(&world.elevation) as f32;
+    detail_gate(base, base, interp(world.relief())) >= 0.5
 }
 
 /// Squared chord distance from `p` to segment `ab` (unit vectors; ≈ angle² when short),

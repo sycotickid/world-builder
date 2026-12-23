@@ -313,15 +313,48 @@ pub fn cancel_job(state: State<'_, AppState>, job_id: String) {
 }
 
 /// Background detail-erosion progress (map tiles poll this to refresh deep-zoom tiles).
+/// Off the main thread, like every command that takes the detail service's locks.
 #[tauri::command]
-pub fn detail_status(state: State<'_, AppState>) -> worldhost::detail::DetailStatus {
-    state.detail.status()
+pub async fn detail_status(app: AppHandle) -> R<worldhost::detail::DetailStatus> {
+    blocking(move || Ok(app.state::<AppState>().detail.status())).await
 }
 
 /// Drops queued detail-erosion work (the user turned detailed mountains off).
 #[tauri::command]
 pub fn detail_clear(state: State<'_, AppState>) {
     state.detail.clear_queue();
+}
+
+/// What generating a high-detail region would take (patches, time, memory, or a refusal).
+#[tauri::command]
+pub async fn detail_region_plan(
+    app: AppHandle,
+    world_id: String,
+    bounds: [f64; 4],
+) -> R<worldhost::detail::RegionPlan> {
+    blocking(move || api::detail_region_plan(&app.state::<AppState>(), &world_id, bounds)).await
+}
+
+/// Starts solving a high-detail region (progress in `detail_status().regions`).
+#[tauri::command]
+pub async fn detail_region_generate(
+    app: AppHandle,
+    world_id: String,
+    bounds: [f64; 4],
+) -> R<worldhost::detail::RegionStatus> {
+    blocking(move || api::detail_region_generate(&app.state::<AppState>(), &world_id, bounds)).await
+}
+
+/// Cancels and removes a high-detail region.
+#[tauri::command]
+pub async fn detail_region_remove(app: AppHandle, region_id: u64) -> R<bool> {
+    blocking(move || {
+        Ok(api::detail_region_remove(
+            &app.state::<AppState>(),
+            region_id,
+        ))
+    })
+    .await
 }
 
 // ---------------------------------------------------------------------------------------
@@ -415,7 +448,7 @@ pub async fn export_world(
         let start = Instant::now();
         app.state::<PathGrants>().check(&req.out_path)?;
         let s = app.state::<AppState>();
-        let (files, _) = job(&s, on_progress, |rep, flag| {
+        let exported = job(&s, on_progress, |rep, flag| {
             worldhost::export::run_cancellable(
                 &s,
                 &world_id,
@@ -426,8 +459,9 @@ pub async fn export_world(
             )
         })?;
         Ok(ExportResult {
-            files,
+            files: exported.files,
             millis: millis(start),
+            detail: exported.detail,
         })
     })
     .await

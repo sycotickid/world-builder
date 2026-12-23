@@ -416,6 +416,29 @@ pub fn detail_clear() {
     with_state(|s| s.detail.clear_queue());
 }
 
+/// What generating a high-detail region over `bounds` (`[west, south, east, north]`)
+/// would take (JSON `RegionPlan`).
+#[wasm_bindgen]
+pub fn detail_region_plan(world_id: &str, bounds: &str) -> Result<String, JsError> {
+    let bounds: [f64; 4] = parse(bounds, "region bounds")?;
+    ok_json(with_state(|s| api::detail_region_plan(s, world_id, bounds)))
+}
+
+/// Queues a high-detail region (JSON `RegionStatus`); the worker solves it between calls.
+#[wasm_bindgen]
+pub fn detail_region_generate(world_id: &str, bounds: &str) -> Result<String, JsError> {
+    let bounds: [f64; 4] = parse(bounds, "region bounds")?;
+    ok_json(with_state(|s| {
+        api::detail_region_generate(s, world_id, bounds)
+    }))
+}
+
+/// Cancels and removes a high-detail region.
+#[wasm_bindgen]
+pub fn detail_region_remove(region_id: f64) -> bool {
+    with_state(|s| api::detail_region_remove(s, region_id as u64))
+}
+
 /// Tile by route path `/{worldId}/{layer}/{z}/{x}/{y}.png[?detail=1&v=N]` (layer may be
 /// percent-encoded).
 #[wasm_bindgen]
@@ -438,10 +461,11 @@ pub fn export_world(
     let req: UiExportRequest = parse(req, "export request")?;
     let job = Job::start(progress);
     let rep = |f: f64, t: Option<f64>| job.send("export", f, t);
-    let (names, out) = with_state(|s| {
+    let exported = with_state(|s| {
         worldhost::export::run_cancellable(s, world_id, &req, true, &rep, &job.flag)
     })
     .map_err(err)?;
+    let (names, out) = (exported.files, exported.out);
     let mut files = out.take_files();
     // Keep the order the exporter reported.
     files.sort_by_key(|(n, _)| names.iter().position(|x| x == n).unwrap_or(usize::MAX));
@@ -468,6 +492,14 @@ pub fn export_world(
     set(&result, "files", &list)?;
     set(&result, "millis", &JsValue::from_f64(elapsed(t0) as f64))?;
     set(&result, "download", &download)?;
+    if let Some(d) = &exported.detail {
+        let json = serde_json::to_string(d).map_err(err)?;
+        set(
+            &result,
+            "detail",
+            &js_sys::JSON::parse(&json).map_err(|_| err("detail JSON"))?,
+        )?;
+    }
     Ok(result.into())
 }
 

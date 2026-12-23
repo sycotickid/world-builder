@@ -4,6 +4,8 @@ import type {
   ChronicleEdits,
   Annotations,
   CellInfo,
+  DetailRegion,
+  DetailRegionPlan,
   DetailStatus,
   EngineAPI,
   EngineInfo,
@@ -166,5 +168,14 @@ export class NativeEngine implements EngineAPI {
   }
   detailClear(): Promise<void> {
     return invoke("detail_clear");
+  }
+  detailRegionPlan(worldId: string, bounds: [number, number, number, number]): Promise<DetailRegionPlan> {
+    return invoke("detail_region_plan", { worldId, bounds });
+  }
+  detailRegionGenerate(worldId: string, bounds: [number, number, number, number]): Promise<DetailRegion> {
+    return invoke("detail_region_generate", { worldId, bounds });
+  }
+  detailRegionRemove(regionId: number): Promise<boolean> {
+    return invoke("detail_region_remove", { regionId });
   }
 }

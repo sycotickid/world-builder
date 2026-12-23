@@ -602,9 +602,7 @@ pub fn write_poster_svg<W: Write>(
     );
     let spec = RasterSpec::new(projection, rw, rh).with_crop(crop);
     let mut rgba = Vec::with_capacity(raster::rgba_len(rw, rh)?);
-    let shade = opts
-        .hillshade
-        .then(|| crate::maps::hillshade_exaggeration(world, &spec));
+    let shade = opts.hillshade.then(|| crate::maps::hillshade(world, &spec));
     raster::render_spec(world, layer, &spec, |y0, rows| {
         let start = rgba.len();
         rgba.extend_from_slice(rows);

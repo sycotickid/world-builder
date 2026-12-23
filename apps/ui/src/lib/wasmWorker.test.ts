@@ -55,4 +55,12 @@ describe("engine worker detail scheduling", () => {
     expect(Atomics.load(shared, 1)).toBe(0);
     expect(Atomics.load(shared, 0)).toBe(0);
   });
+
+  it("does not count quiet calls (status polls), which the page never adds", async () => {
+    Atomics.store(shared, 1, 1);
+    await deliver({ type: "call", id: 4, fn: "ping", args: [], quiet: true });
+    expect(posted.find((m) => m.id === 4)?.value).toBe("pong");
+    expect(Atomics.load(shared, 1)).toBe(1);
+    Atomics.store(shared, 1, 0);
+  });
 });

@@ -94,6 +94,16 @@ export function isCentered(p: ProjectionId): boolean {
  * Whether the draft's crop is used. Kinds without a projection option crop by lat/lon whatever the
  * draft projection; the others only in projections that support cropping.
  */
+/** Layers drawn from elevation, so they change with detail erosion (`Layer::uses_elevation` in worldcore). */
+export const ELEVATION_LAYER = /^(elevation|steps|dem|dem-bathy|satellite)(:|$)/;
+
+/** Whether the export's file contains relief (and so detail erosion): heightmaps, normal maps, and colour maps of an elevation layer or with hillshade. */
+export function exportUsesRelief(d: { kind: ExportKind; layer?: string; hillshade?: boolean }): boolean {
+  if (!KINDS[d.kind].opts.includes("detail")) return false;
+  if (d.kind !== "colorMap") return true;
+  return !!d.hillshade || ELEVATION_LAYER.test(d.layer ?? "satellite");
+}
+
 export function cropApplies(d: { kind: ExportKind; projection: ProjectionId }): boolean {
   const opts = KINDS[d.kind].opts;
   return opts.includes("crop") && (!opts.includes("projection") || projectionSupportsCrop(d.projection));
@@ -107,7 +117,7 @@ export function projectionLabel(p: ProjectionId): string {
 export const DETAIL_MAX_PIXEL_KM = 2.6;
 
 /** Rough ground size (km) of one export pixel at the raster centre. */
-export function exportPixelKm(d: { projection: ProjectionId; width: number; crop?: [number, number, number, number]; radiusDeg?: number }, radiusKm = 6371): number {
+export function exportPixelKm(d: { projection: ProjectionId; width: number; crop?: [number, number, number, number]; radiusDeg?: number }, radiusKm: number): number {
   const kmPerDeg = (Math.PI * radiusKm) / 180;
   if (d.crop && projectionSupportsCrop(d.projection)) {
     const [w, s, e, n] = d.crop;
@@ -127,8 +137,9 @@ export function exportPixelKm(d: { projection: ProjectionId; width: number; crop
 export function detailEstimate(
   d: { projection: ProjectionId; width: number; height: number; crop?: [number, number, number, number]; radiusDeg?: number },
   web: boolean,
+  radiusKm: number,
 ): { ok: boolean; text: string } {
-  const px = exportPixelKm(d);
+  const px = exportPixelKm(d, radiusKm);
   if (px > DETAIL_MAX_PIXEL_KM) return { ok: false, text: `${px.toFixed(1)} km/px is too coarse: crop to a region or raise the resolution to ≤ 2 km/px.` };
   let level = px > 0.9 ? 0 : px > 0.35 ? 1 : 2;
   if (web) level = Math.min(level, 1);
@@ -137,5 +148,10 @@ export function detailEstimate(
   const areaMkm2 = (d.width * px * d.height * px) / 1e6;
   const s = areaMkm2 * secPerMkm2;
   const fmt = (t: number) => (t < 90 ? `${Math.max(1, Math.round(t))} s` : `${Math.round(t / 60)} min`);
-  return { ok: true, text: `${px.toFixed(2)} km/px → ${res} erosion; up to ~${fmt(s)}–${fmt(3 * s)} (only rugged land is eroded).` };
+  const fine = px <= REGION_MAX_PIXEL_KM;
+  const finer = fine ? " Inside generated high-detail areas: 62.5 m." : "";
+  return { ok: true, text: `${px.toFixed(2)} km/px → ${res} erosion${fine ? " outside high-detail areas" : ""}; up to ~${fmt(s)}–${fmt(3 * s)} (only rugged land is eroded).${finer}` };
 }
+
+/** Export pixels at or below this size (km) use the 62.5 m level inside high-detail areas. */
+export const REGION_MAX_PIXEL_KM = 0.0875;
