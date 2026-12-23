@@ -3591,15 +3591,19 @@ mod tests {
     #[test]
     fn island_arcs_behind_the_trench_become_and_stay_continental_at_any_step() {
         let mesh = draft_mesh();
-        for dt in [0.5, 2.0, 5.0, 10.0] {
+        let cases = [(12.0, 100.0, 0.8), (8.0, 200.0, 0.5)];
+        for ((speed_cm_yr, myr, min_share), dt) in cases
+            .into_iter()
+            .flat_map(|case| [0.5, 2.0, 5.0, 10.0].map(|dt| (case, dt)))
+        {
             let params = params_with_step(dt);
-            let mut st = ocean_ocean_subduction(&mesh, 12.0);
+            let mut st = ocean_ocean_subduction(&mesh, speed_cm_yr);
             let (side, _) = convergence(&mesh, &st, &params);
             let arc = band(&mesh, &st, side, 0, 1.5..3.5);
             let slab = band(&mesh, &st, side, 1, 1.5..3.5);
             let mut drowned = 0;
             let mut was_continental = vec![false; mesh.len()];
-            interact_for(&mesh, &mut st, &params, 100.0, |st| {
+            interact_for(&mesh, &mut st, &params, myr, |st| {
                 for &c in &arc {
                     let now = is_cont(st.crust[c]);
                     if was_continental[c] && !now {
@@ -3611,16 +3615,17 @@ mod tests {
             let share = |cells: &[usize]| {
                 cells.iter().filter(|&&c| is_cont(st.crust[c])).count() as f64 / cells.len() as f64
             };
+            let case = format!("{speed_cm_yr} cm/yr for {myr} Myr, dt {dt} Myr");
             assert!(
-                share(&arc) > 0.8,
-                "dt {dt} Myr: only {:.2} of the island-arc band became continental",
+                share(&arc) > min_share,
+                "{case}: only {:.2} of the island-arc band became continental",
                 share(&arc)
             );
-            assert_eq!(drowned, 0, "dt {dt} Myr: {drowned} arc cells drowned again");
+            assert_eq!(drowned, 0, "{case}: {drowned} arc cells drowned again");
             assert_eq!(
                 share(&slab),
                 0.0,
-                "dt {dt} Myr: the subducting plate grew an arc"
+                "{case}: the subducting plate grew an arc"
             );
         }
     }
@@ -3828,6 +3833,62 @@ mod tests {
             .filter(|&&c| st.crust[c] == CrustType::Craton as u8)
             .count() as f64
             / cells.len() as f64
+    }
+
+    /// Half the sphere (x > 0) is 35 km continental crust on both plates, the rest ocean;
+    /// every parcel carries its own clock so a lost or swapped one shows. Plate 1 turns about
+    /// the x axis, so the continent is torn on one side of the equator, collides on the other,
+    /// and the ocean spreads.
+    fn drifting_continent(mesh: &SphereMesh, speed_cm_yr: f64) -> SimState {
+        let mut st = two_plate_ocean(mesh, 0.0, speed_cm_yr);
+        for c in 0..mesh.len() {
+            if mesh.points[c][0] > 0.0 {
+                st.crust[c] = CrustType::Continental as u8;
+                st.thick[c] = 35.0;
+            }
+            st.stable_myr[c] = 100.0 + (c % 1000) as f32;
+        }
+        st.resample();
+        st
+    }
+
+    #[test]
+    fn the_quiet_clock_travels_with_the_crust_and_restarts_in_new_crust() {
+        let mesh = draft_mesh();
+        let mut st = drifting_continent(&mesh, 5.0);
+        let (mut carried, mut moved, mut rifts, mut new_ocean) = (0, 0, 0, 0);
+        for step in 0..60 {
+            st.advect(&mesh, 2.0);
+            for c in 0..mesh.len() {
+                let clock = st.stable_myr[c];
+                let source = st.src[c];
+                if source != u32::MAX {
+                    let source = source as usize;
+                    assert_eq!(
+                        clock, st.reference.stable_myr[source],
+                        "cell {c} lost the clock of parcel {source} at step {step}"
+                    );
+                    carried += 1;
+                    if source != c && clock > 0.0 {
+                        moved += 1;
+                    }
+                } else if st.crust[c] == CrustType::Rift as u8 {
+                    assert_eq!(clock, 0.0, "torn rift cell {c} kept a clock at step {step}");
+                    rifts += 1;
+                } else if st.crust[c] == CrustType::Oceanic as u8 {
+                    assert_eq!(clock, 0.0, "new ocean cell {c} kept a clock at step {step}");
+                    new_ocean += 1;
+                }
+            }
+            st.write_back();
+            if step % RESAMPLE_EVERY as usize == RESAMPLE_EVERY as usize - 1 {
+                st.resample();
+            }
+        }
+        assert!(
+            carried > 0 && moved > 1000 && rifts > 0 && new_ocean > 0,
+            "carried {carried}, moved {moved}, torn rift {rifts}, new ocean {new_ocean}"
+        );
     }
 
     #[test]

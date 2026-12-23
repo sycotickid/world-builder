@@ -10,11 +10,12 @@
 //! spent roughly a quarter to two fifths of the last 2 Gyr assembled. A supercontinent holds
 //! about three quarters of the continental crust (Meert 2012).
 //!
-//! Compactness is the mean core and strip shares over four seeds at each checked time, because
+//! Compactness is the mean core and strip shares over eight seeds at each checked time, because
 //! one seed's late history is a single chaotic realization that small surface changes push either
 //! way; every world must also stay above a core floor, below Earth's top strip share and within
-//! its area budget. The supercontinent cadence is the assembly rate over eight seeds, so worlds
-//! that never re-assemble count. Tenure and fatness checks follow one seed through every sample.
+//! its area budget. The supercontinent cadence is the assembly rate over the same eight seeds, so
+//! worlds that never re-assemble count. Tenure and fatness checks follow one seed through every
+//! sample.
 
 use std::thread;
 
@@ -25,10 +26,9 @@ use worldcore::tectonics::sim::SimParams;
 
 #[test]
 fn long_run_cycles_supercontinents_and_keeps_continents_compact() {
-    let all_runs: Vec<SeedRun> = thread::scope(|scope| {
+    let runs: Vec<SeedRun> = thread::scope(|scope| {
         let handles: Vec<_> = SEEDS
             .iter()
-            .chain(&EXTRA_CADENCE_SEEDS)
             .map(|&seed| scope.spawn(move || run_seed(seed)))
             .collect();
         handles
@@ -36,8 +36,7 @@ fn long_run_cycles_supercontinents_and_keeps_continents_compact() {
             .map(|handle| handle.join().expect("seed run panicked"))
             .collect()
     });
-    let runs = &all_runs[..SEEDS.len()];
-    for run in runs {
+    for run in &runs {
         for (time, metrics) in CHECKED_MYR.iter().zip(&run.checked) {
             eprintln!("{} t={time}: {metrics:?}", run.seed);
         }
@@ -59,7 +58,7 @@ fn long_run_cycles_supercontinents_and_keeps_continents_compact() {
             worst_core >= CORE_WORLD_MIN,
             "a world's continental cores eroded at {time} Myr: core_frac {worst_core:.3} over {SEEDS:?} ({core_fracs:?})"
         );
-        for run in runs {
+        for run in &runs {
             let drift = run.checked[index].cont_frac - run.initial.cont_frac;
             assert!(
                 drift.abs() < AREA_DRIFT_MAX,
@@ -84,7 +83,7 @@ fn long_run_cycles_supercontinents_and_keeps_continents_compact() {
         );
     }
 
-    let assemblies: usize = all_runs
+    let assemblies: usize = runs
         .iter()
         .map(|run| {
             run.cycle
@@ -94,32 +93,28 @@ fn long_run_cycles_supercontinents_and_keeps_continents_compact() {
                 .count()
         })
         .sum();
-    let seed_gyr = all_runs.len() as f64 * DURATION_MYR / 1000.0;
+    let seed_gyr = runs.len() as f64 * DURATION_MYR / 1000.0;
     let rate = assemblies as f64 / seed_gyr;
-    let spacings: Vec<f64> = all_runs
-        .iter()
-        .flat_map(|run| run.cycle.spacings())
-        .collect();
+    let spacings: Vec<f64> = runs.iter().flat_map(|run| run.cycle.spacings()).collect();
     let close_share = spacings
         .iter()
         .filter(|&&spacing| spacing < CLOSE_SPACING_MYR)
         .count() as f64
         / spacings.len().max(1) as f64;
-    let cadence_seeds: Vec<&str> = all_runs.iter().map(|run| run.seed).collect();
     eprintln!(
-        "{assemblies} assemblies over {cadence_seeds:?}: {rate:.2} per Gyr per seed; spacings {spacings:?}, share closer than {CLOSE_SPACING_MYR} Myr {close_share:.2}"
+        "{assemblies} assemblies over {SEEDS:?}: {rate:.2} per Gyr per seed; spacings {spacings:?}, share closer than {CLOSE_SPACING_MYR} Myr {close_share:.2}"
     );
     assert!(
         (ASSEMBLIES_PER_GYR[0]..=ASSEMBLIES_PER_GYR[1]).contains(&rate),
-        "supercontinents assemble {rate:.2} times per Gyr per seed, outside {ASSEMBLIES_PER_GYR:?}, over {cadence_seeds:?}"
+        "supercontinents assemble {rate:.2} times per Gyr per seed, outside {ASSEMBLIES_PER_GYR:?}, over {SEEDS:?}"
     );
     assert!(
         spacings.len() >= SPACINGS_MIN,
-        "too few supercontinent cycles over {cadence_seeds:?}: spacings {spacings:?}"
+        "too few supercontinent cycles over {SEEDS:?}: spacings {spacings:?}"
     );
     assert!(
         close_share <= CLOSE_SHARE_MAX,
-        "supercontinents re-assemble too often: {close_share:.2} of spacings under {CLOSE_SPACING_MYR} Myr over {cadence_seeds:?}: {spacings:?}"
+        "supercontinents re-assemble too often: {close_share:.2} of spacings under {CLOSE_SPACING_MYR} Myr over {SEEDS:?}: {spacings:?}"
     );
 
     let cycle_run = runs
@@ -189,8 +184,16 @@ fn run_seed(seed: &'static str) -> SeedRun {
     }
 }
 
-const SEEDS: [&str; 4] = ["terraforge", "alpha", "kepler", "beta"];
-const EXTRA_CADENCE_SEEDS: [&str; 4] = ["gamma", "delta", "omega", "zeta"];
+const SEEDS: [&str; 8] = [
+    "terraforge",
+    "alpha",
+    "kepler",
+    "beta",
+    "gamma",
+    "delta",
+    "omega",
+    "zeta",
+];
 const CYCLE_SEED: &str = "terraforge";
 const CHECKED_MYR: [f64; 3] = [1000.0, 2000.0, 3000.0];
 const DURATION_MYR: f64 = 3000.0;
@@ -211,8 +214,9 @@ const ASSEMBLED_SHARE_MAX: f64 = 0.45;
 // Kenorland/Superia (≈ 2.7–2.5 Ga) and Pannotia (≈ 0.6 Ga) are contested: 3–5 assemblies per
 // 3 Gyr, 1.0–1.67 per Gyr. Assemblies after the start (the initial continent is not one) are
 // counted over eight seeds, so worlds that never re-assemble count too; the band widens Earth's
-// range by two Poisson standard errors of the pooled count over 24 seed-Gyr.
-const ASSEMBLIES_PER_GYR: [f64; 2] = [0.80, 1.95];
+// range by two Poisson standard errors of the pooled count over 24 seed-Gyr: 1.0 − 2√24/24 and
+// 1.67 + 2√40/24.
+const ASSEMBLIES_PER_GYR: [f64; 2] = [0.59, 2.19];
 // Earth's 3–4 spacings include none under 250 Myr, which bounds the true share only below ≈ 0.5;
 // 200 Myr is about the shortest time to break up and close an ocean again (Iapetus). At most a
 // fifth of completed spacings may be that short, and the eight seeds must complete at least four.
