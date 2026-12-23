@@ -479,6 +479,17 @@ fallback if R2, R3 and R6 do not stop shape drift. See crust-and-cratons.md F6.
   equals the plates' net opening; mean age goes from ≈ 39 to ≈ 50 Myr.
 - **Status:** `feature/r24-ridge-production`, engine 0.15.26.
 
+### R25. Age-dependent subduction initiation — P1 / S
+- **What:** old ocean floor (> 100 Myr) founders at weak zones (passive margins; fracture
+  zones, fossil ridges and transforms with a ≥ 30 Myr age contrast). The rate of new trenches
+  grows with the length of such sites times the floor's excess age. The plate splits along the
+  trench and keeps the continent behind it; slab pull and arcs grow with the slab.
+- **Basis:** Stern 2004; Hall et al. 2003; Scholl & von Huene 2009. See
+  r25-subduction-initiation.md.
+- **Improves:** *realism* of the oldest ocean floor. 99th-percentile age goes from 342 to 219 Myr
+  (Earth ≈ 180) over 3 Gyr on 36 seeds.
+- **Status:** `feature/r25-subduction-initiation` (PR #21), engine 0.16.15.
+
 ---
 
 ## Further candidates (P2–P3)
