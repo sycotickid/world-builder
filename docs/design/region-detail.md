@@ -137,12 +137,15 @@ memory over the cap ("Remove a region first").
   making room for a new one unloads worlds without regions first; when every candidate has
   regions, the least recently used goes and its regions stay listed as failed ("Dropped: the
   world was unloaded to free memory…"), so the user sees what was lost
-  (`eviction_spares_worlds_with_high_detail_areas_and_reports_lost_ones`). Worst case held: both budgets (1.28 GB desktop, 288 MB web).
+  (`eviction_spares_worlds_with_high_detail_areas_and_reports_lost_ones`). The rows survive
+  reopening that world (`DetailService::replace_world` keeps failed regions; the test reopens
+  it), and a batch still in flight never moves a failed region back to solving or ready
+  (`dropped_regions_stay_failed`). Worst case held: both budgets (1.28 GB desktop, 288 MB web).
   Tests lower both caps (`set_caps`): `eviction_keeps_pinned_region_patches`.
 - **Ready means held.** Every status poll checks each ready region's pinned patches against the
   cache; a region missing one is queued again (`ready_regions_missing_patches_are_solved_again`).
-  A region whose world was released, dropped or replaced under its id is removed, and a
-  panicking solve marks the region `failed` with the reason.
+  A region whose world was released or replaced under its id is removed (a failed one stays
+  through a replace), and a panicking solve marks the region `failed` with the reason.
 
 ## Only rugged land gets detail erosion
 
@@ -151,23 +154,23 @@ coarse relief above 350 m (full at 650 m) and base elevation above 50 m (full at
 Rendering, planning and reporting share that one function (`render::detail_gate`,
 `detail_gate_possible`, `detail_gate_at`), so they cannot drift apart:
 
-- **Plan.** `RegionPlan.benefit` is the share of the box where the gate is open (64 × 64
-  samples). The dialog shows it before Generate and warns under 30%; under 1% the plan is refused
-  ("Almost none of this area is rugged land…"). A flat or sea box therefore cannot be generated.
-- **Skipped patches.** A level-3 patch is left out when it cannot change any pixel
-  (`can_change_pixels`): the gate can only open inside mesh triangles with a corner above each
-  floor (or, where the mesh falls back to the nearest cell, near a cell above both), sampled at
-  the coast-warped point (under 0.38 mesh spacings away). A patch whose support (a spherical
-  quadrilateral bounded by grid lines, inside the cap through its corners) stays farther than
-  half a spacing from all such triangles has weight only where the gate is shut. Patches on a
-  face's edge row are always kept. The rule is conservative (on a Standard world it skips only
-  patches tens of km from any rugged cell); `mixed_areas_skip_patches_that_change_nothing`
-  solves a coast box with and without skipping and checks the export heights, the report and a
-  tile are bit-identical.
-- **Report.** `detailErosionKm` is the coarsest resolution among detail-eroded pixels (null
-  when none is), and `detailLevels` adds `{km: null, share}` for the pixels the gate leaves
-  plain ("no detail erosion (low relief or water)"). It never claims more than the file holds:
-  a sea pixel inside a region is reported plain, not 62.5 m.
+One measure says how much detail erosion changes an area, in the plan and in the report: the
+**mean detail-erosion weight**, the gate's value (0 to 1) averaged over the area. A pixel where
+the gate is half open counts as half detail eroded and half plain. A share of pixels where the
+gate is open at all would overstate it: a box full of foothills with the gate barely open
+would say "30% rugged" while its relief changed by under 5%.
+
+- **Plan.** `RegionPlan.benefit` is the mean weight over 64 × 64 samples of the box. The dialog
+  shows it before Generate ("Detail erosion reshapes about 12% of it…") and warns under 30%.
+  At 0 the plan is refused ("None of this area is rugged land…"); above 0 but under 1% it is
+  refused with "Only a small part of this area is rugged land… Zoom in on the rugged part or
+  draw a smaller area around it." A flat or sea box therefore cannot be generated. Every
+  level-3 patch with weight anywhere in the box is solved.
+- **Report.** The export adds up the weight per level (`DetailView::tally`), so `detailLevels`
+  gives each level the mean weight of the pixels it covers and `{km: null, share}` the rest
+  ("no detail erosion (low relief or water)"); `detailErosionKm` is the coarsest level with any
+  weight (null when none has). It never claims more than the file holds: a sea pixel inside a
+  region is reported plain, not 62.5 m.
 
 **Why the gate exists.** The stream-power solver works on the coarse surface's relief: on low
 relief its incision and diffusion add noise-scale channels that look like artifacts (terraced
@@ -210,17 +213,30 @@ The held coarser patches seed the export's own cache, which only saves solves (p
 functions). Exports never solve the region levels themselves, so a fine export outside regions
 uses 250 m as before and export cost stays bounded by the existing cascade.
 
-**What the file contains.** After writing a detail raster that contains relief (heightmaps,
-normal maps, colour maps of an elevation layer or with hillshade; a biome or climate map without
-hillshade reports nothing) the exporter counts, for every pixel, the finest level whose patches
-fully cover it (`StreamingDetail::coverage`). It counts in 16-pixel cells, last row and column
-included: a cell whose four corners agree is counted whole, any other pixel by pixel. Covered
-areas are unions of patches 20 km and more across, far wider than a cell at the pixel sizes that
-use region levels, so this equals a per-pixel count at a fraction of its cost. Heightmap metadata gets `detailErosionKm` = the coarsest
+**What the file contains.** A detail raster that contains relief (heightmaps, normal maps,
+color maps of an elevation layer or with hillshade; a biome or climate map without hillshade
+reports nothing) is counted while it renders: each chunk of rows, once its patches are solved,
+adds every pixel's weight to the finest level whose patches fully cover it
+(`RasterSpec::tally_rows`, parallel per row and folded in order). So the report costs about as
+much as sampling the gate once per pixel, progress reaches 100% only when the count is done, and
+Cancel stops the count with the rows (`detail_reports_are_counted_while_rows_render`,
+`cancelling_stops_the_detail_count`). Heightmap metadata gets `detailErosionKm` = the coarsest
 resolution any pixel has (0.0625 only when the whole raster is covered) and, when the file
 mixes resolutions, `detailLevels` (`[{km, share}]`, finest first). The export result
 (`ExportResult.detail`) carries the same for heightmaps, colour maps and normal maps, and the
 dialog shows it ("Relief in the file: 62.5 m over 80%, 250 m over 20%.").
+
+**Hillshade in exports.** A shaded color map multiplies land by a Lambertian light factor with
+a vertical exaggeration of `3·√px` (pixel size in km) from 1 to 30 (`maps::hillshade`). Crops
+and azimuthal views use their real pixel size at the center (`RasterSpec::pixel_km`); other
+full maps keep the equatorial one (circumference / width), so their output is unchanged. Under
+1 km a pixel shows nearly true slopes, and a 62.5 m crop of steep rugged land has many slopes
+the old clamp to [0.45, 1.25] would flatten to its limits (13% of land pixels at 1×, 54% at the
+26.6× the full-map rule gave such a crop). For those the light factor rolls off with `tanh`
+towards 0.35 and 1.3 instead, so steep slopes keep their texture: 1.3% / 1.5% of land pixels
+sit within 0.01 of the old limits, like a full map's 0.6% / 2%
+(`crops_and_full_maps_with_equal_pixels_shade_alike`,
+`fine_crops_use_true_slopes_and_full_maps_are_unchanged`, `soft_shading_keeps_steep_slopes_apart`).
 
 **Rivers.** River vector tiles keep using the tile level (250 m); trunk rivers follow the same
 fixed paths at 62.5 m. Drawing channels from the region level is a follow-up.
@@ -237,7 +253,9 @@ fixed paths at 62.5 m. Drawing channels from the region level is a follow-up.
     about 2 min, 68 MB."), or its refusal; *Generate* (disabled while starting) / *Discard*.
     A proposal is dropped when the world changes.
   - Every region is listed with its progress bar ("Solving 20/37") and *Cancel*, then "High
-    detail ready" with *Export this area* and *Remove*; a failed one shows its reason. Regions
+    detail ready" with *Export this area* and *Remove*; a failed one shows its reason with
+    *Generate again*, which plans the same bounds (shown like any proposal) and, once
+    generated, removes the failed row. Regions
     of other worlds are listed too ("Another world: …", *Remove*), since they share the memory
     budget. Clicking an entry of the current world frames it.
 - **Map:** regions are outlined (dashed orange while solving, solid yellow when ready, dotted

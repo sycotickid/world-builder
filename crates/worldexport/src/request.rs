@@ -424,7 +424,7 @@ fn dispatch(
             let (layer, (spec, _)) = (parse_layer(layer)?, raster.spec_for(world)?);
             let p = file("png");
             if *hillshade {
-                let z = maps::hillshade_exaggeration(world, &spec);
+                let z = maps::hillshade(world, &spec);
                 maps::write_shaded_color_png(world, layer, &spec, z, out.create(&p)?, progress)?;
             } else {
                 maps::write_color_png(world, layer, &spec, out.create(&p)?, progress)?;

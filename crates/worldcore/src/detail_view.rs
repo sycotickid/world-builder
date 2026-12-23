@@ -220,10 +220,11 @@ impl KnownPatches {
     }
 }
 
-/// Which detail resolutions an export's pixels really got: the share of its pixels whose
-/// relief comes from each level (finest first), and the share that gets no detail erosion
-/// at all (the gate of [`crate::render::detail_gate`]: low relief, low land or water).
-/// Shares sum to 1.
+/// Which detail resolutions an export's relief really has: for each level (finest first)
+/// the eroded share, the mean over the pixels whose relief comes from that level of their
+/// detail-erosion weight (the gate of [`crate::render::detail_gate`]); and the plain
+/// share, the rest (low relief, low land, water, and the uneroded part of gently gated
+/// pixels). Shares sum to 1.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DetailCoverage {
     pub levels: Vec<(f64, f64)>,
@@ -329,37 +330,44 @@ impl StreamingDetail {
         })
     }
 
-    /// Which resolution the relief comes from, given a counting pass: `count` gets the
-    /// point classifier and the number of classes, and returns how many pixels fall in
-    /// each. Classes are the levels (finest region level first, the source's own level
-    /// last), then one for points the detail-erosion gate leaves plain.
-    pub fn coverage(
-        &self,
-        world: &World,
-        count: impl FnOnce(&(dyn Fn(Vec3) -> usize + Sync), usize) -> Vec<u64>,
-    ) -> DetailCoverage {
+    /// Classes of [`StreamingDetail::tally`]: the levels (finest region level first, the
+    /// source's own level last), then the plain surface.
+    pub fn tally_classes(&self) -> usize {
+        self.finer_levels().count() + 2
+    }
+
+    /// Adds, for each point, its detail-erosion weight (the gate of
+    /// [`crate::render::detail_gate`], 0–1) to the level its relief comes from and the rest
+    /// to the plain surface, so `sums` measures how much of the image's relief is eroded at
+    /// each level (see [`DetailCoverage`]).
+    pub fn tally(&self, world: &World, points: impl IntoIterator<Item = Vec3>, sums: &mut [f64]) {
         let finer: Vec<FinerLevel<'_>> = self.finer_levels().collect();
         let plain = finer.len() + 1;
-        let classify = |p: Vec3| {
-            if crate::render::detail_gate_at(world, p) > 0.0 {
-                covering_level(world, &finer, p)
-            } else {
-                plain
+        let mut sampler = crate::render::Sampler::new(world);
+        for p in points {
+            let weight = sampler.detail_gate(p);
+            if weight > 0.0 {
+                sums[covering_level(world, &finer, p)] += weight;
             }
-        };
-        let counts = count(&classify, plain + 1);
-        let n = counts.iter().sum::<u64>().max(1) as f64;
-        let levels: Vec<(f64, f64)> = finer
-            .iter()
+            sums[plain] += 1.0 - weight;
+        }
+    }
+
+    /// Shares from [`StreamingDetail::tally`] sums.
+    pub fn coverage(&self, sums: &[f64]) -> DetailCoverage {
+        let plain = sums.len() - 1;
+        let n = sums.iter().sum::<f64>().max(f64::MIN_POSITIVE);
+        let levels: Vec<(f64, f64)> = self
+            .finer_levels()
             .map(|(prm, _)| prm.res_km)
             .chain(std::iter::once(self.res_km()))
-            .zip(counts.iter().copied())
-            .filter(|&(_, c)| c > 0)
-            .map(|(km, c)| (km, c as f64 / n))
+            .zip(sums.iter().copied())
+            .filter(|&(_, c)| c > 0.0)
+            .map(|(km, c)| (km, c / n))
             .collect();
         DetailCoverage {
             levels,
-            plain: counts.get(plain).copied().unwrap_or(0) as f64 / n,
+            plain: sums[plain] / n,
         }
     }
 

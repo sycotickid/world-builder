@@ -472,6 +472,21 @@ describe("map drawing and polling", () => {
     canvas.remove();
   });
 
+  it("generates a dropped area again over its bounds and replaces the failed row", async () => {
+    const dropped = region({ id: 4, state: "failed", error: "Dropped: the world was unloaded to free memory. Open it again and generate this area again." });
+    eng.regions = [dropped];
+    useStore.setState({ detailRegions: [dropped] });
+    act(() => root.render(<RegionDetailControls />));
+    await click("Generate again");
+    expect(useStore.getState().regionCandidate?.bounds).toEqual(view);
+    await click("Generate");
+    await flush();
+    const regions = useStore.getState().detailRegions;
+    expect(regions.some((r) => r.id === 4)).toBe(false);
+    expect(regions.filter((r) => r.state !== "failed")).toHaveLength(1);
+    expect(eng.detailRegionRemove).toHaveBeenCalledWith(4);
+  });
+
   it("outlines failed areas apart from solving ones", () => {
     const { map, canvas, setData } = fakeMap();
     useStore.setState({ detailRegions: [region({ id: 1, state: "failed", error: "Solving failed: boom" }), region({ id: 2 }), region({ id: 3, state: "ready" })] });
@@ -544,8 +559,8 @@ describe("region helpers", () => {
   });
 
   it("summarizes plans and measures coverage", () => {
-    expect(planSummary(plan({ patches: [0, 0, 0, 0] }))).toBe("90 × 89 km at 62.5 m: already solved, ready at once. All of it is rugged land that detail erosion sharpens.");
-    expect(planSummary(plan({ benefit: 0.12 }))).toContain("Only about 12% of it is rugged enough for detail erosion: low land and water keep their plain surface.");
+    expect(planSummary(plan({ patches: [0, 0, 0, 0] }))).toBe("90 × 89 km at 62.5 m: already solved, ready at once. Detail erosion reshapes all of it: it is rugged land throughout.");
+    expect(planSummary(plan({ benefit: 0.12 }))).toContain("Detail erosion reshapes only about 12% of it: it changes rugged land only, and low land and water keep their plain surface.");
     expect(coveredShare([region()], [146.7, 47.6, 147.0, 48.0])).toBe(1);
     expect(coveredShare([region()], [146.0, 47.6, 147.2, 48.0])).toBeCloseTo(0.5, 1);
     expect(coveredShare([region({ bounds: [179, 0, 181, 2] })], [-180, 0, -179, 2])).toBe(1);

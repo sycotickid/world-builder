@@ -29,10 +29,16 @@ are unchanged.
 - Cold review 2: detail erosion changes only rugged land, and rendering, planning and the
   export report now share one gate (`render::detail_gate`). Plans state the share that
   benefits (refused under 1%, warned under 30%), reports count plain pixels separately
-  (`km: null`), and patches that provably change no pixel are skipped (rarely: see the design
-  doc). Exact box coverage at the edges; sizes on the world's own radius; worlds without
+  (`km: null`). Exact box coverage at the edges; sizes on the world's own radius; worlds without
   regions are unloaded first and lost regions are reported; "Export just the high-detail area"
   for crops too wide for 62.5 m pixels; panel layout wraps at 320 px.
+- Warm review 2: exported hillshade uses the crop's real pixel size (1× at 62.5 m) with a soft
+  roll-off instead of the hard clamp under 1 km pixels, so region exports read like the map;
+  full maps unchanged. The detail report is counted while rows render (no work after 100%,
+  stops with Cancel). Plan and report share one measure, the mean detail-erosion weight;
+  "only a small part is rugged" refusal under 1%. Dropped rows survive reopening and offer
+  *Generate again*; in-flight batches never move a failed region back. Patch skipping removed
+  (it skipped nothing at ~100 km sizes).
 
 ## Owner decisions (defaults chosen)
 

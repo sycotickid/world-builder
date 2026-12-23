@@ -44,9 +44,17 @@ pub struct RasterSpec {
     pub detail: Option<DetailRef>,
 }
 
-/// Shared streaming detail-erosion source for one export (compared by identity).
+/// Shared streaming detail-erosion source for one export (compared by identity), with the
+/// tally of what its rows got ([`RasterSpec::report_detail`]).
 #[derive(Clone)]
-pub struct DetailRef(pub Arc<StreamingDetail>);
+pub struct DetailRef(pub Arc<StreamingDetail>, Arc<std::sync::Mutex<Tally>>);
+
+/// Rows already tallied, and the sums of [`StreamingDetail::tally`] over them.
+#[derive(Default)]
+struct Tally {
+    rows: Vec<bool>,
+    sums: Vec<f64>,
+}
 
 impl PartialEq for DetailRef {
     fn eq(&self, o: &Self) -> bool {
@@ -71,6 +79,9 @@ pub const DETAIL_CAP_BYTES: usize = if cfg!(target_arch = "wasm32") {
 pub const DETAIL_MAX_LEVEL: usize = if cfg!(target_arch = "wasm32") { 1 } else { 2 };
 
 thread_local! {
+    /// Rows tallied for detail reports on this thread (tests check when the counting runs).
+    #[cfg(test)]
+    static TALLIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static KNOWN: std::cell::RefCell<Option<Arc<KnownPatches>>> = const { std::cell::RefCell::new(None) };
     static REPORT: std::cell::RefCell<Option<DetailReport>> = const { std::cell::RefCell::new(None) };
 }
@@ -182,38 +193,65 @@ impl RasterSpec {
             d = d.with_known(known, &finer);
         }
         let km = d.res_km();
-        self.detail = Some(DetailRef(Arc::new(d)));
+        self.detail = Some(DetailRef(Arc::new(d), Arc::default()));
         Some(km)
     }
 
-    /// Which detail resolutions this raster's pixels get, counted over every pixel (pixels
-    /// the detail-erosion gate leaves plain counted apart), recorded for the enclosing
-    /// [`with_known_patches`] and returned. `None` without detail erosion.
+    /// Which detail resolutions this raster's relief gets, counted over every pixel (pixels
+    /// the detail-erosion gate leaves plain counted apart; see [`DetailCoverage`]), recorded
+    /// for the enclosing [`with_known_patches`] and returned. Rows are tallied as they are
+    /// rendered ([`RasterSpec::detail_passes`]), so after an export this only reads the sums;
+    /// rows no export rendered are tallied here. `None` without detail erosion.
     pub fn report_detail(&self, world: &World) -> Option<DetailReport> {
         let d = self.detail.as_ref()?;
-        let coverage = d.0.coverage(world, |classify, classes| {
-            let rows: Vec<Vec<u64>> = (0..self.height)
-                .into_par_iter()
-                .map(|y| {
-                    let mut counts = vec![0u64; classes];
-                    for x in 0..self.width {
-                        if let Some(p) = self.point(f64::from(x), f64::from(y)) {
-                            counts[classify(p)] += 1;
-                        }
-                    }
-                    counts
-                })
-                .collect();
-            rows.iter().fold(vec![0u64; classes], |mut total, row| {
-                for (sum, count) in total.iter_mut().zip(row) {
-                    *sum += count;
-                }
-                total
-            })
-        });
-        let report = DetailReport::from_coverage(&coverage);
+        self.tally_rows(world, 0, i64::from(self.height));
+        let sums = d.1.lock().expect("tally").sums.clone();
+        let report = DetailReport::from_coverage(&d.0.coverage(&sums));
         REPORT.with(|r| *r.borrow_mut() = Some(report.clone()));
         Some(report)
+    }
+
+    /// Tallies rows `[y0, y1)` of the raster not tallied yet.
+    fn tally_rows(&self, world: &World, y0: i64, y1: i64) {
+        let Some(d) = &self.detail else {
+            return;
+        };
+        let classes = d.0.tally_classes();
+        let todo: Vec<u32> = {
+            let mut t = d.1.lock().expect("tally");
+            if t.rows.len() != self.height as usize {
+                *t = Tally {
+                    rows: vec![false; self.height as usize],
+                    sums: vec![0.0; classes],
+                };
+            }
+            let range = y0.max(0) as u32..y1.clamp(0, i64::from(self.height)) as u32;
+            let todo: Vec<u32> = range.filter(|&y| !t.rows[y as usize]).collect();
+            for &y in &todo {
+                t.rows[y as usize] = true;
+            }
+            todo
+        };
+        if todo.is_empty() {
+            return;
+        }
+        #[cfg(test)]
+        TALLIED.with(|t| t.set(t.get() + todo.len()));
+        let rows: Vec<Vec<f64>> = todo
+            .into_par_iter()
+            .map(|y| {
+                let mut sums = vec![0.0; classes];
+                let points = (0..self.width).filter_map(|x| self.point(f64::from(x), f64::from(y)));
+                d.0.tally(world, points, &mut sums);
+                sums
+            })
+            .collect();
+        let mut t = d.1.lock().expect("tally");
+        for row in rows {
+            for (total, add) in t.sums.iter_mut().zip(row) {
+                *total += add;
+            }
+        }
     }
 
     /// Sampler for this raster (with its detail source, if any).
@@ -248,7 +286,9 @@ impl RasterSpec {
                 }
             }
         }
-        d.0.passes(world, &sparse, f)
+        let out = d.0.passes(world, &sparse, f);
+        self.tally_rows(world, y0, y1);
+        out
     }
 
     pub fn with_crop(mut self, crop: Option<[f64; 4]>) -> Self {
@@ -475,4 +515,114 @@ pub fn row_chunks(height: u32) -> impl Iterator<Item = (u32, u32)> {
     (0..height)
         .step_by(CHUNK_ROWS as usize)
         .map(move |y0| (y0, (y0 + CHUNK_ROWS).min(height)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use worldcore::config::{Quality, WorldConfig};
+
+    fn world() -> World {
+        worldcore::terrain::noise_world(&WorldConfig {
+            quality: Quality::Draft,
+            ..Default::default()
+        })
+    }
+
+    /// A box `2·half`° wide around the highest cell.
+    fn bounds(w: &World, half: f64) -> [f64; 4] {
+        let (i, _) = w
+            .elevation
+            .iter()
+            .enumerate()
+            .fold((0, f32::MIN), |a, (i, &e)| if e > a.1 { (i, e) } else { a });
+        let (lat, lon) = math::to_lat_lon(w.mesh.points[i]);
+        [lon - half, lat - half, lon + half, lat + half]
+    }
+
+    /// A `size`² px heightmap request of [`bounds`] with detail erosion.
+    fn request(w: &World, size: u32, half: f64) -> crate::ExportRequest {
+        let raster = serde_json::json!({
+            "projection": {"type": "equirectangular"},
+            "width": size, "height": size,
+            "crop": {"type": "bounds", "bounds": bounds(w, half)},
+            "detailErosion": true,
+        });
+        serde_json::from_value(
+            serde_json::json!({"type": "heightmap", "raster": raster, "format": "r32"}),
+        )
+        .expect("request")
+    }
+
+    fn tallied() -> usize {
+        TALLIED.with(|t| t.get())
+    }
+
+    /// The detail report is counted while the rows render: when the export reports 100%
+    /// every row is already counted, and the report agrees with a count made afterwards.
+    #[test]
+    fn detail_reports_are_counted_while_rows_render() {
+        let w = world();
+        let req = request(&w, 200, 1.0);
+        let out = crate::Output::memory();
+        let at_full = std::cell::Cell::new(None);
+        let start = tallied();
+        crate::run_export_to(&w, &req, &out, &|f| {
+            if f >= 1.0 && at_full.get().is_none() {
+                at_full.set(Some(tallied() - start));
+            }
+        })
+        .expect("export");
+        assert_eq!(
+            at_full.get(),
+            Some(200),
+            "rows counted when progress reached 100%"
+        );
+        assert_eq!(
+            tallied() - start,
+            200,
+            "rows counted again after the export"
+        );
+        let meta: serde_json::Value = out
+            .take_files()
+            .into_iter()
+            .find(|(name, _)| name.ends_with(".json"))
+            .map(|(_, bytes)| serde_json::from_slice(&bytes).expect("json"))
+            .expect("metadata");
+        let mut spec = RasterSpec::new(Projection::Equirectangular, 200, 200).with_crop(
+            crop_from_bounds(Projection::Equirectangular, bounds(&w, 1.0)),
+        );
+        spec.enable_detail(&w);
+        let fresh = spec.report_detail(&w).expect("report");
+        assert_eq!(meta["detailErosionKm"], serde_json::json!(fresh.km));
+    }
+
+    /// Cancelling a detail-erosion export stops the counting with the rows: cancelled at
+    /// its first progress report, it ends within a chunk, without counting the other 7.
+    #[test]
+    fn cancelling_stops_the_detail_count() {
+        let w = world();
+        let req = request(&w, 640, 3.0);
+        let out = crate::Output::memory();
+        let flag = std::sync::Arc::new(AtomicBool::new(false));
+        let start = tallied();
+        let result = crate::with_cancel(&flag, || {
+            crate::run_export_to(&w, &req, &out, &|f| {
+                if f > 0.0 {
+                    flag.store(true, Ordering::Relaxed);
+                }
+            })
+        });
+        let error = result.expect_err("cancelled");
+        assert!(
+            error.to_string().contains(crate::output::CANCELLED),
+            "{error}"
+        );
+        let counted = tallied() - start;
+        assert!(
+            counted <= 3 * CHUNK_ROWS as usize,
+            "{counted} rows counted: the count went on after the cancel"
+        );
+    }
 }

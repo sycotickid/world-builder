@@ -3,7 +3,7 @@ import type { DetailRegion } from "@terraforge/engine-api";
 import { ProgressBar } from "../../components/controls";
 import { fitBounds, viewBounds } from "../../map/instance";
 import { useStore } from "../../store";
-import { benefitText, boxSizeKm, discardCandidate, exportParts, exportRegion, generateCandidate, LOW_BENEFIT, planSummary, proposeRegion, removeRegion } from "./regionDetail";
+import { benefitText, boxSizeKm, discardCandidate, exportParts, exportRegion, generateAgain, generateCandidate, LOW_BENEFIT, planSummary, proposeRegion, removeRegion } from "./regionDetail";
 
 function regionLabel(r: DetailRegion): string {
   if (r.state === "ready") return `High detail ready · ${r.resM} m`;
@@ -92,6 +92,11 @@ export function RegionDetailControls() {
                         {part.label ? `Export the part ${part.label}` : "Export this area"}
                       </button>
                     ))}
+                  {mine && r.state === "failed" && (
+                    <button className="small" onClick={() => void generateAgain(r)}>
+                      Generate again
+                    </button>
+                  )}
                   <button className="small" onClick={() => void removeRegion(r.id)}>
                     {busy ? "Cancel" : "Remove"}
                   </button>

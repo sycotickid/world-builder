@@ -376,10 +376,10 @@ export interface ExportResult {
 }
 
 /**
- * Detail resolutions in an exported raster, counted over every pixel: `km` is the coarsest any
- * detail-eroded pixel has (null when none is), `levels` each resolution present with its share of
- * the pixels (finest first), then `km: null` for the share detail erosion leaves plain (low
- * relief, low land or water).
+ * Detail resolutions in an exported raster, counted over every pixel by detail-erosion weight (as
+ * `DetailRegionPlan.benefit`): `km` is the coarsest level with any weight (null when none has),
+ * `levels` each level's summed weight as a share of the pixels (finest first), then `km: null` for
+ * the rest, which detail erosion leaves plain (low relief, low land or water).
  */
 export interface ExportDetail {
   km: number | null;
@@ -548,7 +548,7 @@ export interface DetailRegion {
   /** Ground size (km) on the region's own world: width along its widest parallel, and height. */
   widthKm: number;
   heightKm: number;
-  /** Share of the area where detail erosion applies at all (rugged land), 0–1. */
+  /** How much of the area's relief detail erosion reshapes: the mean detail-erosion weight, 0–1. */
   benefit: number;
 }
 
@@ -567,8 +567,10 @@ export interface DetailRegionPlan {
   /** Memory the region adds to all regions' patches (every level; patches other regions hold counted once) (bytes). */
   bytes: number;
   /**
-   * Share of the area where detail erosion applies at all (0–1): only land with more than 350 m
-   * of local relief, rising above 50 m. Plans under 1% are refused.
+   * How much of the area's relief detail erosion reshapes (0–1): the mean detail-erosion weight,
+   * which is 1 on land with more than 650 m of local relief rising above 250 m, fades to 0 at
+   * 350 m and 50 m, and is 0 on water. The export report uses the same measure. Plans under 1% are
+   * refused.
    */
   benefit: number;
   /** Why the region cannot be generated (absent or null = it can). */

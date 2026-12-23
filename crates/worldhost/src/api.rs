@@ -1145,6 +1145,21 @@ mod memory_tests {
             lost[0].error
         );
         assert!(!state.detail.has_regions(&ids[0]));
+        let reopened = finish_world(&state, &pid, 0, 2.0, None, &rep, &never).unwrap();
+        assert_eq!(reopened.id, ids[0]);
+        let kept: Vec<_> = state
+            .detail
+            .status()
+            .regions
+            .into_iter()
+            .filter(|r| r.world_id == ids[0])
+            .collect();
+        assert_eq!(
+            kept.len(),
+            1,
+            "reopening the world dropped the lost area's row"
+        );
+        assert_eq!(kept[0].state, crate::detail::RegionState::Failed);
     }
 
     /// Malformed project files and recipes are rejected with an error — no panic, and the

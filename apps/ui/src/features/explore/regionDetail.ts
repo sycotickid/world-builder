@@ -124,6 +124,7 @@ export async function generateCandidate(): Promise<DetailRegion | null> {
       detailRegions: [...now.detailRegions.filter((r) => r.id !== region.id), region],
     });
     void refreshRegions();
+    for (const old of now.detailRegions.filter((r) => r.state === "failed" && r.worldId === worldId && sameBounds(r.bounds, candidate.bounds))) void removeRegion(old.id);
     return region;
   } catch (e) {
     store().setMap({ regionCandidate: { ...candidate, generating: false, error: errorText(e) } });
@@ -137,6 +138,13 @@ export async function generateRegion(bounds: Bounds): Promise<DetailRegion | nul
   const c = store().regionCandidate;
   if (!c?.plan || c.plan.refused) return null;
   return generateCandidate();
+}
+
+const sameBounds = (a: Bounds, b: Bounds) => a.every((v, i) => v === b[i]);
+
+/** Plans a failed or dropped area again over the same bounds; generating it replaces the failed row. */
+export function generateAgain(region: DetailRegion): Promise<void> {
+  return proposeRegion(region.bounds);
 }
 
 /** Cancels (if still solving) and removes a region. */
@@ -180,10 +188,6 @@ export function regionExportSize([w, s, e, n]: Bounds, radiusKm: number): { widt
   return { width: Math.max(16, Math.ceil(widthPx * scale)), height: Math.max(16, Math.ceil(heightPx * scale)) };
 }
 
-/**
- * "Export this area": the Export tab with the area as the crop, detail erosion on and one pixel per
- * 62.5 m cell. Keeps the chosen kind if it uses detail relief, else a 16-bit PNG heightmap.
- */
 /** Radius (km) of the world on the map; exports and sizes of areas are measured on it. */
 export function worldRadiusKm(): number {
   const world = store().world;
@@ -191,6 +195,10 @@ export function worldRadiusKm(): number {
   return world.radiusKm;
 }
 
+/**
+ * "Export this area": the Export tab with the area as the crop, detail erosion on and one pixel per
+ * 62.5 m cell. Keeps the chosen kind if it uses detail relief, else a 16-bit PNG heightmap.
+ */
 export function exportRegion(region: DetailRegion, bounds: Bounds = region.bounds): void {
   const s = store();
   const current = s.exportDraft.kind;
@@ -243,12 +251,15 @@ export function planSummary(plan: DetailRegionPlan): string {
 /** Share of an area below which its plan warns that high detail changes little of it. */
 export const LOW_BENEFIT = 0.3;
 
-/** How much of an area detail erosion changes (only rugged land; see `render::detail_gate`), said of `subject`. */
+/**
+ * How much of an area's relief detail erosion reshapes, said of `subject`: the mean detail-erosion
+ * weight over the area (`RegionPlan.benefit`, the measure export reports use too).
+ */
 export function benefitText(benefit: number, subject = "it"): string {
   const pct = Math.max(1, Math.round(benefit * 100));
-  if (benefit >= 0.995) return `All of ${subject} is rugged land that detail erosion sharpens.`;
-  if (benefit < LOW_BENEFIT) return `Only about ${pct}% of ${subject} is rugged enough for detail erosion: low land and water keep their plain surface.`;
-  return `About ${pct}% of ${subject} is rugged land that detail erosion sharpens; low land and water keep their plain surface.`;
+  if (benefit >= 0.995) return `Detail erosion reshapes all of ${subject}: it is rugged land throughout.`;
+  if (benefit < LOW_BENEFIT) return `Detail erosion reshapes only about ${pct}% of ${subject}: it changes rugged land only, and low land and water keep their plain surface.`;
+  return `Detail erosion reshapes about ${pct}% of ${subject}; low land and water keep their plain surface.`;
 }
 
 /** Text for a resolution in km ("62.5 m", "250 m", "1 km"). */

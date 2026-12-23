@@ -296,8 +296,10 @@ impl AppState {
             exact,
         };
         self.touch(&e);
-        // Drop whatever was cached for a previous world under this id (re-finish).
-        self.forget(&id);
+        // Drop whatever was cached for a previous world under this id (re-finish); its
+        // failed high-detail areas stay listed for "Generate again".
+        self.chronicles.lck().remove(&id);
+        self.detail.replace_world(&id);
         self.worlds.wr().insert(id, e);
     }
 
