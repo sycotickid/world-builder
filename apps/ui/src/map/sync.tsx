@@ -335,6 +335,10 @@ export function ViewSync({ map }: Props) {
   const base = useStore((s) => s.baseLayer);
 
   useEffect(() => {
+    // The flat map shows the world once and MapLibre then keeps it covering the whole window;
+    // the globe needs copies to cross 180° at deep zoom, where it draws as a flat map. Set
+    // before the projection, whose change re-applies the limits to the current view.
+    map.setRenderWorldCopies(projection === "globe");
     map.setProjection({ type: projection });
   }, [map, projection]);
 
