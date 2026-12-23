@@ -1,8 +1,9 @@
 # R9: rescaled dynamic topography and thermal blanketing — design note
 
-Status: implementation-ready design (Dec 2026). Branch `feature/r9-dynamic-topography`,
-`ENGINE_VERSION` 0.15.9. Effort S (mostly constants and one filter). Base it on master after the
-continent fix merges. Never merge; the owner reviews.
+Status: engine 0.16.15, SPEC v0.4.27, on master be82dc5 (after R11, R12, R30). **One required test
+fails:** `continent_shape` on its supercontinent cadence (0.54 assemblies per Gyr per seed against a
+floor of 0.59). §10 has the current numbers, the diagnosis and the recommendation. §8 and §9 were
+measured on older bases.
 
 ## 1. Problem
 `tectonics/surface.rs` adds non-isostatic relief from three sources in `equilibrium()`:
@@ -110,3 +111,277 @@ non-physical continental relief so R18 is calibrated against isostasy, not swell
 - **"Interior higher than coast"** in the relief gate partly relies on blanketing. If it fails,
   steepen the inland end of `margin_target` (hops 10–15) by ≤ 0.3 km instead of restoring swells.
 - **Chronicle/epochs:** fewer swell-driven transgressions; check epoch paleo flags.
+
+## 8. Results (engine 0.15.9, Standard, default config)
+Implemented as designed, plus one addition: the mean-zero mantle field saturates at ±1 km
+(`SWELL_MAX_M`), because overlapping sources otherwise stack past the measured residual-depth
+peaks (one orogen cell reached 0.5 × 1035 m). The hotspot strength uses the existing
+`Plume::strength` (0.5–1.5) through `volcanism::plumes`, so `volcanism.rs` is untouched. The blob
+sum, mean removal and filter sit behind `MantleField::at(dyn_seed, t).swell(p)` and
+`dynamic_topography(st, mesh, t)` for R19.
+
+Scorecard (cells: baseline 0.14.1 → R9; w = warn, F = fail), 400 Myr:
+
+| metric | terraforge | alpha | kepler | beta |
+|---|---|---|---|---|
+| `aggregate` | 0.851 (34/14/1) → 0.831 (32/16/1) | 0.919 (43/5/1) → 0.923 (43/5/1) | 0.824 (34/14/1) → 0.769 (31/16/2) | 0.894 (39/9/1) → 0.876 (37/11/1) |
+| `mean_land_m` | 686 m → 562 m | 723 m → 653 m | 577 m → 491 m w | 728 m → 542 m |
+| `mean_ocean_depth_m` | 4907 m w → 4980 m w | 4856 m w → 4887 m w | 4753 m w → 4768 m w | 4796 m w → 4829 m w |
+| `land_above_1km_pct` | 19.0% → 14.8% w | 17.3% → 16.1% | 12.1% w → 11.8% w | 19.1% → 14.8% w |
+| `land_above_2km_pct` | 7.63% → 5.59% w | 9.45% → 8.96% | 5.64% w → 5.43% w | 10.2% → 7.25% |
+| `land_above_3km_pct` | 2.69% w → 1.68% w | 4.76% → 4.36% | 2.40% w → 2.43% w | 5.11% → 3.41% |
+| `w1_land_m` | 130 m → 230 m w | 95.8 m → 137 m | 220 m w → 301 m w | 67.7 m → 249 m w |
+| `w1_ocean_m` | 1218 m F → 1292 m F | 1165 m F → 1196 m F | 1064 m F → 1079 m F | 1106 m F → 1139 m F |
+| `shelf_pct` | 2.43% w → 2.77% | 2.40% w → 2.75% | 1.84% w → 1.91% w | 2.29% w → 2.26% w |
+| `largest_share` | 0.43 → 0.41 | 0.51 → 0.50 | 0.56 → 0.56 | 0.53 → 0.52 |
+| `elev_coast_0_150_m` | 367 m → 346 m | 423 m → 432 m | 347 m → 330 m | 436 m → 362 m |
+| `elev_coast_150_500_m` | 1066 m → 909 m | 1055 m → 1032 m | 727 m → 742 m | 1096 m → 886 m |
+| `elev_coast_500_m` | 598 m w → 460 m w | 660 m → 560 m w | 559 m w → 419 m w | 638 m → 419 m w |
+| `relief_1km_pct` | 12.1% w → 9.71% w | 12.5% w → 11.3% w | 8.45% → 8.58% | 13.7% w → 11.9% w |
+| `koppen_l1` | 30.7 pts w → 28.5 pts w | 18.1 pts → 18.6 pts | 48.8 pts w → 61.7 pts F | 28.3 pts w → 25.0 pts w |
+| `crust_drift` | 1.31 %/Gyr → 0.82 %/Gyr | 0.62 %/Gyr → 0.46 %/Gyr | 0.95 %/Gyr → 0.77 %/Gyr | 0.47 %/Gyr → 0.32 %/Gyr |
+| `crust_fragments` | 7.00 → 7.00 | 4.00 → 4.00 | 6.00 → 5.00 | 6.00 → 6.00 |
+| `crust_largest_share` | 0.82 → 0.61 | 0.50 → 0.50 | 0.56 → 0.56 | 0.50 → 0.49 |
+| `crust_median_km` | 891 km → 853 km | 919 km → 919 km | 851 km → 853 km | 739 km → 736 km |
+| `crust_p90_km` | 2243 km → 2242 km | 2432 km → 2440 km | 1932 km → 1907 km | 2268 km → 2225 km |
+
+2000 Myr, terraforge:
+
+| metric | terraforge |
+|---|---|
+| `aggregate` | 0.772 (40/17/3) → 0.862 (36/12/1) |
+| `mean_land_m` | 968 m → 723 m |
+| `mean_ocean_depth_m` | 5263 m w → 5271 m w |
+| `land_above_1km_pct` | 35.7% → 23.0% |
+| `land_above_2km_pct` | 13.9% → 10.2% |
+| `land_above_3km_pct` | 5.09% → 3.89% |
+| `w1_land_m` | 200 m w → 68.6 m |
+| `w1_ocean_m` | 1575 m F → 1583 m F |
+| `shelf_pct` | 2.55% w → 2.58% w |
+| `largest_share` | 0.23 w → 0.36 |
+| `elev_coast_0_150_m` | 481 m → 434 m |
+| `elev_coast_150_500_m` | 1350 m w → 1052 m |
+| `elev_coast_500_m` | 888 m → 600 m w |
+| `relief_1km_pct` | 17.7% w → 16.0% w |
+| `crust_drift` | 0.06 %/Gyr → 0.01 %/Gyr |
+| `crust_fragments` | 9.00 → 9.00 |
+| `crust_largest_share` | 0.35 → 0.36 |
+| `crust_median_km` | 552 km → 646 km |
+| `crust_p90_km` | 1339 km → 1462 km |
+
+History-state diagnostics (history head, raw state; not the finished world the scorecard scores).
+"Ridge depth" is the depth of zero-age ridge crests below the history sea level (Earth ≈ 2600 m);
+it measures how far the area-pinned history sea level has risen above the ridge datum.
+
+| Seed (Myr) | ridge depth m | depth over oceanic crust m | water over continental crust m | mean land m | land ≥ 1 km % |
+|---|---|---|---|---|---|
+| terraforge (400) | 3536 → 3367 | 4977 → 5138 | 177 → 136 | 778 → 629 | 21.1 → 17.0 |
+| alpha (400) | 3350 → 3244 | 4970 → 4993 | 173 → 129 | 824 → 738 | 19.2 → 17.8 |
+| kepler (400) | 3533 → 3427 | 4960 → 4940 | 280 → 307 | 561 → 489 | 13.2 → 13.1 |
+| beta (400) | 3391 → 3422 | 5013 → 5053 | 233 → 204 | 766 → 594 | 20.0 → 17.1 |
+| terraforge (2000) | 3714 → 3625 | 5398 → 5418 | 199 → 156 | 1034 → 774 | 36.4 → 24.3 |
+
+Dynamic topography after R9 (m at Earth gravity, history head): mean over continental crust
++101 to +115 m at 400 Myr and +47 m at 2000 Myr (blanketing and hotspots included; R8 measured
+≈ +260 m before). Ocean: p1/p50/p99 ≈ −0.3/−0.02/+0.65 km, RMS 105–135 m, max |·| 0.93–1.37 km
+(hotspot on swell). Earth's oceanic residual depth peaks at ±1 km (Hoggard et al. 2016), so the
+peaks match, but most ocean floor sits outside every blob: the field is patchy rather than the
+long-wavelength pattern Earth shows. That is R19's job (degree-1/2 field behind `MantleField`).
+
+Relief gate (preview, `PREVIEW_TERRAIN_ONLY=1` `[profile]`; base → R9):
+
+| Seed | coast 0–100 km | 700–1500 km | > 1500 km | synth peak | final peak | ≥ 2 km (final) |
+|---|---|---|---|---|---|---|
+| terraforge | 299 → 265 | 568 → 410 | 519 → 404 | 7064 | 5689 | 5.6 % |
+| alpha | 256 → 251 | 714 → 599 | 544 → 424 | 8195 | 5965 | 9.0 % |
+| kepler | 287 → 286 | 521 → 383 | 600 → 303 | 7521 | 6721 | 5.4 % |
+| beta | 298 → 265 | 618 → 393 | 506 → 283 | 7670 | 6145 | 7.3 % |
+
+### Reading
+- **Long runs improve most** (the target): terraforge 2000 Myr aggregate 0.772 → 0.862, mean land
+  968 → 723 m (Earth 790), land ≥ 1 km 35.7 → 23.0 % (Earth 25.5), W₁ land 200 → 69 m (pass),
+  elev 150–500 km 1350 → 1052 m (now pass), 3 fails → 1.
+- **400 Myr interiors drop more than the note allowed**: `elev_coast_500_m` −100 to −219 m
+  (target: no more than −100 m), now warn on all four seeds (460–560 m vs ETOPO 1018 m); mean land
+  −70 to −186 m; land ≥ 1 km −0.3 to −4.3 pts (target ±3; terraforge and beta exceed). The deep
+  interior (> 1500 km) loses 120–300 m: that is mostly blanketing (800 → 450 m). Interiors still
+  stand above coasts on every seed, but kepler and beta only by ≈ 20 m.
+- **Ocean depth is not fixed by R9**: finished-world `mean_ocean_depth_m` +15 to +73 m (deeper):
+  the history sea level falls 60–170 m relative to ridges (continents lower), but the oceanic
+  swell no longer has a positive mean, so the floor sinks by about the same. The ≈ 1 km
+  sea-level offset R8 found is continental thickness growth (R18), not swells.
+- Shelf share improves on three seeds (2.43 → 2.77, 2.40 → 2.75 pass on alpha).
+- kepler's Köppen L1 crosses into fail (48.8 → 61.7 pts): climate follows the lower relief
+  (B 38.5 → 44.5 %, D 10.4 → 6.3 %).
+- Continent shape does not regress: the `continent_shape` test passes; crust fragments unchanged
+  (±1), crust interior distances within ±5 % at 400 Myr and wider at 2000 Myr (median 552 →
+  646 km, p90 1339 → 1462 km). terraforge's largest-crust share at 400 Myr moves 0.82 → 0.61
+  (assembly timing, not fragmentation).
+
+## 9. On master (engine 0.16.8, rebased onto 5490528)
+R9 rebased onto master with R10, R13 + R17, R14, R23, R24, R26 and R27. The R9 change stays inside
+`surface.rs` (`MantleField`, `dynamic_topography`, `BLANKET_M` 450 m); nothing in those merged
+items is altered.
+
+### How R9 relates to R24 and R27
+- **R24's degree-1 dispersal upwelling** (`SimState::upwelling`, `upwelling_center`,
+  `dispersal_flow`, the `warming` factor of the rift probability) is kinematic only: it sets
+  plate rotations and rifting odds and adds no relief. R9's thermal blanketing (`st.blanket`,
+  ≤ 450 m) is the only surface expression of the warm mantle under a supercontinent. The two
+  describe the same Earth process (insulation plus the girdle's return flow; Zhong et al. 2007)
+  through two separate state variables: R24's strength relaxes over `WARMING_MYR` (100 Myr) toward
+  `INSULATION_SHARE + 0.65 × girdle share` at the supercontinent's centroid, while R9's blanket
+  relaxes over 70 Myr toward a per-cell target that grows with distance from the sea. **No
+  uplift is counted twice.** The R9 random blobs are independent of the supercontinent, so a
+  blob can sit on top of the blanket dome, but that is two different sources (whole-mantle
+  plume heads and the sub-continental thermal anomaly), each capped (±1 km filtered to
+  0.25–0.5 on land; 450 m). Follow-up (not needed for correctness): drive the blanket dome's
+  height from R24's `upwelling` so the uplift and the dispersal force rise and fall together.
+- **R27's slabs and back-arcs** change relief only through crust thickness (Airy isostasy:
+  back-arc thinning and new back-arc floor, flat-slab shortening). R27 adds no dynamic
+  subsidence over slabs, and R9's sags (−0.9 km) are mantle-frame blobs that are not tied to
+  where slabs sink. **No double count.** The physically expected link, dynamic subsidence above
+  sinking slabs (Western Interior Seaway, Sundaland), is missing from both; a follow-up could
+  place R9's sags under R27's trenches and drop the random sag blobs at the same time, so the
+  subsidence is not counted twice then.
+- **R13 + R17**: R9's hotspot swells use `Plume::strength` only; R17's age-adjusted
+  `mantle_heat` scales plume melt (volcanism) but not the swells, as before R9. Scaling the
+  swells with `mantle_heat` is a possible follow-up, left out to keep R17's behavior unchanged.
+
+### `continent_shape` failure on 0.16.8
+`long_run_cycles_supercontinents_and_keeps_continents_compact` (terraforge, 3000 Myr) fails:
+`core_frac` 0.680 at 3000 Myr against the 0.70 floor (master 0.16.7: 0.712). All its other
+assertions pass (3 assemblies, spacing 920 Myr, tenures ≤ 130 Myr, assembled share 0.086, thin
+share ≤ 0.040, dispersed fatness 0.36 / 0.52).
+
+Trace (terraforge, `dt` 2 Myr): crust thickness first differs at 2 Myr (7 cells; erosion
+responds to the changed surface height), crust *type* first at 60 Myr: cell 40554, continental
+crust thickening behind an arc, crosses the 38 km arc/orogen relabel threshold (`sim.rs`,
+`thick > 38.0`) at 60 Myr on master (38.07 km) but at 62 Myr with R9 (37.48 km at 60 Myr). From
+there the two histories are different realizations of the same statistics. `core_frac` sampled
+every 10 Myr to 3000 Myr on four seeds (mean / share of samples below 0.70):
+
+| seed | master 0.16.7 | R9 0.16.8 |
+|---|---|---|
+| terraforge | 0.755 / 0 % | 0.729 / 33 % |
+| alpha | 0.746 / 15 % | 0.746 / 4 % |
+| kepler | 0.738 / 9 % | 0.751 / 0 % |
+| beta | 0.742 / 1 % | 0.743 / 11 % |
+
+Four-seed mean by 1000 Myr bin: master 0.783 / 0.738 / 0.716 / 0.706 (at 3000), R9 0.783 /
+0.735 / 0.709 / 0.716. Master itself would fail the test with alpha (0.671 at 3000 Myr) and
+kepler (0.694 at 2000 Myr). Trapped remnant seas explain little of the terraforge drop (coast
+beside seas < 1 % of the sphere: 2.8 % of continental area with R9, 2.1 % on master); the rest is
+open-ocean coastline of a more fragmented late history (4–6 fragments after the 2960 Myr
+assembly). The test sits ≈ 0.01 above its floor on master for this seed, so any change to the
+surface history can push it either way.
+
+### Record-only gates (master 0.16.7 → R9 0.16.8; master numbers from the R10 handoff, same tree)
+Relief gate (`PREVIEW_TERRAIN_ONLY=1`, first `[profile]` line, 400 Myr), terraforge / alpha /
+kepler / beta:
+- coast 0–100 km: 253 / 372 / 216 / 302 → 211 / 309 / 212 / 267 m (terraforge and kepler below
+  the 250 m band edge);
+- land ≥ 2000 m: 8.9 / 15.3 / 8.4 / 10.3 → 6.5 / 12.6 / 7.1 / 9.9 % (alpha back under 15 %);
+- peaks: 7.16 / 9.71 / 7.32 / 7.70 → 6.60 / 8.44 / 6.16 / 7.80 km (alpha back inside 6–9 km,
+  kepler just below 6 km);
+- interior above coast on all four seeds (100–300 km belt 623–1130 m).
+
+R7 aggregate: 400 Myr 0.904 / 0.869 / 0.696 / 0.894 → 0.878 / 0.846 / 0.799 / 0.914, mean
+0.841 → 0.859; 2000 Myr 0.856 / 0.885 / 0.738 / 0.903 → 0.873 / 0.833 / 0.912 / 0.892, mean
+0.846 → 0.878. No hard failures.
+
+## 10. On master be82dc5 (engine 0.16.15)
+
+### 10.1 What changed in the rebase
+- The four-seed compactness test this branch carried is dropped; master's eight-seed test (R30)
+  replaces it and is used unchanged.
+- **Hotspot swells follow the plume's present flux.** The height was 900·strength^⅓ from the moment a
+  plume passed the activity threshold until it fell below it, so a swell of up to 1.4 km vanished
+  in one 2 Myr step when its plume died; drops under 600 m were booked as recent subsidence. Master
+  does the same with a fixed 900 m. The height is now 900·flux^⅓ (≤ 1.5 km) with R11's flux
+  (strength × envelope), so it rises with a new plume and subsides over the plume's waning phase.
+  Swell height scales with present buoyancy flux on Earth (Crough 1983; Sleep 1990).
+  `hotspot_swell_rises_and_subsides_with_the_plume` checks this over 1 Gyr of plumes.
+
+### 10.2 Interactions with what merged since
+- **R30 (cratons, arcs, drowning).** The craton rule (≥ 30 km, 1400 Myr quiet) and the drowning limits
+  (14 and 18 km) compare crust *thickness*, not elevation, so dynamic topography cannot trip them
+  directly. It acts only through erosion. Craton share is unchanged (15.3 → 15.2 % at 3 Gyr). When a
+  cell becomes craton its swell filter steps from 0.4 to 0.25: at most 150 m, once.
+- **R11 (plumes).** A swell is the mantle's support; the volcanic pile, underplating and plateau
+  thickening are crust carried off by the plate. They are different loads and are not counted twice.
+- **R12 and sea level.** The sea level is solved from a conserved water volume on the full surface.
+  The mantle field has zero mean, so it moves water only through the continent filter.
+- **R24 and R27.** As in §9: R24's upwelling adds no relief, R27 acts through crust thickness.
+- **Elevation thresholds.** The 1100 m flexural-load threshold uses the isostatic height alone. Wave
+  base, shelf break and coast rules are relative to the sea level solved on the same surface.
+- **Plate forces** read no elevation, so R9 can reach plate motion only through crust thickness and type.
+
+### 10.3 The two tests that failed on the old base
+- `magmatism_builds_piles_and_age_progressive_tracks` **passes unchanged**: near-plume mean age
+  6.3 Myr, far 23.0 Myr. The cause was an engine defect: a flank built by lava spilling off a full
+  shield never restarted its eruption clock. Master fixed it in 0.16.11. Taking that fix out on this
+  branch makes the test fail again (28.6 against 23.4 Myr).
+- `continent_shape`: the compactness check that failed **passes** (eight-seed mean core 0.737 / 0.729 /
+  0.710 at 1 / 2 / 3 Gyr, worst world 0.658; strips 0.037 / 0.037 / 0.040, worst 0.045). The test now
+  **fails on the cadence**: 13 assemblies in 24 seed-Gyr, 0.54 per Gyr per seed, against 0.59–2.19.
+
+### 10.4 The cadence failure
+| assemblies per Gyr per seed | master | R9 | paired difference |
+|---|---|---|---|
+| 8 test seeds | 1.08 | 0.54 | −0.54 ± 0.27 |
+| 36 seeds not used by the tests | 0.96 ± 0.10 | 0.78 ± 0.07 | −0.19 ± 0.10 |
+| all 44 | 0.98 ± 0.09 | 0.73 ± 0.06 | −0.25 ± 0.09 |
+
+- **Whether R9 lowers the rate is not settled.** The unused seeds show a drop at 1.9 standard errors.
+  The share of time assembled does not move (0.124 → 0.117, −0.007 ± 0.014).
+- **No mechanism was found.** On 16 of the unused seeds the quantities that drive the cycle do not
+  change: rifts 50.2 → 49.9 and sutures 86.4 → 86.9 per 3 Gyr, mean largest-landmass share
+  0.475 → 0.481 ± 0.013, plates 13.3 → 13.3, mean continental thickness 35.16 → 35.20 ± 0.10 km.
+- **Both builds are at or below Earth's 1.0–1.67.** Nothing on master gathers dispersed continents
+  (R28 §1), so the test sits close to its floor for any build.
+- **R28 supplies the missing process** (mantle flow toward the slab graveyards). R28's change applied on
+  top of R9 in a scratch build gives 1.25 assemblies per Gyr per seed on the eight test seeds, mean core
+  0.752 / 0.738 / 0.730 (worst 0.695), mean strips ≤ 0.039 (worst 0.045): inside every core, strip and
+  cadence bound. Area drift, tenure and fatness were not checked for that build.
+- **The test is not changed.** Its bound measures the right thing. Adding seeds would not help: the band
+  narrows as the sample grows, and R9's rate over all 44 seeds would miss it too.
+- **Recommendation:** merge R28 before R9, or the two together.
+
+### 10.5 Against master, 36 seeds not used by the tests
+3 Gyr, history mesh, sampled every 50 Myr, paired difference ± standard error.
+
+| quantity | 400 Myr | 3000 Myr | mean 400–3000 Myr |
+|---|---|---|---|
+| core share | 0.771 → 0.770 | 0.722 → 0.720 | 0.735 → 0.733 (−0.002 ± 0.003) |
+| strip share | 0.034 → 0.034 | 0.039 → 0.040 | 0.0379 → 0.0381 (± 0.0003) |
+| land share of the sphere | 25.4 → 24.7 % | 25.4 → 24.9 % | 25.4 → 25.3 % (−0.1 ± 0.2) |
+| mean land (m) | 802 → 789 | 992 → 936 | 918 → 885 (−33 ± 15) |
+| coast, < 150 km (m) | 330 → 343 | 387 → 382 | 370 → 369 (−1 ± 5) |
+| 150–500 km (m) | 1049 → 1120 | 1378 → 1338 | 1273 → 1262 (−11 ± 23) |
+| 500–1000 km (m) | 786 → 724 | 964 → 865 | 876 → 812 (−64 ± 16) |
+| > 1000 km (m) | 837 → 678 | 768 → 646 | 755 → 645 (−111 ± 16) |
+| land above 2 km | 8.8 → 10.2 % | 15.6 → 14.9 % | 13.4 → 13.1 % (−0.2 ± 0.4) |
+| highest point (m) | 4916 → 5013 | 5342 → 4958 | 5219 → 4974 (−245 ± 35) |
+
+- Sea-level swing (highest minus lowest, 400–3000 Myr): 298 → 293 m (−4 ± 13).
+- First breakup of a starting supercontinent (48 other seeds, 29 start assembled): mean 182 → 171 Myr
+  (−11 ± 8), median 180 on both, longest 330 → 320 Myr.
+- **Real effects:** lower deep interiors and lower highest points. The rest is within noise.
+
+### 10.6 Record only: relief gate and scorecard (terraforge / alpha / kepler / beta)
+Relief gate (400 Myr), master → R9:
+- coast 0–100 km 194 / 234 / 226 / 301 → 217 / 206 / 152 / 244 m: all four below the 250–350 m band
+  (three on master);
+- land ≥ 2 km 6.7 / 8.8 / 9.4 / 8.9 → 3.7 / 5.8 / 5.4 / 10.6 %;
+- peaks 7.12 / 8.53 / 7.08 / 8.34 → 6.84 / 7.32 / 6.86 / 7.59 km;
+- interiors stay above the coast on every seed.
+
+R7 aggregate, master → R9:
+- 400 Myr 0.919 / 0.963 / 0.707 / 0.877 → 0.801 / 0.870 / 0.696 / 0.858, mean **0.867 → 0.806**;
+- 2000 Myr 0.851 / 0.844 / 0.884 / 0.902 → 0.866 / 0.862 / 0.758 / 0.864, mean **0.870 → 0.838**.
+- **One hard failure:** kepler's land share at 400 Myr is 17.0 % against a fail edge of 17.1 % (17.9 % on
+  master).
+- The 400 Myr losses are high land (above 1, 2 and 3 km), mean land and the climate shares that follow
+  them. On the 36 unused seeds land above 2 km does not fall at 400 Myr (+1.4 ± 0.5 points on the history
+  mesh), so that loss belongs to these four seeds; the lower interiors do not.
