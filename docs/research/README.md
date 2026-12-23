@@ -491,8 +491,9 @@ fallback if R2, R3 and R6 do not stop shape drift. See crust-and-cratons.md F6.
 | V2 (volcanism) | Arc–trench distance from slab dip (125–290 km); recalibrate arc output | P1 / S |
 | V3 (volcanism) | Caldera clusters (calderas within a system 15–80 km apart) instead of a ≥ 350 km rule | P2 / S |
 | V4 (volcanism) | Background seamount population (> 10⁵ seamounts taller than 1 km) | P2 / S |
-| F9 (crust) | Craton formation over time; rare craton destruction | P2 / S |
+| F9 (crust) | Craton formation over time (done in R30); rare craton destruction | P2 / S |
 | F10 (crust) | Keep thick microcontinents; ridge jumps over plumes | P3 / M |
+| F11 (crust) | Plateau and terrane docking: oceanic plateaus, ridges, arcs and microcontinents on the downgoing plate dock onto the overriding plate (Wrangellia, Caribbean plateau, Ontong Java at the Solomon arc) instead of subducting whole (follow-up to R30) | P2 / M |
 | S5 (early-earth) | Supercontinent-cycle metric and a 3 Gyr test | P2 / S |
 | S4 (early-earth) | Faint young Sun, L = L₀ / (1 + 0.4·τ/4.57 Gyr) | P3 / S |
 | F7 (isostasy) | GIA-lite for the recent epoch (−130 m LGM, forebulge) | P3 / M |
