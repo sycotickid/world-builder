@@ -23,6 +23,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock, Weak};
 
 use rayon::prelude::*;
 use serde::Serialize;
+use worldcore::detail::lowland::lowland_patch;
 use worldcore::detail::{
     Cascade, CascadeCache, CubeGrid, GeoBox, Patch, PatchId, PatchSet, patches_at, plan_for_ids,
     solve_patch_interruptible,
@@ -73,6 +74,9 @@ const REGION_BATCH_PER_THREAD: usize = 1;
 /// Single-core solve time (s) of one patch per level (measured with the `region_bench`
 /// example; see the design note), for the time estimate shown before generating.
 const PATCH_SECONDS: [f64; 4] = [2.4, 5.0, 5.5, 5.5];
+/// Single-core build time (s) of one lowland patch (0.57–1.0 s measured with the
+/// `lowland_stats` example on 15 sites; see the lowland design note).
+const LOWLAND_PATCH_SECONDS: f64 = 0.8;
 /// Slow-down of the wasm build against native code, for the web estimate (a 95 × 50 km
 /// region took 17 s per patch in the web build against 5.5–6.7 s native on the same machine).
 const WASM_SLOWDOWN: f64 = 2.8;
@@ -128,6 +132,8 @@ pub struct RegionStatus {
     pub error: Option<String>,
     /// How much of the box's relief detail erosion reshapes ([`RegionPlan::benefit`]).
     pub benefit: f64,
+    /// How much of the box the lowland layer reshapes ([`RegionPlan::lowland`]).
+    pub lowland: f64,
     /// Ground size (km) on the region's world, as [`RegionPlan`] gives it.
     pub width_km: f64,
     pub height_km: f64,
@@ -150,9 +156,12 @@ pub struct RegionPlan {
     /// already hold counted once) (bytes).
     pub bytes: usize,
     /// How much of the box's relief detail erosion reshapes, 0–1: the mean detail-erosion
-    /// weight ([`render::detail_gate`]) over the box. Under [`MIN_BENEFIT`] the plan is
-    /// refused.
+    /// weight ([`render::detail_gate`]) over the box.
     pub benefit: f64,
+    /// How much of the box the lowland layer reshapes, 0–1: the mean of its weight
+    /// (`LowlandModel::weight_at`) times what the gate leaves. With `benefit` under
+    /// [`MIN_BENEFIT`] the plan is refused.
+    pub lowland: f64,
     /// Why the region cannot be generated (`None` = it can).
     pub refused: Option<String>,
 }
@@ -326,7 +335,7 @@ impl DetailService {
 
 /// Bytes one patch of `level` holds once solved (height, area, direction per cell).
 fn patch_bytes(cascade: &Cascade, level: usize) -> usize {
-    let prm = &cascade.levels[level];
+    let prm = cascade.params(level);
     let n = (prm.patch + 2 * prm.margin) as usize;
     n * n * 9
 }
@@ -454,6 +463,7 @@ impl DetailService {
                 done: 0,
                 error: None,
                 benefit: 1.0,
+                lowland: 0.0,
                 width_km: 0.0,
                 height_km: 0.0,
             },
@@ -526,18 +536,18 @@ impl DetailService {
     fn load_patch(
         store: &dyn PatchStore,
         world_key: u64,
+        cascade: &Cascade,
         level: usize,
-        prm: &worldcore::detail::DetailParams,
         id: PatchId,
     ) -> Option<Patch> {
-        let key = patchcache::patch_key(world_key, level, prm, id);
+        let key = patchcache::level_key(world_key, cascade, level, id);
         let bytes = store.load(&key)?;
         patchcache::decode(&bytes, patchcache::key_hash(&key), id)
     }
 
-    /// The patches of a job's own level: a region's (planned once, see
+    /// The patches of `level` a job needs: a region's (planned once, see
     /// [`DetailService::region_needs`]), or those under a tile job's points.
-    fn job_ids(&self, world: &World, job: &Job) -> Vec<PatchId> {
+    fn job_ids(&self, world: &World, job: &Job, level: usize) -> Vec<PatchId> {
         match job.region {
             Some(id) => self
                 .shared
@@ -545,34 +555,72 @@ impl DetailService {
                 .lck()
                 .iter()
                 .find(|r| r.status.id == id)
-                .and_then(|r| r.needs.get(job.level))
+                .and_then(|r| r.needs.get(level))
                 .map(|ids| ids.iter().copied().collect())
                 .unwrap_or_default(),
-            None => patches_at(world, &self.shared.cascade.levels[job.level], &job.points),
+            None => patches_at(world, &self.shared.cascade.levels[level], &job.points),
         }
+    }
+
+    /// The levels whose patches a job asks for itself (the rest are their parents): a tile
+    /// job's level; a region's level and the lowland layer.
+    fn job_levels(&self, job: &Job) -> Vec<usize> {
+        let mut levels = vec![job.level];
+        if job.region.is_some() {
+            levels.extend(self.shared.cascade.lowland_level());
+        }
+        levels
+    }
+
+    /// What a job solves, per level (coarsest first): its own patches not held yet and the
+    /// parents they depend on; a region's lowland patches need no parents.
+    fn job_plan(&self, world: &World, job: &Job, cache: &CascadeCache) -> Vec<Vec<PatchId>> {
+        let cascade = &self.shared.cascade;
+        let mut plan = plan_for_ids(
+            world,
+            cascade,
+            job.level,
+            self.job_ids(world, job, job.level),
+            cache,
+        );
+        for level in self.job_levels(job).into_iter().skip(1) {
+            let own = plan_for_ids(
+                world,
+                cascade,
+                level,
+                self.job_ids(world, job, level),
+                cache,
+            );
+            if plan.len() < own.len() {
+                plan.resize_with(own.len(), Vec::new);
+            }
+            plan[level] = own.into_iter().nth(level).unwrap_or_default();
+        }
+        plan
     }
 
     /// Reads a job's own patches from the persistent cache before planning it, so stored
     /// patches do not pull in their (unneeded) parents.
     fn preload(&self, wd: &WorldDetail, world: &World, job: &Job) {
         let Some(store) = self.store() else { return };
-        let prm = &self.shared.cascade.levels[job.level];
-        let ids: Vec<PatchId> = {
-            let wanted = self.job_ids(world, job);
-            let c = wd.cache.rd();
-            wanted
-                .into_iter()
-                .filter(|id| !c.sets[job.level].contains_key(id))
-                .collect()
-        };
-        if ids.is_empty() {
-            return;
+        let cascade = &self.shared.cascade;
+        let wk = Self::world_key(wd, world, cascade);
+        let mut got: Vec<(usize, Patch)> = Vec::new();
+        for level in self.job_levels(job) {
+            let ids: Vec<PatchId> = {
+                let wanted = self.job_ids(world, job, level);
+                let c = wd.cache.rd();
+                wanted
+                    .into_iter()
+                    .filter(|id| !c.sets[level].contains_key(id))
+                    .collect()
+            };
+            got.extend(
+                ids.iter()
+                    .filter_map(|&id| Self::load_patch(store.as_ref(), wk, cascade, level, id))
+                    .map(|p| (level, p)),
+            );
         }
-        let wk = Self::world_key(wd, world, &self.shared.cascade);
-        let got: Vec<Patch> = ids
-            .iter()
-            .filter_map(|&id| Self::load_patch(store.as_ref(), wk, job.level, prm, id))
-            .collect();
         if got.is_empty() {
             return;
         }
@@ -582,9 +630,9 @@ impl DetailService {
         let now = self.tick();
         let mut c = wd.cache.wr();
         let mut st = wd.stamps.lck();
-        for p in got {
-            st.insert((job.level, p.id), now);
-            c.sets[job.level].insert(p.id, Arc::new(p));
+        for (level, p) in got {
+            st.insert((level, p.id), now);
+            c.sets[level].insert(p.id, Arc::new(p));
         }
         drop((c, st));
         self.shared.version.fetch_add(1, Ordering::Relaxed);
@@ -698,24 +746,33 @@ impl DetailService {
         )
         .unwrap_or(level);
         let wd = self.world_detail(world_id, world);
-        let prm = &self.shared.cascade.levels[level];
+        let cascade = &self.shared.cascade;
+        let prm = &cascade.levels[level];
         let (rgba, missing) = {
             let cache = wd.cache.rd();
             let base = PatchSource::new(prm, cache.sets.get(level));
             // Inside high-detail regions: every region level the zoom calls for, finest
-            // first, each falling back to the next where its patches end.
+            // first, each falling back to the next where its patches end, over the lowland
+            // layer where the zoom calls for the region level.
             let finer: Vec<detail_view::FinerLevel<'_>> = (level + 1..=want)
                 .rev()
                 .filter_map(|l| {
                     let set = cache.sets.get(l).filter(|s| !s.is_empty())?;
-                    Some((&self.shared.cascade.levels[l], set))
+                    Some((&cascade.levels[l], set))
                 })
                 .collect();
-            if finer.is_empty() {
+            let lowland = cascade
+                .lowland_level()
+                .filter(|_| want >= REGION_LEVEL)
+                .and_then(|l| {
+                    let set = cache.sets.get(l).filter(|s| !s.is_empty())?;
+                    Some((cascade.params(l), set))
+                });
+            if finer.is_empty() && lowland.is_none() {
                 let rgba = render::render_tile_with(world, layer, z, x, y, size, Some(&base));
                 (rgba, base.take_missing())
             } else {
-                let src = RegionSource::new(base, finer);
+                let src = RegionSource::new(base, finer).with_lowland(lowland);
                 let rgba = render::render_tile_with(world, layer, z, x, y, size, Some(&src));
                 (rgba, src.take_missing())
             }
@@ -947,9 +1004,8 @@ impl DetailService {
                     // the job's region is failed here.
                     let planned = crate::sync::catch("detail planning", || {
                         self.preload(&wd, &world, &job);
-                        let ids = self.job_ids(&world, &job);
                         let c = wd.cache.rd();
-                        plan_for_ids(&world, &self.shared.cascade, job.level, ids, &c)
+                        self.job_plan(&world, &job, &c)
                     });
                     let plan = match planned {
                         Ok(plan) => plan,
@@ -1059,36 +1115,46 @@ impl DetailService {
                 .copied()
                 .filter(|id| c.sets[level].contains_key(id))
                 .collect();
-            let parent_set = (level > 0).then(|| c.sets[level - 1].clone());
+            let parent_set = (level > 0 && !self.shared.cascade.is_lowland(level))
+                .then(|| c.sets[level - 1].clone());
             let coarse = c.coarse.clone().expect("built with the cache");
             (have, parent_set, coarse)
         };
+        let rivers = self
+            .shared
+            .cascade
+            .is_lowland(level)
+            .then(|| Self::coarse_rivers(&wd, &world));
         let results: Vec<Option<Patch>> = {
             let cascade = &self.shared.cascade;
-            let prm = &cascade.levels[level];
+            let prm = cascade.params(level);
             let grid = CubeGrid::new(world.radius_km(), prm.res_km);
             let parent = parent_set
                 .as_ref()
                 .map(|set| (&cascade.levels[level - 1], set));
             let coarse = coarse.as_ref();
+            let solve = |id: PatchId| match (&rivers, cascade.lowland) {
+                (Some(rivers), Some(model)) => {
+                    lowland_patch(&world, rivers, &grid, prm, &model, id, &halt).map(|l| l.patch)
+                }
+                _ => solve_patch_interruptible(&world, coarse, &grid, prm, parent, id, &halt),
+            };
             ids.par_iter()
                 .map(|&id| {
                     if have.contains(&id) {
                         return None;
                     }
                     if let (Some(s), Some(wk)) = (&store, wkey) {
-                        if let Some(p) = Self::load_patch(s.as_ref(), wk, level, prm, id) {
+                        if let Some(p) = Self::load_patch(s.as_ref(), wk, cascade, level, id) {
                             self.shared.loaded.fetch_add(1, Ordering::Relaxed);
                             return Some(p);
                         }
-                        let p = solve_patch_interruptible(
-                            &world, coarse, &grid, prm, parent, id, &halt,
-                        )?;
-                        let key = patchcache::patch_key(wk, level, prm, id);
+                        let p = solve(id)?;
+                        let key = patchcache::level_key(wk, cascade, level, id);
                         s.save(&key, &patchcache::encode(&p, patchcache::key_hash(&key)));
                         return Some(p);
                     }
-                    solve_patch_interruptible(&world, coarse, &grid, prm, parent, id, &halt)
+                    solve(id)
                 })
                 .collect()
         };
@@ -1466,18 +1532,53 @@ impl DetailService {
     }
 
     /// Every patch per level that a region over `bbox` needs: each finest patch with
-    /// non-zero weight anywhere in the box, plus the coarser patches they depend on.
+    /// non-zero weight anywhere in the box, plus the coarser patches they depend on, and
+    /// the lowland patches with weight at any point of the box with lowland relief.
     fn region_needs(&self, world: &World, bbox: GeoBox) -> Vec<Vec<PatchId>> {
         let cascade = &self.shared.cascade;
         let prm = &cascade.levels[REGION_LEVEL];
-        let finest = patches_at(world, prm, &Self::region_points(world, prm, &bbox));
-        plan_for_ids(
+        let points = Self::region_points(world, prm, &bbox);
+        let Some((level, model)) = cascade.lowland_level().zip(cascade.lowland) else {
+            let finest = patches_at(world, prm, &points);
+            return plan_for_ids(
+                world,
+                cascade,
+                REGION_LEVEL,
+                finest,
+                &CascadeCache::default(),
+            );
+        };
+        // Detail erosion is solved where its gate is open and the lowland layer where land
+        // has relief and the gate is not fully open, so a low-relief area solves no eroded
+        // patches and a rugged one no lowland patches.
+        let (eroded, low): (Vec<Vec<Vec3>>, Vec<Vec<Vec3>>) = points
+            .par_chunks(4096)
+            .map(|chunk| {
+                let mut sampler = render::Sampler::new(world);
+                let (mut eroded, mut low) = (Vec::new(), Vec::new());
+                for &p in chunk {
+                    let inputs = sampler.detail_inputs(p);
+                    if inputs.gate > 0.0 {
+                        eroded.push(p);
+                    }
+                    if model.share_of(&inputs) > 0.0 {
+                        low.push(p);
+                    }
+                }
+                (eroded, low)
+            })
+            .unzip();
+        let finest = patches_at(world, prm, &eroded.concat());
+        let mut needs = plan_for_ids(
             world,
             cascade,
             REGION_LEVEL,
             finest,
             &CascadeCache::default(),
-        )
+        );
+        needs.resize_with(level + 1, Vec::new);
+        needs[level] = patches_at(world, cascade.params(level), &low.concat());
+        needs
     }
 
     /// Sample points that find every finest patch with non-zero weight at any point of the
@@ -1547,40 +1648,65 @@ impl DetailService {
         points
     }
 
-    /// Why a region whose relief detail erosion would reshape only `benefit` of is refused
-    /// (`None`: it is worth solving).
-    fn benefit_refusal(benefit: f64) -> Option<String> {
+    /// Why a region whose relief high detail would reshape only `benefit` of (detail
+    /// erosion and the lowland layer together) is refused (`None`: it is worth solving).
+    fn benefit_refusal(benefit: f64, lowland: bool) -> Option<String> {
         if benefit <= 0.0 {
-            return Some(format!(
-                "None of this area is rugged land: detail erosion changes only land with more \
-                 than {:.0} m of local relief, so high detail would change nothing here.",
-                render::DETAIL_RELIEF_M.0
-            ));
+            return Some(if lowland {
+                format!(
+                    "None of this area is land with relief: high detail shapes valleys only on \
+                     land with more than {:.0} m of local relief, and leaves water and flat land \
+                     as they are, so it would change nothing here.",
+                    worldcore::detail::lowland::LowlandModel::default().flat_m.0
+                )
+            } else {
+                format!(
+                    "None of this area is rugged land: detail erosion changes only land with more \
+                     than {:.0} m of local relief, so high detail would change nothing here.",
+                    render::DETAIL_RELIEF_M.0
+                )
+            });
         }
         (benefit < MIN_BENEFIT).then(|| {
-            "Only a small part of this area is rugged land, and high detail would change almost \
-             nothing else. Zoom in on the rugged part or draw a smaller area around it."
-                .to_string()
+            if lowland {
+                "Only a small part of this area is land with relief, and high detail would change \
+                 almost nothing else. Zoom in on the land or draw a smaller area around it."
+            } else {
+                "Only a small part of this area is rugged land, and high detail would change \
+                 almost nothing else. Zoom in on the rugged part or draw a smaller area around it."
+            }
+            .to_string()
         })
     }
 
-    /// How much of the box's relief detail erosion reshapes: the mean over a 64 × 64 grid
-    /// of the detail-erosion weight ([`render::detail_gate`], 0 on low relief, low land and
-    /// water, 1 on fully rugged land). Export reports use the same measure
+    /// How much of the box's relief detail erosion and the lowland layer reshape: means over
+    /// a 64 × 64 grid of the detail-erosion weight ([`render::detail_gate`], 0 on low relief,
+    /// low land and water, 1 on fully rugged land) and of the lowland weight times what the
+    /// gate leaves (0 without a lowland layer). Export reports use the same measures
     /// (`worldcore::detail_view::DetailCoverage`).
-    fn region_benefit(world: &World, bbox: &GeoBox) -> f64 {
+    fn region_benefit(
+        world: &World,
+        bbox: &GeoBox,
+        model: Option<worldcore::detail::lowland::LowlandModel>,
+    ) -> (f64, f64) {
         const N: usize = 64;
-        let mut weight = 0.0;
+        let (mut weight, mut lowland) = (0.0, 0.0);
         let mut sampler = render::Sampler::new(world);
         for y in 0..N {
             let lat = bbox.lat_min + (bbox.lat_max - bbox.lat_min) * (y as f64 + 0.5) / N as f64;
             for x in 0..N {
                 let lon =
                     bbox.lon_min + (bbox.lon_max - bbox.lon_min) * (x as f64 + 0.5) / N as f64;
-                weight += sampler.detail_gate(math::from_lat_lon(lat, lon));
+                let p = math::from_lat_lon(lat, lon);
+                let inputs = sampler.detail_inputs(p);
+                weight += inputs.gate;
+                if let Some(m) = model {
+                    lowland += m.share_of(&inputs);
+                }
             }
         }
-        weight / (N * N) as f64
+        let n = (N * N) as f64;
+        (weight / n, lowland / n)
     }
 
     /// What generating a high-detail region over `bounds` (`[west, south, east, north]`
@@ -1606,11 +1732,12 @@ impl DetailService {
             height_km: h,
             max_km: REGION_MAX_KM,
             res_m,
-            patches: vec![0; REGION_LEVEL + 1],
+            patches: vec![0; cascade.level_count().max(REGION_LEVEL + 1)],
             cached: 0,
             estimate_seconds: 0.0,
             bytes: 0,
             benefit: 0.0,
+            lowland: 0.0,
             refused: None,
         };
         if !(w.is_finite() && h.is_finite()) || w <= 0.0 || h <= 0.0 {
@@ -1646,8 +1773,10 @@ impl DetailService {
                 return (plan, None);
             }
         }
-        plan.benefit = Self::region_benefit(world, &bbox);
-        if let Some(why) = Self::benefit_refusal(plan.benefit) {
+        (plan.benefit, plan.lowland) = Self::region_benefit(world, &bbox, cascade.lowland);
+        if let Some(why) =
+            Self::benefit_refusal(plan.benefit + plan.lowland, cascade.lowland.is_some())
+        {
             plan.refused = Some(why);
             return (plan, None);
         }
@@ -1658,17 +1787,20 @@ impl DetailService {
         let c = wd.cache.rd();
         let mut seconds = 0.0;
         for (lvl, ids) in needs.iter().enumerate() {
-            let prm = &cascade.levels[lvl];
             for &id in ids {
                 let stored = || match (&store, wkey) {
-                    (Some(s), Some(k)) => s.contains(&patchcache::patch_key(k, lvl, prm, id)),
+                    (Some(s), Some(k)) => s.contains(&patchcache::level_key(k, cascade, lvl, id)),
                     _ => false,
                 };
                 if c.sets[lvl].contains_key(&id) || stored() {
                     plan.cached += 1;
                 } else {
                     plan.patches[lvl] += 1;
-                    seconds += PATCH_SECONDS[lvl.min(PATCH_SECONDS.len() - 1)];
+                    seconds += if cascade.is_lowland(lvl) {
+                        LOWLAND_PATCH_SECONDS
+                    } else {
+                        PATCH_SECONDS[lvl.min(PATCH_SECONDS.len() - 1)]
+                    };
                 }
             }
         }
@@ -1748,6 +1880,7 @@ impl DetailService {
             done: 0,
             error: None,
             benefit: plan.benefit,
+            lowland: plan.lowland,
             width_km: plan.width_km,
             height_km: plan.height_km,
         };
@@ -1850,7 +1983,8 @@ impl DetailService {
         self.check_regions();
         let needs: Vec<BTreeSet<PatchId>> = {
             let regions = self.shared.regions.lck();
-            let mut needs: Vec<BTreeSet<PatchId>> = vec![BTreeSet::new(); REGION_LEVEL + 1];
+            let mut needs: Vec<BTreeSet<PatchId>> =
+                vec![BTreeSet::new(); self.shared.cascade.level_count()];
             let mut any = false;
             for r in regions
                 .iter()
@@ -2009,6 +2143,31 @@ pub(crate) mod test_support {
         [b.lon_min, b.lat_min, b.lon_max, b.lat_max]
     }
 
+    /// [`fine_world`] with a land cell and two rings of neighbours set to one height, so the
+    /// cell and its neighbours have no relief: truly flat land. Returns the cell's centre.
+    pub(crate) fn flattened_world() -> (Arc<World>, Vec3) {
+        let mut w = (*fine_world()).clone();
+        let m = w.mesh.clone();
+        let ring = |c: usize| {
+            m.nbr[m.off[c] as usize..m.off[c + 1] as usize]
+                .iter()
+                .map(|&n| n as usize)
+        };
+        let c = (0..m.len())
+            .find(|&c| {
+                (50.0..500.0).contains(&w.elevation[c])
+                    && ring(c).all(|n| ring(n).all(|k| w.elevation[k] > 20.0))
+            })
+            .expect("an inland cell");
+        let e = w.elevation[c];
+        for n in ring(c).collect::<Vec<_>>() {
+            for k in ring(n).collect::<Vec<_>>() {
+                w.elevation[k] = e;
+            }
+        }
+        (Arc::new(w), m.points[c])
+    }
+
     /// The first mesh cell whose own and neighbouring values pass `keep`.
     pub(crate) fn cell_where(w: &World, keep: impl Fn(usize) -> bool) -> Vec3 {
         let m = &w.mesh;
@@ -2045,7 +2204,7 @@ pub(crate) mod test_support {
                     continue;
                 };
                 let bounds = box_around(w, along(f64::from(k) / 400.0), km);
-                let share = DetailService::region_benefit(w, &GeoBox::from_bounds(bounds));
+                let share = DetailService::region_benefit(w, &GeoBox::from_bounds(bounds), None).0;
                 if (0.2..0.8).contains(&share) {
                     return bounds;
                 }
@@ -2558,6 +2717,7 @@ mod tests {
         assert_eq!(
             report.levels,
             vec![DetailShare {
+                lowland: false,
                 km: Some(0.0625),
                 share: 1.0
             }]
@@ -3048,17 +3208,12 @@ mod tests {
             .all(|p| render::detail_gate_at(w, p) <= 0.0)
     }
 
-    /// Flat land and open sea get no detail erosion: their plan says so and is refused, and
-    /// an export of them reports no detail-eroded pixel at all.
+    /// Open sea and flat land get no high detail: their plan says so and is refused, and an
+    /// export of them reports no detail at all.
     #[test]
     fn flat_and_sea_areas_are_refused_and_reported_plain() {
-        let w = fine_world();
-        let relief = w.relief();
-        let flat = box_around(
-            &w,
-            cell_where(&w, |c| w.elevation[c] > 60.0 && relief[c] < 300.0),
-            5.0,
-        );
+        let (w, centre) = flattened_world();
+        let flat = box_around(&w, centre, 3.0);
         let sea = box_around(&w, cell_where(&w, |c| w.elevation[c] < -1500.0), 5.0);
         let svc = small_service();
         for (name, bounds) in [("flat", flat), ("sea", sea)] {
@@ -3068,14 +3223,16 @@ mod tests {
             );
             let plan = svc.plan_region("w1", &w, bounds);
             assert_eq!(plan.benefit, 0.0, "{name}");
+            assert_eq!(plan.lowland, 0.0, "{name}");
             let why = plan.refused.expect("refused");
-            assert!(why.contains("rugged land"), "{name}: {why}");
+            assert!(why.contains("land with relief"), "{name}: {why}");
             assert_eq!(svc.generate_region("w1", &w, bounds).expect_err(name), why);
             let (_, report) = export_box(&w, None, bounds, 32);
             assert_eq!(report.km, None, "{name}: {report:?}");
             assert_eq!(
                 report.levels,
                 vec![worldexport::raster::DetailShare {
+                    lowland: false,
                     km: None,
                     share: 1.0
                 }],
@@ -3084,15 +3241,70 @@ mod tests {
         }
     }
 
+    /// Land with relief below the detail-erosion gate (hills, rolling plains) gets the
+    /// lowland layer: the plan says how much, the region solves only lowland patches, tiles
+    /// and exports of it change, and the export report counts the lowland share apart.
+    #[test]
+    fn low_relief_land_gets_lowland_detail() {
+        let w = fine_world();
+        let relief = w.relief();
+        let bounds = box_around(
+            &w,
+            cell_where(&w, |c| {
+                w.elevation[c] > 60.0 && (120.0..300.0).contains(&relief[c])
+            }),
+            4.0,
+        );
+        assert!(gate_shut_over(&w, bounds), "the box has rugged land");
+        let svc = small_service();
+        let plan = svc.plan_region("w1", &w, bounds);
+        assert!(plan.refused.is_none(), "{plan:?}");
+        assert_eq!(plan.benefit, 0.0, "{plan:?}");
+        assert!(plan.lowland > 0.9, "{plan:?}");
+        let lowland_level = detail_view::LOWLAND_LEVEL;
+        assert!(plan.patches[lowland_level] > 0, "{plan:?}");
+        assert_eq!(
+            plan.patches[..lowland_level].iter().sum::<usize>(),
+            0,
+            "no eroded patch: {plan:?}"
+        );
+        let (before, _) = export_box(&w, None, bounds, 48);
+        let status = svc.generate_region("w1", &w, bounds).expect("region");
+        assert_eq!(status.lowland, plan.lowland);
+        svc.drain();
+        assert_eq!(svc.status().regions[0].state, RegionState::Ready);
+        assert!(!level_set(&svc, "w1", lowland_level).is_empty());
+        let (after, report) = export_box(&w, svc.known_patches("w1"), bounds, 48);
+        let changed = before.iter().zip(&after).filter(|(a, b)| a != b).count();
+        assert!(
+            changed > before.len() / 2,
+            "{changed} of {} pixels changed",
+            before.len()
+        );
+        assert_eq!(report.km, None, "{report:?}");
+        let lowland = report
+            .levels
+            .iter()
+            .find(|l| l.lowland)
+            .expect("lowland share");
+        assert_eq!(lowland.km, Some(0.0625), "{report:?}");
+        assert!(
+            (lowland.share - plan.lowland).abs() < 0.1,
+            "{report:?} vs {plan:?}"
+        );
+        let total: f64 = report.levels.iter().map(|l| l.share).sum();
+        assert!((total - 1.0).abs() < 1e-12, "{report:?}");
+    }
+
     /// No rugged land: "none"; a little: zoom in on it; more: worth solving.
     #[test]
     fn plans_say_why_little_rugged_land_is_refused() {
-        let none = DetailService::benefit_refusal(0.0).expect("refused");
+        let none = DetailService::benefit_refusal(0.0, false).expect("refused");
         assert!(
             none.starts_with("None of this area is rugged land"),
             "{none}"
         );
-        let little = DetailService::benefit_refusal(0.004).expect("refused");
+        let little = DetailService::benefit_refusal(0.004, false).expect("refused");
         assert!(
             little.contains("Only a small part of this area is rugged land"),
             "{little}"
@@ -3101,7 +3313,19 @@ mod tests {
             little.contains("Zoom in on the rugged part or draw a smaller area"),
             "{little}"
         );
-        assert_eq!(DetailService::benefit_refusal(MIN_BENEFIT), None);
+        assert_eq!(DetailService::benefit_refusal(MIN_BENEFIT, false), None);
+        let flat = DetailService::benefit_refusal(0.0, true).expect("refused");
+        assert!(
+            flat.starts_with("None of this area is land with relief"),
+            "{flat}"
+        );
+        assert!(flat.contains("water and flat land"), "{flat}");
+        let little = DetailService::benefit_refusal(0.004, true).expect("refused");
+        assert!(
+            little.contains("Only a small part of this area is land with relief"),
+            "{little}"
+        );
+        assert_eq!(DetailService::benefit_refusal(MIN_BENEFIT, true), None);
     }
 
     /// A region dropped with its world stays failed with its reason, whatever a batch that
@@ -3138,8 +3362,9 @@ mod tests {
     }
 
     /// A box half on rugged land and half on sea: the plan states the share that benefits,
-    /// and the export report splits the file into 62.5 m pixels and plain ones in about that
-    /// proportion, with the 62.5 m level as the coarsest detail it claims.
+    /// and the export report splits the file into 62.5 m eroded pixels, the lowland layer's
+    /// (the low land between the rugged land and the sea) and plain ones in about those
+    /// proportions, with the 62.5 m level as the coarsest detail it claims.
     #[test]
     fn mixed_areas_report_detail_and_plain_shares() {
         let w = world();
@@ -3153,14 +3378,21 @@ mod tests {
         svc.drain();
         let (_, report) = export_box(&w, svc.known_patches("w1"), bounds, 160);
         assert_eq!(report.km, Some(0.0625), "{report:?}");
-        assert_eq!(report.levels.len(), 2, "{report:?}");
+        assert_eq!(report.levels.len(), 3, "{report:?}");
         assert_eq!(report.levels[0].km, Some(0.0625));
-        assert_eq!(report.levels[1].km, None);
+        assert!(!report.levels[0].lowland);
+        assert!(report.levels[1].lowland, "{report:?}");
+        assert_eq!(report.levels[2].km, None);
         assert!(
             (report.levels[0].share - plan.benefit).abs() < 0.1,
             "{report:?} vs {plan:?}"
         );
-        assert!((report.levels[0].share + report.levels[1].share - 1.0).abs() < 1e-12);
+        assert!(
+            (report.levels[1].share - plan.lowland).abs() < 0.1,
+            "{report:?} vs {plan:?}"
+        );
+        let total: f64 = report.levels.iter().map(|l| l.share).sum();
+        assert!((total - 1.0).abs() < 1e-12, "{report:?}");
     }
 
     /// The sample points of a region find every finest patch with weight anywhere in the

@@ -18,7 +18,7 @@
 //!   directory with a byte cap and least-recently-used eviction (by modification time, touched
 //!   on read). Web: none yet (IndexedDB is asynchronous; see the design note).
 
-use worldcore::detail::{CubeGrid, DetailParams, Patch, PatchId, SolveStats, solve_patch};
+use worldcore::detail::{Cascade, CubeGrid, DetailParams, Patch, PatchId, SolveStats, solve_patch};
 use worldcore::hashing::Fingerprint;
 use worldcore::world::World;
 
@@ -82,10 +82,24 @@ pub fn world_key(world: &World, probe_prm: &DetailParams) -> u64 {
 
 /// Cache key (file name) of one patch.
 pub fn patch_key(world_key: u64, level: usize, prm: &DetailParams, id: PatchId) -> String {
+    key_of(world_key, level, &format!("{prm:?}"), id)
+}
+
+/// Key of a patch of `level` of `cascade`: [`patch_key`], with the lowland model added for
+/// the lowland layer (so retuning it never reads stale patches).
+pub fn level_key(world_key: u64, cascade: &Cascade, level: usize, id: PatchId) -> String {
+    let prm = cascade.params(level);
+    match cascade.lowland.filter(|_| cascade.is_lowland(level)) {
+        Some(model) => key_of(world_key, level, &format!("{prm:?} {model:?}"), id),
+        None => patch_key(world_key, level, prm, id),
+    }
+}
+
+fn key_of(world_key: u64, level: usize, params: &str, id: PatchId) -> String {
     let mut f = Fingerprint::default();
     f.bytes(&world_key.to_le_bytes())
         .bytes(&(level as u64).to_le_bytes())
-        .bytes(format!("{prm:?}").as_bytes())
+        .bytes(params.as_bytes())
         .bytes(&[id.face])
         .u32s(&[id.pi, id.pj]);
     format!("{}-{}.tcdp", f.hex(), level)

@@ -383,7 +383,8 @@ export interface ExportResult {
  */
 export interface ExportDetail {
   km: number | null;
-  levels: { km: number | null; share: number }[];
+  /** `lowland`: the share whose relief is the lowland layer's valleys and floodplains (low-relief land in high-detail areas). */
+  levels: { km: number | null; share: number; lowland?: boolean }[];
 }
 
 export interface SavedProject {
@@ -550,6 +551,8 @@ export interface DetailRegion {
   heightKm: number;
   /** How much of the area's relief detail erosion reshapes: the mean detail-erosion weight, 0–1. */
   benefit: number;
+  /** How much of the area the lowland layer reshapes (`DetailRegionPlan.lowland`), 0–1. */
+  lowland?: number;
 }
 
 /** What generating a high-detail region would take (`worldhost::detail::RegionPlan`). */
@@ -559,7 +562,7 @@ export interface DetailRegionPlan {
   /** Longest side allowed (km). */
   maxKm: number;
   resM: number;
-  /** Patches still to solve per cascade level (4 km, 1 km, 250 m, 62.5 m). */
+  /** Patches still to solve per cascade level (4 km, 1 km, 250 m, 62.5 m), then lowland patches (62.5 m). */
   patches: number[];
   /** Patches already held or on disk. */
   cached: number;
@@ -569,10 +572,15 @@ export interface DetailRegionPlan {
   /**
    * How much of the area's relief detail erosion reshapes (0–1): the mean detail-erosion weight,
    * which is 1 on land with more than 650 m of local relief rising above 250 m, fades to 0 at
-   * 350 m and 50 m, and is 0 on water. The export report uses the same measure. Plans under 1% are
-   * refused.
+   * 350 m and 50 m, and is 0 on water. The export report uses the same measure.
    */
   benefit: number;
+  /**
+   * How much of the area the lowland layer reshapes (0–1): valleys and floodplains on land with
+   * less relief, weighted 0 on flat land (under 20 m of local relief) and water, 1 above 80 m, times
+   * what detail erosion leaves. Plans where `benefit + lowland` is under 1% are refused.
+   */
+  lowland?: number;
   /** Why the region cannot be generated (absent or null = it can). */
   refused?: string | null;
 }

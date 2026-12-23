@@ -237,6 +237,26 @@ const TRANSPARENT: [u8; 4] = [0, 0, 0, 0];
 /// patches exist.
 pub trait ElevationDetail: Sync {
     fn eroded(&self, world: &World, p: Vec3) -> Option<f32>;
+
+    /// The lowland surface at `p` (low-relief land's valleys and floodplains, see
+    /// `crate::detail::lowland`) given the plain detailed elevation `plain` there, or `None`
+    /// where there is none: the surface the eroded one is cross-faded from.
+    fn lowland(&self, _world: &World, _p: Vec3, _plain: f32) -> Option<f32> {
+        None
+    }
+}
+
+/// What the detail-erosion gate and the lowland layer read at a point.
+#[derive(Clone, Copy, Debug)]
+pub struct DetailInputs {
+    /// Plain detailed elevation (m).
+    pub elevation: f32,
+    /// The gate's weight, 0–1 ([`detail_gate`]).
+    pub gate: f64,
+    /// Interpolated coarse relief (m).
+    pub relief: f64,
+    /// Barycentric weight of lake cells (0–1).
+    pub lake_weight: f64,
 }
 
 /// Coarse local relief (m) below which detail erosion is not used, and above which it is
@@ -342,6 +362,25 @@ impl<'w> Sampler<'w> {
         self.gate(t, w, base, e)
     }
 
+    /// The plain elevation, gate, coarse relief and lake flag at `p`.
+    pub fn detail_inputs(&mut self, p: Vec3) -> DetailInputs {
+        let (t, w, c) = self.locate(self.world.coast_warp(p));
+        let base = self.interp(t, w, |i| self.world.elevation[i]);
+        let e = base + self.world.detail_at(p, c as usize, base);
+        let relief = self.world.relief();
+        DetailInputs {
+            elevation: e,
+            gate: self.gate(t, w, base, e),
+            relief: f64::from(self.interp(t, w, |i| relief[i])),
+            lake_weight: self.world.hydro.as_ref().map_or(0.0, |h| {
+                (0..3)
+                    .filter(|&i| h.lake.get(t[i] as usize).is_some_and(|&l| l != 0))
+                    .map(|i| w[i])
+                    .sum()
+            }),
+        }
+    }
+
     fn gate(&self, t: [u32; 3], w: [f64; 3], base: f32, e: f32) -> f64 {
         if e <= 0.0 || f64::from(base) < DETAIL_BASE_M.0 {
             return 0.0;
@@ -350,9 +389,10 @@ impl<'w> Sampler<'w> {
         detail_gate(e, base, f64::from(self.interp(t, w, |i| relief[i])))
     }
 
-    /// Cross-fades the plain detailed elevation `e` towards the eroded surface where the
-    /// coarse surface is land with notable relief. Land stays land and sea is untouched,
-    /// so coastlines are exactly those of the plain sampler.
+    /// Cross-fades the plain detailed elevation `e` (or the lowland surface over it where
+    /// there is one) towards the eroded surface where the coarse surface is land with notable
+    /// relief. Land stays land and sea is untouched, so coastlines are exactly those of the
+    /// plain sampler.
     #[cold]
     fn blend_detail(
         &self,
@@ -363,16 +403,23 @@ impl<'w> Sampler<'w> {
         base: f32,
         e: f32,
     ) -> f32 {
+        let low = if e > 0.0 {
+            d.lowland(self.world, p, e)
+        } else {
+            None
+        };
+        // Land stays land: the lowland surface is kept above min(e, 0.5 m), as its patches are.
+        let s = low.map_or(e, |l| l.max(e.min(0.5)));
         let k = self.gate(t, w, base, e);
         if k <= 0.0 {
-            return e;
+            return s;
         }
         match d.eroded(self.world, p) {
             Some(h) => {
-                let v = f64::from(e) + k * (f64::from(h) - f64::from(e));
+                let v = f64::from(s) + k * (f64::from(h) - f64::from(s));
                 v.max(1.0) as f32
             }
-            None => e,
+            None => s,
         }
     }
 

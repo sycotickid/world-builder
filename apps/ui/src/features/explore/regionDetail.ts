@@ -242,7 +242,7 @@ export function formatDuration(seconds: number): string {
 export function planSummary(plan: DetailRegionPlan): string {
   const size = `${Math.round(plan.widthKm)} × ${Math.round(plan.heightKm)} km at ${plan.resM} m`;
   const solve = plan.patches.reduce((a, b) => a + b, 0);
-  const benefit = ` ${benefitText(plan.benefit)}`;
+  const benefit = ` ${benefitText(plan.benefit, "it", plan.lowland)}`;
   if (solve === 0) return `${size}: already solved, ready at once.${benefit}`;
   const mb = Math.round(plan.bytes / (1 << 20));
   return `${size}: ${solve} patch${solve === 1 ? "" : "es"} to solve, about ${formatDuration(plan.estimateSeconds)}, ${mb} MB.${benefit}`;
@@ -251,15 +251,30 @@ export function planSummary(plan: DetailRegionPlan): string {
 /** Share of an area below which its plan warns that high detail changes little of it. */
 export const LOW_BENEFIT = 0.3;
 
+/** Share of an area high detail reshapes: detail erosion and the lowland layer together. */
+export function totalBenefit(area: { benefit: number; lowland?: number }): number {
+  return area.benefit + (area.lowland ?? 0);
+}
+
 /**
- * How much of an area's relief detail erosion reshapes, said of `subject`: the mean detail-erosion
- * weight over the area (`RegionPlan.benefit`, the measure export reports use too).
+ * How much of an area's relief high detail reshapes, said of `subject`: the mean detail-erosion
+ * weight over the area (`RegionPlan.benefit`, the measure export reports use too) and the lowland
+ * layer's share (`RegionPlan.lowland`).
  */
-export function benefitText(benefit: number, subject = "it"): string {
+export function benefitText(benefit: number, subject = "it", lowland = 0): string {
+  if (lowland > 0) return lowlandBenefitText(benefit, lowland, subject);
   const pct = Math.max(1, Math.round(benefit * 100));
   if (benefit >= 0.995) return `Detail erosion reshapes all of ${subject}: it is rugged land throughout.`;
   if (benefit < LOW_BENEFIT) return `Detail erosion reshapes only about ${pct}% of ${subject}: it changes rugged land only, and low land and water keep their plain surface.`;
   return `Detail erosion reshapes about ${pct}% of ${subject}; low land and water keep their plain surface.`;
+}
+
+function lowlandBenefitText(benefit: number, lowland: number, subject: string): string {
+  const pct = (share: number) => `${Math.max(1, Math.round(share * 100))}%`;
+  const total = benefit + lowland;
+  const parts = [benefit > 0 ? `detail erosion on rugged land about ${pct(benefit)}` : null, `valleys and floodplains on lower land about ${pct(lowland)}`].filter(Boolean).join(", ");
+  const rest = total >= 0.995 ? "" : "; water and flat land keep their plain surface";
+  return `High detail reshapes about ${pct(total)} of ${subject} (${parts})${rest}.`;
 }
 
 /** Text for a resolution in km ("62.5 m", "250 m", "1 km"). */
