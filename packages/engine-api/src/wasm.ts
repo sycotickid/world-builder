@@ -18,6 +18,7 @@ import type {
   StageId,
   SunState,
   TileDetail,
+  TileGrid,
   Timeline,
   VectorKind,
   WorldConfig,
@@ -307,11 +308,11 @@ export class WasmEngine implements EngineAPI {
     }
   }
 
-  tileUrl(worldId: string, layer: LayerId, detail?: TileDetail): string {
-    return `world://${worldId}/${encodeURIComponent(layer)}/{z}/{x}/{y}.png${tileQuery(detail)}`;
+  tileUrl(worldId: string, layer: LayerId, detail?: TileDetail, grid?: TileGrid): string {
+    return `world://${worldId}/${encodeURIComponent(layer)}/{z}/{x}/{y}.png${tileQuery(detail, grid)}`;
   }
-  vectorTileUrl(worldId: string, kind: "rivers", detail?: TileDetail): string {
-    return `world://${worldId}/${kind}/{z}/{x}/{y}.pbf${tileQuery(detail)}`;
+  vectorTileUrl(worldId: string, kind: "rivers", detail?: TileDetail, grid?: TileGrid): string {
+    return `world://${worldId}/${kind}/{z}/{x}/{y}.pbf${tileQuery(detail, grid)}`;
   }
   detailStatus(): Promise<DetailStatus> {
     return this.json("detail_status", [], undefined, true);

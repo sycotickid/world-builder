@@ -317,7 +317,8 @@ export function overlayLayers(fonts: Fonts | null): SlottedLayer[] {
   const color: ExpressionSpecification = ["coalesce", ["get", "color"], "#ffd166"];
   const lineDash: ExpressionSpecification = ["match", ["get", "style"], "dashed", ["literal", [3, 2]], "dotted", ["literal", [0.6, 1.6]], ["literal", [1, 0]]];
   return [
-    { slot: "fill", layer: { id: "terminator", type: "fill", source: "terminator", paint: { "fill-color": "#000010", "fill-opacity": 0.38 } } },
+    // Without antialiasing, whose outline would also draw the polygon's sides as a line along 180°.
+    { slot: "fill", layer: { id: "terminator", type: "fill", source: "terminator", paint: { "fill-antialias": false, "fill-color": "#000010", "fill-opacity": 0.38 } } },
     {
       slot: "fill",
       layer: { id: "ann-fill", type: "fill", source: "ann", filter: ["==", ["geometry-type"], "Polygon"], paint: { "fill-color": color, "fill-opacity": 0.18 } },

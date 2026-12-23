@@ -467,14 +467,14 @@ export interface EngineAPI {
    * `detail.on`, deep-zoom elevation-based layers use detail-eroded relief as it becomes ready;
    * `detail.version` (from `detailStatus`) busts the tile cache when more of it is solved.
    */
-  tileUrl(worldId: string, layer: LayerId, detail?: TileDetail): string;
+  tileUrl(worldId: string, layer: LayerId, detail?: TileDetail, grid?: TileGrid): string;
   /**
    * Optional: MVT vector-tile URL template (`.pbf`, one source layer named like the kind).
    * Kinds: `rivers` — with `detail.on`, at detail-relief zooms (≥ 6) river lines follow the
    * detail-eroded valleys as patches are solved (properties `order`, `detail`, `river`,
    * `discharge`); elsewhere the coarse network clipped to the tile.
    */
-  vectorTileUrl?(worldId: string, kind: "rivers", detail?: TileDetail): string;
+  vectorTileUrl?(worldId: string, kind: "rivers", detail?: TileDetail, grid?: TileGrid): string;
   /** Optional: progress of background detail-erosion solving (absent = not supported). */
   detailStatus?(): Promise<DetailStatus>;
   /** Optional: drops queued detail-erosion work (high-detail regions keep solving). */
@@ -507,6 +507,13 @@ export interface EngineAPI {
  * `population`, `regions`, `test`.
  */
 export type LayerId = string;
+
+/**
+ * Tiles for each projection of the map (`worldcore::tile::TileGrid`; docs/design/2d-maps.md): Web
+ * Mercator rows whose ends blend into the globe's pole caps, the same rows without that, or rows
+ * linear in latitude with the world, pole to pole, in the middle half of the square pyramid.
+ */
+export type TileGrid = "globe" | "mercator" | "equirectangular";
 
 export interface TileDetail {
   on: boolean;

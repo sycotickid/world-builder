@@ -5,10 +5,13 @@ import { GLYPHS_URL, type Fonts, probeFonts } from "./glyphs";
 import { ChronicleSync } from "./chronicleSync";
 import { setMapInstance } from "./instance";
 import { attachInteractions } from "./interactions";
+import { MAX_TILT } from "./flatCamera";
 import { overlayLayers } from "./layerSpecs";
 import { RegionSync } from "./regionSync";
+import { ScaleBar } from "./scaleBar";
 import { addLayerAt, ensureGeoJson, SLOT_LAYERS } from "./slots";
-import { AnnotationSync, DetailSync, InspectSync, RasterSync, RiverDetailSync, SetupSync, SunSync, VectorSync, ViewSync } from "./sync";
+import { installEvenLineWidths } from "./stretch";
+import { AnnotationSync, DetailSync, InspectSync, ProjectionSync, RasterSync, RiverDetailSync, SetupSync, SunSync, VectorSync, ViewSync } from "./sync";
 
 const STYLE: maplibregl.StyleSpecification = {
   version: 8,
@@ -24,6 +27,7 @@ export function MapView() {
   const [map, setMap] = useState<MlMap | null>(null);
   const [fonts, setFonts] = useState<Fonts | null>(null);
   const tool = useStore((s) => s.tool);
+  const projection = useStore((s) => s.projection);
 
   useEffect(() => {
     if (!container.current) return;
@@ -35,10 +39,11 @@ export function MapView() {
       center: [0, 20],
       zoom: 1.6,
       attributionControl: false,
-      maxPitch: 80,
+      maxPitch: MAX_TILT,
     });
+    installEvenLineWidths(m);
     m.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "top-right");
-    m.addControl(new maplibregl.ScaleControl({ unit: "metric" }), "bottom-right");
+    m.addControl(new ScaleBar(() => useStore.getState().world?.radiusKm ?? 6371), "bottom-right");
     m.on("load", async () => {
       const f = await probeFonts();
       if (disposed) return;
@@ -68,9 +73,11 @@ export function MapView() {
   }, [map, tool]);
 
   return (
-    <div ref={container} className="map">
+    <div className={`map-area ${projection}`}>
+      <div ref={container} className="map" />
       {map && (
         <>
+          <ProjectionSync map={map} />
           <RasterSync map={map} />
           <DetailSync map={map} />
           <RegionSync map={map} />
@@ -80,7 +87,7 @@ export function MapView() {
           <SetupSync map={map} />
           <InspectSync map={map} />
           <SunSync map={map} />
-          <ViewSync map={map} />
+          <ViewSync />
           <ChronicleSync map={map} fonts={fonts} />
         </>
       )}

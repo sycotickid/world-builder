@@ -358,6 +358,12 @@ impl MapFrame {
     fn to_xy(&self, lat: f64, lon: f64) -> Option<[f64; 2]> {
         let (nx, ny) = self.projection.forward(lat, lon)?;
         let [x0, y0, x1, y1] = self.crop;
+        // Lines cut at the 180° meridian end there; a crop against the image's east edge shows it.
+        let nx = if lon == 180.0 && x0 > 0.0 && x1 >= 1.0 && self.projection.has_seam() {
+            1.0 - nx
+        } else {
+            nx
+        };
         Some([
             self.x + (nx - x0) / (x1 - x0) * self.w,
             self.y + (ny - y0) / (y1 - y0) * self.h,

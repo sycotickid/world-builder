@@ -42,6 +42,7 @@ export const createMapSlice: Slice<MapSlice> = (set) => ({
   regionCandidate: null,
   regionDrag: null,
   projection: "globe",
+  flatProjection: "equirectangular",
   vectors: {
     coastline: true,
     contours: false,

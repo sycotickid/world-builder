@@ -13,7 +13,7 @@ use crate::geojson::{self, Feature};
 use crate::heightmap::{self, HeightOptions};
 use crate::maps;
 use crate::output::Output;
-use crate::raster::{RasterSpec, Registration, crop_from_bounds};
+use crate::raster::{RasterSpec, Registration, crop_crosses_seam, crop_from_bounds};
 use crate::svg::{self, PosterOptions, StepMapOptions};
 use crate::tiles::{self, TileOptions};
 use crate::{Error, Progress, Result};
@@ -137,6 +137,12 @@ fn projected_crop(projection: Projection, crop: Option<CropDef>) -> Result<Optio
     match crop {
         None => Ok(None),
         Some(CropDef::Normalized { rect }) => Ok(Some(rect)),
+        Some(CropDef::Bounds { bounds }) if crop_crosses_seam(projection, bounds) => {
+            Err(Error::Invalid(
+                "the crop crosses the 180° meridian: export the parts on each side separately"
+                    .into(),
+            ))
+        }
         Some(CropDef::Bounds { bounds }) => crop_from_bounds(projection, bounds)
             .map(Some)
             .ok_or_else(|| Error::Invalid("crop bounds are not visible in this projection".into())),

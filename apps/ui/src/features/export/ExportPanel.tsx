@@ -1,7 +1,8 @@
 import { CROPPABLE_PROJECTIONS, type ExportKind, type ProjectionId } from "@terraforge/engine-api";
 import { Num, ProgressBar, Section, Select, Toggle } from "../../components/controls";
 import { engineKind } from "../../engine";
-import { getMap, viewCrop } from "../../map/instance";
+import { wrapLon } from "../../lib/geo";
+import { viewCenter, viewCrop } from "../../map/instance";
 import { useShallow } from "zustand/react/shallow";
 import { useStore } from "../../store";
 import { chooseOutput, runExport } from "./actions";
@@ -122,8 +123,8 @@ export function ExportPanel() {
                 <button
                   className="small self-end"
                   onClick={() => {
-                    const c = getMap()?.getCenter();
-                    if (c) set({ centerLat: Math.round(c.lat * 100) / 100, centerLon: Math.round(c.lng * 100) / 100 });
+                    const c = viewCenter();
+                    if (c) set({ centerLat: Math.round(c[1] * 100) / 100, centerLon: Math.round(wrapLon(c[0]) * 100) / 100 });
                   }}
                 >
                   Map centre
