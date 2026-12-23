@@ -181,6 +181,11 @@ because a mean of a few long gaps is dominated by whether one more assembly happ
 In their old form, 0.16.14 passes all of them: terraforge's worst core 0.713, max thin 0.038, minimum
 spacing 740 Myr.
 
+**Unit tests in `tectonics/sim.rs`.** `oceanic_plateaus_accrete_at_the_trench_only` was replaced by
+`oceanic_plateaus_join_the_arc_only_in_the_forearc_at_any_step`: the old test passed on the arc-defect
+build, and the new one also runs at time steps of 0.5–10 Myr. All other unit tests in this PR are new
+(§0.1, §0.2, §4). Twelve mutations, one per rule, each make at least one of them fail.
+
 ### 0.4 Other measures and regressions
 
 **Supercontinent cadence** (`supercontinent_cycle`, 8 seeds):
