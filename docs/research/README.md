@@ -481,13 +481,15 @@ fallback if R2, R3 and R6 do not stop shape drift. See crust-and-cratons.md F6.
 
 ### R25. Age-dependent subduction initiation — P1 / S
 - **What:** old ocean floor (> 100 Myr) founders at weak zones (passive margins; fracture
-  zones, fossil ridges and transforms with a ≥ 30 Myr age contrast). The rate of new trenches
-  grows with the length of such sites times the floor's excess age. The plate splits along the
-  trench and keeps the continent behind it; slab pull and arcs grow with the slab.
-- **Basis:** Stern 2004; Hall et al. 2003; Scholl & von Huene 2009. See
+  zones, fossil ridges and transforms with a ≥ 30 Myr age contrast), mostly on plate
+  boundaries. The rate of new trenches grows with the length of such sites and the cube of the
+  floor's excess age. Slab pull and arcs grow with the slab, a trench sinks one way along its
+  length, and a plate cut in two becomes two plates.
+- **Basis:** Stern 2004; Hall et al. 2003; Crameri et al. 2020; Scholl & von Huene 2009. See
   r25-subduction-initiation.md.
-- **Improves:** *realism* of the oldest ocean floor. 99th-percentile age goes from 342 to 219 Myr
-  (Earth ≈ 180) over 3 Gyr on 36 seeds.
+- **Improves:** *realism* of the oldest ocean floor. 99th-percentile age goes from 348 to 218 Myr
+  (Earth ≈ 180) over 3 Gyr on 24 seeds not used in tuning; supercontinents hold 19 % of the
+  time (12 % before, Earth 25–40 %).
 - **Status:** `feature/r25-subduction-initiation` (PR #21), engine 0.16.15.
 
 ---
