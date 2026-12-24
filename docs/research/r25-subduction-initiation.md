@@ -47,7 +47,8 @@ plates, against younger floor across fossil ridges and fracture zones, could nev
   400 km. Plates split off keep their parent's slabs, and a slab stays
   down when another overriding plate takes over its trench; a trench idle for 10 Myr loses its slab.
 - **Continental arcs** add 60 km³/km/Myr at 5 cm/yr, with the square root of convergence.
-  Retroarc shortening is 1.55 times stronger, which takes over the shortening the arc rate held.
+  Retroarc shortening is 1.55 times stronger, which replaces about 30 % of the thickening taken out of the
+  arcs (32 seeds). The missing shortening is a follow-up.
 
 ## 4. Overlap with later work
 | Part of the first version | Now | Why |
@@ -93,7 +94,7 @@ of the core share ≈ 0.005 on 8 seeds, so read small steps as noise):
 | + one direction per trench | 8 | 25 | 0.715 | 0.0386 | 53 | 243 |
 | + trench only along old floor, transform beyond | 8 | 25 | 0.722 | 0.0381 | 53 | 250 |
 | master | 16 | 13 | 0.736 | 0.0374 | 62 | 350 |
-| starts mostly on plate boundaries, cube of excess age (final) | 16 | 24 | 0.735 | 0.0360 | 52 | 216 |
+| starts 50 times likelier on plate boundaries, cube of excess age (final) | 16 | 24 | 0.735 | 0.0360 | 52 | 216 |
 
 - **Severed plates.** On master and in the reviewed version ≈ 14 % of the globe is detached
   pieces of plates that still move with a plate they no longer touch, and half of the trench
@@ -102,11 +103,15 @@ of the core share ≈ 0.005 on 8 seeds, so read small steps as noise):
   the largest single cause of the low mean age.
 - **Splitting too many plates.** With one rate everywhere, ≈ 96 % of the weak zones by weight lay
   inside a plate (three seeds), so most starts made a new plate, with new sutures and margin trenches. Most of
-  Earth's recent starts are at or near existing boundaries. Moving the starts there reaches the same
-  oldest age with fewer splits, and brings the shape back.
+  Earth's recent starts are at or near existing boundaries. Weighting boundaries 50 to 1 reaches the same
+  oldest age with fewer splits. In that version 76 % of the boundary starts hit a trench that
+  already ran and only pushed it again, and 70 % of the truly new trenches formed inside a plate
+  (6 seeds). §5.7 has the result without the repeated pushes.
 - **Direction.** Cells sinking against the main direction of their boundary fall from 20 % to
-  2 % with one direction. The final version has 7 %, because a margin trench may face the
-  other way. By itself this changed neither age nor shape.
+  2 % with one direction. The reviewed version had 7 %: merging plates
+  left ocean floor marked as sinking both ways (22 % of ocean-ocean trench cells). Keeping the
+  longer slab's direction leaves 4 % (16 seeds), nearly all at continental margins, where a trench
+  may face the other way; ocean-ocean boundaries hold 0.1 %. By itself this changed neither age nor shape.
 - **Trench only where floor is old.** Ending the cut where the old floor ends, with side
   boundaries free to act as transforms, changed nothing beyond the noise (two pairs of runs), so the
   simpler whole-plate cut stays.
@@ -142,6 +147,27 @@ time (limit 45 %), and 7 of 24 fresh worlds went past one of that seed's limits 
 tenure or fatness, against 1 on master. Half the rate is the lowest tested that keeps the oldest age
 inside 150–220 Myr, and is used. The last row shows that part of the compactness comes from
 continents gathering more often, not only from fewer splits.
+
+### 5.7 Without repeated pushes (open: `continent_shape` fails)
+A boundary whose trench already runs is no longer a site, so it adds neither rate nor push. On the
+first 24 calibration seeds (the split column on 8 seeds, the last two rows on 16 seeds):
+
+| Version | Core at 1 / 2 / 3 Gyr | Thin | Mean age | 99th pct. | Assemblies per Gyr | Share assembled | Plates | New trenches on boundaries |
+|---|---|---|---|---|---|---|---|---|
+| master | 0.743 / 0.733 / 0.720 | 0.0373 | 61.5 | 344 | 0.93 | 0.14 | 13.3 | |
+| repeated pushes, rate 0.042 | 0.743 / 0.730 / 0.718 | 0.0359 | 52.2 | 216 | 1.31 | 0.26 | 24.0 | |
+| no repeated pushes, rate 0.042 | 0.730 / 0.699 / 0.691 | 0.0385 | 50.2 | 216 | 0.92 | 0.16 | 26.6 | 46 % |
+| rate 0.028 | 0.734 / 0.717 / 0.705 | 0.0374 | 52.6 | 226 | 1.03 | 0.22 | 24.9 | 46 % |
+| rate 0.014 | 0.722 / 0.715 / 0.707 | 0.0373 | 55.6 | 246 | 0.94 | 0.20 | 23.6 | 43 % |
+| rate 0.042, no starts inside plates | 0.765 / 0.757 / 0.749 | 0.0314 | 93.1 | 510 | 1.36 | 0.21 | 13.5 | 100 % |
+| rate 0.042, starts inside plates only below 18 plates | 0.739 / 0.739 / 0.736 | 0.0346 | 67.9 | 319 | 0.98 | 0.19 | 18.5 | |
+| rate 0.042, no inside starts at passive margins | 0.729 / 0.714 / 0.699 | 0.0377 | 50.3 | 220 | 0.75 | 0.17 | 26.1 | |
+
+- Every start inside a plate splits it. The core share falls with the number of plates, and the
+  starts that split plates are also the ones that recycle the oldest floor. Repeated pushes hid this.
+- Boundaries hold 0.6 % of the weak zones by length and excess age, so even 50 to 1 gives them only
+  about a quarter of the starts drawn; many of the inside starts are then dropped for being too small.
+- None of the tested rates meets both the age band and the shape bounds.
 
 ## 6. Results
 Standard, 3 Gyr, means over 400–3000 Myr on 24 seeds that neither the tuning nor the review used

@@ -282,8 +282,8 @@ const KM_PER_MYR_PER_CM_PER_YR: f64 = 10.0;
 /// Magmatic thickening (km/Myr at 5 cm/yr convergence) of a continental arc by cell from the
 /// trench: ≈ 60 km³ per km of margin per Myr, inside the 30–90 of arcs on Earth (Scholl & von
 /// Huene 2009; Jicha & Jagoutz 2015). It follows the square root of the convergence rate,
-/// since that range spans rates of 2–10 cm/yr. The shortening of an Andean margin is in
-/// `RETROARC_PROFILE`.
+/// since that range spans rates of 2–10 cm/yr. `RETROARC_PROFILE` holds only
+/// part of the shortening of an Andean margin.
 const ARC_PROFILE: [f32; 5] = [0.0, 0.03, 0.225, 0.21, 0.08];
 /// Relaxation time (Myr) of an arc's thick crust once subduction beneath it has stopped.
 const RELIC_ARC_MYR: f64 = 45.0;
@@ -497,6 +497,31 @@ const CRATON_SLOW_SHARE: f64 = 0.25;
 const MIN_RMS_SIN: f64 = 0.3;
 /// Outer bound on any plate's equatorial (angular) speed, kept from the pre-R10 kinematics.
 const ANGULAR_CAP_CM_YR: f64 = 11.0;
+
+/// Draws whether one of `sites` (`SimState::initiation_sites`) starts a trench within
+/// `heated_myr` (time step × mantle heat) and which, in proportion to their weights.
+fn pick_site(
+    sites: &[(usize, usize, f64)],
+    heated_myr: f64,
+    key: Key,
+    channel: u64,
+) -> Option<(usize, usize)> {
+    let total: f64 = sites.iter().map(|site| site.2).sum();
+    let chance = 1.0 - math::exp(-INITIATION_RATE * total * heated_myr);
+    if total <= 0.0 || key.unit(0, channel, 0) >= chance {
+        return None;
+    }
+    let pick = key.unit(0, channel + 1, 0) * total;
+    let mut passed = 0.0;
+    sites
+        .iter()
+        .find(|site| {
+            passed += site.2;
+            passed >= pick
+        })
+        .or(sites.last())
+        .map(|&(seed, toward, _)| (seed, toward))
+}
 
 /// Slab negative buoyancy grows with lithosphere thickness, ∝ √age, and saturates.
 fn slab_weight(age_myr: f32) -> f64 {
@@ -888,8 +913,8 @@ impl SimState {
     }
 
     /// A plate cut in two by another plate stops moving as one: the largest piece keeps the
-    /// plate, other pieces of at least `SEVERED_PLATE_AREA` become plates of their own (Cocos
-    /// and Nazca from Farallon), and smaller ones join the neighbor they share most boundary with.
+    /// plate, other pieces of at least `SEVERED_PLATE_AREA` become plates of their own (Nazca
+    /// from Farallon), and smaller ones join the neighbor they share most boundary with.
     fn separate_severed_plates(&mut self, mesh: &SphereMesh) {
         let mut seen = vec![false; mesh.len()];
         let mut pieces: BTreeMap<u16, Vec<(f64, Vec<usize>)>> = BTreeMap::new();
@@ -905,20 +930,24 @@ impl SimState {
             }
             pieces.entry(p).or_default().push((area, cells));
         }
+        let mut crumbs = Vec::new();
         for (p, mut parts) in pieces {
             parts.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1[0].cmp(&b.1[0])));
             for (area, cells) in parts.into_iter().skip(1) {
-                let own_plate =
-                    area >= SEVERED_PLATE_AREA * 4.0 * math::PI && self.alive_plates() < MAX_PLATES;
-                let joins = if own_plate {
-                    Some(self.split_plate(p))
-                } else {
-                    self.main_neighbor(mesh, p, &cells)
-                };
-                if let Some(q) = joins {
+                if area >= SEVERED_PLATE_AREA * 4.0 * math::PI && self.alive_plates() < MAX_PLATES {
+                    let id = self.split_plate(p);
                     for c in cells {
-                        self.plate[c] = q;
+                        self.plate[c] = id;
                     }
+                } else {
+                    crumbs.push((p, cells));
+                }
+            }
+        }
+        for (p, cells) in crumbs {
+            if let Some(neighbor) = self.main_neighbor(mesh, p, &cells) {
+                for c in cells {
+                    self.plate[c] = neighbor;
                 }
             }
         }
@@ -2400,6 +2429,7 @@ impl SimState {
                 beneath_ocean,
             });
             t.slab_km += sum / count * KM_PER_MYR_PER_CM_PER_YR * dt;
+            t.beneath_ocean |= beneath_ocean;
             t.seen_myr = now;
         }
         self.subduction_zones
@@ -2529,6 +2559,30 @@ impl SimState {
                     e.beneath_ocean |= t.beneath_ocean;
                 })
                 .or_insert(t);
+        }
+        self.settle_directions(keep);
+    }
+
+    /// Where merging plates left ocean floor sinking both ways between `plate` and a neighbor,
+    /// the trench with the longer slab keeps its direction.
+    fn settle_directions(&mut self, plate: u16) {
+        let shorter: Vec<(u16, u16)> = self
+            .subduction_zones
+            .iter()
+            .filter(|(k, _)| k.0 == plate || k.1 == plate)
+            .filter(|(k, zone)| {
+                let reverse = (k.1, k.0);
+                zone.beneath_ocean
+                    && self.subduction_zones.get(&reverse).is_some_and(|other| {
+                        other.beneath_ocean && (zone.slab_km, reverse) < (other.slab_km, **k)
+                    })
+            })
+            .map(|(&k, _)| k)
+            .collect();
+        for k in shorter {
+            if let Some(zone) = self.subduction_zones.get_mut(&k) {
+                zone.beneath_ocean = false;
+            }
         }
     }
 
@@ -2759,67 +2813,14 @@ impl SimState {
         // Subduction initiation: old ocean floor founders where the lithosphere is weak, on a
         // plate boundary, at a passive margin or where it abuts younger, more buoyant floor
         // across a fracture zone (Stern 2004).
-        // (Rifting above may have added plates: refresh the per-plate totals.)
-        if changed {
-            stats = self.plate_stats(mesh);
-        }
-        if self.alive_plates() < MAX_PLATES {
-            let sites = self.initiation_sites(mesh, params.radius_km);
-            let total: f64 = sites.iter().map(|s| s.2).sum();
-            let prob = 1.0 - math::exp(-INITIATION_RATE * total * dt * mh);
-            if total > 0.0 && key.unit(0, 70, 0) < prob {
-                let pick = key.unit(0, 71, 0) * total;
-                let mut cum = 0.0;
-                let (seed, toward, _) = sites
-                    .iter()
-                    .copied()
-                    .find(|s| {
-                        cum += s.2;
-                        cum >= pick
-                    })
-                    .unwrap_or(sites[sites.len() - 1]);
-                let p = self.plate[seed] as usize;
-                let sp = mesh.points[seed];
-                let convergence = math::cross(sp, self.founder_direction(mesh, seed, toward));
-                let push = math::scale(convergence, cm(INITIATION_PUSH_CM) * mh);
-                let over = self.plate[toward];
-                let plates = if over as usize != p {
-                    self.plates[p].boost = math::add(self.plates[p].boost, push);
-                    self.plates[p].w = math::add(self.plates[p].w, push);
-                    Some((over, p as u16))
-                } else {
-                    let sinking = self.sinking_side(mesh, seed, toward, p);
-                    let a: f64 = sinking.iter().map(|&c| mesh.area[c]).sum();
-                    let smallest = MIN_FOUNDER_AREA * sphere;
-                    (a > smallest && stats.area[p] - a > smallest).then(|| {
-                        let id = self.split_plate(p as u16);
-                        let sinks = &mut self.plates[id as usize];
-                        sinks.w = math::add(sinks.w, push);
-                        sinks.boost = push;
-                        if !sinking.iter().any(|&c| is_cont(self.crust[c])) {
-                            sinks.born_myr = self.time_myr;
-                            sinks.rift_prior_myr = None;
-                        }
-                        for c in sinking {
-                            self.plate[c] = id;
-                        }
-                        changed = true;
-                        (p as u16, id)
-                    })
-                };
-                if let Some(plates) = plates
-                    && !self.sinks_beneath_ocean(plates.0, plates.1)
-                {
-                    self.start_trench(plates.0, plates.1);
-                    let (lat, lon) = math::to_lat_lon(sp);
-                    self.events.push(TectonicEvent {
-                        time_myr: self.time_myr + dt,
-                        kind: EventKind::SubductionStart,
-                        lat,
-                        lon,
-                        plates,
-                    });
-                }
+        let (interior, boundary): (Vec<_>, Vec<_>) = self
+            .initiation_sites(mesh, params.radius_km)
+            .into_iter()
+            .partition(|&(c, toward, _)| self.plate[c] == self.plate[toward]);
+        for (channel, sites) in [(70, boundary), (72, interior)] {
+            let site = pick_site(&sites, dt * mh, key, channel);
+            if let Some((seed, toward)) = site.filter(|_| self.alive_plates() < MAX_PLATES) {
+                changed |= self.initiate_subduction(mesh, params, seed, toward);
             }
         }
 
@@ -3011,6 +3012,63 @@ impl SimState {
         self.flood_where(mesh, seed, p, std::f64::consts::PI, |c| sinks[c])
     }
 
+    /// Starts a trench at weak-zone cell `seed`, sinking toward neighbor cell `toward`, and pushes
+    /// it shut. On a plate boundary no plate is split; inside a plate everything behind the trench
+    /// becomes the sinking plate, unless either side would be too small. Returns whether a plate
+    /// was split.
+    fn initiate_subduction(
+        &mut self,
+        mesh: &SphereMesh,
+        params: &SimParams,
+        seed: usize,
+        toward: usize,
+    ) -> bool {
+        let (p, over) = (self.plate[seed], self.plate[toward]);
+        let point = mesh.points[seed];
+        let axis = math::cross(point, self.founder_direction(mesh, seed, toward));
+        let speed = cm_per_yr_to_rad_per_myr(INITIATION_PUSH_CM, params.radius_km);
+        let push = math::scale(axis, speed * params.mantle_heat);
+        let split = over == p;
+        let sinks = if split {
+            let sinking = self.sinking_side(mesh, seed, toward, p as usize);
+            let area = |cells: &mut dyn Iterator<Item = usize>| -> f64 {
+                cells.map(|c| mesh.area[c]).sum()
+            };
+            let behind = area(&mut sinking.iter().copied());
+            let whole = area(&mut (0..mesh.len()).filter(|&c| self.plate[c] == p));
+            let smallest = MIN_FOUNDER_AREA * 4.0 * math::PI;
+            if behind <= smallest || whole - behind <= smallest {
+                return false;
+            }
+            let id = self.split_plate(p);
+            let plate = &mut self.plates[id as usize];
+            plate.boost = [0.0; 3];
+            if !sinking.iter().any(|&c| is_cont(self.crust[c])) {
+                plate.born_myr = self.time_myr;
+                plate.rift_prior_myr = None;
+            }
+            for c in sinking {
+                self.plate[c] = id;
+            }
+            id
+        } else {
+            p
+        };
+        let plate = &mut self.plates[sinks as usize];
+        plate.w = math::add(plate.w, push);
+        plate.boost = math::add(plate.boost, push);
+        self.start_trench(over, sinks);
+        let (lat, lon) = math::to_lat_lon(point);
+        self.events.push(TectonicEvent {
+            time_myr: self.time_myr + params.dt,
+            kind: EventKind::SubductionStart,
+            lat,
+            lon,
+            plates: (over, sinks),
+        });
+        split
+    }
+
     /// Starts a trench where ocean floor of `sub` sinks beneath ocean floor of `over`. A
     /// trench of the opposite direction lives on only along continental margins, as the Pacific
     /// sinks under North Island while Australia sinks under the Pacific south of New Zealand.
@@ -3059,6 +3117,9 @@ impl SimState {
                         self.is_weaker(c, nb) && (!is_cont(self.crust[nb]) || self.plate[nb] == p)
                     })?;
                 let over = self.plate[toward];
+                if self.sinks_beneath_ocean(over, p) {
+                    return None;
+                }
                 let length = math::sqrt(mesh.area[c]) * radius_km / 1000.0;
                 let excess = (f64::from(age) - t0) / FOUNDER_AGE_SCALE_MYR;
                 let weakness = if over == p { INTRAPLATE_WEAKNESS } else { 1.0 };
@@ -4990,5 +5051,162 @@ mod tests {
         );
         assert_eq!(st.plate[crumb as usize], 1);
         assert_eq!(st.alive_plates(), 3);
+    }
+
+    /// Two oceanic plates at rest: plate 1, north of the equator, `age_myr` old, and plate 0,
+    /// 50 Myr younger.
+    fn old_plate_beside_a_younger_one(mesh: &SphereMesh, age_myr: f32) -> SimState {
+        let mut st = fractured_basin(mesh, age_myr);
+        for c in 0..mesh.len() {
+            st.plate[c] = u16::from(mesh.points[c][2] > 0.0);
+        }
+        st.plates[1].alive = true;
+        st.resample();
+        st
+    }
+
+    #[test]
+    fn old_floor_starts_a_trench_more_easily_on_a_plate_boundary_than_inside_a_plate() {
+        let mesh = draft_mesh();
+        let radius_km = params_with_step(2.0).radius_km;
+        let weight = |st: &SimState| -> f64 {
+            st.initiation_sites(&mesh, radius_km)
+                .iter()
+                .map(|site| site.2)
+                .sum()
+        };
+        let inside = weight(&fractured_basin(&mesh, 200.0));
+        let on_boundary = weight(&old_plate_beside_a_younger_one(&mesh, 200.0));
+        assert!((on_boundary / inside - 50.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_boundary_start_pushes_the_old_plate_once_and_splits_nothing() {
+        let mesh = draft_mesh();
+        let params = params_with_step(2.0);
+        let mut st = old_plate_beside_a_younger_one(&mesh, 200.0);
+        let key = Key::from_seed("boundary");
+        let start = first_trench(&mesh, &mut st, &params, key, 400.0).unwrap();
+        assert_eq!(start.plates, (0, 1));
+        assert_eq!(st.alive_plates(), 2);
+        let pushed = st.plates[1].w;
+        let push_cm = rad_per_myr_to_cm_per_yr(math::len(pushed), params.radius_km);
+        assert!((push_cm - 1.5).abs() < 0.1, "pushed at {push_cm} cm/yr");
+        let info = classify_boundaries(&mesh, &st, params.radius_km);
+        assert!(
+            (0..mesh.len()).any(|c| st.plate[c] == 1 && info.kind[c] == Boundary::Subduction as u8)
+        );
+
+        assert!(st.initiation_sites(&mesh, params.radius_km).is_empty());
+        let girdle = st.landmass_girdle(&mesh, params.radius_km);
+        for step in 0..200 {
+            st.plate_events(&mesh, &params, key.child(1000 + step), &girdle);
+        }
+        assert_eq!(st.plates[1].w, pushed, "a running trench is pushed again");
+        assert_eq!(st.events.len(), 1);
+    }
+
+    #[test]
+    fn a_continental_margin_keeps_its_trench_where_the_ocean_floor_sinks_the_other_way() {
+        let mesh = draft_mesh();
+        let params = params_with_step(2.0);
+        let mut st = two_plate_ocean(&mesh, 0.0, 5.0);
+        let (side, _) = convergence(&mesh, &st, &params);
+        for c in 0..mesh.len() {
+            if st.plate[c] == 0 && mesh.points[c][0] > 0.0 && mesh.points[c][1] * side > 0.0 {
+                st.crust[c] = CrustType::Continental as u8;
+                st.thick[c] = 38.0;
+            }
+        }
+        st.step = 1;
+        st.subduction_zones.clear();
+        st.start_trench(1, 0);
+        interact_for(&mesh, &mut st, &params, 20.0, |_| {});
+        let (margin, ocean) = (st.subduction_zones[&(0, 1)], st.subduction_zones[&(1, 0)]);
+        assert!(
+            margin.slab_km > 400.0 && !margin.beneath_ocean,
+            "{margin:?}"
+        );
+        assert!(ocean.slab_km > 400.0 && ocean.beneath_ocean, "{ocean:?}");
+    }
+
+    #[test]
+    fn merging_plates_leave_one_sinking_direction_that_of_the_longer_slab() {
+        let mesh = draft_mesh();
+        for (first_km, second_km, stays) in [(900.0, 300.0, (0, 1)), (300.0, 900.0, (1, 0))] {
+            let mut st = two_plate_ocean(&mesh, 0.0, 5.0);
+            st.plates[2].alive = true;
+            st.subduction_zones.clear();
+            for (pair, slab_km) in [((0, 1), first_km), ((1, 2), second_km)] {
+                let zone = SubductionZone {
+                    slab_km,
+                    seen_myr: 0.0,
+                    beneath_ocean: true,
+                };
+                st.subduction_zones.insert(pair, zone);
+            }
+            st.merge_plate(2, 0);
+            let directions: Vec<(u16, u16)> = st
+                .subduction_zones
+                .iter()
+                .filter(|(_, zone)| zone.beneath_ocean)
+                .map(|(&pair, _)| pair)
+                .collect();
+            assert_eq!(directions, [stays]);
+            assert_eq!(st.subduction_zones.len(), 2);
+        }
+    }
+
+    #[test]
+    fn a_margin_trench_left_alone_on_its_boundary_sets_the_direction() {
+        let mesh = draft_mesh();
+        let params = params_with_step(2.0);
+        let mut st = ocean_ocean_subduction(&mesh, 5.0);
+        let zone = SubductionZone {
+            slab_km: 500.0,
+            seen_myr: 0.0,
+            beneath_ocean: false,
+        };
+        st.subduction_zones.clear();
+        st.subduction_zones.insert((0, 1), zone);
+        st.interact(&mesh, &params, Key::from_seed("alone"));
+        assert!(st.subduction_zones[&(0, 1)].beneath_ocean);
+    }
+
+    #[test]
+    fn severed_pieces_the_size_of_nazca_become_plates_and_their_crumbs_follow() {
+        let mesh = draft_mesh();
+        let params = params_with_step(2.0);
+        let share_south_of = |z: f64| (1.0 + z) / 2.0;
+        let (nazca, crumb) = (-0.94, 0.99);
+        assert!((share_south_of(nazca) - 0.03).abs() < 1e-9);
+        let mut st = two_plate_ocean(&mesh, 0.0, 0.0);
+        for c in 0..mesh.len() {
+            let north = mesh.points[c][2];
+            st.plate[c] = u16::from((nazca..0.0).contains(&north) || (0.9..crumb).contains(&north));
+        }
+        st.target_plates = 1;
+        st.age.fill(50.0);
+        st.resample();
+        for step in 0..RESAMPLE_EVERY {
+            assert_eq!(st.step, u64::from(step));
+            st.step(&mesh, &params, Key::from_seed("severed"));
+        }
+        let plate_at = |z: f64| st.plate[mesh.nearest([0.0, 0.0, z], None) as usize];
+        let middle = st.plate[mesh.nearest([0.9, 0.0, 0.43], None) as usize];
+        assert_ne!(
+            plate_at(-1.0),
+            middle,
+            "the severed piece still moves along"
+        );
+        assert_ne!(
+            plate_at(-1.0),
+            st.plate[mesh.nearest([1.0, 0.0, -0.3], None) as usize]
+        );
+        assert_eq!(
+            plate_at(1.0),
+            st.plate[mesh.nearest([0.3, 0.0, 0.95], None) as usize],
+            "a crumb stays a plate of its own"
+        );
     }
 }

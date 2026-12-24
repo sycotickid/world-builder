@@ -5,7 +5,7 @@ re-blessed. Design note, overlap list and numbers: `docs/research/r25-subduction
 
 ## What
 - `tectonics/sim.rs::initiation_sites` and `plate_events` replace the old passive-margin rule: old ocean
-  floor founders at weak zones, mostly on plate boundaries, at a rate that follows its extent and
+  floor founders at weak zones, on plate boundaries and inside plates, at a rate that follows its extent and
   the cube of its excess age.
 - `sinking_side` splits the plate along the new trench; continents behind it sink with the plate.
 - `SimState::subduction_zones` records slab length per (overriding, subducting) plate pair. It sets arc
