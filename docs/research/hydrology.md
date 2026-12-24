@@ -12,7 +12,8 @@ detail 4 km → 1 km → 250 m).
 
 Phase F hydrology (SPEC §6.7, `hydro/`):
 - Priority-Flood depressions, judged by water balance: open lakes spill, endorheic lakes
-  balance inflow against evaporation, and small remnants become playas. Outlets are breached
+  balance inflow against evaporation, and small remnants become playas. Each low of a closed
+  basin has its own balance and spills into the next only when full. Outlets are breached
   unless the lake is structurally protected. The target is 1–3 % of land in lakes.
 - Rivers use single-flow steepest descent. Wetness uses MFD.
 - Runoff is P − ET from Thornthwaite PET with a soil bucket and snow pack (`hydro/water.rs`),
@@ -96,6 +97,17 @@ Most of it is in arid Central Asia, Sahara/Arabia, Australia, the Altiplano and 
 Basin. It lost ≈ 106 Gt/yr of water storage over 2002–2016 (Wang et al. 2018). Endorheic
 regions are a large part of Australasia, Asia and Africa, and leaving them out explains some
 differences between continental discharge estimates (Syed et al. 2009).
+
+**Nested lows.** Closed basins are rarely one bowl. The Great Basin (about 200,000 square
+miles, draining internally) is made up of many small basins between ranges, each with its own
+drain: Great Salt Lake, Pyramid Lake and the Humboldt Sink are three (NPS). Lows spill into one
+another only when wet enough. In the Pleistocene the Owens River filled a chain, Owens → China →
+Searles → Panamint → Death Valley, and the number of lakes in the chain and the size of the last
+one followed the balance of runoff against the evaporation of all lakes above it; China and
+Searles merged into one lake at high water. Whether Panamint overflowed into Death Valley after
+about 135–150 ka is disputed. *Read as search summaries and abstracts only; the USGS, GSA and
+Bacon et al. (2020) texts could not be opened.* The engine follows the same rule since 0.16.15
+(SPEC §6.7), with the depression hierarchy of Barnes et al. (2020, 2021; abstracts only).
 
 ### 2.6 Water balance, runoff ratio and Budyko
 
@@ -357,6 +369,8 @@ differences between continental discharge estimates (Syed et al. 2009).
 - Downing, J.A., Prairie, Y.T., Cole, J.J., et al. (2006). The global abundance and size distribution of lakes, ponds, and impoundments. *Limnol. Oceanogr.* 51, 2388–2397. https://doi.org/10.4319/lo.2006.51.5.2388
 - Fluet-Chouinard, E., Stocker, B.D., Zhang, Z., et al. (2023). Extensive global wetland loss over the past three centuries. *Nature* 614, 281–286. https://doi.org/10.1038/s41586-022-05572-6
 - Frasson, R.P.M., Pavelsky, T.M., Fonstad, M.A., et al. (2019). Global relationships between river width, slope, catchment area, meander wavelength, sinuosity, and discharge. *Geophys. Res. Lett.* 46, 3252–3262. https://doi.org/10.1029/2019GL082027
+- Bacon, S.N., et al. (2020). Late Pleistocene Owens Lake overflow (not opened, search summary only). https://eprints.whiterose.ac.uk/161025/
+- Barnes, R., Callaghan, K.L., Wickert, A.D. (2021). Computing water flow through complex landscapes – Part 3: Fill–Spill–Merge: flow routing in depression hierarchies. *Earth Surface Dynamics* 9, 105–121 (abstract only). https://esurf.copernicus.org/articles/9/105/2021/
 - Gleeson, T., Befus, K.M., Jasechko, S., Luijendijk, E., Cardenas, M.B. (2016). The global volume and distribution of modern groundwater. *Nature Geoscience* 9, 161–167. https://doi.org/10.1038/ngeo2590
 - He, C., Braun, J., Tang, H., et al. (2024). Drainage divide migration and implications for climate and biodiversity. *Nature Reviews Earth & Environment* 5, 177–192. https://doi.org/10.1038/s43017-023-00511-z
 - Leopold, L.B., Maddock, T. (1953). The hydraulic geometry of stream channels and some physiographic implications. USGS Prof. Paper 252. https://doi.org/10.3133/pp252
@@ -364,6 +378,7 @@ differences between continental discharge estimates (Syed et al. 2009).
 - Leopold, L.B., Wolman, M.G. (1960). River meanders. *GSA Bulletin* 71, 769–793. https://pubs.usgs.gov/publication/70185557
 - Messager, M.L., Lehner, B., Grill, G., Nedeva, I., Schmitt, O. (2016). Estimating the volume and age of water stored in global lakes using a geo-statistical approach. *Nature Communications* 7, 13603. https://doi.org/10.1038/ncomms13603
 - Nardi, F., Annis, A., Di Baldassarre, G., Vivoni, E.R., Grimaldi, S. (2019). GFPLAIN250m, a global high-resolution dataset of Earth's floodplains. *Scientific Data* 6, 180309. https://doi.org/10.1038/sdata.2018.309
+- National Park Service. The Great Basin (search summary only). https://nps.gov/grba/planyourvisit/the-great-basin.htm
 - Rigon, R., Rodriguez-Iturbe, I., Maritan, A., Giacometti, A., Tarboton, D.G., Rinaldo, A. (1996). On Hack's law. *Water Resour. Res.* 32, 3367–3374. https://doi.org/10.1029/96WR02397
 - Sangireddy, H., Carothers, R.A., Stark, C.P., Passalacqua, P. (2016). Controls of climate, topography, vegetation, and lithology on drainage density extracted from high resolution topography data. *J. Hydrology* (US basins). Record: https://pmc.ncbi.nlm.nih.gov/articles/PMC5216664
 - Syed, T.H., Famiglietti, J.S., Chambers, D.P. (2009). GRACE-based estimates of terrestrial freshwater discharge from basin to continental scales. *J. Hydrometeorology* 10, 22–40. https://doi.org/10.1175/2008JHM993.1

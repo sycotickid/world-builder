@@ -293,3 +293,341 @@ fn breaching_is_idempotent() {
         "lake area {before:.0} -> {after:.0} km²"
     );
 }
+
+/// A round island with one closed basin holding two lows side by side: a shallow western
+/// one and a deep eastern one, `SILL` m high between them and `RIM` m around them.
+mod two_lows {
+    use super::*;
+    use crate::math;
+    use crate::mesh::SphereMesh;
+    use std::sync::Arc;
+
+    const SILL: f64 = 400.0;
+    const RIM: f64 = 900.0;
+    const WEST_BED: f64 = 300.0;
+    const EAST_BED: f64 = 100.0;
+
+    struct Basin {
+        world: World,
+        h: Vec<f64>,
+        west: Vec<usize>,
+        east: Vec<usize>,
+    }
+
+    fn basin() -> Basin {
+        let mesh = Arc::new(SphereMesh::build(
+            20_000,
+            crate::rng::Key::from_seed("two-lows"),
+            0.5,
+            1,
+        ));
+        let km = |p, lon: f64| math::angle(p, math::from_lat_lon(0.0, lon)) * 6371.0;
+        let (mut west, mut east) = (Vec::new(), Vec::new());
+        let h: Vec<f64> = (0..mesh.len())
+            .map(|c| {
+                let p = mesh.points[c];
+                let (w, e) = (km(p, -8.0), km(p, 8.0));
+                let side = w.min(e) / 890.0;
+                let bed = if w < e { WEST_BED } else { EAST_BED };
+                let bowl = bed + (SILL - bed) * side * side;
+                if side < 1.4 {
+                    if w < e {
+                        west.push(c)
+                    } else {
+                        east.push(c)
+                    }
+                    f64::from(bowl as f32)
+                } else {
+                    f64::from((RIM - 1000.0 * (side - 2.0).max(0.0)) as f32)
+                }
+            })
+            .collect();
+        let world = World::new(
+            WorldConfig::default(),
+            mesh,
+            h.iter().map(|&v| v as f32).collect(),
+        );
+        Basin {
+            world,
+            h,
+            west,
+            east,
+        }
+    }
+
+    fn water_of(b: &Basin, west_runoff: f32, east_runoff: f32, evaporation: f32) -> water::Water {
+        let n = b.h.len();
+        let mut runoff_mm = vec![0.0; n];
+        for &c in &b.west {
+            runoff_mm[c] = west_runoff;
+        }
+        for &c in &b.east {
+            runoff_mm[c] = east_runoff;
+        }
+        water::Water {
+            precip_mm: runoff_mm.clone(),
+            runoff_mm,
+            lake_evap_mm: vec![evaporation; n],
+            temp_ann: vec![20.0; n],
+        }
+    }
+
+    fn route(b: &Basin, west_runoff: f32, east_runoff: f32, evaporation: f32) -> lakes::Routed {
+        let water = water_of(b, west_runoff, east_runoff, evaporation);
+        let nd = flow::neighbor_dists(&b.world.mesh, b.world.radius_km() * 1000.0);
+        lakes::route(&b.world, &b.h, &water, &nd)
+    }
+
+    fn supply(b: &Basin, cells: &[usize], runoff: f32) -> f64 {
+        cells
+            .iter()
+            .map(|&c| water::mm_to_m3s(f64::from(runoff), b.world.cell_area_km2(c)))
+            .sum()
+    }
+
+    /// Lake holding the deepest cell of a low.
+    fn lake_of<'a>(b: &Basin, r: &'a lakes::Routed, low: &[usize]) -> &'a Lake {
+        let pit = *low
+            .iter()
+            .min_by(|&&a, &&c| b.h[a].total_cmp(&b.h[c]))
+            .unwrap();
+        assert_ne!(r.lake[pit], 0, "low without a lake");
+        &r.lakes[r.lake[pit] as usize - 1]
+    }
+
+    /// Inflows and outflows balance, and what stays is what the lakes evaporate beyond
+    /// the rain on them, to within the last cell each closed lake takes.
+    fn assert_water_conserved(b: &Basin, r: &lakes::Routed, supplied: f64) {
+        let kept: f64 = r
+            .lakes
+            .iter()
+            .map(|l| f64::from(l.inflow_m3s) - f64::from(l.outflow_m3s))
+            .sum();
+        assert!(
+            (kept - supplied).abs() < 1e-4 * supplied,
+            "lakes keep {kept} of {supplied} m³/s"
+        );
+        for l in r.lakes.iter().filter(|l| !l.endorheic) {
+            let balance: f64 = (0..b.h.len())
+                .filter(|&c| r.lake[c] == l.id)
+                .map(|c| r.local_m3s[c])
+                .sum::<f64>();
+            let kept = f64::from(l.inflow_m3s - l.outflow_m3s);
+            assert!(
+                balance <= 0.0 && -balance <= kept * 1.001,
+                "{balance} {kept}"
+            );
+        }
+    }
+
+    /// A closed lake stands at least 0.5 m deep, so its shore may lie that much lower.
+    fn assert_no_climb(b: &Basin, r: &lakes::Routed) {
+        let climb = worst_climb(&b.world.mesh, &b.h, &r.flow_to, &r.lake, &r.lake_level);
+        assert!(climb <= 0.5, "water climbs {climb} m");
+    }
+
+    #[test]
+    fn dry_lows_keep_their_own_lakes() {
+        let b = basin();
+        let r = route(&b, 20.0, 20.0, 1500.0);
+        assert_eq!(r.lakes.len(), 2);
+        let (west, east) = (lake_of(&b, &r, &b.west), lake_of(&b, &r, &b.east));
+        assert_ne!(west.id, east.id);
+        assert!(west.endorheic && east.endorheic);
+        assert!(f64::from(west.level) < SILL - 20.0 && f64::from(east.level) < SILL - 20.0);
+        // Each low gathers its own side (cells on the divide may go either way).
+        for (lake, low) in [(west, &b.west), (east, &b.east)] {
+            let own = supply(&b, low, 20.0);
+            assert!((f64::from(lake.inflow_m3s) - own).abs() < 0.05 * own);
+        }
+        assert_water_conserved(
+            &b,
+            &r,
+            supply(&b, &b.west, 20.0) + supply(&b, &b.east, 20.0),
+        );
+        assert_no_climb(&b, &r);
+    }
+
+    #[test]
+    fn a_full_low_spills_into_the_next() {
+        let b = basin();
+        let r = route(&b, 1000.0, 20.0, 1500.0);
+        assert_eq!(r.lakes.len(), 2);
+        let (west, east) = (lake_of(&b, &r, &b.west), lake_of(&b, &r, &b.east));
+        assert!(!west.endorheic && !west.salt && east.endorheic);
+        assert_eq!(f64::from(west.level), b.h[west.outlet as usize]);
+        assert!((f64::from(west.level) - SILL).abs() < 30.0);
+        // The spill reaches the eastern lake on top of that low's own runoff.
+        assert!(east.inflow_m3s > west.outflow_m3s && west.outflow_m3s > 0.5 * east.inflow_m3s);
+        assert_water_conserved(
+            &b,
+            &r,
+            supply(&b, &b.west, 1000.0) + supply(&b, &b.east, 20.0),
+        );
+        assert_no_climb(&b, &r);
+    }
+
+    #[test]
+    fn a_spill_cuts_its_sill_down_to_the_next_lake_at_most() {
+        let mut b = basin();
+        let r = route(&b, 1000.0, 20.0, 1500.0);
+        let (west, east) = (lake_of(&b, &r, &b.west), lake_of(&b, &r, &b.east));
+        let (sill, level) = (west.outlet as usize, f64::from(east.level));
+        let before = b.h[sill];
+        let mut h = b.h.clone();
+        let water = water_of(&b, 1000.0, 20.0, 1500.0);
+        assert_eq!(breach::carve(&b.world, &mut h, &water, &r), 1);
+        assert!(h[sill] < before - 10.0 && h[sill] >= level);
+        assert!(
+            (0..h.len()).all(|c| r.lake[c] != east.id || h[c] == b.h[c]),
+            "the next lake's bed is left alone"
+        );
+        b.h = h;
+        let r = route(&b, 1000.0, 20.0, 1500.0);
+        let supplied = supply(&b, &b.west, 1000.0) + supply(&b, &b.east, 20.0);
+        assert_water_conserved(&b, &r, supplied);
+        assert_no_climb(&b, &r);
+    }
+
+    #[test]
+    fn two_full_lows_merge_below_the_rim() {
+        let b = basin();
+        let r = route(&b, 1000.0, 1000.0, 1500.0);
+        let (west, east) = (lake_of(&b, &r, &b.west), lake_of(&b, &r, &b.east));
+        assert_eq!((west.id, r.lakes.len()), (east.id, 1));
+        assert!(west.endorheic);
+        assert!(f64::from(west.level) > SILL && f64::from(west.level) < RIM);
+        assert_water_conserved(
+            &b,
+            &r,
+            supply(&b, &b.west, 1000.0) + supply(&b, &b.east, 1000.0),
+        );
+        assert_no_climb(&b, &r);
+    }
+}
+
+/// Largest height (m) any water regains on its way down the flow graph, on the water
+/// surface (lake level on lakes).
+fn worst_climb(
+    mesh: &crate::mesh::SphereMesh,
+    h: &[f64],
+    flow_to: &[u32],
+    lake: &[u32],
+    lake_level: &[f32],
+) -> f64 {
+    let surface = |c: usize| {
+        if lake[c] != 0 {
+            f64::from(lake_level[c])
+        } else {
+            h[c]
+        }
+    };
+    let mut lowest: Vec<f64> = (0..mesh.len()).map(surface).collect();
+    let mut worst = 0.0f64;
+    for c in flow::upstream_order(flow_to) {
+        let c = c as usize;
+        let r = flow_to[c];
+        if h[c] < 0.0 || r == NO_FLOW || h[r as usize] < 0.0 {
+            continue;
+        }
+        worst = worst.max(surface(r as usize) - lowest[c]);
+        lowest[r as usize] = lowest[r as usize].min(lowest[c]);
+    }
+    worst
+}
+
+#[test]
+fn no_river_climbs_on_generated_worlds() {
+    for seed in ["cedar", "larch", "tarn", "bolson"] {
+        let cfg = WorldConfig {
+            quality: Quality::Draft,
+            seed: seed.into(),
+            ..Default::default()
+        };
+        let mut history = crate::history::History::new(&cfg);
+        let end = cfg.timeline.duration_myr;
+        history.run(0, end, &Ctx::silent()).unwrap();
+        let mut w = history.finish_terrain(0, end, &cfg);
+        w.climate = Some(crate::climate::simulate(&w, &Ctx::silent()).unwrap());
+        simulate(&mut w, &Ctx::silent()).unwrap();
+        let hy = w.hydro.as_ref().unwrap();
+        let h: Vec<f64> = w.elevation.iter().map(|&e| f64::from(e)).collect();
+        let climb = worst_climb(&w.mesh, &h, &hy.flow_to, &hy.lake, &hy.lake_level);
+        eprintln!("{seed}: worst climb {climb:.1} m");
+        // Hollows too shallow for a lake are crossed.
+        assert!(climb < 5.01, "{seed}: water climbs {climb:.1} m");
+        assert_eq!(flow::upstream_order(&hy.flow_to).len(), w.mesh.len());
+    }
+}
+
+/// Follows the runoff down the flow graph and checks that every lake receives the inflow
+/// its balance was made with.
+fn assert_lakes_get_their_inflow(world: &World, water: &water::Water, r: &lakes::Routed) {
+    let n = world.mesh.len();
+    let mut flow: Vec<f64> = (0..n)
+        .map(|c| water::mm_to_m3s(f64::from(water.runoff_mm[c]), world.cell_area_km2(c)))
+        .collect();
+    let mut inflow = vec![0.0; r.lakes.len()];
+    let up = flow::upstream_order(&r.flow_to);
+    assert_eq!(up.len(), n, "flow graph has a cycle");
+    for c in up {
+        let c = c as usize;
+        let to = r.flow_to[c];
+        let mut passed = flow[c];
+        if r.lake[c] != 0 {
+            let id = r.lake[c] as usize - 1;
+            inflow[id] += passed;
+            let leaves = to != NO_FLOW && r.lake[to as usize] != r.lake[c];
+            passed = if leaves {
+                f64::from(r.lakes[id].outflow_m3s)
+            } else {
+                0.0
+            };
+        }
+        if to != NO_FLOW {
+            flow[to as usize] += passed;
+        }
+    }
+    for (lake, got) in r.lakes.iter().zip(inflow) {
+        let stated = f64::from(lake.inflow_m3s);
+        assert!(
+            (stated - got).abs() <= 1e-3 * stated.max(1.0),
+            "lake {} receives {got} m³/s, balanced for {stated}",
+            lake.id
+        );
+    }
+}
+
+#[test]
+fn closed_basins_balance_on_rough_and_level_ground() {
+    let w = base();
+    let n = w.mesh.len();
+    let nd = flow::neighbor_dists(&w.mesh, w.radius_km() * 1000.0);
+    // Rough ground, and ground in 40 m steps (many equal heights, sills and flats).
+    for step in [0.0, 40.0] {
+        let h: Vec<f64> = (0..n)
+            .map(|c| {
+                let e = f64::from(w.elevation[c]);
+                let v = if step > 0.0 {
+                    (e / step).round() * step
+                } else {
+                    e
+                };
+                f64::from(v as f32)
+            })
+            .collect();
+        for evaporation in [600.0, 1500.0, 4000.0] {
+            let mut water = water::balance(&w, &h, &w.elevation);
+            water.lake_evap_mm = vec![evaporation; n];
+            let r = lakes::route(&w, &h, &water, &nd);
+            assert_lakes_get_their_inflow(&w, &water, &r);
+            let climb = worst_climb(&w.mesh, &h, &r.flow_to, &r.lake, &r.lake_level);
+            assert!(climb < 5.01, "water climbs {climb:.1} m");
+            for c in 0..n {
+                assert!(r.lake[c] == 0 || f64::from(r.lake_level[c]) > h[c]);
+                let sink = h[c] >= 0.0 && r.flow_to[c] == NO_FLOW;
+                assert!(!sink || r.lakes[r.lake[c] as usize - 1].endorheic);
+            }
+        }
+    }
+}

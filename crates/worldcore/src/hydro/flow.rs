@@ -36,23 +36,36 @@ pub(super) fn steepest(
             if is_base(c) {
                 return c as u32;
             }
-            let off = mesh.off[c] as usize;
-            let mut best = c as u32;
-            let mut best_s = 0.0f64;
-            for (k, &j) in mesh.neighbors(c).iter().enumerate() {
-                let dz = surf[c] - surf[j as usize];
-                if dz <= 0.0 {
-                    continue;
-                }
-                let s = dz / nd[off + k];
-                if s > best_s || (s == best_s && best != c as u32 && j < best) {
-                    best_s = s;
-                    best = j;
-                }
-            }
-            best
+            steepest_neighbor(mesh, nd, c, surf[c], |j| surf[j]).unwrap_or(c as u32)
         })
         .collect()
+}
+
+/// The neighbour of `c` (at height `from`) with the steepest descent, if any lies strictly
+/// lower. Ties break by lower cell id.
+#[inline]
+pub(super) fn steepest_neighbor(
+    mesh: &SphereMesh,
+    nd: &[f64],
+    c: usize,
+    from: f64,
+    height: impl Fn(usize) -> f64,
+) -> Option<u32> {
+    let off = mesh.off[c] as usize;
+    let mut best = None;
+    let mut best_s = 0.0f64;
+    for (k, &j) in mesh.neighbors(c).iter().enumerate() {
+        let dz = from - height(j as usize);
+        if dz <= 0.0 {
+            continue;
+        }
+        let s = dz / nd[off + k];
+        if s > best_s || (s == best_s && best.is_some_and(|b| j < b)) {
+            best_s = s;
+            best = Some(j);
+        }
+    }
+    best
 }
 
 /// [`steepest`] plus the distance (m) to the chosen receiver (0 for self-receivers).

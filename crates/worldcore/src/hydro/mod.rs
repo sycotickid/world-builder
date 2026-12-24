@@ -10,7 +10,9 @@
 //!    (fans, floodplains, deltas).
 //! 3. Depressions and lakes (`lakes`): Priority-Flood (Barnes 2014) on the final surface;
 //!    each depression's water balance decides between an open lake (filled to the spill
-//!    point) and an endorheic lake (level where inflow equals evaporation).
+//!    point) and a closed basin, where every low has its own water balance and holds an
+//!    endorheic lake (level where inflow equals evaporation) or spills into the next low
+//!    (`lows`).
 //!    Outlet incision (`breach`): open lakes cut their outlet down to an equilibrium depth
 //!    that only structure (glacial scour, rift grabens, subsidence) keeps large, and noise
 //!    pits are breached; then the surface is routed again.
@@ -23,6 +25,7 @@ mod erosion;
 mod flood;
 mod flow;
 mod lakes;
+mod lows;
 mod rivers;
 mod water;
 
@@ -35,6 +38,9 @@ use crate::progress::{Ctx, StageResult};
 use crate::world::World;
 
 pub const NO_FLOW: u32 = u32::MAX;
+
+/// Depressions shallower than this (m) are routed through without a lake.
+const MIN_LAKE_DEPTH: f64 = 5.0;
 
 /// Route → carve outlets → re-route rounds (nested basins emerge after the first cut).
 const BREACH_PASSES: usize = 3;

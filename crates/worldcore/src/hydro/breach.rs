@@ -96,6 +96,19 @@ fn protection(world: &World, water: &Water, members: &[u32]) -> (f64, f64) {
     best
 }
 
+/// Level (m) of the first lake that water leaving through `outlet` reaches.
+fn next_lake_level(r: &Routed, outlet: u32) -> f64 {
+    let mut c = outlet;
+    while c != NO_FLOW && r.lake[c as usize] == 0 {
+        c = r.flow_to[c as usize];
+    }
+    if c == NO_FLOW {
+        f64::NEG_INFINITY
+    } else {
+        f64::from(r.lake_level[c as usize])
+    }
+}
+
 /// Lowers lake outlets in `h` to their equilibrium depth (see the module docs). Returns
 /// the number of lakes carved; `h` keeps f32-representable values.
 pub(super) fn carve(world: &World, h: &mut [f64], water: &Water, r: &Routed) -> usize {
@@ -109,7 +122,7 @@ pub(super) fn carve(world: &World, h: &mut [f64], water: &Water, r: &Routed) -> 
         let (p, kept) = protection(world, water, &s.members);
         let mut level = if lake.endorheic {
             // Closed lakes sit below their sill; only noise pits are breached.
-            if !pit || depth >= PIT_DEPTH || p > 0.0 {
+            if s.nested || !pit || depth >= PIT_DEPTH || p > 0.0 {
                 continue;
             }
             bed
@@ -128,6 +141,13 @@ pub(super) fn carve(world: &World, h: &mut [f64], water: &Water, r: &Routed) -> 
         if level - bed < MIN_KEEP {
             level = bed;
         }
+        if s.nested {
+            // The next lake down is the base level of the outlet.
+            level = level.max(next_lake_level(r, lake.outlet));
+            if level >= s.spill_level - 0.5 {
+                continue;
+            }
+        }
         carved += 1;
         for &m in &s.members {
             site_of[m as usize] = i as u32;
@@ -139,7 +159,12 @@ pub(super) fn carve(world: &World, h: &mut [f64], water: &Water, r: &Routed) -> 
         let mut started = false;
         for _ in 0..n {
             let inside = site_of[c] == i as u32;
-            if !inside && (h[c] < 0.0 || r.filled[c] < cur) {
+            let below = if s.nested {
+                r.lake[c] != 0 || h[c] < cur
+            } else {
+                h[c] < 0.0 || r.filled[c] < cur
+            };
+            if !inside && below {
                 break;
             }
             if h[c] > cur {
@@ -149,7 +174,11 @@ pub(super) fn carve(world: &World, h: &mut [f64], water: &Water, r: &Routed) -> 
             if started {
                 cur -= STEP;
             }
-            let next = r.open_rcv[c];
+            let next = if s.nested {
+                r.flow_to[c]
+            } else {
+                r.open_rcv[c]
+            };
             if next == NO_FLOW || next as usize == c {
                 break;
             }

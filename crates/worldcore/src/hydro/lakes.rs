@@ -4,19 +4,18 @@
 //! bed; all of them share one spill level. Every depression first drains through its
 //! spill point (open routing). Depressions are then visited in upstream-to-downstream
 //! order, so each sees the surplus of the lakes above it: if the inflow covers the
-//! evaporation of the full lake it becomes an open lake, otherwise an endorheic lake
-//! whose level balances inflow and evaporation, and its catchment is re-routed into it.
+//! evaporation of the full lake it becomes an open lake. Otherwise it stays closed, and
+//! each of its lows holds its own lake, spilling into the next low only when full (`lows`).
 
-use std::collections::{BinaryHeap, VecDeque};
+use std::collections::VecDeque;
 
-use super::flood::{self, Entry};
+use super::flood;
 use super::flow;
+use super::lows::{self, ClosedBasin};
 use super::water::{Water, mm_to_m3s};
-use super::{Lake, NO_FLOW};
+use super::{Lake, MIN_LAKE_DEPTH, NO_FLOW};
 use crate::world::World;
 
-/// Depressions shallower than this (m) are routed through without a lake.
-const MIN_LAKE_DEPTH: f64 = 5.0;
 const EPS: f64 = 1e-4;
 
 pub(super) struct Routed {
@@ -41,6 +40,8 @@ pub(super) struct Site {
     pub pit: usize,
     /// Spill level of the full depression (m).
     pub spill_level: f64,
+    /// A low inside a closed depression, spilling into another low of it.
+    pub nested: bool,
 }
 
 struct Depression {
@@ -158,21 +159,21 @@ pub(super) fn route(world: &World, h: &[f64], water: &Water, nd: &[f64]) -> Rout
     let mut lake = vec![0u32; n];
     let mut lake_level = vec![0.0f32; n];
     let mut lakes: Vec<Lake> = Vec::new();
-    let mut endorheic: Vec<(usize, u32)> = Vec::new();
-    let mut site_dep: Vec<usize> = Vec::new();
+    let mut sites: Vec<Site> = Vec::new();
+    let mut entering = runoff.clone();
+    let mut rank_of = vec![NO_FLOW; n];
+    let open_rcv = rcv.clone();
     for &c in &up {
         let c = c as usize;
         if ocean(c) {
             continue;
         }
         if exit_of[c] != u32::MAX {
-            let di = exit_of[c] as usize;
-            let d = &deps[di];
+            let d = &deps[exit_of[c] as usize];
             let inflow = acc[c].max(0.0);
             let full_loss: f64 = d.members.iter().map(|&m| loss[m as usize]).sum();
-            let id = lakes.len() as u32 + 1;
-            site_dep.push(di);
             if inflow >= full_loss {
+                let id = lakes.len() as u32 + 1;
                 let mut a = 0.0;
                 for &m in &d.members {
                     lake[m as usize] = id;
@@ -193,89 +194,74 @@ pub(super) fn route(world: &World, h: &[f64], water: &Water, nd: &[f64]) -> Rout
                     inflow_m3s: inflow as f32,
                     outflow_m3s: outflow as f32,
                 });
+                sites.push(Site {
+                    members: d.members.clone(),
+                    pit: d.pit,
+                    spill_level: d.level,
+                    nested: false,
+                });
             } else {
-                // Grow the lake from the deepest cell until evaporation balances inflow.
-                let mut heap = BinaryHeap::new();
-                let mut seen = Vec::new();
-                marks.reset();
-                marks.insert(d.pit as u32);
-                heap.push(Entry {
-                    key: h[d.pit],
-                    cell: d.pit as u32,
-                });
-                let mut cum = 0.0;
-                let mut last = h[d.pit];
-                while let Some(Entry { key, cell }) = heap.pop() {
-                    last = last.max(key);
-                    seen.push(cell);
-                    cum += loss[cell as usize];
-                    if cum >= inflow {
-                        break;
-                    }
-                    for &j in mesh.neighbors(cell as usize) {
-                        if dep[j as usize] == di as u32 && marks.insert(j) {
-                            heap.push(Entry {
-                                key: h[j as usize].max(key),
-                                cell: j,
-                            });
-                        }
-                    }
-                }
-                let next = heap.peek().map_or(d.level, |e| e.key).min(d.level);
-                let level = (0.5 * (last + next)).max(last + 0.5).min(d.level);
-                let (mut a, mut ev, mut pr) = (0.0, 0.0, 0.0);
-                for &m in &seen {
-                    let m = m as usize;
-                    lake[m] = id;
-                    lake_level[m] = level as f32;
-                    a += area_km2[m];
-                    ev += f64::from(water.lake_evap_mm[m]) * area_km2[m];
-                    pr += f64::from(water.precip_mm[m]) * area_km2[m];
-                }
-                let full_area: f64 = d.members.iter().map(|&m| area_km2[m as usize]).sum();
-                let salt = a < 0.25 * full_area || ev > 3.0 * pr;
                 acc[c] = 0.0;
-                endorheic.push((di, id));
-                lakes.push(Lake {
-                    id,
-                    level: level as f32,
-                    endorheic: true,
-                    salt,
-                    outlet: NO_FLOW,
-                    area_km2: a,
-                    center: d.pit as u32,
-                    depth_m: (level - h[d.pit]) as f32,
-                    inflow_m3s: inflow as f32,
-                    outflow_m3s: 0.0,
-                });
+                let basin = ClosedBasin {
+                    mesh,
+                    nd,
+                    h,
+                    members: &d.members,
+                    rim: d.level,
+                    entering: &entering,
+                    loss: &loss,
+                };
+                for low in lows::settle(&basin, &mut rank_of, &mut rcv, &mut marks) {
+                    let id = lakes.len() as u32 + 1;
+                    let endorheic = low.outlet == NO_FLOW;
+                    let (mut a, mut ev, mut pr) = (0.0, 0.0, 0.0);
+                    for &m in &low.cells {
+                        let m = m as usize;
+                        lake[m] = id;
+                        lake_level[m] = low.level as f32;
+                        a += area_km2[m];
+                        ev += f64::from(water.lake_evap_mm[m]) * area_km2[m];
+                        pr += f64::from(water.precip_mm[m]) * area_km2[m];
+                    }
+                    let full_area: f64 = low.members.iter().map(|&m| area_km2[m as usize]).sum();
+                    lakes.push(Lake {
+                        id,
+                        level: low.level as f32,
+                        endorheic,
+                        salt: endorheic && (a < 0.25 * full_area || ev > 3.0 * pr),
+                        outlet: low.outlet,
+                        area_km2: a,
+                        center: low.pit as u32,
+                        depth_m: (low.level - h[low.pit]) as f32,
+                        inflow_m3s: low.inflow as f32,
+                        outflow_m3s: low.outflow as f32,
+                    });
+                    // The terminal lake of the deepest low stands for the whole depression.
+                    sites.push(if endorheic && low.pit == d.pit {
+                        Site {
+                            members: d.members.clone(),
+                            pit: d.pit,
+                            spill_level: d.level,
+                            nested: false,
+                        }
+                    } else {
+                        Site {
+                            members: low.members,
+                            pit: low.pit,
+                            spill_level: low.rim,
+                            nested: true,
+                        }
+                    });
+                }
             }
         }
-        let r = rcv[c];
+        let r = open_rcv[c];
         if r != NO_FLOW {
             acc[r as usize] += acc[c].max(0.0);
+            if dep[r as usize] != dep[c] {
+                entering[r as usize] += acc[c].max(0.0);
+            }
         }
-    }
-
-    let open_rcv = rcv.clone();
-    // Endorheic re-routing: lake cells drain to the deepest cell, the rest of the
-    // depression drains into the lake.
-    for &(di, id) in &endorheic {
-        let d = &deps[di];
-        rcv[d.pit] = NO_FLOW;
-        let lake_cells = bfs_tree(
-            mesh,
-            &[d.pit as u32],
-            |c| lake[c] == id,
-            &mut rcv,
-            &mut marks,
-        );
-        bfs_tree(
-            mesh,
-            &lake_cells,
-            |c| dep[c] == di as u32 && lake[c] != id,
-            &mut rcv,
-            &mut marks,
-        );
     }
 
     let local_m3s: Vec<f64> = (0..n)
@@ -285,19 +271,6 @@ pub(super) fn route(world: &World, h: &[f64], water: &Water, nd: &[f64]) -> Rout
                 mm_to_m3s(mm, area_km2[c])
             } else {
                 runoff[c]
-            }
-        })
-        .collect();
-
-    let mut deps: Vec<Option<Depression>> = deps.into_iter().map(Some).collect();
-    let sites = site_dep
-        .iter()
-        .map(|&di| {
-            let d = deps[di].take().expect("one lake per depression");
-            Site {
-                members: d.members,
-                pit: d.pit,
-                spill_level: d.level,
             }
         })
         .collect();
@@ -315,7 +288,7 @@ pub(super) fn route(world: &World, h: &[f64], water: &Water, nd: &[f64]) -> Rout
 }
 
 /// Visited set over cell ids, cleared in O(1) by bumping a generation stamp.
-struct Marks {
+pub(super) struct Marks {
     stamp: Vec<u32>,
     generation: u32,
 }
@@ -348,7 +321,7 @@ impl Marks {
 /// BFS from `seeds` over cells where `inside` holds (seeds excluded), setting each newly
 /// reached cell's receiver to the cell it was reached from. Returns seeds + reached cells
 /// in visit order.
-fn bfs_tree(
+pub(super) fn bfs_tree(
     mesh: &crate::mesh::SphereMesh,
     seeds: &[u32],
     inside: impl Fn(usize) -> bool,
