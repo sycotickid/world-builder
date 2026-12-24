@@ -169,6 +169,41 @@ first 24 calibration seeds (the split column on 8 seeds, the last two rows on 16
   about a quarter of the starts drawn; many of the inside starts are then dropped for being too small.
 - None of the tested rates meets both the age band and the shape bounds.
 
+### 5.8 Would capturing slabless plates remove enough plates? (no)
+When subduction of a small plate stops, a neighbor can capture it: the Monterey plate joined the Pacific
+plate at about 20 Ma after spreading stopped (Nicholson et al. 1994) and the Magdalena plate from about
+12 to 7–8 Ma (Michaud et al. 2006, cited by Brothers et al. 2012). Only abstracts and search summaries
+were read. The model already joins plates under 0.2 % of the sphere to a neighbor after 30 Myr.
+
+On the 8 `continent_shape` seeds, 400–3000 Myr, with §5.7's first fix at rate 0.042:
+
+- 87 new plates appear per Gyr and 26.6 exist at a time.
+- 0.9 of them have had no trench of their own for 10 Myr or longer. Half of these are more than
+  86 % continent, and all of them override a neighbor's trench.
+- 0.06 at a time have also moved within 1 cm/yr of a neighbor for 10 Myr; at 2 cm/yr it is 0.22.
+- 7 plate pairs per Gyr come to qualify at 1 cm/yr and 21 at 2 cm/yr.
+
+The rule was therefore not built. The extra plates keep an active slab.
+
+### 5.9 Lower start rates
+Same fix. The tests use 8 seeds, the other columns the first 24 calibration seeds.
+
+| Rate | `continent_shape` | p99 / mean in `seafloor_age` (limit 220) | Core at 1 / 2 / 3 Gyr | Thin | 99th pct. | Mean age | Assemblies per Gyr | Share | Plates | Random 8-seed sets passing core and thin |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 0.028 | fails (3 Gyr core 0.694) | 221 / 53 | 0.734 / 0.717 / 0.705 | 0.0374 | 226 | 52.6 | 1.03 | 0.22 | 24.9 | 77 % |
+| 0.027 | fails (3 Gyr core 0.698) | 229 / 55 | | | | | | | | |
+| 0.026 | passes (3 Gyr core 0.700) | 223 / 53 | 0.735 / 0.716 / 0.703 | 0.0378 | 227 | 52.4 | 0.81 | 0.14 | 25.1 | 65 % |
+| 0.024 | passes | 227 / 55 | | | | | | | | |
+| 0.022 | fails (3 Gyr core 0.688) | 227 / 55 | 0.734 / 0.717 / 0.699 | 0.0378 | 231 | 53.3 | 0.93 | 0.16 | 24.7 | 40 % |
+| 0.020 | fails (3 Gyr core 0.697) | 234 / 56 | | | | | | | | |
+| 0.018 | passes | 235 / 56 | 0.736 / 0.720 / 0.712 | 0.0370 | 239 | 54.4 | 0.71 | 0.10 | 24.2 | 98 % |
+| 0.016 | passes | 242 / 56 | | | | | | | | |
+| 0.014 | fails (one supercontinent lasts 650 Myr) | 241 / 56 | 0.722 / 0.715 / 0.707 | 0.0373 | 246 | 55.6 | 0.94 | 0.20 | 23.6 | 91 % |
+| master | passes | | 0.743 / 0.733 / 0.720 | 0.0373 | 344 | 61.5 | 0.93 | 0.14 | 13.3 | 67 % |
+
+Pass and fail alternate as the rate changes, so near these rates the 8-seed result is partly chance.
+No rate from 0.014 to 0.028 meets the age limit.
+
 ## 6. Results
 Standard, 3 Gyr, means over 400–3000 Myr on 24 seeds that neither the tuning nor the review used
 (quarry1–quarry24, run once, after the rate was fixed), paired against master (engine 0.16.14); ± is
