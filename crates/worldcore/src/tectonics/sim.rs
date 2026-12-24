@@ -404,10 +404,10 @@ const LATERAL_FLOW_SHARE: f32 = 0.5;
 /// Share of the smoothed uplift rate (`SimState::uplift`) kept per 2 Myr.
 const UPLIFT_KEEP_PER_2MYR: f64 = 0.6;
 /// New trenches per Myr per 1000 km of plate boundary carrying floor `FOUNDER_AGE_SCALE_MYR`
-/// older than `FOUNDER_AGE_MYR`. Calibrated on the oldest seafloor: with `INTRAPLATE_WEAKNESS` it
-/// is the lowest tested rate that keeps the 99th-percentile age inside the 150–220 Myr band
-/// around Earth's ≈ 180 (Müller et al. 2008).
-const INITIATION_RATE: f64 = 0.042;
+/// older than `FOUNDER_AGE_MYR`. Calibrated with `INTRAPLATE_WEAKNESS` as a
+/// compromise: starts inside plates split them, so a higher rate recycles the oldest floor
+/// closer to Earth's ≈ 180 Myr (Müller et al. 2008) but wears down the continents' cores.
+const INITIATION_RATE: f64 = 0.018;
 /// Chance of a trench starting inside a plate relative to one starting on a plate boundary.
 /// Most of the starts of the last 100 Myr were forced and lay near existing subduction zones
 /// (Crameri et al. 2020).
@@ -4842,7 +4842,7 @@ mod tests {
     fn the_chance_of_a_new_trench_over_a_fixed_time_does_not_depend_on_the_step() {
         let mesh = draft_mesh();
         let basin = fractured_basin(&mesh, 200.0);
-        let myr = 20.0;
+        let myr = 60.0;
         let radius_km = params_with_step(1.0).radius_km;
         let weak_zone_km: f64 = (0..mesh.len())
             .filter(|&c| {
@@ -4854,7 +4854,7 @@ mod tests {
             })
             .map(|c| mesh.area[c].sqrt() * radius_km)
             .sum();
-        let starts_per_myr_per_1000_km = 0.00084;
+        let starts_per_myr_per_1000_km = INITIATION_RATE * INTRAPLATE_WEAKNESS;
         let expected = 1.0 - math::exp(-starts_per_myr_per_1000_km * weak_zone_km / 1000.0 * myr);
         assert!((0.3..0.8).contains(&expected), "{expected}");
         for dt in [1.0, 2.0, 5.0] {
