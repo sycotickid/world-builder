@@ -2,7 +2,7 @@
 
 Status: implemented on `feature/r25-subduction-initiation` (PR #21), engine 0.16.15, SPEC v0.4.27.
 The first version was measured on engines 0.16.2–0.16.6; this note describes the version rebased
-onto R10, R27, R11, R12 and R30, and the changes after its first review (§5.4).
+onto R10, R27, R11, R12 and R30, and the changes after its two reviews (§5.4–§5.9). Results are in §6.
 
 ## 1. Problem
 On master (engine 0.16.14) the 99th-percentile seafloor age averages 342 Myr over 0.4–3 Gyr on 36
@@ -30,15 +30,16 @@ plates, against younger floor across fossil ridges and fracture zones, could nev
 ## 3. What changed (`tectonics/sim.rs`)
 - **Sites and rate.** A site is ocean floor older than 100 Myr, not already at a convergent or
   divergent boundary, next to its own plate's continent or to floor at least 30 Myr younger.
-  Trenches start with probability 1 − exp(−0.042 · Σ length₁₀₀₀ km · w · ((age − 100) / 100)³ ·
+  Trenches start with probability 1 − exp(−0.018 · Σ length₁₀₀₀ km · w · ((age − 100) / 100)³ ·
   Δt · mantleHeat), so the start rate does not depend on the time step. w is 1 on a plate
-  boundary and 0.02 inside a plate. No age is capped or reset.
+  boundary and 0.02 inside a plate. A boundary whose trench already sinks that way is not a site.
+  No age is capped or reset.
 - **The whole plate sinks.** Inside a plate, the plate splits along the trench line, which
   follows the weak zone over 4 cells. Everything behind it becomes the sinking plate, and each
   continent stays whole on the side that holds most of it. On a plate boundary nothing is split.
 - **One direction per trench.** Ocean floor sinks the same way along a whole boundary
   (`sinks_under`). A new start can reverse it. A trench confined to a continental margin may
-  face the other way.
+  face the other way. When plates merge, the longer slab's direction stays.
 - **Severed plates.** A plate that another has cut in two is now two plates
   (`separate_severed_plates`); pieces under 1 % of the sphere join a neighbor.
 - **A gentle start.** A 1.5 cm/yr push toward the weak zone starts the convergence and fades.
@@ -55,7 +56,7 @@ plates, against younger floor across fossil ridges and fracture zones, could nev
 |---|---|---|
 | 3–6 cm/yr push on the new plate | 1.5 cm/yr | R10's slab pull drives the plate; the old push added the same force twice |
 | Only old floor within 0.3–0.6 rad breaks away | the whole plate behind the trench | §5.1 |
-| Start rate 0.002, one rate everywhere | 0.042 on plate boundaries, 0.00084 inside plates | §5.4, §6 |
+| Start rate 0.002, one rate everywhere | 0.018 on plate boundaries, 0.00036 inside plates | §5.4, §5.7–§5.9 |
 | √ convergence for every arc | continental arcs only | island arcs on R30's rule already make 27–81 km³/km/Myr; the root stopped fast ones from maturing |
 | "Andean shortening follows the overriding plate" as a reason for the root | dropped | R27's retroarc shortening does this |
 | `RIDGE_DIAG_EVENTS` | dropped | `EVENTS=1` on master does the same |
@@ -77,7 +78,7 @@ is real and stays. Arc growth was wrong: 7–8 km³/yr, or ≈ 140 km³ per km o
 against Earth's 30–90, partly because it still held the shortening R27 models separately.
 ### 5.3 Tried and not used
 - Resistance of young trenches, and weaker passive margins: no clear effect.
-- Capture of slabless plates by a neighbor (Kula, Phoenix): almost no plate lacks a slab.
+- Capture of slabless plates by a neighbor (Kula, Phoenix): almost no plate lacks a slab (§5.8).
 - Restarting a continent's rifting clock when it joins a sinking plate: better shape numbers
   (core 0.727 against 0.715), but a continent that sheds ocean floor keeps its clock on master.
 
@@ -94,7 +95,7 @@ of the core share ≈ 0.005 on 8 seeds, so read small steps as noise):
 | + one direction per trench | 8 | 25 | 0.715 | 0.0386 | 53 | 243 |
 | + trench only along old floor, transform beyond | 8 | 25 | 0.722 | 0.0381 | 53 | 250 |
 | master | 16 | 13 | 0.736 | 0.0374 | 62 | 350 |
-| starts 50 times likelier on plate boundaries, cube of excess age (final) | 16 | 24 | 0.735 | 0.0360 | 52 | 216 |
+| starts 50 times likelier on plate boundaries, cube of excess age, rate 0.042 | 16 | 24 | 0.735 | 0.0360 | 52 | 216 |
 
 - **Severed plates.** On master and in the reviewed version ≈ 14 % of the globe is detached
   pieces of plates that still move with a plate they no longer touch, and half of the trench
@@ -128,27 +129,26 @@ of sites inside plates and on boundaries and the power of the excess age (before
 | 219 | 53 | 23 | 0.730 |
 | 207 | 50 | 24 | 0.729 |
 
-Earth has both 64 and ≈ 180. The model cannot reach both with these processes; the start rate is
-set on the oldest age, which leaves the mean at 52.
+Earth has both 64 and ≈ 180. The model cannot reach both with these processes; a lower
+start rate raises both (§5.9).
 
 ### 5.6 How often starts push a plate boundary
-Old floor along an existing boundary keeps starting trenches, each with a push, so the start rate also
-moves plates together. On 24 calibration seeds:
+Before §5.7, old floor along an existing boundary kept starting trenches, each with a push, so the start
+rate also moved plates together. On 24 calibration seeds:
 
 | Rate on boundaries / weight inside plates | Assemblies per Gyr | Share assembled | Core | Mean age | 99th pct. |
 |---|---|---|---|---|---|
 | master | 0.93 | 0.14 | 0.738 | 62 | 344 |
 | 0.084 / 0.0125 | 1.65 | 0.29 | 0.746 | 52 | 211 |
-| 0.042 / 0.02 (used) | 1.31 | 0.26 | 0.734 | 52 | 216 |
+| 0.042 / 0.02 (second reviewed version) | 1.31 | 0.26 | 0.734 | 52 | 216 |
 | 0.084 / 0.0125, no push where a trench already runs | 0.97 | 0.15 | 0.720 | 50 | 213 |
 
 0.084 was tried first. It failed `continent_shape`: its cycle seed was assembled for 47 % of the
 time (limit 45 %), and 7 of 24 fresh worlds went past one of that seed's limits on share,
-tenure or fatness, against 1 on master. Half the rate is the lowest tested that keeps the oldest age
-inside 150–220 Myr, and is used. The last row shows that part of the compactness comes from
+tenure or fatness, against 1 on master. The last row shows that part of the compactness comes from
 continents gathering more often, not only from fewer splits.
 
-### 5.7 Without repeated pushes (open: `continent_shape` fails)
+### 5.7 Without repeated pushes
 A boundary whose trench already runs is no longer a site, so it adds neither rate nor push. On the
 first 24 calibration seeds (the split column on 8 seeds, the last two rows on 16 seeds):
 
@@ -167,7 +167,7 @@ first 24 calibration seeds (the split column on 8 seeds, the last two rows on 16
   starts that split plates are also the ones that recycle the oldest floor. Repeated pushes hid this.
 - Boundaries hold 0.6 % of the weak zones by length and excess age, so even 50 to 1 gives them only
   about a quarter of the starts drawn; many of the inside starts are then dropped for being too small.
-- None of the tested rates meets both the age band and the shape bounds.
+- At rate 0.042 `continent_shape` fails (mean core 0.695 at 2 Gyr, bound 0.70).
 
 ### 5.8 Would capturing slabless plates remove enough plates? (no)
 When subduction of a small plate stops, a neighbor can capture it: the Monterey plate joined the Pacific
@@ -202,87 +202,62 @@ Same fix. The tests use 8 seeds, the other columns the first 24 calibration seed
 | master | passes | | 0.743 / 0.733 / 0.720 | 0.0373 | 344 | 61.5 | 0.93 | 0.14 | 13.3 | 67 % |
 
 Pass and fail alternate as the rate changes, so near these rates the 8-seed result is partly chance.
-No rate from 0.014 to 0.028 meets the age limit.
-
-### 5.10 Final run at rate 0.018 (one criterion missed)
-The rate is 0.018, and the upper limit for the 99th-percentile age in `tests/seafloor_age.rs` is 245 Myr
-instead of 220, because no tested rate meets 220 and keeps the continents' cores (§5.9). Master has
-324 Myr in that test and fails it. The criteria were set before the run. 32 seeds never used before
-(feldspar1–32), 3 Gyr, against engine 0.16.14, run once:
-
-| | Before | After | Difference | Criterion | |
-|---|---|---|---|---|---|
-| Core share at 2 Gyr | 0.728 | 0.712 | −0.0163 ± 0.0042 | within 0.015 | **missed** |
-| Core share at 3 Gyr | 0.720 | 0.706 | −0.0141 ± 0.0044 | within 0.015 | met |
-| Random 8-seed sets passing core and thin | 55 % | 79 % | | at least master | met |
-| 99th-percentile age (Myr) | 343 | 238 | −105 ± 6 | ≤ 245 | met |
-| Mean age (Myr) | 61.2 | 54.2 | −7.0 ± 0.6 | | |
-| Core share at 1 Gyr | 0.741 | 0.733 | −0.0075 ± 0.0050 | | |
-| Thin share | 0.0382 | 0.0378 | −0.0004 ± 0.0004 | | |
-| Assemblies per Gyr | 0.73 | 0.71 | −0.02 ± 0.14 | | |
-| Share of time assembled | 0.125 | 0.112 | −0.013 ± 0.022 | | |
-| Plates | 13.4 | 24.7 | +11.3 ± 0.2 | | |
-| Plates of 0.5–5 % of the globe | 5.2 | 15.4 | +10.2 ± 0.3 | | |
-| Area of the seven largest plates | 83 % | 63 % | −20 ± 1 points | | |
-| Land share | 26.0 % | 24.8 % | −1.2 ± 0.2 points | | |
-| Share of land above 2 km | 14.1 % | 10.1 % | −4.0 ± 0.3 points | | |
+No rate from 0.014 to 0.028 meets the age limit of 220 Myr. 0.018 is used: of the rates run on
+the calibration seeds it has the best mean core share, and random 8-seed sets pass most often.
 
 ## 6. Results
-Standard, 3 Gyr, means over 400–3000 Myr on 24 seeds that neither the tuning nor the review used
-(quarry1–quarry24, run once, after the rate was fixed), paired against master (engine 0.16.14); ± is
-the standard error of the paired difference. Trench length and subduction flux are sums over
-boundary cells, so use them for comparison, not as absolute values.
+Rate 0.018, Standard, 3 Gyr, means over 400–3000 Myr on 32 seeds never used before (feldspar1–32), run
+once after the rate was fixed, paired against master (engine 0.16.14); ± is the standard error of the
+paired difference. Trench length and subduction flux are sums over boundary cells, so use them for
+comparison, not as absolute values. The criteria were set before the run:
+
+| Criterion | Before | After | Difference | Limit | |
+|---|---|---|---|---|---|
+| Core share at 2 Gyr | 0.728 | 0.712 | −0.0163 ± 0.0042 | within 0.015 | **missed**, accepted by the owner |
+| Core share at 3 Gyr | 0.720 | 0.706 | −0.0141 ± 0.0044 | within 0.015 | met |
+| Random 8-seed sets passing the core and thin bounds of `continent_shape` | 55 % | 79 % | | at least master | met |
+| 99th-percentile seafloor age (Myr) | 343 | 238 | −105 ± 6 | ≤ 245 | met |
 
 | Quantity | Before | After | Difference | Earth |
 |---|---|---|---|---|
-| 99th-percentile seafloor age (Myr) | 348 | 218 | −130 ± 8 | 150–180 |
-| Mean seafloor age (Myr) | 62.9 | 51.9 | −11.1 ± 1.0 | 64 |
-| Assemblies per Gyr per seed | 0.82 | 1.11 | +0.29 ± 0.16 | 1.0–1.7 |
-| Share of time assembled | 0.119 | 0.191 | +0.072 ± 0.025 | 0.25–0.4 |
-| Core share | 0.733 | 0.732 | −0.001 ± 0.003 | |
-| Core share at 1 Gyr | 0.737 | 0.746 | +0.009 ± 0.006 | |
-| Core share at 2 Gyr | 0.724 | 0.724 | −0.001 ± 0.006 | |
-| Core share at 3 Gyr | 0.722 | 0.712 | −0.011 ± 0.006 | |
-| Thin share | 0.0381 | 0.0362 | −0.0019 ± 0.0005 | |
-| Thin share at 1 / 2 / 3 Gyr | 0.0374 / 0.0401 / 0.0390 | 0.0343 / 0.0374 / 0.0390 | −0.003 / −0.003 / 0.000, ± 0.001 | |
-| Dispersed fatness, mean | 0.527 | 0.508 | −0.019 ± 0.007 | |
-| Orogen share of the continents | 0.180 | 0.138 | −0.043 ± 0.005 | |
-| Land share (%) | 26.7 | 25.6 | −1.0 ± 0.2 | 29 |
-| Trench length (1000 km) | 125 | 115 | −10 ± 1 | |
+| 99th-percentile seafloor age (Myr) | 343 | 238 | −105 ± 6 | 150–180 |
+| Mean seafloor age (Myr) | 61.2 | 54.2 | −7.0 ± 0.6 | 64 |
+| Assemblies per Gyr per seed | 0.73 | 0.71 | −0.02 ± 0.14 | 1.0–1.7 |
+| Share of time assembled | 0.125 | 0.112 | −0.013 ± 0.022 | 0.25–0.4 |
+| Core share | 0.734 | 0.723 | −0.010 ± 0.003 | |
+| Core share at 1 Gyr | 0.741 | 0.733 | −0.007 ± 0.005 | |
+| Thin share | 0.0382 | 0.0378 | −0.0004 ± 0.0004 | |
+| Thin share at 1 / 2 / 3 Gyr | 0.0375 / 0.0381 / 0.0394 | 0.0365 / 0.0394 / 0.0401 | −0.0009 / +0.0013 / +0.0007, ± 0.001 | |
+| Dispersed fatness, mean | 0.529 | 0.525 | −0.004 ± 0.008 | |
+| Orogen share of the continents | 0.184 | 0.132 | −0.052 ± 0.003 | |
+| Land share (%) | 26.0 | 24.8 | −1.2 ± 0.2 | 29 |
+| Share of land above 2 km (%) | 14.1 | 10.1 | −4.0 ± 0.3 | |
+| Trench length (1000 km) | 126 | 118 | −8 ± 1 | |
 | Subduction flux (km²/yr) | 7.5 | 6.8 | −0.7 ± 0.1 | |
-| Plates | 13.3 | 23.9 | +10.6 ± 0.3 | |
-| Sea-level swing (m) | 299 | 297 | −2 ± 14 | |
+| Plates | 13.4 | 24.7 | +11.3 ± 0.2 | |
+| Plates of 0.5–5 % of the globe | 5.2 | 15.4 | +10.2 ± 0.3 | |
+| Area of the seven largest plates (%) | 83 | 63 | −20 ± 1 | ≈ 94 |
+| Sea-level swing (m) | 313 | 285 | −29 ± 11 | |
 
-Worst world at the three checked times: core 0.656 → 0.675, thin 0.0512 → 0.0463. Of 20 000
-random sets of 8 of these seeds, 64 % pass the core and thin assertions of `continent_shape` on
-master and 97 % after.
+Worst world at the three checked times: core 0.637 → 0.656, thin 0.0507 → 0.0488. First breakup (18
+seeds that start assembled): 165 → 168 Myr. The limits `continent_shape` puts on its one cycle seed
+(share, tenure, fatness) would fail 3 of these 32 worlds (2 on fatness, 1 on tenure) and 1 on master.
 
-The limits `continent_shape` puts on its one cycle seed (share, tenure, fatness) would fail 4 of these
-24 worlds (3 on fatness, 2 on tenure) and none on master, so another change to the engine may push
-that seed over them.
-
-First breakup on 48 further seeds (brk1–brk48, 29 of which start assembled): 182 → 166 Myr.
+`continent_shape` passes with its bounds unchanged. `tests/seafloor_age.rs`, new with this change, holds
+the mean above 50 Myr and the oldest age within 150–245 Myr over eight seeds (56 and 235). Its upper
+limit was first 220 Myr and was raised because no tested rate met 220 and also passed `continent_shape`
+(§5.9). Master has 324 Myr and fails it.
 
 Relief gate (400 Myr) and R7 aggregate, before → after:
 
 | Seed | Coast 0–100 km (m) | Land ≥ 2000 m (%) | Peak (km) | R7, 400 Myr | R7, 2000 Myr |
 |---|---|---|---|---|---|
-| terraforge | 194 → 178 | 6.7 → 5.5 | 7.12 → 6.96 | 0.919 → 0.920 | 0.851 → 0.952 |
-| alpha | 234 → 185 | 8.8 → 5.9 | 8.53 → 6.49 | 0.963 → 0.889 | 0.844 → 0.907 |
-| kepler | 226 → 176 | 9.4 → 4.3 | 7.08 → 5.80 | 0.707 → 0.845 | 0.884 → 0.857 |
-| beta | 301 → 183 | 8.9 → 3.4 | 8.34 → 5.35 | 0.877 → 0.836 | 0.902 → 0.783 |
-| mean | 239 → 181 | 8.5 → 4.8 | 7.77 → 6.15 | 0.867 → 0.873 | 0.870 → 0.875 |
-
-`continent_shape` passes with its bounds unchanged. `tests/seafloor_age.rs` holds the oldest age
-within 150–220 Myr and the mean above 50 Myr over eight seeds.
+| terraforge | 194 → 163 | 6.7 → 3.9 | 7.12 → 6.74 | 0.919 → 0.857 | 0.851 → 0.933 |
+| alpha | 234 → 216 | 8.8 → 7.2 | 8.53 → 7.32 | 0.963 → 0.910 | 0.844 → 0.936 |
+| kepler | 226 → 162 | 9.4 → 3.9 | 7.08 → 5.84 | 0.707 → 0.844 | 0.884 → 0.765 |
+| beta | 301 → 196 | 8.9 → 4.6 | 8.34 → 6.72 | 0.877 → 0.841 | 0.902 → 0.914 |
+| mean | 239 → 184 | 8.5 → 4.9 | 7.77 → 6.65 | 0.867 → 0.863 | 0.870 → 0.887 |
 
 ## 7. Open
-- **Mean seafloor age is still short of Earth's** (52 against 64 Myr, 63 on master, where very old
-  floor balanced too much young floor). There are more and smaller plates than before, and the seven
-  largest cover ≈ 67 % of the globe (≈ 82 % on master, ≈ 94 % on Earth).
-- **High land is scarcer**: 4.8 % of land lies above 2 km, against 8.5 % before, with less orogen
-  crust. Continental arcs now grow at Earth's rate; the shortening that should make up the
-  difference is not strong enough.
-- Supercontinents still hold less of the time than on Earth (19 against 25–40 %); R28 addresses
-  gathering and needs a new measurement on this base.
-- Core share at 3 Gyr is 0.011 ± 0.006 below master, not clearly different from zero.
+The list to resolve after R28, with what was already ruled out, is in
+`docs/handoff/r25-subduction-initiation.md`.

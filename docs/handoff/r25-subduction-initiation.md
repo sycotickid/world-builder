@@ -28,12 +28,51 @@ re-blessed. Design note, overlap list and numbers: `docs/research/r25-subduction
 - `a_trench_sinks_one_way_along_its_length_whatever_the_floor_ages`
 - `a_slab_stays_down_when_another_plate_takes_over_its_trench`
 - `a_severed_plate_becomes_two_and_its_crumbs_join_a_neighbor`
-- `tests/seafloor_age.rs`: oldest and mean seafloor age over eight seeds
+- `old_floor_starts_a_trench_more_easily_on_a_plate_boundary_than_inside_a_plate`
+- `a_boundary_start_pushes_the_old_plate_once_and_splits_nothing`
+- `a_continental_margin_keeps_its_trench_where_the_ocean_floor_sinks_the_other_way`
+- `merging_plates_leave_one_sinking_direction_that_of_the_longer_slab`
+- `a_margin_trench_left_alone_on_its_boundary_sets_the_direction`
+- `severed_pieces_the_size_of_nazca_become_plates_and_their_crumbs_follow`
+- `tests/seafloor_age.rs`: oldest (150–245 Myr) and mean (> 50 Myr) seafloor age over eight seeds
 
-## Open
-- Mean seafloor age is 52 Myr against Earth's 64 (63 before).
-- Land above 2 km is 4.8 % against 8.5 % before.
-- Supercontinents assemble 1.1 times per Gyr and hold 19 % of the time (Earth 25–40 %); measure R28
-  again on this base.
-- 4 of 24 fresh worlds would fail the single-seed limits of `continent_shape` (master 0).
-- Merge order: R25, R28, R9.
+## Result
+On 32 unused seeds the 99th-percentile seafloor age goes from 343 to 238 Myr. Core share at 2 Gyr is
+0.0163 ± 0.0042 below master, against a limit of 0.015 set before the run. The owner accepted this on
+condition that the points below are resolved right after R28.
+
+## To resolve after R28
+Before → after on the 32 seeds unless stated; the note has the full tables.
+
+| Point | Now | Target |
+|---|---|---|
+| Plate count and sizes | 13.4 → 24.7 plates; those of 0.5–5 % of the globe 5.2 → 15.4; the seven largest hold 83 → 63 % | seven largest ≈ 94 % on Earth |
+| Raggedness | core share 0.728 → 0.712 at 2 Gyr and 0.720 → 0.706 at 3 Gyr; 3 of 32 worlds past the limits `continent_shape` sets for terraforge only (1 on master) | no worse than before R25 |
+| Mean against oldest seafloor age | mean 61 → 54 Myr, 99th percentile 343 → 238 Myr; both rise and fall together with the start rate | 64 and ≈ 180 Myr |
+| Age limit in `tests/seafloor_age.rs` | 245 Myr; the test gives 235 | back to 220 Myr or lower |
+| Missing retroarc shortening | replaces ≈ 30 % of the thickening taken out of the arcs; land above 2 km 14.1 → 10.1 % of land | the shortening of an Andean margin |
+| Step length | a test holds the chance of a start equal at 1, 2 and 5 Myr steps; the age, plate and shape results were only measured at 2 Myr | same results at other steps |
+
+Already ruled out (24 calibration seeds unless stated; core at 1 / 2 / 3 Gyr; master 0.743 / 0.733 / 0.720,
+99th percentile 344 Myr):
+
+- **Capture of small plates by a neighbor.** At rate 0.042, 26.6 plates exist at a time (8 seeds). 0.9 have
+  had no slab for 10 Myr, and 0.06 have also moved within 1 cm/yr of a neighbor that long. About 7 plate
+  pairs per Gyr come to qualify, against 87 new plates per Gyr. Not built.
+- **Other start rates.** 0.042 gives 216 Myr but core 0.730 / 0.699 / 0.691. 0.014 gives 246 Myr and core
+  0.722 / 0.715 / 0.707. No rate from 0.014 to 0.028 meets both 220 Myr and `continent_shape`.
+- **Trench only where the floor is old**, with side boundaries free to act as transforms: no change beyond the
+  noise (8 seeds: core 0.715 → 0.722, 99th percentile 243 → 250 Myr, 25 plates both ways).
+- **A cap on the plate count for starts inside plates.** At 18 plates: core 0.739 / 0.739 / 0.736, but
+  99th percentile 319 Myr (16 seeds).
+- **No starts inside plates.** Core 0.765 / 0.757 / 0.749 and 13.5 plates, but 99th percentile 510 Myr.
+- **No inside starts at passive margins.** Core 0.729 / 0.714 / 0.699, 99th percentile 220 Myr (16 seeds).
+- **Back-arc extension or subduction erosion off, or arc growth halved:** at most 0.008 more core share
+  (16 seeds, rate 0.042).
+
+The cause, as far as measured: every start inside a plate splits it, those starts also recycle the oldest
+floor, and core share falls as the number of plates rises. The missing process has to sink old floor
+without leaving a lasting plate each time.
+
+## Order
+R25, then R28 (measured again on this base), then the points above. R9 follows.
