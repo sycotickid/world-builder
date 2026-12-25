@@ -12,8 +12,8 @@
 //! follow each step. Plate kinematics come from a force balance (slab pull, ridge push,
 //! collision resistance, basal and continental-keel drag, a wandering mantle drive), and
 //! plate events reshape the plate map: suturing, rifting (two- and three-armed), subduction
-//! initiation at old passive margins, microplates at triple junctions and capture of
-//! tiny plates.
+//! initiation where old ocean floor meets a weak zone, microplates at triple junctions and
+//! capture of tiny plates.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -57,8 +57,12 @@ pub enum EventKind {
     Rift,
     Collision,
     Suture,
-    /// A new subduction zone started at an old passive margin.
-    SubductionStart,
+    /// Old ocean floor started to sink at a weak zone: at a passive margin (`at_margin`), or
+    /// beneath younger ocean floor inside its plate or across a plate boundary, where it may
+    /// reverse a running trench.
+    SubductionStart {
+        at_margin: bool,
+    },
     /// Global plate reorganisation (mantle drive redrawn).
     Reorganisation,
     /// A microplate broke off at a triple junction.
@@ -281,9 +285,10 @@ const KM_PER_MYR_PER_CM_PER_YR: f64 = 10.0;
 
 /// Magmatic thickening (km/Myr at 5 cm/yr convergence) of a continental arc by cell from the
 /// trench: ≈ 60 km³ per km of margin per Myr, inside the 30–90 of arcs on Earth (Scholl & von
-/// Huene 2009; Jicha & Jagoutz 2015). It follows the square root of the convergence rate,
-/// since that range spans rates of 2–10 cm/yr. `RETROARC_PROFILE` holds only
-/// part of the shortening of an Andean margin.
+/// Huene 2009; Jicha & Jagoutz 2015). Above 5 cm/yr it follows the square root of the
+/// convergence rate (≈ 86 at 10 cm/yr). Below that it also fades to nothing at 1.5 cm/yr, so
+/// margins slower than ≈ 3.5 cm/yr fall under Earth's range (≈ 44, 19 and 2 at 4, 3 and
+/// 2 cm/yr). `RETROARC_PROFILE` holds only part of the shortening of an Andean margin.
 const ARC_PROFILE: [f32; 5] = [0.0, 0.03, 0.225, 0.21, 0.08];
 /// Relaxation time (Myr) of an arc's thick crust once subduction beneath it has stopped.
 const RELIC_ARC_MYR: f64 = 45.0;
@@ -403,7 +408,7 @@ const RETROARC_PROFILE: [f32; 5] = [0.03, 0.155, 0.25, 0.22, 0.12];
 const LATERAL_FLOW_SHARE: f32 = 0.5;
 /// Share of the smoothed uplift rate (`SimState::uplift`) kept per 2 Myr.
 const UPLIFT_KEEP_PER_2MYR: f64 = 0.6;
-/// New trenches per Myr per 1000 km of plate boundary carrying floor `FOUNDER_AGE_SCALE_MYR`
+/// Starts per Myr per 1000 km of plate boundary carrying floor `FOUNDER_AGE_SCALE_MYR`
 /// older than `FOUNDER_AGE_MYR`. Calibrated with `INTRAPLATE_WEAKNESS` as a
 /// compromise: starts inside plates split them, so a higher rate recycles the oldest floor
 /// closer to Earth's ≈ 180 Myr (Müller et al. 2008) but wears down the continents' cores.
@@ -423,9 +428,9 @@ const SEVERED_PLATE_AREA: f64 = 0.01;
 const MAX_PLATES: usize = 40;
 /// Reach (cells) over which the direction of a new trench follows its weak zone.
 const WEAK_ZONE_CELLS: f64 = 4.0;
-/// Forced convergence (cm/yr) that starts a new trench and fades as the slab takes over:
-/// about 100 km of convergence turns a fracture zone into a self-sustaining trench (Hall et
-/// al. 2003).
+/// Forced convergence (cm/yr) that starts a new trench and fades as the slab takes
+/// over. Left undisturbed it adds up to about 500 km, well past the 100 km or so that turn a
+/// fracture zone into a self-sustaining trench (Hall et al. 2003).
 const INITIATION_PUSH_CM: f64 = 1.5;
 /// Excess age (Myr) at which the foundering weight of old floor is one.
 const FOUNDER_AGE_SCALE_MYR: f64 = 100.0;
@@ -3061,7 +3066,9 @@ impl SimState {
         let (lat, lon) = math::to_lat_lon(point);
         self.events.push(TectonicEvent {
             time_myr: self.time_myr + params.dt,
-            kind: EventKind::SubductionStart,
+            kind: EventKind::SubductionStart {
+                at_margin: is_cont(self.crust[toward]),
+            },
             lat,
             lon,
             plates: (over, sinks),
@@ -4704,6 +4711,123 @@ mod tests {
         );
     }
 
+    /// A cell on the equator at longitude 0 and its eastern neighbor.
+    fn site_sinking_east(mesh: &SphereMesh) -> (usize, usize) {
+        let trench = mesh.nearest([1.0, 0.0, 0.0], None) as usize;
+        let over = mesh
+            .neighbors(trench)
+            .iter()
+            .map(|&nb| nb as usize)
+            .max_by(|&a, &b| mesh.points[a][1].total_cmp(&mesh.points[b][1]))
+            .unwrap();
+        (trench, over)
+    }
+
+    /// Share of a continent's cells that sink when a trench at longitude 0 dips east, on a
+    /// one-plate world whose only continent is where `is_land` says.
+    fn sinking_share_of_continent(mesh: &SphereMesh, is_land: impl Fn(Vec3) -> bool) -> f64 {
+        let mut st = two_plate_ocean(mesh, 0.0, 0.0);
+        st.plate.fill(0);
+        let land: Vec<usize> = (0..mesh.len())
+            .filter(|&c| is_land(mesh.points[c]))
+            .collect();
+        for &c in &land {
+            st.crust[c] = CrustType::Continental as u8;
+        }
+        let (trench, over) = site_sinking_east(mesh);
+        assert!(!is_cont(st.crust[trench]));
+        let sinking = st.sinking_side(mesh, trench, over, 0);
+        let riding = sinking.iter().filter(|&&c| is_cont(st.crust[c])).count();
+        riding as f64 / land.len() as f64
+    }
+
+    fn within(point: Vec3, latitude: f64, longitude: f64, radius: f64) -> bool {
+        let center = [
+            math::cos(latitude) * math::cos(longitude),
+            math::cos(latitude) * math::sin(longitude),
+            math::sin(latitude),
+        ];
+        math::dot(point, center) > math::cos(radius)
+    }
+
+    #[test]
+    fn a_continent_across_a_new_trench_line_goes_whole_with_the_side_holding_most_of_it() {
+        let mesh = draft_mesh();
+        let share_at = |longitude: f64| {
+            sinking_share_of_continent(&mesh, |point| within(point, 0.8, longitude, 0.4))
+        };
+        assert_eq!(share_at(-0.25), 1.0, "mostly behind the trench");
+        assert_eq!(share_at(0.25), 0.0, "mostly ahead of the trench");
+    }
+
+    #[test]
+    fn a_continent_that_overrides_a_new_trench_stays_even_if_most_of_it_lies_behind() {
+        let mesh = draft_mesh();
+        let (trench, over) = site_sinking_east(&mesh);
+        let bay = mesh.nearest([math::cos(0.2), -math::sin(0.2), 0.0], None) as usize;
+        let bay_radius = 0.5 * (mesh.dist(bay, trench) + mesh.dist(bay, over));
+        let is_land = |point: Vec3| {
+            within(point, 0.0, -0.5, 0.9)
+                && math::dot(point, mesh.points[bay]) < math::cos(bay_radius)
+        };
+        assert!(is_land(mesh.points[over]));
+        let share = sinking_share_of_continent(&mesh, is_land);
+        assert_eq!(share, 0.0);
+    }
+
+    #[test]
+    fn plates_split_off_by_a_rift_keep_the_slabs_of_their_parent() {
+        let mesh = draft_mesh();
+        let params = params_with_step(2.0);
+        let mature = SubductionZone {
+            slab_km: 500.0,
+            seen_myr: 0.0,
+            beneath_ocean: true,
+        };
+        let one_plate = |mut st: SimState| {
+            st.plate.fill(0);
+            st.subduction_zones.clear();
+            st.subduction_zones.insert((5, 0), mature);
+            st
+        };
+        let ocean = one_plate(two_plate_ocean(&mesh, 0.0, 0.0));
+        let continent = one_plate(drifting_continent(&mesh, 0.0));
+        let new_plates_with_slabs = |mut st: SimState, key: Key, on_continent: bool| {
+            let stats = st.plate_stats(&mesh);
+            let split = if on_continent {
+                st.rift_continent(&mesh, &params, key, 0, &stats, 0.0)
+            } else {
+                st.rift_ocean(&mesh, &params, key, 0, &stats)
+            };
+            assert!(split);
+            let new_plates: std::collections::BTreeSet<u16> =
+                st.plate.iter().copied().filter(|&p| p != 0).collect();
+            assert!(!new_plates.is_empty());
+            for &id in &new_plates {
+                assert_eq!(
+                    st.subduction_zones.get(&(5, id)),
+                    Some(&mature),
+                    "plate {id} of {} lost its slab",
+                    new_plates.len()
+                );
+            }
+            new_plates.len()
+        };
+        let keys = || (0..40).map(|trial| Key::from_seed("rift-slabs").child(trial));
+        assert_eq!(
+            new_plates_with_slabs(ocean, keys().next().unwrap(), false),
+            1
+        );
+        let split_into: std::collections::BTreeSet<usize> = keys()
+            .map(|key| new_plates_with_slabs(continent.clone(), key, true))
+            .collect();
+        assert_eq!(
+            split_into.into_iter().collect::<Vec<_>>(),
+            [1, 2],
+            "both two- and three-armed rifts are covered"
+        );
+    }
+
     #[test]
     fn a_continent_behind_a_new_trench_rides_with_the_sinking_plate() {
         let mesh = draft_mesh();
@@ -4718,17 +4842,7 @@ mod tests {
                 st.crust[c] = CrustType::Continental as u8;
             }
         }
-        let trench = mesh.nearest([1.0, 0.0, 0.0], None) as usize;
-        let toward = mesh.points[trench];
-        let over = mesh
-            .neighbors(trench)
-            .iter()
-            .map(|&nb| nb as usize)
-            .max_by(|&a, &b| {
-                let east = |c: usize| mesh.points[c][1] - toward[1];
-                east(a).total_cmp(&east(b))
-            })
-            .unwrap();
+        let (trench, over) = site_sinking_east(&mesh);
         let mut sinks = vec![false; mesh.len()];
         for c in st.sinking_side(&mesh, trench, over, 0) {
             sinks[c] = true;
@@ -4804,7 +4918,7 @@ mod tests {
             let start = st
                 .events
                 .iter()
-                .find(|event| event.kind == EventKind::SubductionStart);
+                .find(|event| matches!(event.kind, EventKind::SubductionStart { .. }));
             if start.is_some() {
                 return start.cloned();
             }
@@ -4857,8 +4971,12 @@ mod tests {
         let starts_per_myr_per_1000_km = 0.00036;
         let expected = 1.0 - math::exp(-starts_per_myr_per_1000_km * weak_zone_km / 1000.0 * myr);
         assert!((0.3..0.8).contains(&expected), "{expected}");
-        for dt in [1.0, 2.0, 5.0] {
-            let params = params_with_step(dt);
+        for (dt, mantle_heat) in [(1.0, 1.0), (2.0, 1.0), (5.0, 1.0), (2.0, 2.0)] {
+            let params = SimParams {
+                mantle_heat,
+                ..params_with_step(dt)
+            };
+            let expected = 1.0 - math::pow(1.0 - expected, mantle_heat);
             let trials = 300;
             let started = (0..trials)
                 .into_par_iter()
@@ -4870,7 +4988,7 @@ mod tests {
             let share = started as f64 / trials as f64;
             assert!(
                 (share - expected).abs() < 0.1,
-                "dt {dt}: {share} of basins got a trench, expected {expected}"
+                "dt {dt}, mantle heat {mantle_heat}: {share} of basins got a trench, expected {expected}"
             );
         }
     }
@@ -4916,6 +5034,29 @@ mod tests {
             (0..mesh.len())
                 .any(|c| st.plate[c] == sinking && info.kind[c] == Boundary::Subduction as u8)
         );
+    }
+
+    #[test]
+    fn the_push_on_a_new_trench_scales_with_mantle_heat() {
+        let mesh = draft_mesh();
+        for mantle_heat in [0.5, 1.0, 2.0] {
+            let params = SimParams {
+                mantle_heat,
+                ..params_with_step(2.0)
+            };
+            let mut st = fractured_basin(&mesh, 250.0);
+            let key = Key::from_seed("hot-push");
+            let sinking = first_trench(&mesh, &mut st, &params, key, 400.0)
+                .unwrap()
+                .plates
+                .1;
+            let boost = st.plates[sinking as usize].boost;
+            let push_cm = rad_per_myr_to_cm_per_yr(math::len(boost), params.radius_km);
+            assert!(
+                (push_cm - 1.5 * mantle_heat).abs() < 0.05,
+                "pushed at {push_cm} cm/yr at mantle heat {mantle_heat}"
+            );
+        }
     }
 
     #[test]
