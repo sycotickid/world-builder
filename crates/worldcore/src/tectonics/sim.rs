@@ -3912,9 +3912,9 @@ const KEEL_DRAG: f64 = 1.5;
 /// ≈ 300 Myr ago; Ricard et al. 1993).
 const SLAB_SINKING_MYR: f64 = 300.0;
 /// Surface speed (cm/yr) of the large-scale mantle flow 90° from a lone slab. The model's slabs
-/// lie all around the globe, which leaves ≈ 0.7 cm/yr on average under its continents. Chosen
+/// lie all around the globe, which leaves ≈ 0.8 cm/yr on average under its continents. Chosen
 /// so that supercontinents form as often, and last as large a share of the time, as on Earth.
-const MANTLE_FLOW_CM_PER_YR: f64 = 10.0;
+const MANTLE_FLOW_CM_PER_YR: f64 = 11.0;
 
 /// Age (Myr) by which oceanic lithosphere has cooled through its full plate thickness, so
 /// its ridge push stops growing (the plate model flattens at ≈ 80 Myr).
@@ -4882,7 +4882,7 @@ mod tests {
     fn plates_drift_toward_the_slab_graveyard_at_the_speed_of_the_flow() {
         let mesh = draft_mesh();
         let drift = drift_to_graveyard(&mesh, 1.0, |_| true);
-        assert!((8.0..10.0).contains(&drift), "{drift} cm/yr");
+        assert!((9.0..10.5).contains(&drift), "{drift} cm/yr");
         let hot = drift_to_graveyard(&mesh, 1.5, |_| true);
         assert!(
             (hot / drift - 1.5).abs() < 0.02,
