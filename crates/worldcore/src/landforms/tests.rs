@@ -502,7 +502,7 @@ fn an_outwash_plain_needs_ground_the_rivers_left() {
     let land = Sculpt::new(w, w.elevation.clone(), w.hydro.clone());
     let cells: Vec<usize> = (0..w.mesh.len())
         .map(|site| land.rings(&[site], 2, |j| w.elevation[j] > 0.0))
-        .find(|around| around.len() >= 19)
+        .find(|around| around.len() == 19)
         .expect("a site away from the coast")
         .into_iter()
         .map(|(c, _)| c)
@@ -511,15 +511,18 @@ fn an_outwash_plain_needs_ground_the_rivers_left() {
         let mut s = Sculpt::new(w, w.elevation.clone(), w.hydro.clone());
         let mut t = Trace::new(s.n());
         for (index, &c) in cells.iter().enumerate() {
-            t.outwash[c] = 50.0;
+            // Thickest at the center, so that all cells belong to one plain.
+            t.outwash[c] = if index == 0 { 60.0 } else { 50.0 };
             t.lgm_ice[c] = true;
-            t.cut_dam[c] = if index < cells_cut { 50.0 } else { 0.0 };
+            t.cut_dam[c] = if index < cells_cut { t.outwash[c] } else { 0.0 };
         }
         detect::run(&mut s, &t, &[]);
         let plain = |f: &&Landform| f.kind == LandformKind::OutwashPlain;
         s.features.iter().filter(plain).count()
     };
-    assert!(plains(0) > 0);
+    assert_eq!(plains(0), 1);
+    assert_eq!(plains(15), 1, "a fifth of the plain is left");
+    assert_eq!(plains(18), 0, "a twentieth of the plain is left");
     assert_eq!(plains(cells.len()), 0);
 }
 
@@ -682,6 +685,85 @@ fn cuts_take_what_is_left_on_the_old_bed_and_no_rock() {
     assert!(ground_left(9.0, 0.0, 0.0).abs() < 0.01);
     assert!((ground_left(9.0, 30.0, 0.0) - 30.0).abs() < 0.01);
     assert!(ground_left(0.0, 0.0, 60.0).abs() < 0.01);
+}
+
+/// The base world after its ice, with the flood cells that ended below the ground the
+/// ice had left before any deposit.
+fn scoured_by_floods() -> (Sculpt<'static>, Trace, Vec<usize>) {
+    let w = base();
+    let mut s = Sculpt::new(w, w.elevation.clone(), w.hydro.clone());
+    let mut t = Trace::new(s.n());
+    ice::run(&mut s, &mut t);
+    let scoured = (0..s.n())
+        .filter(|&c| t.flood[c] > t.moraine[c] + t.outwash[c] + 5.0)
+        .collect();
+    (s, t, scoured)
+}
+
+#[test]
+fn a_megaflood_lowers_the_bed_that_dams_are_cut_to() {
+    let (s, t, scoured) = scoured_by_floods();
+    assert!(!scoured.is_empty(), "no flood cut below the old bed");
+    for c in 0..s.n() {
+        assert!(
+            t.preglacial_bed[c] <= s.e[c],
+            "the bed of cell {c} is {} m above its ground",
+            t.preglacial_bed[c] - s.e[c]
+        );
+    }
+}
+
+#[test]
+fn sediment_in_a_flood_channel_is_cut_down_to_the_scoured_ground() {
+    let (mut s, mut t, scoured) = scoured_by_floods();
+    let mut cut_to_scoured_ground = 0;
+    for c in scoured {
+        let Some(below) = s.rcv(c).filter(|_| s.lake(c) == 0 && s.e[c] >= 0.0) else {
+            continue;
+        };
+        let scoured_ground = s.e[c];
+        s.hy.as_mut().unwrap().discharge[c] = 20_000.0;
+        t.outwash[c] += 1.0;
+        t.fluvial_dep[c] = 40.0;
+        s.e[c] += 41.0;
+        rivers::cut_dams(&mut s, &mut t);
+        let water = s.water_surface(below).max(edit::LAND_FLOOR);
+        let left = s.e[c] - scoured_ground.max(water);
+        assert!(left < rivers::MIN_CUT, "{left} m left on cell {c}");
+        cut_to_scoured_ground += usize::from(scoured_ground > water);
+    }
+    assert!(cut_to_scoured_ground > 0);
+}
+
+#[test]
+fn the_ground_under_a_lake_is_not_cut() {
+    let w = &deglaciated(f32::INFINITY);
+    let hy = w.hydro.as_ref().unwrap();
+    // Meters cut from moraine that stands 50 m above the water below the cell.
+    let cut = |c: usize| {
+        let mut s = Sculpt::new(w, w.elevation.clone(), w.hydro.clone());
+        let mut t = Trace::new(s.n());
+        let below = s.rcv(c).unwrap();
+        let depth = s.water_surface(below).max(s.e[c]) + 50.0 - s.e[c];
+        lay_moraine(&mut s, &mut t, c, depth);
+        let laid = s.e[c];
+        rivers::cut_dams(&mut s, &mut t);
+        assert!((laid - s.e[c] - t.cut_dam[c]).abs() < 0.01);
+        t.cut_dam[c]
+    };
+    let lake_ends: Vec<usize> = (0..w.mesh.len())
+        .filter(|&c| hy.lake[c] != 0 && hy.discharge[c] >= 1000.0)
+        .filter(|&c| {
+            let lake = &hy.lakes[hy.lake[c] as usize - 1];
+            !lake.endorheic && hy.flow_to[c] == lake.outlet && w.is_land(lake.outlet as usize)
+        })
+        .collect();
+    assert!(!lake_ends.is_empty(), "no open lake with a big outflow");
+    for c in lake_ends {
+        assert!(cut(c) == 0.0, "the bed of a lake was cut at cell {c}");
+    }
+    let river = rivers_by_size(w).into_iter().find(|&c| hy.lake[c] == 0);
+    assert!(cut(river.unwrap()) >= 49.0);
 }
 
 /// River cells with a donor whose only way out leads through them, up to 40 m higher.

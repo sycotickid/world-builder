@@ -61,12 +61,24 @@ Deposits that rose out of the sea are included.
 - Master → branch: terminal moraines 29 → 28, outwash plains 117 → 68, braided rivers 176 → 193,
   fjords 133 → 134, finger lakes 330 → 276. 43 of the 49 lost outwash plains go because
   rivers cut more than nine tenths of their cells to the old bed (`detect.rs`).
-- A river whose mouth a moraine buried usually reaches the sea beside it, so such moraines stay.
+- Rivers leave buried mouths. In the review's worlds, moraines buried 122 of 136 mouths of at least
+  500 m³/s by 20 m or more. The river then reaches the sea elsewhere, mostly 50-130 km away (longest
+  308 km), and never over ground higher than the moraine it avoided. It moves at once and for good,
+  and the moraine stays.
 
 ## Left to do
 
 - A lake dammed above another spill point sends its river there for good.
 - Hollows shallower than 5 m hold no lake and rivers cross them, as in hydrology.
 - The 20 km are one width for all dams; real moraines range from hundreds of meters to 30 km.
-- Steps of 30 to about 70 m where river sediment ends (`rivers::sediment`): 23 on the 18 worlds,
-  20 of them on master too. One lies behind a dam that was cut only in the last pass.
+- Steep drops where river sediment ends (`rivers::sediment`). A drop is the difference between the
+  water surfaces of a river cell and the next cell downstream, both on land. Counted are rivers of
+  at least 1,000 m³/s with a drop of 30 m or more that is at least 30 m larger than between the same
+  two cells before the stage, on a cell the stage raised by 20 m or more. The 18 worlds have 23
+  (master: 573). 19 are as steep on master, within 2 m. Four are new or steeper (master in
+  brackets): umber cell 156464, 104 m (1 m), 1,535 m³/s; condor 17316, 71 m (1 m), 2,060 m³/s;
+  condor 17693, 65 m (none; it stood 5 m lower), 3,306 m³/s; thistle Standard 115534, 41 m (21 m),
+  2,922 m³/s. The first three lie directly above a dam that was cut. The count leaves out 14 drops
+  with 20 m or more of sediment on cells the stage did not raise that much, mostly because glaciers
+  lowered them. Three of these are steeper than on master: gannet 3234, 59 m (0 m), 3,749 m³/s;
+  umber Draft 6498, 61 m (28 m), 12,862 m³/s; isthmus 28900, 465 m (272 m), 1,315 m³/s.
