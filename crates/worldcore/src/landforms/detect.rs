@@ -343,7 +343,9 @@ fn glacial(s: &Sculpt<'_>, t: &Trace, basins: &[Vec<u32>], out: &mut Vec<Cand>) 
     for comp in comps(s, plain) {
         for ch in chunks(s, &comp, |c| t.outwash[c], 300.0, 1) {
             let vol = km3(s, &ch, |c| t.outwash[c]);
-            if area_km2(s, &ch) < 20_000.0 || vol < 800.0 {
+            let kept = ch.iter().filter(|&&c| t.cut_dam[c] < 0.5 * t.outwash[c]);
+            let mostly_cut = 10 * kept.count() < ch.len();
+            if area_km2(s, &ch) < 20_000.0 || vol < 800.0 || mostly_cut {
                 continue;
             }
             out.push(Cand {

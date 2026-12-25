@@ -400,7 +400,7 @@ pub(crate) struct Trace {
     /// Glacial deposits (m) beside the rivers that cut through them.
     pub moraine: Vec<f32>,
     pub outwash: Vec<f32>,
-    /// Ground (m) under the glacial deposits on old land; the sky elsewhere.
+    /// Ground or sea floor (m) under the glacial deposits; the sky where there was no ice age.
     pub preglacial_bed: Vec<f32>,
     /// Depth (m) of the river cuts through glacial deposits and what lies on them.
     pub cut_dam: Vec<f32>,

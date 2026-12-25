@@ -20,9 +20,10 @@
 
 use super::edit::LAND_FLOOR;
 use super::{Sculpt, Trace, geo};
-use crate::epoch::RecentEpoch;
+use crate::epoch::{EpochSample, RecentEpoch};
 use crate::math;
 use crate::progress::{Ctx, StageResult};
+use crate::world::World;
 
 /// Stream-power celerity coefficient (yr⁻¹ · m^(1−2m)) for erodibility 0.2 (basement);
 /// every +0.5 of erodibility is ten times faster (soft cover ~40× basement).
@@ -220,8 +221,9 @@ pub(super) fn lowstand(s: &mut Sculpt<'_>, t: &mut Trace) {
 }
 
 /// Years since the ice last left each cell; cells it never reached count from the last
-/// time the ice stood at its greatest extent.
-fn ice_free_years(ep: &RecentEpoch) -> impl Fn(usize) -> f64 + '_ {
+/// time the ice stood at its greatest extent. On the sea floor ice stands only while the
+/// sea is lower than that floor.
+fn ice_free_years<'a>(w: &'a World, ep: &'a RecentEpoch) -> impl Fn(usize) -> f64 + 'a {
     let peak = ep
         .series
         .iter()
@@ -229,8 +231,11 @@ fn ice_free_years(ep: &RecentEpoch) -> impl Fn(usize) -> f64 + '_ {
         .fold(0.0f32, f32::max);
     move |c| {
         let onset = ep.ice_onset[c].min(peak);
+        let floor = w.elevation[c];
+        let flooded = |x: &EpochSample| floor < 0.0 && x.sea_level_m > floor;
         let since = ep.series.iter().rev();
-        since.take_while(|x| x.glacial_index < onset).count() as f64 * 1000.0
+        let ice_free = since.take_while(|x| x.glacial_index < onset || flooded(x));
+        ice_free.count() as f64 * 1000.0
     }
 }
 
@@ -254,7 +259,7 @@ pub(super) fn cut_dams(s: &mut Sculpt<'_>, t: &mut Trace) -> bool {
     let Some(ep) = s.w.epoch.as_ref().filter(|_| s.hy.is_some()) else {
         return false;
     };
-    let ice_free = ice_free_years(ep);
+    let ice_free = ice_free_years(s.w, ep);
     let mut any = false;
     for c in downstream_order(s) {
         let c = c as usize;

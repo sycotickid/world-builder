@@ -84,9 +84,7 @@ pub(super) fn run(s: &mut Sculpt<'_>, t: &mut Trace) {
         t.u_b[c] = sheet.u_b[c] as f32;
     }
     erode(s, ep, &iced, &sheet, t);
-    for c in (0..n).filter(|&c| s.e0[c] >= 0.0 && s.e[c] >= 0.0) {
-        t.preglacial_bed[c] = s.e[c];
-    }
+    t.preglacial_bed.copy_from_slice(&s.e);
     deposit(s, ep, &iced, &sheet, t);
     eskers_and_drumlins(s, ep, &iced, &sheet, t);
     megafloods(s, ep, &iced, t);

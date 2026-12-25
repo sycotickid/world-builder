@@ -417,6 +417,31 @@ fn finished_rivers_and_lakes_agree_with_the_ground() {
 }
 
 #[test]
+fn rivers_cut_moraines_that_rose_out_of_the_sea() {
+    let w = base();
+    let mut s = Sculpt::new(w, w.elevation.clone(), w.hydro.clone());
+    let mut t = Trace::new(s.n());
+    ice::run(&mut s, &mut t);
+    let emerged: Vec<usize> = (0..s.n())
+        .filter(|&c| w.elevation[c] < 0.0 && s.e[c] > 20.0)
+        .collect();
+    rivers::settle(&mut s, &mut t, &Ctx::silent()).unwrap();
+    let mut mouths = 0;
+    for c in emerged {
+        let Some(r) = s.rcv(c).filter(|_| s.lake(c) == 0) else {
+            continue;
+        };
+        if s.q(c) >= 1000.0 {
+            let water = s.water_surface(r).max(edit::LAND_FLOOR);
+            assert!(s.e[c] >= edit::LAND_FLOOR, "cell {c} became sea");
+            assert!(s.e[c] - water < rivers::MIN_CUT, "cell {c} still dammed");
+            mouths += 1;
+        }
+    }
+    assert!(mouths > 0, "no big river crosses a moraine from the sea");
+}
+
+#[test]
 fn no_sediment_is_left_behind_a_dam_the_river_cut() {
     let mut w = to_epoch(&cfg("thistle", Quality::Draft));
     let before = w.elevation.clone();
@@ -437,6 +462,65 @@ fn no_sediment_is_left_behind_a_dam_the_river_cut() {
         );
     }
     assert!(rivers > 50, "only {rivers} cells of big rivers");
+}
+
+#[test]
+fn parts_of_a_lake_may_meet_over_a_dry_cell_at_its_level() {
+    let w = base();
+    let hy = w.hydro.as_ref().unwrap();
+    let next = |c: usize| hy.flow_to[c] as usize;
+    // Two cells of an open lake in a row, both draining within the lake.
+    let (upper, sill) = (0..w.mesh.len())
+        .filter(|&c| hy.lake[c] != 0 && !hy.lakes[hy.lake[c] as usize - 1].endorheic)
+        .map(|c| (c, next(c)))
+        .find(|&(c, r)| hy.lake[r] == hy.lake[c] && hy.lake[next(r)] == hy.lake[c])
+        .expect("a lake of three cells");
+    let level = hy.lake_level[upper];
+    let check = |ground: f32, leads_to: usize| {
+        let mut w = w.clone();
+        w.elevation[sill] = ground;
+        let hy = w.hydro.as_mut().unwrap();
+        hy.lake[sill] = 0;
+        hy.lake_level[sill] = 0.0;
+        hy.flow_to[sill] = leads_to as u32;
+        // More than any slope around the lake brings to the dry cell.
+        hy.discharge[sill] = 1e9;
+        validate_hydro(&w)
+    };
+    check(level, next(sill)).unwrap();
+    assert!(check(level + 0.01, next(sill)).is_err());
+    let shore = w.mesh.neighbors(sill).iter().map(|&j| j as usize);
+    let away = shore
+        .filter(|&j| hy.lake[j] == 0 && w.is_land(j))
+        .find(|&j| check(level, j).is_err_and(|error| error.contains("sends")));
+    assert!(away.is_some(), "water may leave the lake over the dry cell");
+}
+
+#[test]
+fn an_outwash_plain_needs_ground_the_rivers_left() {
+    let w = base();
+    let land = Sculpt::new(w, w.elevation.clone(), w.hydro.clone());
+    let cells: Vec<usize> = (0..w.mesh.len())
+        .map(|site| land.rings(&[site], 2, |j| w.elevation[j] > 0.0))
+        .find(|around| around.len() >= 19)
+        .expect("a site away from the coast")
+        .into_iter()
+        .map(|(c, _)| c)
+        .collect();
+    let plains = |cells_cut: usize| {
+        let mut s = Sculpt::new(w, w.elevation.clone(), w.hydro.clone());
+        let mut t = Trace::new(s.n());
+        for (index, &c) in cells.iter().enumerate() {
+            t.outwash[c] = 50.0;
+            t.lgm_ice[c] = true;
+            t.cut_dam[c] = if index < cells_cut { 50.0 } else { 0.0 };
+        }
+        detect::run(&mut s, &t, &[]);
+        let plain = |f: &&Landform| f.kind == LandformKind::OutwashPlain;
+        s.features.iter().filter(plain).count()
+    };
+    assert!(plains(0) > 0);
+    assert_eq!(plains(cells.len()), 0);
 }
 
 /// The base world with every open lake that drains into a river dammed 100 m high.
@@ -550,6 +634,21 @@ fn rivers_have_only_the_time_since_the_ice_left() {
     let river = rivers_by_size(&early)[0];
     assert!(moraine_left(&early, &[river]) < 0.01);
     assert!(moraine_left(&late, &[river]) > 99.9);
+}
+
+/// Where the sea has returned, no ice stands today, however cold it is.
+#[test]
+fn rivers_cut_moraines_on_sea_floor_since_the_sea_came_back() {
+    let mut w = deglaciated(0.0);
+    let river = rivers_by_size(&w)[0];
+    w.elevation[river] = -20.0;
+    let mut s = Sculpt::new(&w, w.elevation.clone(), w.hydro.clone());
+    let mut t = Trace::new(s.n());
+    lay_moraine(&mut s, &mut t, river, 900.0);
+    let below = s.rcv(river).unwrap();
+    s.e[below] = 1.0;
+    assert!(rivers::cut_dams(&mut s, &mut t));
+    assert_eq!(s.e[river], 1.0);
 }
 
 #[test]

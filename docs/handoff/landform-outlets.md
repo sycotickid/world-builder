@@ -13,7 +13,7 @@ lakes afterwards"). Based on master 8a72e6b with R25 (engine 0.16.16).
   channels where these still run downhill (`lakes::route_in_channels`). The old repair pass
   (`edit::finalize`) is gone.
 - **Glacial dams.** `cut_dams`: a river cuts moraine and outwash at the model's celerity for soft
-  sediment (`K_SOFT`), for the time since the ice left. Every dam cell counts as 20 km wide
+  sediment (`K_SOFT`), for the time since the ice left. Every dam cell counts as 20 km
   (`DAM_WIDTH_M`), whatever the mesh, so the threshold is 100-400 m³/s at Draft, Standard and High.
   `Trace::preglacial_bed` is the ground under the deposits; a cut never goes below it, also where
   a megaflood already took the deposit. `Trace::moraine` and `outwash` stay as laid, because the
@@ -21,8 +21,8 @@ lakes afterwards"). Based on master 8a72e6b with R25 (engine 0.16.16).
 - **Order.** Rivers cut right after the ice (so no sediment piles up behind a dam that will go),
   and again on the finished ground. `basins::resolve` fills pits only after that. It leaves the
   valley open where a deposit dams an existing lake and on former ice-sheet beds, and fills the
-  others to their spill level: 1,127 cells on 14 worlds, 45 of them by more than 30 m, at most
-  132 m.
+  others to their spill level: 1,420 cells on 18 worlds, 69 of them by more than 30 m, at most
+  134 m.
 - **Hydrology.** Cutting and re-routing run until nothing is left to cut
   (`MAX_BREACH_PASSES = 20`; 65 worlds needed at most 8 rounds).
 - `validate_hydro` now also checks the climb limit and every lake's outlet and outflow.
@@ -45,22 +45,28 @@ lets a moraine hold back rivers of up to 59,000 m³/s.
 
 The table is from the first version of this PR, whose cut took longer on larger cells.
 
-## Dams, final rule (14 worlds nobody had used, on R25)
+## Dams, final rule (18 worlds on R25)
 
-Eight Standard at 400 Myr, two Standard at 1500 Myr, one High, three Draft.
+14 worlds that nobody had used (ten Standard, one High, three Draft), plus marsh, gannet, condor and
+pelican at Standard from the review.
+Deposits that rose out of the sea are included.
 
-- Largest river held back by a deposit: 424 m³/s. Largest lake behind one: 18,700 km².
-  On Earth the Santa Cruz (about 300-1,200 m³/s) leaves Lago Argentino through moraines.
-- Rivers above 1,000 m³/s at nine lakes still cross 20 m or more of deposit, but a rock sill
-  directly downstream sets their level, so the river has nothing left to cut.
-- Lakes cover 1.99 % of land (master 2.30 %).
-- Master → branch: terminal moraines 21 → 21, outwash plains 91 → 87, braided rivers 144 → 144,
-  fjords 102 → 103, finger lakes 267 → 223.
+- Largest river held back by a deposit: 424 m³/s. On Earth the Santa Cruz (about
+  300-1,200 m³/s) leaves Lago Argentino through moraines.
+- Largest lake behind a deposit on these worlds: 18,700 km². This is no limit: plover has one of
+  56,700 km² behind 70 m of outwash, with 5 m³/s leaving it.
+- Rivers above 1,000 m³/s at twelve lakes still cross 20 m or more of deposit, but a rock sill
+  downstream sets their level, so the river has nothing left to cut.
+- Lakes cover 1.91 % of land (master 2.22 %).
+- Master → branch: terminal moraines 29 → 28, outwash plains 117 → 68, braided rivers 176 → 193,
+  fjords 133 → 134, finger lakes 330 → 276. 43 of the 49 lost outwash plains go because
+  rivers cut more than nine tenths of their cells to the old bed (`detect.rs`).
+- A river whose mouth a moraine buried usually reaches the sea beside it, so such moraines stay.
 
 ## Left to do
 
 - A lake dammed above another spill point sends its river there for good.
 - Hollows shallower than 5 m hold no lake and rivers cross them, as in hydrology.
 - The 20 km are one width for all dams; real moraines range from hundreds of meters to 30 km.
-- Steps of up to 60 m where river sediment ends (`rivers::sediment`, at most 60 m): 16 on
-  the 14 worlds, 14 of them on master too. One lies behind a dam that was cut only in the last pass.
+- Steps of 30 to about 70 m where river sediment ends (`rivers::sediment`): 23 on the 18 worlds,
+  20 of them on master too. One lies behind a dam that was cut only in the last pass.

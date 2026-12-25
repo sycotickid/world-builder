@@ -290,6 +290,14 @@ pub fn upstream_order(rcv: &[u32]) -> Vec<u32> {
     order
 }
 
+/// Whether `c` is a dry cell exactly at the level of `lake` that passes the water of one
+/// part of the lake on to another.
+fn joins_lake_parts(world: &World, hy: &Hydrology, c: usize, lake: &Lake) -> bool {
+    hy.lake[c] == 0
+        && world.elevation[c] == lake.level
+        && hy.lake.get(hy.flow_to[c] as usize) == Some(&lake.id)
+}
+
 /// Checks the invariants the hydrology stage guarantees: ocean cells do not route, the
 /// flow graph is acyclic with neighbour receivers, every land cell drains to the sea or
 /// an endorheic lake, lake cells lie below their level and lakes do not leak, water climbs
@@ -323,6 +331,7 @@ pub fn validate_hydro(world: &World) -> Result<(), String> {
         lowest[r] = lowest[r].min(lowest[c]);
         if let Some(lk) = hy.lakes.get((hy.lake[c] as usize).wrapping_sub(1))
             && hy.lake[r] != lk.id
+            && !joins_lake_parts(world, hy, r, lk)
         {
             let (river, outflow) = (hy.discharge[c], lk.outflow_m3s);
             if r != lk.outlet as usize || (river - outflow).abs() > 1e-3 * outflow.max(1.0) {
