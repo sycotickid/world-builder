@@ -493,6 +493,15 @@ fallback if R2, R3 and R6 do not stop shape drift. See crust-and-cratons.md F6.
   resolved after R28; the list is in `docs/handoff/r25-subduction-initiation.md`.
 - **Status:** `feature/r25-subduction-initiation` (PR #21), engine 0.16.16.
 
+### R28. Continents gather again after a breakup — P1 / S
+- **What:** slabs are recorded where they sank and fade over 300 Myr; the pattern of that record drives a
+  mantle flow toward them that drags the plates, continents 2.5 times harder.
+- **Basis:** Gurnis 1988; Ricard et al. 1993; Zhong et al. 2007; Mitchell et al. 2012. See
+  r28-continent-regathering.md.
+- **Improves:** *realism* of the supercontinent cycle. Over 3 Gyr on 32 seeds not used in tuning, assemblies per
+  Gyr go from 0.93 to 1.34 (Earth 1.0–1.7) and time assembled from 17 to 25 % (Earth 25–40 %).
+- **Status:** `feature/r28-continent-regathering` (PR #24), engine 0.16.18.
+
 ---
 
 ## Further candidates (P2–P3)

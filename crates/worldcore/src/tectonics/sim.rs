@@ -2004,8 +2004,6 @@ impl SimState {
             let pc = mesh.points[c];
             let mut nsum = [0.0; 3];
             let mut nb_cont = false;
-            let mut closing = [0.0; 3];
-            let mut others = 0.0;
             for &nb in mesh.neighbors(c) {
                 let nb = nb as usize;
                 if self.plate[nb] as usize == a {
@@ -2013,14 +2011,6 @@ impl SimState {
                 }
                 nsum = math::add(nsum, tangent_to(pc, mesh.points[nb]));
                 nb_cont |= is_cont(self.crust[nb]);
-                closing = math::add(
-                    closing,
-                    math::sub(
-                        self.plates[a].velocity(pc),
-                        self.plates[self.plate[nb] as usize].velocity(pc),
-                    ),
-                );
-                others += 1.0;
             }
             if math::len(nsum) < 1e-12 {
                 continue;
@@ -2034,7 +2024,7 @@ impl SimState {
                 let pull = self.hanging_slab(mesh, c) * slab_weight(self.age[c]);
                 slab[a] = math::add(slab[a], math::scale(t, pull));
                 trench[a] += math::sqrt(mesh.area[c]);
-                let convergence = (math::dot(closing, math::normalize(nsum)) / others).max(0.0);
+                let convergence = self.convergence_across(mesh, c, math::normalize(nsum));
                 sunk.add(
                     pc,
                     convergence * dt * slab_weight(self.age[c]) * math::sqrt(mesh.area[c]),
@@ -2143,6 +2133,27 @@ impl SimState {
                 lon,
                 plates: (0, 0),
             });
+        }
+    }
+
+    /// Speed (rad/Myr) at which boundary cell `c` closes along `toward` on the plates it touches,
+    /// averaged over its neighbors on them; 0 where they part.
+    fn convergence_across(&self, mesh: &SphereMesh, c: usize, toward: Vec3) -> f64 {
+        let point = mesh.points[c];
+        let own = self.plates[self.plate[c] as usize].velocity(point);
+        let (mut closing, mut others) = ([0.0; 3], 0.0);
+        for &nb in mesh.neighbors(c) {
+            let across = self.plate[nb as usize];
+            if across != self.plate[c] {
+                let velocity = self.plates[across as usize].velocity(point);
+                closing = math::add(closing, math::sub(own, velocity));
+                others += 1.0;
+            }
+        }
+        if others > 0.0 {
+            (math::dot(closing, toward) / others).max(0.0)
+        } else {
+            0.0
         }
     }
 
@@ -4761,6 +4772,31 @@ mod tests {
         assert!((fast.mass / slow.mass - 2.0).abs() < 0.05);
         let (young, _) = record(3.0, 20.0);
         assert!((young.mass / slow.mass - 0.5).abs() < 0.05);
+    }
+
+    #[test]
+    fn convergence_at_a_triple_junction_averages_the_plates_across_it() {
+        let mesh = draft_mesh();
+        let mut st = two_plate_ocean(&mesh, 0.0, 0.0);
+        let cell = mesh.nearest([1.0, 0.0, 0.0], None) as usize;
+        let neighbors = mesh.neighbors(cell);
+        let moving = neighbors.len() / 3;
+        st.plate.fill(0);
+        for (index, &nb) in neighbors.iter().enumerate() {
+            st.plate[nb as usize] = if index < moving { 1 } else { 2 };
+        }
+        let speed = 0.01;
+        for plate in &mut st.plates {
+            plate.w = [0.0; 3];
+        }
+        st.plates[1].w = [0.0, speed, 0.0];
+        let approach = st.plates[1].velocity(mesh.points[cell]);
+        let share = moving as f64 / neighbors.len() as f64;
+        let toward_it = math::scale(math::normalize(approach), -1.0);
+        let closing = st.convergence_across(&mesh, cell, toward_it);
+        assert!((closing - share * math::len(approach)).abs() < 1e-12);
+        let away = math::scale(toward_it, -1.0);
+        assert_eq!(st.convergence_across(&mesh, cell, away), 0.0);
     }
 
     #[test]

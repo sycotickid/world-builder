@@ -1,28 +1,43 @@
-# Handoff: R28 re-gathering of dispersed continents (`feature/r28-continent-regathering`)
+# Handoff: R28 re-gathering of dispersed continents (`feature/r28-continent-regathering`, PR #24)
 
-Owner-approved follow-up 3 of 4 to R24. Research PR: **do not merge**; the owner reviews it.
+Status: on master with R25 (engine 0.16.16), prepared as **engine 0.16.18**, SPEC v0.4.29, goldens re-blessed.
+0.16.17 and v0.4.28 are held by PR #35; the numbers are settled at merge. Design, criteria and numbers:
+`docs/research/r28-continent-regathering.md`.
 
-## Status
-- Done: a slab record (degree 0–2 moments of the subduction flux, 300 Myr sinking time,
-  well mixed at the start of the timeline) drives a large-scale mantle flow toward the
-  downwellings. Each plate takes the flow as a basal traction in its force balance (keels
-  couple 2.5×). The random drive and R24's dispersal flow are unchanged.
-- Engine tag `0.16.7-r28` in `crates/worldcore/src/lib.rs` and `packages/engine-api/src/config.ts`.
-  Goldens are blessed for it, and the SPEC changelog entry is headed with the tag. The release
-  number is assigned at merge.
-- Research note: `docs/research/r28-continent-regathering.md` (references, variants, before/after
-  on 0.16.7, open items).
-- Results (8 seeds × 3 Gyr): assemblies 1.00 → 1.42 per Gyr per seed, share assembled
-  0.120 → 0.180, mean tenure 120 → 128 Myr, spacing 544 → 652 Myr. Median plate speed 2.87 →
-  3.16 cm/yr, mean seafloor age 62 → 65 Myr, flat slabs 10.0 → 10.1 %.
-- R7 means: 0.841 → 0.881 at 400 Myr, 0.846 → 0.825 at 2000 Myr, no hard failures.
-- Relief gate: only alpha misses, on coast (236 m, low). The 8-seed mean coast is 294 → 292 m.
+**Not ready to merge: `continent_shape` fails.** Kepler's core share at 2000 Myr is 0.6499 against a floor of 0.65
+(note §7). The strength is to be decided; no test was changed.
 
-## Owner decisions open
-- Flow strength: 10 cm/yr (chosen; starting supercontinents break up within 100–350 Myr,
-  share 0.18) or 12 cm/yr (Earth's cadence, 1.75 per Gyr and share 0.32, but starting
-  supercontinents last up to 440–990 Myr).
+## What
+- `tectonics/sim.rs::SlabRecord` and `SimState::slabs`: where slabs sank, fading over 300 Myr, spread evenly
+  at the start.
+- `update_kinematics` fills the record (`convergence_across`) and drags each plate with the flow toward the
+  recorded slabs, continents 2.5 times harder. `MANTLE_FLOW_CM_PER_YR` = 10.
 
-## Next
-- Rebase onto master as other PRs merge, re-tag `<master>-r28`, re-bless and rerun the checks.
-- Re-measure the cadence after R25 (interior-ocean subduction initiation, PR #21) lands.
+## Result
+On 32 seeds not used in tuning, 3 Gyr: assemblies per Gyr 0.93 → 1.34, time assembled 17 → 25 %, mean first
+breakup 193 → 153 Myr. All criteria set before the runs are met on these seeds, except that `continent_shape`,
+which runs its own eight worlds, fails. Mean core share does not fall.
+
+## Tests
+- `mantle_flow_converges_on_the_recorded_slabs`
+- `sinking_floor_is_recorded_where_it_sinks_in_proportion_to_its_flux`
+- `convergence_at_a_triple_junction_averages_the_plates_across_it`
+- `the_slab_record_does_not_depend_on_the_step_or_a_change_of_step`
+- `the_first_trenches_do_not_set_the_mantle_flow_and_old_slabs_fade`
+- `plates_drift_toward_the_slab_graveyard_at_the_speed_of_the_flow`
+- `mantle_flow_drags_continents_harder_than_ocean_floor`
+- For R25: `a_start_beside_a_continent_is_recorded_as_a_margin_start`, and `start.kind` in
+  `a_boundary_start_pushes_the_old_plate_once_and_splits_nothing`
+
+Each fails when its rule is broken: 19 deliberate changes tried, all caught.
+
+## Open
+- Time assembled is at the low edge of Earth's 25–40 %. A pull of 12 cm/yr gives 40 % but gathers continents too
+  often and holds some together too long.
+- Peaks above 9 km on two of eight finished worlds at 400 Myr (none before).
+- A slab still hanging from its plate counts in both the slab pull and the flow (about 5 % of the record).
+- The checks of `continent_shape` on terraforge alone are partly luck: about 1 world in 6 to 8 would miss one,
+  with or without the pull (note §7).
+
+## Order
+R28, then the points "To resolve after R28" in the R25 handoff, then R9.
