@@ -39,10 +39,9 @@
 //! cover (`layered`). No landform is placed by rule any more.
 //!
 //! Hydrology stays consistent (`edit`, `basins`): incision lowers cells along the flow
-//! graph monotonically, closed basins left by the processes become registered lakes or
-//! are filled, cells whose receiver no longer runs downhill are re-routed along the
-//! filled surface, new land is routed to the sea, and discharge, Strahler order and
-//! basins are updated. Everything is a pure function of the world and the seed
+//! graph monotonically, small closed basins left by the processes are filled, and the
+//! finished surface is routed again (`hydro::reroute`), so a dammed lake rises to its new
+//! spill point and every river and lake follows the ground. Everything is a pure function of the world and the seed
 //! (`Key::derive("landforms")`).
 
 mod basins;
@@ -353,7 +352,7 @@ pub fn apply(world: &mut World, ctx: &Ctx) -> StageResult<Landforms> {
     });
     ctx.check()?;
     ctx.report("landforms", 0.8);
-    s.finish();
+    rivers::settle(&mut s, &mut t, ctx)?;
     layered::sink_streams(&mut s, &mut t);
     detect::run(&mut s, &t, &depressions.lakes);
     let Sculpt {
@@ -564,6 +563,14 @@ impl<'w> Sculpt<'w> {
 
     pub fn lake(&self, c: usize) -> u32 {
         self.hy.as_ref().map_or(0, |h| h.lake[c])
+    }
+
+    /// Lake surface or ground (m).
+    pub fn water_surface(&self, c: usize) -> f32 {
+        match (&self.hy, self.lake(c)) {
+            (Some(h), 1..) => h.lake_level[c],
+            _ => self.e[c],
+        }
     }
 
     pub fn rcv(&self, c: usize) -> Option<usize> {
@@ -783,10 +790,6 @@ impl<'w> Sculpt<'w> {
     /// Per-kind limit for this world's `per_kind_cap` setting.
     pub fn cap(&self, kind: LandformKind) -> usize {
         kind.cap_for(self.w.config.landforms.per_kind_cap)
-    }
-
-    fn finish(&mut self) {
-        edit::finalize(self);
     }
 }
 

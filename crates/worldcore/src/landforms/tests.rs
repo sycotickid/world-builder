@@ -399,3 +399,151 @@ fn calderas_emerge_from_magma_fields() {
     assert!(w.elevation[site] < base().elevation[site]);
     validate_hydro(&w).expect("hydrology valid after collapse");
 }
+
+#[test]
+fn finished_rivers_and_lakes_agree_with_the_ground() {
+    for seed in ["cedar", "larch", "dr-26", "quartz"] {
+        let mut w = to_epoch(&cfg(seed, Quality::Draft));
+        apply(&mut w, &Ctx::silent()).unwrap();
+        validate_hydro(&w).unwrap_or_else(|error| panic!("{seed}: {error}"));
+    }
+}
+
+/// The base world with every open lake that drains into a river dammed 100 m high.
+fn dammed() -> (Sculpt<'static>, Vec<u32>) {
+    let w = base();
+    let mut s = Sculpt::new(w, w.elevation.clone(), w.hydro.clone());
+    let hy = w.hydro.as_ref().unwrap();
+    let mut dams = Vec::new();
+    for lake in hy.lakes.iter().filter(|l| !l.endorheic) {
+        let outlet = lake.outlet as usize;
+        if hy.lake[outlet] == 0 && w.is_land(outlet) {
+            s.e[outlet] += 100.0;
+            dams.push(lake.id);
+        }
+    }
+    assert!(dams.len() > 5, "only {} lakes to dam", dams.len());
+    (s, dams)
+}
+
+#[test]
+fn a_dammed_lake_rises_to_its_new_spill_point() {
+    let (mut s, dams) = dammed();
+    let before = s.hy.clone().unwrap();
+    let fills = basins::resolve(&mut s, |_, _, _| false).fills;
+    let after = crate::hydro::reroute(s.w, &s.e, before.clone(), &Ctx::silent()).unwrap();
+    let dam_count = dams.len();
+    let (mut risen, mut flooded) = (0, 0);
+    for id in dams {
+        let lake = &before.lakes[id as usize - 1];
+        let center = lake.center as usize;
+        if after.lake[center] == 0 || after.lakes[after.lake[center] as usize - 1].endorheic {
+            continue;
+        }
+        let raised = &after.lakes[after.lake[center] as usize - 1];
+        assert!(raised.level >= lake.level, "lake {id} fell");
+        risen += usize::from(raised.level > lake.level + 1.0);
+        assert!(
+            raised.level <= lake.level + 100.1,
+            "lake {id} above its dam"
+        );
+        flooded += (0..s.n())
+            .filter(|&c| after.lake[c] == raised.id && before.lake[c] == 0)
+            .count();
+    }
+    assert!(2 * risen > dam_count, "{risen} of {dam_count} lakes rose");
+    assert!(flooded > 0, "the lakes flooded no new ground");
+    let drowned = |f: &&BasinFill| before.lake[f.spill_outlet as usize] != 0;
+    assert_eq!(fills.iter().filter(drowned).count(), 0);
+}
+
+/// Whether the river at `cells[0]` cuts back to its bed when a 100 m moraine lies on `cells`.
+fn cuts_moraine(cells: &[usize]) -> bool {
+    let w = base();
+    let mut s = Sculpt::new(w, w.elevation.clone(), w.hydro.clone());
+    let mut t = Trace::new(s.n());
+    for &c in cells {
+        s.e[c] += 100.0;
+        t.moraine[c] = 100.0;
+    }
+    let dams = rivers::glacial_dams(&s, &t);
+    rivers::cut_dams(&mut s, &dams, &mut t);
+    assert!(!rivers::cut_dams(&mut s, &dams, &mut t), "cut twice");
+    let c = cells[0];
+    let left = s.e[c] - w.elevation[c];
+    assert!((t.moraine[c] - left).abs() < 0.01);
+    assert!(!(0.01..99.99).contains(&left), "{left} m left");
+    left < 0.01
+}
+
+#[test]
+fn rivers_cut_glacial_dams_they_had_time_for() {
+    let w = base();
+    let s = Sculpt::new(w, w.elevation.clone(), w.hydro.clone());
+    let mut rivers: Vec<usize> = (0..s.n())
+        .filter(|&c| s.order(c) > 0 && s.path_down(c, 6).len() == 6)
+        .collect();
+    rivers.sort_by(|&a, &b| s.q(b).total_cmp(&s.q(a)).then(a.cmp(&b)));
+    assert!(cuts_moraine(&rivers[..1]), "the biggest river is dammed");
+    assert!(!cuts_moraine(&rivers[rivers.len() - 1..]), "a brook cuts");
+    // The smallest river that still gets through one cell does not get through six.
+    let cut = rivers.partition_point(|&c| s.q(c) > 0.0 && cuts_moraine(&[c]));
+    assert!(!cuts_moraine(&s.path_down(rivers[cut - 1], 6)));
+}
+
+/// Ice left all of this world early, so the rivers had about 20,000 years.
+#[test]
+fn a_big_river_empties_its_dammed_lake_and_a_small_one_does_not() {
+    let mut w = base().clone();
+    let epoch = w.epoch.as_mut().unwrap();
+    epoch.ice_onset.fill(f32::INFINITY);
+    let w = &w;
+    let hy = w.hydro.as_ref().unwrap();
+    let drains_to_river = |l: &&crate::hydro::Lake| {
+        !l.endorheic && hy.lake[l.outlet as usize] == 0 && w.is_land(l.outlet as usize)
+    };
+    let mut lakes: Vec<_> = hy.lakes.iter().filter(drains_to_river).collect();
+    lakes.sort_by(|a, b| a.outflow_m3s.total_cmp(&b.outflow_m3s));
+    let level_behind_moraine = |lake: &crate::hydro::Lake| {
+        let mut s = Sculpt::new(w, w.elevation.clone(), w.hydro.clone());
+        let mut t = Trace::new(s.n());
+        s.e[lake.outlet as usize] += 20.0;
+        t.moraine[lake.outlet as usize] = 20.0;
+        rivers::settle(&mut s, &mut t, &Ctx::silent()).unwrap();
+        s.water_surface(lake.center as usize)
+    };
+    let (small, big) = (&lakes[..5], lakes[lakes.len() - 1]);
+    assert!(
+        small
+            .iter()
+            .any(|l| level_behind_moraine(l) > l.level + 5.0)
+    );
+    assert!((level_behind_moraine(big) - big.level).abs() < 0.01);
+}
+
+#[test]
+fn rivers_keep_channels_that_still_run_downhill() {
+    let w = base();
+    let hy = w.hydro.as_ref().unwrap();
+    let reroute = |e: &[f32]| crate::hydro::reroute(w, e, hy.clone(), &Ctx::silent()).unwrap();
+    let unchanged = reroute(&w.elevation);
+    assert_eq!(unchanged.flow_to, hy.flow_to);
+    assert_eq!(unchanged.runoff_mm, hy.runoff_mm);
+    assert_eq!(unchanged.discharge, hy.discharge);
+    // Raise the bed below a river cell to just under it: another neighbor is now steeper.
+    let steeper_way = |c: usize, r: usize| {
+        w.mesh.neighbors(c).iter().any(|&j| {
+            j as usize != r
+                && w.is_land(j as usize)
+                && w.elevation[j as usize] < w.elevation[c] - 50.0
+        })
+    };
+    let (c, r) = (0..w.mesh.len())
+        .filter(|&c| hy.order[c] > 0 && hy.flow_to[c] != crate::hydro::NO_FLOW)
+        .map(|c| (c, hy.flow_to[c] as usize))
+        .find(|&(c, r)| w.is_land(r) && hy.lake[r] == 0 && steeper_way(c, r))
+        .unwrap();
+    let mut e = w.elevation.clone();
+    e[r] = e[c] - 1.0;
+    assert_eq!(reroute(&e).flow_to[c], r as u32);
+}

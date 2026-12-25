@@ -38,25 +38,14 @@ is renumbered). SPEC changelog v0.4.26 and §6.7; background in `docs/research/h
 
 ## Left to do
 
-- **Lakes with a raised outlet.** All 69 hollows left (16 seeds) hold an open lake. In 67 the
-  landforms stage raised the outlet cell of an existing lake, mostly with glacial deposits, and
-  left the lake at its old level; in 2 a caldera lake lies below its rim. `landforms/edit.rs`
-  (`raise`) protects lake cells but not their outlets.
+Raised lake outlets, lake outflows after landforms and repeated passes are done: see
+`landform-outlets.md`.
+
 - Hollows shallower than 5 m hold no lake and rivers cross them, as before.
-- **Lakes and rivers after landforms.** Hydrology makes the river below a lake equal its outflow.
-  The landforms stage then moves rivers and lakes and does not update the stated outflows. In
-  finished worlds 16 of 114 open lakes (tundra9, 1500 Myr) and 21 of 257 (basalt7) differ by more
-  than 10 % from the river below them, by 200 × at worst (the same on master).
 - **Outlets that cut a dry rim.** In `breach.rs` the channel of an open lake follows the open
   routing, so a lake upstream of a closed basin can carve through that basin's dry rim and open
   it. Old behavior, kept. It explains ostrava: master cut the rims of two large closed basins
   (237 → 59 m and 675 → 656 m) that now stay closed, 11.4 → 16.6 % of land.
-- **Repeated passes.** Routing a finished surface again can still lower single cells and
-  sometimes removes a lake: 2 cells by up to 2.2 m on cobalt3 (High), 4 by up to 33 m on zephyrine
-  (Standard, 1500 Myr; the same on master), 10 by up to 10 m on saguaro. The cause is
-  `BREACH_PASSES = 3` in `hydro/mod.rs`, which ends the rounds of cutting before they settle. With a
-  cap of 8 a repeat changes nothing on the four worlds measured. Raising it changes output, so it
-  needs a new engine version.
 - **Early merges.** Two lows also merge when neither alone has room for the water on their sill
   but both together do. One receiver per cell cannot split that water. The lake's area and
   evaporation still match its inflow.
