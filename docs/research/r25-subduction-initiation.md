@@ -32,13 +32,15 @@ plates, against younger floor across fossil ridges and fracture zones, could nev
   divergent boundary, next to its own plate's continent or to floor at least 30 Myr younger.
   Trenches start with probability 1 − exp(−0.018 · Σ length₁₀₀₀ km · w · ((age − 100) / 100)³ ·
   Δt · mantleHeat), so the start rate does not depend on the time step. w is 1 on a plate
-  boundary and 0.02 inside a plate. A boundary whose trench already sinks that way is not a site.
+  boundary and 0.02 inside a plate. A boundary whose trench already sinks that way is not a site; one
+  whose trench sinks the other way is.
   No age is capped or reset.
 - **The whole plate sinks.** Inside a plate, the plate splits along the trench line, which
   follows the weak zone over 4 cells. Everything behind it becomes the sinking plate, and each
   continent stays whole on the side that holds most of it. On a plate boundary nothing is split.
 - **One direction per trench.** Ocean floor sinks the same way along a whole boundary
-  (`sinks_under`). A new start can reverse it. A trench confined to a continental margin may
+  (`sinks_under`). A start from the overriding side reverses the whole boundary, and nearly all starts on
+  plate boundaries do this (§5.10). A trench confined to a continental margin may
   face the other way. When plates merge, the longer slab's direction stays.
 - **Severed plates.** A plate that another has cut in two is now two plates
   (`separate_severed_plates`); pieces under 1 % of the sphere join a neighbor.
@@ -106,7 +108,7 @@ of the core share ≈ 0.005 on 8 seeds, so read small steps as noise):
   inside a plate (three seeds), so most starts made a new plate, with new sutures and margin trenches. Most of
   Earth's recent starts are at or near existing boundaries. Weighting boundaries 50 to 1 reaches the same
   oldest age with fewer splits. In that version 76 % of the boundary starts hit a trench that
-  already ran and only pushed it again, and 70 % of the truly new trenches formed inside a plate
+  already ran the same way and only pushed it again, and 70 % of the other starts lay inside a plate
   (6 seeds). §5.7 has the result without the repeated pushes.
 - **Direction.** Cells sinking against the main direction of their boundary fall from 20 % to
   2 % with one direction. The reviewed version had 7 %: merging plates
@@ -149,10 +151,11 @@ tenure or fatness, against 1 on master. The last row shows that part of the comp
 continents gathering more often, not only from fewer splits.
 
 ### 5.7 Without repeated pushes
-A boundary whose trench already runs is no longer a site, so it adds neither rate nor push. On the
+A boundary whose trench already sinks the same way is no longer a site, so it adds neither rate nor push.
+A boundary whose trench sinks the other way still is (§5.10). On the
 first 24 calibration seeds (the split column on 8 seeds, the last two rows on 16 seeds):
 
-| Version | Core at 1 / 2 / 3 Gyr | Thin | Mean age | 99th pct. | Assemblies per Gyr | Share assembled | Plates | New trenches on boundaries |
+| Version | Core at 1 / 2 / 3 Gyr | Thin | Mean age | 99th pct. | Assemblies per Gyr | Share assembled | Plates | Starts on boundaries, reversals included |
 |---|---|---|---|---|---|---|---|---|
 | master | 0.743 / 0.733 / 0.720 | 0.0373 | 61.5 | 344 | 0.93 | 0.14 | 13.3 | |
 | repeated pushes, rate 0.042 | 0.743 / 0.730 / 0.718 | 0.0359 | 52.2 | 216 | 1.31 | 0.26 | 24.0 | |
@@ -204,6 +207,35 @@ Same fix. The tests use 8 seeds, the other columns the first 24 calibration seed
 Pass and fail alternate as the rate changes, so near these rates the 8-seed result is partly chance.
 No rate from 0.014 to 0.028 meets the age limit of 220 Myr. 0.018 is used: of the rates run on
 the calibration seeds it has the best mean core share, and random 8-seed sets pass most often.
+
+### 5.10 Starts that reverse a running trench
+Found in the last review of this PR, after the final run. It was left unchanged and is to be resolved after R28.
+
+- **How often.** On 6 seeds (slate1–6, 1.5 Gyr, rate 0.018) 322 of 690 starts lay on plate boundaries. In 304
+  of them (94 %) the opposite trench was marked as running, in 298 (93 %) it had converged in that same
+  step, and in 273 (85 %) at least 3 of its cells were sinking just before. The median trench of those 273
+  had 31 sinking cells and converged at 5.8 cm/yr. So only about 18 new trenches formed on boundaries,
+  against 368 inside plates.
+- **What it does.** 16 paired seeds (slate1–16, 3 Gyr) with and without these starts:
+
+| | With reversals (this version) | Without | Difference |
+|---|---|---|---|
+| Starts per 3 Gyr | 255 | 153 | −103 ± 5 |
+| 99th-percentile seafloor age (Myr) | 238.1 | 238.2 | +0.2 ± 2.8 |
+| Mean seafloor age (Myr) | 54.6 | 53.9 | −0.7 ± 0.7 |
+| Core share at 2 Gyr | 0.725 | 0.707 | −0.019 ± 0.005 |
+| Core share at 3 Gyr | 0.711 | 0.699 | −0.011 ± 0.008 |
+| Share of time assembled | 0.198 | 0.122 | −0.076 ± 0.047 |
+| Random 8-seed sets passing core and thin (rough, 16 worlds) | 99 % | 37 % | |
+
+Reversals do nothing for the oldest floor. They raise core share, so the results in §6 understate what
+splitting plates costs in compactness.
+
+- **On Earth** polarity reversal is one of the known ways a subduction zone starts (Crameri et al. 2020). It is
+  usually explained by buoyant crust reaching the trench: McKenzie proposed it after arc–continent collision,
+  and the Solomon Islands arc reversed with the Ontong Java Plateau at its trench (Cooper & Taylor 1985,
+  *Nature* 314:428, [doi:10.1038/314428a0](https://doi.org/10.1038/314428a0); search summaries only, papers
+  not read). That old floor at one point is not an equivalent trigger is the reviewer's judgment.
 
 ## 6. Results
 Rate 0.018, Standard, 3 Gyr, means over 400–3000 Myr on 32 seeds never used before (feldspar1–32), run

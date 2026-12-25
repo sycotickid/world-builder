@@ -5107,6 +5107,42 @@ mod tests {
     }
 
     #[test]
+    fn old_floor_on_the_overriding_side_reverses_a_running_trench() {
+        let mesh = draft_mesh();
+        let params = params_with_step(2.0);
+        let mut st = old_plate_beside_a_younger_one(&mesh, 200.0);
+        let speed = cm_per_yr_to_rad_per_myr(5.0, params.radius_km);
+        st.plates[0].w = [speed, 0.0, 0.0];
+        let running = SubductionZone {
+            slab_km: 900.0,
+            seen_myr: st.time_myr,
+            beneath_ocean: true,
+        };
+        st.subduction_zones.insert((1, 0), running);
+        let sinking = |st: &SimState| -> Vec<u16> {
+            let kind = classify_boundaries(&mesh, st, params.radius_km).kind;
+            (0..=1)
+                .filter(|&p| {
+                    (0..mesh.len())
+                        .any(|c| st.plate[c] == p && kind[c] == Boundary::Subduction as u8)
+                })
+                .collect()
+        };
+        assert_eq!(sinking(&st), [0]);
+        st.boundary = classify_boundaries(&mesh, &st, params.radius_km).kind;
+
+        let start = first_trench(&mesh, &mut st, &params, Key::from_seed("reversal"), 2000.0)
+            .expect("the older plate starts to sink");
+
+        assert_eq!(start.plates, (0, 1));
+        assert_eq!(st.alive_plates(), 2);
+        assert_eq!(sinking(&st), [1]);
+        assert!(!st.subduction_zones[&(1, 0)].beneath_ocean);
+        let reversed = st.subduction_zones[&(0, 1)];
+        assert!(reversed.beneath_ocean && reversed.slab_km < 1.0);
+    }
+
+    #[test]
     fn a_continental_margin_keeps_its_trench_where_the_ocean_floor_sinks_the_other_way() {
         let mesh = draft_mesh();
         let params = params_with_step(2.0);

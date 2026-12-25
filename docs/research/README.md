@@ -482,7 +482,7 @@ fallback if R2, R3 and R6 do not stop shape drift. See crust-and-cratons.md F6.
 ### R25. Age-dependent subduction initiation — P1 / S
 - **What:** old ocean floor (> 100 Myr) founders at weak zones (passive margins; fracture
   zones, fossil ridges and transforms with a ≥ 30 Myr age contrast), on plate
-  boundaries and inside plates. The rate of new trenches grows with the length
+  boundaries, where nearly all starts reverse a running trench, and inside plates. The rate of starts grows with the length
   of such sites and the cube of the floor's excess age. Slab pull and arcs grow with the slab, a trench sinks one way along its
   length, and a plate cut in two becomes two plates.
 - **Basis:** Stern 2004; Hall et al. 2003; Crameri et al. 2020; Scholl & von Huene 2009. See

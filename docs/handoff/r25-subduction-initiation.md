@@ -6,7 +6,8 @@ re-blessed. Design note, overlap list and numbers: `docs/research/r25-subduction
 ## What
 - `tectonics/sim.rs::initiation_sites` and `plate_events` replace the old passive-margin rule: old ocean
   floor founders at weak zones, on plate boundaries and inside plates, at a rate that follows its extent and
-  the cube of its excess age.
+  the cube of its excess age. Nearly all starts on plate boundaries reverse a running trench, so new
+  trenches form almost only inside plates.
 - `sinking_side` splits the plate along the new trench; continents behind it sink with the plate.
 - `SimState::subduction_zones` records slab length per (overriding, subducting) plate pair. It sets arc
   maturity (`advance_subduction_zones`), slab pull (`hanging_slab`) and which side sinks
@@ -30,6 +31,7 @@ re-blessed. Design note, overlap list and numbers: `docs/research/r25-subduction
 - `a_severed_plate_becomes_two_and_its_crumbs_join_a_neighbor`
 - `old_floor_starts_a_trench_more_easily_on_a_plate_boundary_than_inside_a_plate`
 - `a_boundary_start_pushes_the_old_plate_once_and_splits_nothing`
+- `old_floor_on_the_overriding_side_reverses_a_running_trench`
 - `a_continental_margin_keeps_its_trench_where_the_ocean_floor_sinks_the_other_way`
 - `merging_plates_leave_one_sinking_direction_that_of_the_longer_slab`
 - `a_margin_trench_left_alone_on_its_boundary_sets_the_direction`
@@ -54,7 +56,17 @@ Before → after on the 32 seeds unless stated; the note has the full tables.
 | Mean against oldest seafloor age | mean 61 → 54 Myr, 99th percentile 343 → 238 Myr; both rise and fall together with the start rate | 64 and ≈ 180 Myr |
 | Age limit in `tests/seafloor_age.rs` | 245 Myr; the test gives 235 | back to 220 Myr or lower |
 | Missing retroarc shortening | replaces ≈ 30 % of the thickening taken out of the arcs; land above 2 km 14.1 → 10.1 % of land | the shortening of an Andean margin |
-| Step length | a test holds the chance of a start equal at 1, 2 and 5 Myr steps; the age, plate and shape results were only measured at 2 Myr | same results at other steps |
+| Step length | a test holds the chance of a start equal at 1, 2 and 5 Myr steps; all results above are at 2 Myr steps. On 8 seeds over 1.5 Gyr, 1 Myr steps change mean age by −3.9 ± 1.5 Myr, the 99th percentile by −0.1 ± 4.7 Myr and core share by −0.019 ± 0.013; 4 Myr steps by +4.1 ± 1.1 Myr, +6.6 ± 2.4 Myr and −0.004 ± 0.009 | same results at other steps |
+| High land in finished worlds | four relief-gate seeds at 400 Myr, before PR #34: land above 2 km 8.5 → 4.9 % of land, coast height 239 → 184 m, highest peak 7.8 → 6.7 km | no loss against before R25 |
+| Reversals | a start on a plate boundary whose opposite trench is running reverses that whole trench. 304 of 322 boundary starts did (94 %, 6 seeds); median reversed trench 31 cells, 5.8 cm/yr | see below |
+
+**Reversals.** Without them (16 paired seeds, 3 Gyr) the 99th-percentile age changes by +0.2 ± 2.8 Myr, core
+share by −0.019 ± 0.005 at 2 Gyr and −0.011 ± 0.008 at 3 Gyr, the share of time assembled goes from 0.198 to
+0.122, starts per 3 Gyr from 255 to 153, and random 8-seed sets passing the core and thin bounds from 99 to
+37 % (rough, 16 worlds). So they do nothing for the oldest floor and hide part of what splitting plates
+costs in compactness; removing them alone would make the shape worse. On Earth a reversal is usually
+explained by buoyant crust jamming a trench (note §5.10). That old floor at one point is not an
+equivalent trigger is the reviewer's judgment.
 
 Already ruled out (24 calibration seeds unless stated; core at 1 / 2 / 3 Gyr; master 0.743 / 0.733 / 0.720,
 99th percentile 344 Myr):
