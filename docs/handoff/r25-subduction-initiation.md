@@ -14,6 +14,8 @@ re-blessed. Design note, overlap list and numbers: `docs/research/r25-subduction
   (`sinks_under`, `start_trench`).
 - `separate_severed_plates`: a plate cut in two becomes two plates.
 - `ARC_PROFILE` and `RETROARC_PROFILE`: continental arcs at Earth's rate, shortening in R27's process.
+- The timeline marks a subduction start only at a passive margin (`EventKind::SubductionStart { at_margin }`);
+  all starts stay in the event list.
 - `ridge_diag` with `OLD_FLOOR=1` shows where floor older than 180 Myr sits.
 
 ## Tests
@@ -36,6 +38,11 @@ re-blessed. Design note, overlap list and numbers: `docs/research/r25-subduction
 - `merging_plates_leave_one_sinking_direction_that_of_the_longer_slab`
 - `a_margin_trench_left_alone_on_its_boundary_sets_the_direction`
 - `severed_pieces_the_size_of_nazca_become_plates_and_their_crumbs_follow`
+- `a_continent_across_a_new_trench_line_goes_whole_with_the_side_holding_most_of_it`
+- `a_continent_that_overrides_a_new_trench_stays_even_if_most_of_it_lies_behind`
+- `plates_split_off_by_a_rift_keep_the_slabs_of_their_parent`
+- `the_push_on_a_new_trench_scales_with_mantle_heat`
+- `history.rs`: `the_timeline_marks_subduction_starts_at_continental_margins_only`
 - `tests/seafloor_age.rs`: oldest (150–245 Myr) and mean (> 50 Myr) seafloor age over eight seeds
 
 ## Result
@@ -58,7 +65,24 @@ Before → after on the 32 seeds unless stated; the note has the full tables.
 | Missing retroarc shortening | replaces ≈ 30 % of the thickening taken out of the arcs; land above 2 km 14.1 → 10.1 % of land | the shortening of an Andean margin |
 | Step length | a test holds the chance of a start equal at 1, 2 and 5 Myr steps; all results above are at 2 Myr steps. On 8 seeds over 1.5 Gyr, 1 Myr steps change mean age by −3.9 ± 1.5 Myr, the 99th percentile by −0.1 ± 4.7 Myr and core share by −0.019 ± 0.013; 4 Myr steps by +4.1 ± 1.1 Myr, +6.6 ± 2.4 Myr and −0.004 ± 0.009 | same results at other steps |
 | High land in finished worlds | four relief-gate seeds at 400 Myr, before PR #34: land above 2 km 8.5 → 4.9 % of land, coast height 239 → 184 m, highest peak 7.8 → 6.7 km | no loss against before R25 |
-| Reversals | a start on a plate boundary whose opposite trench is running reverses that whole trench. 304 of 322 boundary starts did (94 %, 6 seeds); median reversed trench 31 cells, 5.8 cm/yr | see below |
+| Reversals | a start on a plate boundary whose opposite trench is running reverses that whole trench. 304 of 322 boundary starts did (94 %, 6 seeds). In 273 of those at least 3 cells of the trench were sinking just before; the median trench of these 273 had 31 sinking cells and converged at 5.8 cm/yr | see below |
+| Which rate a site gets | `initiation_sites` takes the first neighbor that passes `is_weaker`, so mesh neighbor order decides whether a site counts as on a boundary or inside a plate, and can drop a site whose first such neighbor lies over a trench already sinking that way. About 45 % of the boundary sites' weight is counted at 1/50 (6 seeds, 2 Gyr). Preferring the neighbor across the boundary gives 125 → 166 boundary starts per 3 Gyr and no other change beyond noise (16 seeds) | the neighbor order has no say; until then the rates in the SPEC are not exactly what runs |
+| Plate cap | the highest count seen was 39 on 16 seeds over 3 Gyr, just under `MAX_PLATES` = 40; the mean maximum is 33 (18 on master). At the cap, starts and rifts stop | counts that stay well clear of the cap |
+| Arc growth at slow margins | the square root of the convergence rate is multiplied by an older fade-out from 5 down to 1.5 cm/yr: 2, 19, 44, 61 and 86 km³/km/Myr at 2, 3, 4, 5 and 10 cm/yr | 30–90 over Earth's 2–10 cm/yr |
+| Untested behavior | changes to the code that no unit test notices, listed below | a direct test for each |
+
+**Untested behavior.** The last review made 20 deliberate changes to the code, and 16 of them passed every
+`tectonics::` unit test. Six of those now fail a test. These ten still pass (the integration tests were not
+run against them):
+
+- `TRENCH_MEMORY_MYR` 10 → 2 Myr. The change to 11.9 Myr also passes, but does nothing at 2 Myr steps.
+- Eruptions, or island arcs, that ignore how mature the arc is.
+- A plate that starts sinking keeps the leftover rift push of its parent.
+- A sinking plate without a continent keeps its parent's rifting clock.
+- A slab passes to a new overriding plate next to any subducting plate, not only its own.
+- `RETROARC_PROFILE` back at its values before this branch.
+- Arc growth without the square root of the convergence rate.
+- No smallest area for either side of a new trench (`MIN_FOUNDER_AREA` = 0).
 
 **Reversals.** Without them (16 paired seeds, 3 Gyr) the 99th-percentile age changes by +0.2 ± 2.8 Myr, core
 share by −0.019 ± 0.005 at 2 Gyr and −0.011 ± 0.008 at 3 Gyr, the share of time assembled goes from 0.198 to

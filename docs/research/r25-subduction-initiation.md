@@ -30,9 +30,12 @@ plates, against younger floor across fossil ridges and fracture zones, could nev
 ## 3. What changed (`tectonics/sim.rs`)
 - **Sites and rate.** A site is ocean floor older than 100 Myr, not already at a convergent or
   divergent boundary, next to its own plate's continent or to floor at least 30 Myr younger.
-  Trenches start with probability 1 − exp(−0.018 · Σ length₁₀₀₀ km · w · ((age − 100) / 100)³ ·
-  Δt · mantleHeat), so the start rate does not depend on the time step. w is 1 on a plate
-  boundary and 0.02 inside a plate. A boundary whose trench already sinks that way is not a site; one
+  Each step makes two independent draws, one over all sites on plate boundaries and one over all sites
+  inside plates, so at most one trench of each kind starts per step. Each draw succeeds with probability
+  1 − exp(−0.018 · w · Σ length₁₀₀₀ km · ((age − 100) / 100)³ · Δt · mantleHeat), summed over its own
+  sites, with w = 1 on plate boundaries and 0.02 inside plates, so the start rate does not depend on the
+  time step. A cell counts as one kind or the other by its first weaker neighbor in mesh order (see the
+  handoff). A boundary whose trench already sinks that way is not a site; one
   whose trench sinks the other way is.
   No age is capped or reset.
 - **The whole plate sinks.** Inside a plate, the plate splits along the trench line, which
@@ -49,7 +52,10 @@ plates, against younger floor across fossil ridges and fracture zones, could nev
   Slab pull grows with it up to 760 km (660 km depth). The arc starts at 150 km and is mature at
   400 km. Plates split off keep their parent's slabs, and a slab stays
   down when another overriding plate takes over its trench; a trench idle for 10 Myr loses its slab.
-- **Continental arcs** add 60 km³/km/Myr at 5 cm/yr, with the square root of convergence.
+- **Continental arcs** add 60 km³/km/Myr at 5 cm/yr, with the square root of convergence above that.
+  Below 5 cm/yr the older fade-out between 1.5 and 5 cm/yr also applies. The formula gives 2, 19, 44, 61
+  and 86 km³/km/Myr at 2, 3, 4, 5 and 10 cm/yr, so slow margins fall below Earth's 30–90. The average
+  over all such margins in 16 worlds goes from 143 on master to 84, near the top of that range.
   Retroarc shortening is 1.55 times stronger, which replaces about 30 % of the thickening taken out of the
   arcs (32 seeds). The missing shortening is a follow-up.
 
