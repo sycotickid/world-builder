@@ -998,6 +998,22 @@ impl RiverStats {
             f64::NAN
         };
         // Basins, mouths, sinuosity, endorheic share.
+        // A closed lake may cover only part of its mesh cells.
+        let mut lake_cells = vec![0.0f64; h.lakes.len()];
+        for c in 0..n {
+            if let Some(sum) = (h.lake[c] as usize)
+                .checked_sub(1)
+                .and_then(|id| lake_cells.get_mut(id))
+            {
+                *sum += mesh.area[c] * km2;
+            }
+        }
+        let wet_share = |id: u32| {
+            let id = id as usize - 1;
+            h.lakes
+                .get(id)
+                .map_or(1.0, |l| (l.area_km2 / lake_cells[id]).min(1.0))
+        };
         let mut basin_area = vec![0.0f64; n];
         let (mut land_a, mut endo, mut lake_a) = (0.0, 0.0, 0.0);
         let mut sinu = Vec::new();
@@ -1009,7 +1025,7 @@ impl RiverStats {
             let a = mesh.area[c] * km2;
             land_a += a;
             if h.lake[c] != 0 {
-                lake_a += a;
+                lake_a += a * wet_share(h.lake[c]);
             }
             let b = h.basin[c] as usize;
             if b < n {

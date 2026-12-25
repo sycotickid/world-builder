@@ -96,17 +96,19 @@ fn protection(world: &World, water: &Water, members: &[u32]) -> (f64, f64) {
     best
 }
 
-/// Level (m) of the first lake that water leaving through `outlet` reaches.
-fn next_lake_level(r: &Routed, outlet: u32) -> f64 {
-    let mut c = outlet;
-    while c != NO_FLOW && r.lake[c as usize] == 0 {
-        c = r.flow_to[c as usize];
+/// Lowest level (m) a channel from the lake bed at `pit` can start from and still fall by
+/// `STEP` per cell to the next lake down its flow path.
+fn next_lake_base(r: &Routed, pit: usize) -> f64 {
+    let mut c = pit;
+    let mut drop = 0.0;
+    while r.lake[c] == 0 || r.lake[c] == r.lake[pit] {
+        if r.flow_to[c] == NO_FLOW {
+            return f64::NEG_INFINITY;
+        }
+        c = r.flow_to[c] as usize;
+        drop += STEP;
     }
-    if c == NO_FLOW {
-        f64::NEG_INFINITY
-    } else {
-        f64::from(r.lake_level[c as usize])
-    }
+    f64::from(r.lake_level[c]) + drop
 }
 
 /// Lowers lake outlets in `h` to their equilibrium depth (see the module docs). Returns
@@ -143,7 +145,7 @@ pub(super) fn carve(world: &World, h: &mut [f64], water: &Water, r: &Routed) -> 
         }
         if s.nested {
             // The next lake down is the base level of the outlet.
-            level = level.max(next_lake_level(r, lake.outlet));
+            level = level.max(next_lake_base(r, s.pit));
             if level >= s.spill_level - 0.5 {
                 continue;
             }

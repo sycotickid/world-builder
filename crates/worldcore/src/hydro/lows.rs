@@ -16,8 +16,13 @@ use super::flow;
 use super::lakes::{Marks, bfs_tree};
 use super::{MIN_LAKE_DEPTH, NO_FLOW};
 use crate::mesh::SphereMesh;
+use crate::progress::{Ctx, StageResult};
 
 const NONE: usize = usize::MAX;
+
+/// Least height (m) of a closed lake above its highest covered cell, where the next cell is
+/// level with it.
+pub(super) const MIN_CLOSED_DEPTH: f64 = 0.01;
 
 /// A closed depression and the water reaching it.
 pub(super) struct ClosedBasin<'a> {
@@ -37,14 +42,18 @@ pub(super) struct ClosedBasin<'a> {
 /// The lake of one low (or of several lows merged above their sills).
 pub(super) struct LowLake {
     pub cells: Vec<u32>,
+    /// Share of each cell under water.
+    pub wet: Vec<f64>,
     pub level: f64,
     /// Deepest bed cell.
     pub pit: usize,
     /// Cells below the low's own rim, and that rim's height (m).
     pub members: Vec<u32>,
     pub rim: f64,
-    /// Sill the low overflows through; `NO_FLOW` for a closed lake.
+    /// Sill the low overflows through, and the cell all its water leaves for the sill from;
+    /// `NO_FLOW` for a closed lake.
     pub outlet: u32,
+    pub exit: u32,
     pub inflow: f64,
     pub outflow: f64,
 }
@@ -235,7 +244,7 @@ impl<'a> Tree<'a> {
             .iter()
             .flat_map(|&k| &self.nodes[k].cells)
             .copied()
-            .filter(|&(_, key)| key < rim)
+            .filter(|&(r, _)| self.height(r) < rim)
             .collect()
     }
 
@@ -273,11 +282,22 @@ impl<'a> Tree<'a> {
 
     /// Steady state from empty lows: which nodes hold a single lake, the water reaching
     /// each node, and the child every remaining sill drains to.
-    fn balance(&self) -> Balance {
+    fn balance(&self, ctx: &Ctx) -> StageResult<Balance> {
         let count = self.nodes.len();
-        let (local, lands_at) = self.landing();
+        let (mut gathered, lands_at) = self.landing();
         let mut single: Vec<bool> = self.nodes.iter().map(|k| k.children.is_empty()).collect();
-        let mut capacity = vec![0.0; count];
+        // Topmost single node above each node: the lake that water landing there joins.
+        let mut lake_of: Vec<usize> = (0..count).collect();
+        // Loss of all cells of a node, and of those its full lake covers.
+        let own_loss = |k: usize, below: f64| -> f64 {
+            let cells = self.nodes[k].cells.iter();
+            cells
+                .filter(|&&(r, _)| self.height(r) < below)
+                .map(|&(r, _)| self.loss(r))
+                .sum()
+        };
+        let mut whole: Vec<f64> = (0..count).map(|k| own_loss(k, f64::INFINITY)).collect();
+        let mut capacity: Vec<f64> = (0..count).map(|k| own_loss(k, self.rim(k))).collect();
         // A union whose rim is level with its sill has no room above the sill: once merged
         // it is at its brim.
         let brim: Vec<bool> = (0..count)
@@ -286,28 +306,20 @@ impl<'a> Tree<'a> {
                     && self.height(self.nodes[k].anchor) >= self.rim(k)
             })
             .collect();
-        let fill = |k: usize| self.covered(k).iter().map(|&(r, _)| self.loss(r)).sum();
-        for k in 0..count {
-            if single[k] {
-                capacity[k] = fill(k);
-            }
-        }
+        // Parents before children: a low receives water only from the sills above it.
+        let mut split: Vec<usize> = (0..count).rev().filter(|&k| !single[k]).collect();
         loop {
-            let mut water = local.clone();
+            ctx.check()?;
+            let mut water = gathered.clone();
             let mut surplus = vec![f64::NEG_INFINITY; count];
             let mut target = vec![NONE; count];
             let mut merged = false;
-            // Parents before children: a low receives water only from the sills above it.
-            for k in (0..count).rev() {
-                if single[k] {
-                    continue;
-                }
+            for &k in &split {
                 let node = &self.nodes[k];
                 let mut spilling = water[k];
                 for &child in &node.children {
                     if single[child] {
-                        let inflow: f64 = self.subtree(child).iter().map(|&s| water[s]).sum();
-                        surplus[child] = inflow - capacity[child];
+                        surplus[child] = water[child] - capacity[child];
                         if brim[child] {
                             surplus[child] = surplus[child].max(0.0);
                         }
@@ -321,50 +333,71 @@ impl<'a> Tree<'a> {
                 {
                     Some(i) => {
                         target[k] = i;
-                        water[lands_at[node.entries[i]]] += spilling;
+                        water[holder(&mut lake_of, lands_at[node.entries[i]])] += spilling;
                     }
                     None => {
                         single[k] = true;
-                        capacity[k] = fill(k);
                         merged = true;
                     }
                 }
             }
             if !merged {
-                return Balance {
+                return Ok(Balance {
                     single,
                     capacity,
                     water,
                     surplus,
                     target,
-                };
+                });
             }
+            for &k in split.iter().filter(|&&k| single[k]) {
+                for &child in &self.nodes[k].children {
+                    lake_of[child] = k;
+                    gathered[k] += gathered[child];
+                    whole[k] += whole[child];
+                    capacity[k] += if brim[k] {
+                        capacity[child]
+                    } else {
+                        whole[child]
+                    };
+                }
+            }
+            split.retain(|&k| !single[k]);
         }
     }
 
-    /// Surface level and cells of the closed lake that evaporates `inflow`.
-    fn closed_lake(&self, node: usize, inflow: f64) -> (f64, Vec<usize>) {
+    /// Surface level, cells and wet share of each cell of the closed lake that evaporates
+    /// `inflow`. The mesh gives every lake whole cells, of which the inflow may support
+    /// only a part.
+    fn closed_lake(&self, node: usize, inflow: f64) -> (f64, Vec<usize>, Vec<f64>) {
         let rim = self.rim(node);
         let covered = self.covered(node);
         let below_sill = covered.len()
             - self.nodes[node]
                 .cells
                 .iter()
-                .filter(|&&(_, key)| key < rim)
+                .filter(|&&(r, _)| self.height(r) < rim)
                 .count();
-        let mut evaporated = 0.0;
-        let mut size = 0;
+        let mut left = inflow;
+        let mut wet = Vec::new();
         for &(r, _) in &covered {
-            evaporated += self.loss(r);
-            size += 1;
-            if size > below_sill && evaporated >= inflow {
+            if wet.len() > below_sill && left <= 0.0 {
                 break;
             }
+            let loss = self.loss(r);
+            if loss > left {
+                wet.push((left / loss).max(0.0));
+                left = 0.0;
+            } else {
+                wet.push(1.0);
+                left -= loss;
+            }
         }
-        let last = covered[size - 1].1;
-        let next = covered.get(size).map_or(rim, |&(_, key)| key);
-        let level = (0.5 * (last + next)).max(last + 0.5).min(rim);
-        (level, covered[..size].iter().map(|&(r, _)| r).collect())
+        let last = covered[wet.len() - 1].1;
+        let next = covered.get(wet.len()).map_or(rim, |&(_, key)| key);
+        let level = (0.5 * (last + next)).max(last + MIN_CLOSED_DEPTH).min(rim);
+        let cells = covered[..wet.len()].iter().map(|&(r, _)| r).collect();
+        (level, cells, wet)
     }
 }
 
@@ -373,7 +406,8 @@ struct Balance {
     single: Vec<bool>,
     /// Water (m³/s) lost by the full lake of each single node.
     capacity: Vec<f64>,
-    /// Water landing at each node, spills included.
+    /// Water reaching the lake of each single node and the sill of every other, spills
+    /// included.
     water: Vec<f64>,
     /// Inflow minus `capacity` of each single node below a sill.
     surplus: Vec<f64>,
@@ -383,13 +417,14 @@ struct Balance {
 
 /// Finds the lakes of a closed depression, deepest low first, and routes its cells in
 /// `rcv`: down to the lake of their low, and through the sill where a low overflows.
-/// `rank_of` is scratch space, all `NO_FLOW` before and after.
+/// `rank_of` is scratch space, all `NO_FLOW` before and after (unless canceled).
 pub(super) fn settle(
     basin: &ClosedBasin<'_>,
     rank_of: &mut [u32],
     rcv: &mut [u32],
     marks: &mut Marks,
-) -> Vec<LowLake> {
+    ctx: &Ctx,
+) -> StageResult<Vec<LowLake>> {
     let (mesh, h) = (basin.mesh, basin.h);
     let mut order = basin.members.to_vec();
     order.sort_unstable_by(|&a, &b| h[a as usize].total_cmp(&h[b as usize]).then(a.cmp(&b)));
@@ -397,7 +432,7 @@ pub(super) fn settle(
         rank_of[c as usize] = r as u32;
     }
     let tree = Tree::build(basin, order, rank_of);
-    let balance = tree.balance();
+    let balance = tree.balance(ctx)?;
     let cell = |r: usize| tree.order[r];
     for (r, &d) in tree.down.iter().enumerate() {
         rcv[cell(r) as usize] = if d == NONE { NO_FLOW } else { cell(d) };
@@ -419,7 +454,7 @@ pub(super) fn settle(
     let mut lakes = Vec::with_capacity(holders.len());
     for k in holders {
         let subtree = tree.subtree(k);
-        let inflow: f64 = subtree.iter().map(|&s| balance.water[s]).sum();
+        let inflow = balance.water[k];
         let pit = cell(tree.nodes[k].pit);
         let covered: Vec<usize> = tree.covered(k).iter().map(|&(r, _)| r).collect();
         let members: Vec<u32> = covered.iter().map(|&r| cell(r)).collect();
@@ -427,7 +462,7 @@ pub(super) fn settle(
         let inside =
             |c: usize, holds: &[usize]| rank_of[c] != NO_FLOW && holds[rank_of[c] as usize] == k;
         let lake = if balance.surplus[k] >= 0.0 {
-            // Cells level with the rim are dry but lie between the lake and its sill.
+            // Ground level with the rim is dry but may lie between the lake and its sill.
             for &(r, _) in subtree.iter().flat_map(|&s| &tree.nodes[s].cells) {
                 holds[r] = k;
             }
@@ -439,16 +474,18 @@ pub(super) fn settle(
             bfs_tree(mesh, &[exit], |c| inside(c, &holds), rcv, marks);
             LowLake {
                 cells: members.clone(),
+                wet: vec![1.0; members.len()],
                 level: rim,
                 pit: pit as usize,
                 members,
                 rim,
                 outlet,
+                exit,
                 inflow,
                 outflow: (inflow - balance.capacity[k]).max(0.0),
             }
         } else {
-            let (level, ranks) = tree.closed_lake(k, inflow);
+            let (level, ranks, wet) = tree.closed_lake(k, inflow);
             for &r in &ranks {
                 holds[r] = k;
             }
@@ -456,11 +493,13 @@ pub(super) fn settle(
             bfs_tree(mesh, &[pit], |c| inside(c, &holds), rcv, marks);
             LowLake {
                 cells: ranks.iter().map(|&r| cell(r)).collect(),
+                wet,
                 level,
                 pit: pit as usize,
                 members,
                 rim,
                 outlet: NO_FLOW,
+                exit: NO_FLOW,
                 inflow,
                 outflow: 0.0,
             }
@@ -470,5 +509,5 @@ pub(super) fn settle(
     for &c in &tree.order {
         rank_of[c as usize] = NO_FLOW;
     }
-    lakes
+    Ok(lakes)
 }

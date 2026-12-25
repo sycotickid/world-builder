@@ -14,6 +14,7 @@ use super::flow;
 use super::lows::{self, ClosedBasin};
 use super::water::{Water, mm_to_m3s};
 use super::{Lake, MIN_LAKE_DEPTH, NO_FLOW};
+use crate::progress::{Ctx, StageResult};
 use crate::world::World;
 
 const EPS: f64 = 1e-4;
@@ -23,8 +24,10 @@ pub(super) struct Routed {
     pub lake: Vec<u32>,
     pub lake_level: Vec<f32>,
     pub lakes: Vec<Lake>,
-    /// Local net water per cell (m³/s): runoff on land, P − E on lakes.
+    /// Local net water per cell (m³/s): runoff on land, P − E on the water of lakes.
     pub local_m3s: Vec<f64>,
+    /// Per open lake, the cell all its water leaves through and that outflow (m³/s).
+    pub exits: Vec<(u32, f64)>,
     /// One entry per lake (same order as `lakes`): the depression behind it, for breaching.
     pub sites: Vec<Site>,
     /// Open routing (every depression drains through its spill point) and the
@@ -52,7 +55,18 @@ struct Depression {
     pit: usize,
 }
 
+#[cfg(test)]
 pub(super) fn route(world: &World, h: &[f64], water: &Water, nd: &[f64]) -> Routed {
+    route_with(world, h, water, nd, &Ctx::silent()).expect("never canceled")
+}
+
+pub(super) fn route_with(
+    world: &World,
+    h: &[f64],
+    water: &Water,
+    nd: &[f64],
+    ctx: &Ctx,
+) -> StageResult<Routed> {
     let mesh = &*world.mesh;
     let n = mesh.len();
     let ocean = |c: usize| h[c] < 0.0;
@@ -160,6 +174,8 @@ pub(super) fn route(world: &World, h: &[f64], water: &Water, nd: &[f64]) -> Rout
     let mut lake_level = vec![0.0f32; n];
     let mut lakes: Vec<Lake> = Vec::new();
     let mut sites: Vec<Site> = Vec::new();
+    let mut exits: Vec<(u32, f64)> = Vec::new();
+    let mut wet = vec![1.0f64; n];
     let mut entering = runoff.clone();
     let mut rank_of = vec![NO_FLOW; n];
     let open_rcv = rcv.clone();
@@ -182,6 +198,7 @@ pub(super) fn route(world: &World, h: &[f64], water: &Water, nd: &[f64]) -> Rout
                 }
                 let outflow = inflow - full_loss;
                 acc[c] = outflow;
+                exits.push((d.exit as u32, outflow));
                 lakes.push(Lake {
                     id,
                     level: d.level as f32,
@@ -211,17 +228,22 @@ pub(super) fn route(world: &World, h: &[f64], water: &Water, nd: &[f64]) -> Rout
                     entering: &entering,
                     loss: &loss,
                 };
-                for low in lows::settle(&basin, &mut rank_of, &mut rcv, &mut marks) {
+                for low in lows::settle(&basin, &mut rank_of, &mut rcv, &mut marks, ctx)? {
                     let id = lakes.len() as u32 + 1;
                     let endorheic = low.outlet == NO_FLOW;
                     let (mut a, mut ev, mut pr) = (0.0, 0.0, 0.0);
-                    for &m in &low.cells {
+                    if !endorheic {
+                        exits.push((low.exit, low.outflow));
+                    }
+                    for (&m, &share) in low.cells.iter().zip(&low.wet) {
                         let m = m as usize;
+                        let area = share * area_km2[m];
+                        wet[m] = share;
                         lake[m] = id;
                         lake_level[m] = low.level as f32;
-                        a += area_km2[m];
-                        ev += f64::from(water.lake_evap_mm[m]) * area_km2[m];
-                        pr += f64::from(water.precip_mm[m]) * area_km2[m];
+                        a += area;
+                        ev += f64::from(water.lake_evap_mm[m]) * area;
+                        pr += f64::from(water.precip_mm[m]) * area;
                     }
                     let full_area: f64 = low.members.iter().map(|&m| area_km2[m as usize]).sum();
                     lakes.push(Lake {
@@ -267,24 +289,24 @@ pub(super) fn route(world: &World, h: &[f64], water: &Water, nd: &[f64]) -> Rout
     let local_m3s: Vec<f64> = (0..n)
         .map(|c| {
             if lake[c] != 0 {
-                let mm = f64::from(water.precip_mm[c]) - f64::from(water.lake_evap_mm[c]);
-                mm_to_m3s(mm, area_km2[c])
+                runoff[c] - wet[c] * loss[c]
             } else {
                 runoff[c]
             }
         })
         .collect();
 
-    Routed {
+    Ok(Routed {
         flow_to: rcv,
         lake,
         lake_level,
         lakes,
         local_m3s,
+        exits,
         sites,
         open_rcv,
         filled: fe.filled,
-    }
+    })
 }
 
 /// Visited set over cell ids, cleared in O(1) by bumping a generation stamp.
@@ -294,7 +316,7 @@ pub(super) struct Marks {
 }
 
 impl Marks {
-    fn new(n: usize) -> Self {
+    pub(super) fn new(n: usize) -> Self {
         Self {
             stamp: vec![0; n],
             generation: 1,
