@@ -498,8 +498,8 @@ fallback if R2, R3 and R6 do not stop shape drift. See crust-and-cratons.md F6.
   mantle flow toward them that drags the plates, continents 2.5 times harder.
 - **Basis:** Gurnis 1988; Ricard et al. 1993; Zhong et al. 2007; Mitchell et al. 2012. See
   r28-continent-regathering.md.
-- **Improves:** *realism* of the supercontinent cycle. Over 3 Gyr on 32 seeds not used in tuning, assemblies per
-  Gyr go from 0.93 to 1.67 (Earth 1.0–1.7) and time assembled from 17 to 33 % (Earth 25–40 %).
+- **Improves:** *realism* of the supercontinent cycle. Over 3 Gyr on 32 seeds used for nothing before, assemblies
+  per Gyr go from 0.74 to 1.55 (Earth 1.0–1.7) and time assembled from 15 to 31 % (Earth 25–40 %).
 - **Status:** `feature/r28-continent-regathering` (PR #24), engine 0.16.18.
 
 ---

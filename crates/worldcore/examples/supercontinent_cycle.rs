@@ -9,7 +9,7 @@ use std::time::Instant;
 use worldcore::config::WorldConfig;
 use worldcore::history::History;
 use worldcore::tectonics::shape::{self, SupercontinentCycle};
-use worldcore::tectonics::sim::SimParams;
+use worldcore::tectonics::sim::{MANTLE_FLOW_CM_PER_YR, SimParams};
 
 fn main() {
     let mut arguments = std::env::args().skip(1);
@@ -64,9 +64,9 @@ fn main() {
                     }
                 }
                 print!(
-                    "dipole {:.2} flow {:.2} | ",
+                    "dipole {:.2} flow {:.2} cm/yr | ",
                     worldcore::math::len(state.slabs.dipole) / state.slabs.mass.max(1e-12),
-                    flow_sum / cont_area.max(1e-12)
+                    MANTLE_FLOW_CM_PER_YR * params.mantle_heat * flow_sum / cont_area.max(1e-12)
                 );
                 println!(
                     "{seed} t {:>5.0} big {:.2} major {} fat {:.3} plates {} girdle {:.2} upwelling {:.2}",

@@ -61,7 +61,7 @@ Before → after on the 32 seeds unless stated; the note has the full tables.
 | Plate count and sizes | 13.4 → 24.7 plates; those of 0.5–5 % of the globe 5.2 → 15.4; the seven largest hold 83 → 63 % | seven largest ≈ 94 % on Earth |
 | Raggedness | core share 0.728 → 0.712 at 2 Gyr and 0.720 → 0.706 at 3 Gyr; 3 of 32 worlds past the limits `continent_shape` sets for terraforge only (1 on master) | no worse than before R25 |
 | Mean against oldest seafloor age | mean 61 → 54 Myr, 99th percentile 343 → 238 Myr; both rise and fall together with the start rate | 64 and ≈ 180 Myr |
-| Age limit in `tests/seafloor_age.rs` | 245 Myr; the test gives 235 | back to 220 Myr or lower |
+| Age limit in `tests/seafloor_age.rs` | 245 Myr; the test gave 235 before R28. R28 raises the 99th percentile over 3 Gyr by 6.2 ± 1.6 Myr on 48 seeds and 1.7 ± 2.2 on 32 others, to 240–243 Myr, so the margin is thin | back to 220 Myr or lower |
 | Missing retroarc shortening | replaces ≈ 30 % of the thickening taken out of the arcs; land above 2 km 14.1 → 10.1 % of land | the shortening of an Andean margin |
 | Step length | a test holds the chance of a start equal at 1, 2 and 5 Myr steps; all results above are at 2 Myr steps. On 8 seeds over 1.5 Gyr, 1 Myr steps change mean age by −3.9 ± 1.5 Myr, the 99th percentile by −0.1 ± 4.7 Myr and core share by −0.019 ± 0.013; 4 Myr steps by +4.1 ± 1.1 Myr, +6.6 ± 2.4 Myr and −0.004 ± 0.009 | same results at other steps |
 | High land in finished worlds | four relief-gate seeds at 400 Myr, before PR #34: land above 2 km 8.5 → 4.9 % of land, coast height 239 → 184 m, highest peak 7.8 → 6.7 km | no loss against before R25 |

@@ -6,26 +6,33 @@ Status: on master with R25 (engine 0.16.16), prepared as **engine 0.16.18**, SPE
 
 ## What
 - `tectonics/sim.rs::SlabRecord` and `SimState::slabs`: where slabs sank, fading over 300 Myr, spread evenly
-  at the start.
+  at the start and sized by `steady_slab_mass`.
 - `update_kinematics` fills the record (`convergence_across`) and drags each plate with the flow toward the
   recorded slabs, continents 2.5 times harder. `MANTLE_FLOW_CM_PER_YR` = 11.
 
 ## Result
-At 11 cm/yr on 32 seeds, 3 Gyr: assemblies per Gyr 0.93 → 1.67, time assembled 17 → 33 %, mean first breakup
-193 → 158 Myr. All criteria set before the runs are met, the assembly rate only just (limit 1.67). Mean core share
-does not fall. `continent_shape` and `seafloor_age` pass, unchanged.
+**Not ready to merge: `continent_shape` fails** on one check. Terraforge's supercontinent from 2000 to 2700 Myr lasts
+700 Myr, limit 600. `seafloor_age` passes. No test was changed (note §7).
 
-**How 11 was chosen.** 10 was chosen first and failed `continent_shape` on one world (kepler, core share 0.6499
-against 0.65). 11 was run after that. Passing on the test's eight worlds is partly chance: random sets of eight pass
-49 % of the time without the pull, 64 % at 10 and 65 % at 11.
+At 11 cm/yr on 32 new seeds (dolomite1–32), 3 Gyr: assemblies per Gyr 0.74 → 1.55, time assembled 15 → 31 %, mean first
+breakup 198 → 160 Myr, latest 260. All written criteria are met, at 10 as well as at 11, including "no first breakup
+over 600 Myr", which 11 failed on the review's seeds before the start was corrected (1040 and 800 Myr).
 
-**What got worse:** R7 at 400 Myr (0.864 → 0.820, four seeds), land above 2 km at 400 Myr (6.5 → 5.6 % of land, 40
-worlds; unchanged over the whole history), roundness of dispersed continents (0.518 → 0.498), and 12 of 56 worlds are
-assembled for at least 45 % of the time (1 before).
+**The start** holds the slabs of a steady subduction at Earth's rate of floor renewal instead of the slow first step's
+flux: 0.71 of the later mean instead of 0.24–0.57. The flow under continents at 400 Myr is 1.7 cm/yr instead of 2.7,
+against 0.7 at 1000 Myr. What remains comes mostly from trenches ringing the one starting landmass.
+
+**What got worse:** the oldest seafloor (99th percentile +6.2 ± 1.6 Myr on 48 seeds, +1.7 ± 2.2 on 32 others, limit 245,
+now 240.5), roundness of dispersed continents (0.524 → 0.500), and 7 of 32 worlds are assembled for at least 45 % of the
+time (none before), one of them for more than half.
 
 ## Tests
 - `mantle_flow_converges_on_the_recorded_slabs`
 - `sinking_floor_is_recorded_where_it_sinks_in_proportion_to_its_flux`
+- `the_slab_record_gains_the_area_of_floor_that_sinks`
+- `a_timeline_starts_with_the_slabs_of_a_steady_earth`
+- `the_first_slab_record_is_near_its_later_mean`
+- `trenches_and_a_small_base_slow_the_drift_toward_the_graveyard`
 - `convergence_at_a_triple_junction_averages_the_plates_across_it`
 - `the_slab_record_does_not_depend_on_the_step_or_a_change_of_step`
 - `the_first_trenches_do_not_set_the_mantle_flow_and_old_slabs_fade`
@@ -34,16 +41,15 @@ assembled for at least 45 % of the time (1 before).
 - For R25: `a_start_beside_a_continent_is_recorded_as_a_margin_start`, and `start.kind` in
   `a_boundary_start_pushes_the_old_plate_once_and_splits_nothing`
 
-Each fails when its rule is broken: 19 deliberate changes tried, all caught.
+Each fails when its rule is broken: 19 deliberate changes tried earlier and 12 more after the review, all caught.
 
 ## To reassess later
-- Assemblies per Gyr at the upper limit, and the worlds that stay assembled for long.
+- The worlds that stay assembled for long, and the strong flow of the first 600 Myr.
 - `continent_shape` rests on eight worlds, and some of its checks on terraforge alone, so passing is partly chance
   (note §7).
-- Less high land at 400 Myr; goes with the high-land point in the R25 handoff.
 - A slab still hanging from its plate counts in both the slab pull and the flow (about 5 % of the record).
 
-Peaks were checked and are not on the list: the two above 9 km seen at a pull of 10 look like chance (note §6).
+Peaks were checked and are not on the list: on average they do not grow (note §6).
 
 ## Order
 R28, then the points "To resolve after R28" in the R25 handoff, then R9.

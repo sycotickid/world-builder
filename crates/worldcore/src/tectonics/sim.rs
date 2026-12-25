@@ -186,8 +186,8 @@ pub struct SlabRecord {
 
 impl SlabRecord {
     /// A record whose slabs are spread evenly through the mantle: the start of a timeline,
-    /// whose earlier subduction history has no preferred pattern, holding the flux of
-    /// `mass` (one sinking time of the first trenches) and drawing no flow.
+    /// whose earlier subduction history has no preferred pattern, holding the flux `mass`
+    /// and drawing no flow.
     fn well_mixed(mass: f64) -> Self {
         let third = mass / 3.0;
         SlabRecord {
@@ -2042,7 +2042,7 @@ impl SimState {
             }
         }
         if self.slabs.mass <= 0.0 {
-            self.slabs = SlabRecord::well_mixed(sunk.mass * SLAB_SINKING_MYR / dt);
+            self.slabs = SlabRecord::well_mixed(self.steady_slab_mass(mesh, params));
         }
         self.slabs.decay(math::exp(-dt / SLAB_SINKING_MYR));
         self.slabs.merge(&sunk);
@@ -2134,6 +2134,17 @@ impl SimState {
                 plates: (0, 0),
             });
         }
+    }
+
+    /// Flux held by the slab record of a world like this one after a long steady subduction:
+    /// its whole ocean floor sinks once per `FLOOR_RENEWAL_MYR`, faster where plates are.
+    fn steady_slab_mass(&self, mesh: &SphereMesh, params: &SimParams) -> f64 {
+        let floor: f64 = (0..mesh.len())
+            .filter(|&c| !is_cont(self.crust[c]))
+            .map(|c| slab_weight(self.age[c]) * mesh.area[c])
+            .sum();
+        let renewal = FLOOR_RENEWAL_MYR * params.radius_km / (EARTH_RADIUS_KM * params.mantle_heat);
+        floor * SLAB_SINKING_MYR / renewal
     }
 
     /// Speed (rad/Myr) at which boundary cell `c` closes along `toward` on the plates it touches,
@@ -3903,18 +3914,23 @@ pub fn ocean_depth_gdh1(age_myr: f32) -> f32 {
 /// Uyeda 1975; Conrad & Hager 1999). Calibrated so the area-weighted median plate speed is
 /// near Earth's ≈ 4 cm/yr (Zahirovic et al. 2015).
 const TRENCH_RESISTANCE_KM: f64 = 400.0;
-/// Extra basal drag of continental lithosphere per unit area: deep keels couple ≈ 2.5× more
-/// strongly to the mantle beneath them, both to the drag at rest and to its large-scale flow.
+/// Extra basal drag of continental lithosphere per unit area: keels couple 2.5× more strongly
+/// to the mantle beneath them, both to the drag at rest and to its large-scale flow. Deep roots
+/// raise basal tractions ≈ 2–5× (Conrad & Lithgow-Bertelloni 2006).
 const KEEL_DRAG: f64 = 1.5;
-/// Time (Myr) over which a slab's pull on the large-scale mantle flow fades: slabs take
-/// ≈ 100–250 Myr to sink to the core–mantle boundary and pile up there as slab graveyards
-/// that still shape lower-mantle flow (van der Meer et al. 2010 trace slabs subducted
-/// ≈ 300 Myr ago; Ricard et al. 1993).
+/// Time (Myr) over which a slab's pull on the large-scale mantle flow fades by a factor e. A
+/// modeling choice: the oldest slabs still seen in the mantle sank ≈ 300 Myr ago (van der Meer
+/// et al. 2018), which bounds how long they last but not how their pull fades.
 const SLAB_SINKING_MYR: f64 = 300.0;
+/// Time (Myr) in which Earth's plates replace the whole ocean floor: ≈ 3.4 km² a year
+/// (Rowley 2002) of ≈ 306 million km². Sizes the slab record a timeline starts with.
+const FLOOR_RENEWAL_MYR: f64 = 90.0;
+/// Mean radius (km) of the Earth.
+const EARTH_RADIUS_KM: f64 = 6371.0;
 /// Surface speed (cm/yr) of the large-scale mantle flow 90° from a lone slab. The model's slabs
 /// lie all around the globe, which leaves ≈ 0.8 cm/yr on average under its continents. Chosen
 /// so that supercontinents form as often, and last as large a share of the time, as on Earth.
-const MANTLE_FLOW_CM_PER_YR: f64 = 11.0;
+pub const MANTLE_FLOW_CM_PER_YR: f64 = 11.0;
 
 /// Age (Myr) by which oceanic lithosphere has cooled through its full plate thickness, so
 /// its ridge push stops growing (the plate model flattens at ≈ 80 Myr).
@@ -4715,6 +4731,25 @@ mod tests {
             assert!(flow[2] > 0.0, "the flow heads for the slab at {theta}");
         }
 
+        let slab = math::normalize([1.0, 2.0, 3.0]);
+        let mut oblique = SlabRecord::default();
+        oblique.add(slab, 2.0);
+        for point in [
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            math::normalize([-1.0, 1.0, -0.5]),
+        ] {
+            let cos = math::dot(slab, point);
+            let toward = math::sub(slab, math::scale(point, cos));
+            let error = math::sub(oblique.flow(point), math::scale(toward, 1.0 + cos));
+            assert!(
+                math::len(error) < 1e-9,
+                "off-axis slab at {point:?}: {error:?}"
+            );
+            let even = SlabRecord::well_mixed(2.0).flow(point);
+            assert!(math::len(even) < 1e-12, "even slabs at {point:?}: {even:?}");
+        }
+
         let mut ring = SlabRecord::default();
         for step in 0..72 {
             let longitude = f64::from(step) * math::PI / 36.0;
@@ -4775,6 +4810,92 @@ mod tests {
     }
 
     #[test]
+    fn the_slab_record_gains_the_area_of_floor_that_sinks() {
+        let mesh = draft_mesh();
+        let recorded = |st: &mut SimState, dt: f64| {
+            st.slabs = SlabRecord::well_mixed(1e-9);
+            record_slabs_for(&mesh, st, dt, dt);
+            st.slabs.mass - 1e-9
+        };
+        // The half ring that closes about a pole on the ring sweeps ∫ ω sin θ dθ = 2 ω, of
+        // which the cells on the sinking side of a straight boundary count some 0.7.
+        let speed = cm_per_yr_to_rad_per_myr(5.0, params_with_step(2.0).radius_km);
+        for dt in [1.0, 2.0] {
+            let gained = recorded(&mut ocean_ocean_subduction(&mesh, 5.0), dt);
+            let swept = 2.0 * speed * dt;
+            assert!(
+                (0.6..0.8).contains(&(gained / swept)),
+                "{gained} against {swept}"
+            );
+        }
+
+        let mut collision = two_plate_ocean(&mesh, 0.0, 5.0);
+        collision.crust.fill(CrustType::Continental as u8);
+        assert!(recorded(&mut collision, 2.0).abs() < 1e-9);
+        assert!(collision.boundary.contains(&(Boundary::Convergent as u8)));
+    }
+
+    #[test]
+    fn a_timeline_starts_with_the_slabs_of_a_steady_earth() {
+        let mesh = draft_mesh();
+        let mass = |params: &SimParams, land: f64| {
+            let mut st = two_plate_ocean(&mesh, 0.0, 5.0);
+            for c in 0..mesh.len() {
+                st.age[c] = 80.0;
+                if mesh.points[c][2] > 1.0 - 2.0 * land {
+                    st.crust[c] = CrustType::Continental as u8;
+                }
+            }
+            st.steady_slab_mass(&mesh, params)
+        };
+        let earth = params_with_step(2.0);
+        let expected = 4.0 * math::PI * SLAB_SINKING_MYR / FLOOR_RENEWAL_MYR;
+        assert!((mass(&earth, 0.0) / expected - 1.0).abs() < 1e-3);
+        assert!((mass(&earth, 0.4) / expected - 0.6).abs() < 0.01);
+        let hot = SimParams {
+            mantle_heat: 1.5,
+            ..earth.clone()
+        };
+        assert!((mass(&hot, 0.0) / expected - 1.5).abs() < 1e-3);
+        let small = SimParams {
+            radius_km: earth.radius_km / 2.0,
+            ..earth
+        };
+        assert!((mass(&small, 0.0) / expected - 2.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_first_slab_record_is_near_its_later_mean() {
+        for seed in ["steady-slabs-a", "steady-slabs-b"] {
+            let mut config = crate::config::WorldConfig {
+                seed: seed.into(),
+                quality: crate::config::Quality::Draft,
+                ..Default::default()
+            };
+            config.timeline.duration_myr = 1500.0;
+            let history = crate::history::History::new(&config);
+            let params = SimParams::from_config(&config);
+            let key = history.branches[0].key;
+            let mut st = history.branches[0].head.clone();
+            st.step(&history.mesh, &params, key);
+            let start = st.slabs.mass;
+            let (mut total, mut steps) = (0.0, 0.0);
+            while st.time_myr < 1500.0 {
+                st.step(&history.mesh, &params, key);
+                if st.time_myr > 400.0 {
+                    total += st.slabs.mass;
+                    steps += 1.0;
+                }
+            }
+            let later = total / steps;
+            assert!(
+                (1.0 / 1.5..1.5).contains(&(start / later)),
+                "{seed}: {start} at the start, {later} later"
+            );
+        }
+    }
+
+    #[test]
     fn convergence_at_a_triple_junction_averages_the_plates_across_it() {
         let mesh = draft_mesh();
         let mut st = two_plate_ocean(&mesh, 0.0, 0.0);
@@ -4804,6 +4925,9 @@ mod tests {
         let mesh = draft_mesh();
         let record = |steps: &[(f64, f64)]| {
             let mut st = ocean_ocean_subduction(&mesh, 5.0);
+            st.slabs = SlabRecord::well_mixed(1e-9);
+            record_slabs_for(&mesh, &mut st, 1.0, 1.0);
+            st.slabs = SlabRecord::well_mixed(st.slabs.mass * SLAB_SINKING_MYR);
             for &(dt, myr) in steps {
                 record_slabs_for(&mesh, &mut st, dt, myr);
             }
@@ -4849,6 +4973,17 @@ mod tests {
         mantle_heat: f64,
         is_land: impl Fn(Vec3) -> bool,
     ) -> f64 {
+        drift_of_cap(mesh, 0.7, false, mantle_heat, is_land)
+    }
+
+    /// `drift_to_graveyard` of a plate with the given angular radius, `ringed` by trenches or not.
+    fn drift_of_cap(
+        mesh: &SphereMesh,
+        angular_radius: f64,
+        ringed: bool,
+        mantle_heat: f64,
+        is_land: impl Fn(Vec3) -> bool,
+    ) -> f64 {
         let params = SimParams {
             mantle_heat,
             ..params_with_step(2.0)
@@ -4856,13 +4991,23 @@ mod tests {
         let velocity_with = |slabs: SlabRecord| {
             let mut st = two_plate_ocean(mesh, 0.0, 0.0);
             for c in 0..mesh.len() {
-                let inside = mesh.points[c][0] > math::cos(0.7);
+                let inside = mesh.points[c][0] > math::cos(angular_radius);
                 st.plate[c] = u16::from(inside);
                 if inside && is_land(mesh.points[c]) {
                     st.crust[c] = CrustType::Continental as u8;
                 }
             }
             st.boundary.fill(Boundary::None as u8);
+            for c in 0..mesh.len() {
+                let rim = mesh
+                    .neighbors(c)
+                    .iter()
+                    .any(|&nb| st.plate[nb as usize] == 0);
+                if ringed && rim && st.plate[c] == 1 {
+                    st.boundary[c] = Boundary::Subduction as u8;
+                    st.age[c] = 0.0;
+                }
+            }
             st.slabs = slabs;
             for step in 0..30 {
                 st.update_kinematics(mesh, &params, Key::from_seed("drift").child(step));
@@ -4870,10 +5015,10 @@ mod tests {
             st.plates[1].velocity([1.0, 0.0, 0.0])
         };
         let mut graveyard = SlabRecord::default();
-        graveyard.add([0.0, 0.0, 1.0], 1.0);
+        graveyard.add([0.0, 0.0, 1.0], 1e6);
         let extra = math::sub(
             velocity_with(graveyard),
-            velocity_with(SlabRecord::well_mixed(1.0)),
+            velocity_with(SlabRecord::well_mixed(1e6)),
         );
         rad_per_myr_to_cm_per_yr(extra[2], params.radius_km)
     }
@@ -4891,8 +5036,35 @@ mod tests {
     }
 
     #[test]
+    fn trenches_and_a_small_base_slow_the_drift_toward_the_graveyard() {
+        let mesh = draft_mesh();
+        let free = drift_of_cap(&mesh, 0.7, false, 1.0, |_| false);
+        let ringed = drift_of_cap(&mesh, 0.7, true, 1.0, |_| false);
+        let base = 2.0 * math::PI * (1.0 - math::cos(0.7));
+        let trench = 2.0 * math::PI * math::sin(0.7) * TRENCH_RESISTANCE_KM / 6371.0;
+        let expected = base / (base + trench);
+        assert!(
+            (ringed / free - expected).abs() < 0.03,
+            "{ringed} against {free} cm/yr, expected a share of {expected}"
+        );
+
+        let small = drift_of_cap(&mesh, 0.15, false, 1.0, |_| false);
+        let small_base = 2.0 * math::PI * (1.0 - math::cos(0.15));
+        assert!(
+            (small / MANTLE_FLOW_CM_PER_YR - small_base / 0.25).abs() < 0.03,
+            "{small} cm/yr"
+        );
+    }
+
+    #[test]
     fn mantle_flow_drags_continents_harder_than_ocean_floor() {
         let mesh = draft_mesh();
+        let floor = drift_of_cap(&mesh, 0.15, false, 1.0, |_| false);
+        let continent = drift_of_cap(&mesh, 0.15, false, 1.0, |_| true);
+        assert!(
+            (continent / floor - 2.5).abs() < 0.05,
+            "{continent} against {floor} cm/yr"
+        );
         let near_slabs = drift_to_graveyard(&mesh, 1.0, |point| point[2] > 0.0);
         let far_from_slabs = drift_to_graveyard(&mesh, 1.0, |point| point[2] < 0.0);
         assert!(
