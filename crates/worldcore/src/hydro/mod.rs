@@ -10,7 +10,9 @@
 //!    (fans, floodplains, deltas).
 //! 3. Depressions and lakes (`lakes`): Priority-Flood (Barnes 2014) on the final surface;
 //!    each depression's water balance decides between an open lake (filled to the spill
-//!    point) and an endorheic lake (level where inflow equals evaporation).
+//!    point) and a closed basin, where every low has its own water balance and holds an
+//!    endorheic lake (level where inflow equals evaporation) or spills into the next low
+//!    (`lows`).
 //!    Outlet incision (`breach`): open lakes cut their outlet down to an equilibrium depth
 //!    that only structure (glacial scour, rift grabens, subsidence) keeps large, and noise
 //!    pits are breached; then the surface is routed again.
@@ -23,6 +25,7 @@ mod erosion;
 mod flood;
 mod flow;
 mod lakes;
+mod lows;
 mod rivers;
 mod water;
 
@@ -35,6 +38,9 @@ use crate::progress::{Ctx, StageResult};
 use crate::world::World;
 
 pub const NO_FLOW: u32 = u32::MAX;
+
+/// Depressions shallower than this (m) are routed through without a lake.
+const MIN_LAKE_DEPTH: f64 = 5.0;
 
 /// Route → carve outlets → re-route rounds (nested basins emerge after the first cut).
 const BREACH_PASSES: usize = 3;
@@ -71,6 +77,8 @@ pub struct Lake {
     pub salt: bool,
     /// Cell the lake drains into (open lakes); `NO_FLOW` for endorheic lakes.
     pub outlet: u32,
+    /// Water surface (km²). An endorheic lake covers only the part of its cells that its
+    /// inflow can evaporate from, possibly less than one cell.
     pub area_km2: f64,
     /// Deepest cell of the lake bed (endorheic sink; good label anchor).
     pub center: u32,
@@ -124,7 +132,7 @@ fn run(world: &mut World, ctx: &Ctx, erode: bool) -> StageResult<()> {
 
     let water = water::balance(world, &h, &ref_elev);
     ctx.report("hydrology", 0.85);
-    let mut routed = lakes::route(world, &h, &water, &nd);
+    let mut routed = lakes::route_with(world, &h, &water, &nd, ctx)?;
     // Outlet incision is erosion too: none when erosion is switched off.
     let passes = if world.config.hydrology.erosion_strength > 0.0 {
         BREACH_PASSES
@@ -136,7 +144,7 @@ fn run(world: &mut World, ctx: &Ctx, erode: bool) -> StageResult<()> {
         if breach::carve(world, &mut h, &water, &routed) == 0 {
             break;
         }
-        routed = lakes::route(world, &h, &water, &nd);
+        routed = lakes::route_with(world, &h, &water, &nd, ctx)?;
     }
     world.elevation = h.iter().map(|&e| e as f32).collect();
     world.elevation_changed();
@@ -145,7 +153,13 @@ fn run(world: &mut World, ctx: &Ctx, erode: bool) -> StageResult<()> {
 
     let up = flow::upstream_order(&routed.flow_to);
     let is_ocean = |c: usize| h[c] < 0.0;
-    let discharge = flow::accumulate(&up, &routed.flow_to, &routed.local_m3s, &is_ocean);
+    let discharge = flow::accumulate(
+        &up,
+        &routed.flow_to,
+        &routed.local_m3s,
+        &routed.exits,
+        &is_ocean,
+    );
     let threshold = world.config.hydrology.river_threshold_m3s as f32;
     let mut order = flow::strahler(&up, &routed.flow_to, &discharge, threshold, &is_ocean);
     for c in 0..n {

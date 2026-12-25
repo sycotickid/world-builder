@@ -1,6 +1,6 @@
 # Handoff: R25 age-dependent subduction initiation (`feature/r25-subduction-initiation`, PR #21)
 
-Status: rebased onto master (engine 0.16.14) and released as **engine 0.16.15**, SPEC v0.4.27, goldens
+Status: on master with the lake routing of PR #34 (engine 0.16.15), released as **engine 0.16.16**, SPEC v0.4.27, goldens
 re-blessed. Design note, overlap list and numbers: `docs/research/r25-subduction-initiation.md`.
 
 ## What
@@ -40,6 +40,9 @@ re-blessed. Design note, overlap list and numbers: `docs/research/r25-subduction
 On 32 unused seeds the 99th-percentile seafloor age goes from 343 to 238 Myr. Core share at 2 Gyr is
 0.0163 ± 0.0042 below master, against a limit of 0.015 set before the run. The owner accepted this on
 condition that the points below are resolved right after R28.
+
+Tectonics is the same before and after merging PR #34. Land share, high land and the other surface
+figures were measured before that change to the lakes.
 
 ## To resolve after R28
 Before → after on the 32 seeds unless stated; the note has the full tables.

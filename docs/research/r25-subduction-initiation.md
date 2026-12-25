@@ -1,6 +1,6 @@
 # R25: age-dependent subduction initiation and the oldest ocean floor
 
-Status: implemented on `feature/r25-subduction-initiation` (PR #21), engine 0.16.15, SPEC v0.4.27.
+Status: implemented on `feature/r25-subduction-initiation` (PR #21), engine 0.16.16, SPEC v0.4.27.
 The first version was measured on engines 0.16.2–0.16.6; this note describes the version rebased
 onto R10, R27, R11, R12 and R30, and the changes after its two reviews (§5.4–§5.9). Results are in §6.
 
@@ -209,7 +209,8 @@ the calibration seeds it has the best mean core share, and random 8-seed sets pa
 Rate 0.018, Standard, 3 Gyr, means over 400–3000 Myr on 32 seeds never used before (feldspar1–32), run
 once after the rate was fixed, paired against master (engine 0.16.14); ± is the standard error of the
 paired difference. Trench length and subduction flux are sums over boundary cells, so use them for
-comparison, not as absolute values. The criteria were set before the run:
+comparison, not as absolute values. All runs came before the lake routing of PR #34, which leaves the
+tectonics unchanged; land share, high land, the relief gate and R7 may shift with it. The criteria were set before the run:
 
 | Criterion | Before | After | Difference | Limit | |
 |---|---|---|---|---|---|

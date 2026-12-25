@@ -491,7 +491,7 @@ fallback if R2, R3 and R6 do not stop shape drift. See crust-and-cratons.md F6.
   (Earth ≈ 180) over 3 Gyr on 32 seeds not used in tuning.
 - **Costs:** mean age 61 → 54 Myr (Earth 64), core share 0.016 lower at 2 Gyr, plates 13 → 25. To be
   resolved after R28; the list is in `docs/handoff/r25-subduction-initiation.md`.
-- **Status:** `feature/r25-subduction-initiation` (PR #21), engine 0.16.15.
+- **Status:** `feature/r25-subduction-initiation` (PR #21), engine 0.16.16.
 
 ---
 
