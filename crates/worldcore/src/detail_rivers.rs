@@ -5,8 +5,8 @@
 //! the carved valleys. This module extracts, per XYZ tile, the channel network of the solved
 //! detail patches and stitches it to the coarse network:
 //!
-//! - **Where detail relief is shown in full** (the "detail zone": coarse relief blend
-//!   `k ≥ ½`, same ramp as [`crate::render::DETAIL_RELIEF_M`], land, not lake) rivers are the
+//! - **Where detail relief is shown in full** (the "detail zone": the detail-erosion gate
+//!   [`crate::render::detail_gate`] at least ½, land, not lake) rivers are the
 //!   cells of the level's global cube grid whose blended drainage area is at least a zoom-
 //!   scaled threshold. Each channel cell flows to the neighbour with the largest drainage area
 //!   above its own (area grows strictly downstream, so this never cycles and follows the
@@ -33,8 +33,8 @@ use std::sync::Arc;
 use crate::detail::trunks::{NONE, Trunks};
 use crate::detail::{CubeGrid, DetailParams, PatchId, PatchSet, patches_at, try_sample_area};
 use crate::math::{self, Vec3};
-use crate::render::DETAIL_RELIEF_M;
-use crate::tile;
+use crate::render::detail_gate;
+use crate::tile::{self, TileGrid};
 use crate::world::World;
 
 /// m³/s per km² of runoff-weighted drainage area. The solver weights area by
@@ -242,14 +242,14 @@ struct Bounds {
 }
 
 impl Bounds {
-    fn new(z: u8, x: u32, y: u32) -> Self {
+    fn new(grid: TileGrid, z: u8, x: u32, y: u32) -> Self {
         let lon0 = tile::tile_x_to_lon(f64::from(x), z);
         let lon1 = tile::tile_x_to_lon(f64::from(x + 1), z);
         Self {
             lon0,
             lon1,
-            lat_n: tile::tile_y_to_lat(f64::from(y), z),
-            lat_s: tile::tile_y_to_lat(f64::from(y + 1), z),
+            lat_n: grid.row_lat(f64::from(y), z),
+            lat_s: grid.row_lat(f64::from(y + 1), z),
             lon_c: 0.5 * (lon0 + lon1),
         }
     }
@@ -303,13 +303,8 @@ fn in_zone(world: &World, p: Vec3, hint: &mut Option<u32>) -> bool {
         return false;
     }
     let interp = |f: &[f32]| -> f64 { (0..3).map(|k| f64::from(f[t[k] as usize]) * w[k]).sum() };
-    let base = interp(&world.elevation);
-    if base < 50.0 {
-        return false;
-    }
-    let r = interp(world.relief());
-    math::smoothstep(DETAIL_RELIEF_M.0, DETAIL_RELIEF_M.1, r) * math::smoothstep(50.0, 250.0, base)
-        >= 0.5
+    let base = interp(&world.elevation) as f32;
+    detail_gate(base, base, interp(world.relief())) >= 0.5
 }
 
 /// Squared chord distance from `p` to segment `ab` (unit vectors; ≈ angle² when short),
@@ -550,7 +545,23 @@ pub fn tile_rivers(
     x: u32,
     y: u32,
 ) -> (Vec<RiverFeature>, BTreeMap<PatchId, Vec3>) {
-    let b = Bounds::new(z, x, y);
+    grid_tile_rivers(world, detail, coarse, TileGrid::Globe, z, x, y)
+}
+
+/// [`tile_rivers`] for a tile of any grid.
+pub fn grid_tile_rivers(
+    world: &World,
+    detail: Option<(&DetailParams, &PatchSet, f64)>,
+    coarse: &CoarseRivers,
+    tiles: TileGrid,
+    z: u8,
+    x: u32,
+    y: u32,
+) -> (Vec<RiverFeature>, BTreeMap<PatchId, Vec3>) {
+    if !tiles.row_in_world(y, z) {
+        return (Vec::new(), BTreeMap::new());
+    }
+    let b = Bounds::new(tiles, z, x, y);
     let (cap_c, cap_r) = b.cap();
     let spacing = world.mesh.spacing;
     let match_r = MATCH_SPACINGS * spacing;
@@ -1027,10 +1038,13 @@ mod tests {
     fn cells_partition_tiles() {
         // Every cell centre of a region falls in exactly one of four sibling tiles.
         let grid = CubeGrid::new(6371.0, 40.0);
-        let parent = tile_cells(&grid, &Bounds::new(3, 4, 2));
+        let parent = tile_cells(&grid, &Bounds::new(TileGrid::Globe, 3, 4, 2));
         let mut kids: Vec<Cell> = Vec::new();
         for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-            kids.extend(tile_cells(&grid, &Bounds::new(4, 8 + dx, 4 + dy)));
+            kids.extend(tile_cells(
+                &grid,
+                &Bounds::new(TileGrid::Globe, 4, 8 + dx, 4 + dy),
+            ));
         }
         kids.sort_unstable();
         assert!(!parent.is_empty());

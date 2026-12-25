@@ -58,7 +58,7 @@ export interface Metrics {
 
 export interface Marker {
   timeMyr: number;
-  kind: "supercontinent" | "dispersal" | "snowball" | "rift" | "collision" | "reorganisation" | "subduction";
+  kind: "supercontinent" | "dispersal" | "snowball" | "rift" | "collision" | "reorganisation" | "subduction" | "lip";
   label: string;
   lat: number | null;
   lon: number | null;
@@ -371,6 +371,19 @@ export interface ExportRequest {
 export interface ExportResult {
   files: string[];
   millis: number;
+  /** What a detail-erosion raster really contains (absent without detail erosion). */
+  detail?: ExportDetail;
+}
+
+/**
+ * Detail resolutions in an exported raster, counted over every pixel by detail-erosion weight (as
+ * `DetailRegionPlan.benefit`): `km` is the coarsest level with any weight (null when none has),
+ * `levels` each level's summed weight as a share of the pixels (finest first), then `km: null` for
+ * the rest, which detail erosion leaves plain (low relief, low land or water).
+ */
+export interface ExportDetail {
+  km: number | null;
+  levels: { km: number | null; share: number }[];
 }
 
 export interface SavedProject {
@@ -454,18 +467,32 @@ export interface EngineAPI {
    * `detail.on`, deep-zoom elevation-based layers use detail-eroded relief as it becomes ready;
    * `detail.version` (from `detailStatus`) busts the tile cache when more of it is solved.
    */
-  tileUrl(worldId: string, layer: LayerId, detail?: TileDetail): string;
+  tileUrl(worldId: string, layer: LayerId, detail?: TileDetail, grid?: TileGrid): string;
   /**
    * Optional: MVT vector-tile URL template (`.pbf`, one source layer named like the kind).
    * Kinds: `rivers` — with `detail.on`, at detail-relief zooms (≥ 6) river lines follow the
    * detail-eroded valleys as patches are solved (properties `order`, `detail`, `river`,
    * `discharge`); elsewhere the coarse network clipped to the tile.
    */
-  vectorTileUrl?(worldId: string, kind: "rivers", detail?: TileDetail): string;
+  vectorTileUrl?(worldId: string, kind: "rivers", detail?: TileDetail, grid?: TileGrid): string;
   /** Optional: progress of background detail-erosion solving (absent = not supported). */
   detailStatus?(): Promise<DetailStatus>;
-  /** Optional: drops queued detail-erosion work. */
+  /** Optional: drops queued detail-erosion work (high-detail regions keep solving). */
   detailClear?(): Promise<void>;
+  /**
+   * Optional: what generating a high-detail region over `bounds` (`[west, south, east, north]`
+   * degrees) would take: patches to solve, a time estimate, memory, or why it is refused (too
+   * large, region memory full). See `docs/design/region-detail.md`.
+   */
+  detailRegionPlan?(worldId: string, bounds: [number, number, number, number]): Promise<DetailRegionPlan>;
+  /**
+   * Optional: starts solving terrain at the finest detail level (62.5 m) for one area. Progress
+   * is in `detailStatus().regions`; tiles (z ≥ 11) and detail-erosion exports at ≤ ~90 m/px use
+   * it as patches land. Rejects with the plan's refusal reason.
+   */
+  detailRegionGenerate?(worldId: string, bounds: [number, number, number, number]): Promise<DetailRegion>;
+  /** Optional: cancels (if still solving) and removes a high-detail region. */
+  detailRegionRemove?(regionId: number): Promise<boolean>;
   /**
    * Optional: the user is panning or zooming the map. Hosts that solve detail erosion on the
    * thread serving tiles postpone it, so a long patch solve does not start mid-gesture.
@@ -480,6 +507,13 @@ export interface EngineAPI {
  * `population`, `regions`, `test`.
  */
 export type LayerId = string;
+
+/**
+ * Tiles for each projection of the map (`worldcore::tile::TileGrid`; docs/design/2d-maps.md): Web
+ * Mercator rows whose ends blend into the globe's pole caps, the same rows without that, or rows
+ * linear in latitude with the world, pole to pole, in the middle half of the square pyramid.
+ */
+export type TileGrid = "globe" | "mercator" | "equirectangular";
 
 export interface TileDetail {
   on: boolean;
@@ -500,6 +534,54 @@ export interface DetailStatus {
   maxLevel: number;
   /** Patches read back from the persistent patch cache (desktop) instead of solved. */
   loaded?: number;
+  /** High-detail regions, oldest first (absent on hosts without regions). */
+  regions?: DetailRegion[];
+}
+
+/** A high-detail region (`worldhost::detail::RegionStatus`). */
+export interface DetailRegion {
+  id: number;
+  worldId: string;
+  /** `[west, south, east, north]` degrees, as requested. */
+  bounds: [number, number, number, number];
+  /** Finest resolution inside the region (m). */
+  resM: number;
+  state: "queued" | "solving" | "ready" | "failed";
+  /** Patches to solve over all levels, and how many are done. */
+  total: number;
+  done: number;
+  /** Why solving failed (state `failed`). */
+  error?: string;
+  /** Ground size (km) on the region's own world: width along its widest parallel, and height. */
+  widthKm: number;
+  heightKm: number;
+  /** How much of the area's relief detail erosion reshapes: the mean detail-erosion weight, 0–1. */
+  benefit: number;
+}
+
+/** What generating a high-detail region would take (`worldhost::detail::RegionPlan`). */
+export interface DetailRegionPlan {
+  widthKm: number;
+  heightKm: number;
+  /** Longest side allowed (km). */
+  maxKm: number;
+  resM: number;
+  /** Patches still to solve per cascade level (4 km, 1 km, 250 m, 62.5 m). */
+  patches: number[];
+  /** Patches already held or on disk. */
+  cached: number;
+  estimateSeconds: number;
+  /** Memory the region adds to all regions' patches (every level; patches other regions hold counted once) (bytes). */
+  bytes: number;
+  /**
+   * How much of the area's relief detail erosion reshapes (0–1): the mean detail-erosion weight,
+   * which is 1 on land with more than 650 m of local relief rising above 250 m, fades to 0 at
+   * 350 m and 50 m, and is 0 on water. The export report uses the same measure. Plans under 1% are
+   * refused.
+   */
+  benefit: number;
+  /** Why the region cannot be generated (absent or null = it can). */
+  refused?: string | null;
 }
 
 // Engine implementations are separate entry points so each build bundles only what it uses:

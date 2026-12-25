@@ -57,9 +57,29 @@ body,
   min-height: 0;
 }
 
-.map {
+/* The 2D maps have a shape of their own (docs/design/2d-maps.md); what they leave free stays quiet. */
+.map-area {
   position: absolute;
   inset: 0;
+  container-type: size;
+  background: var(--panel);
+}
+
+.map-area > .map {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+}
+
+.map-area.mercator > .map {
+  width: min(100cqw, 100cqh);
+  height: min(100cqw, 100cqh);
+}
+
+/* Fills windows between 1.4:1 and 2.7:1. */
+.map-area.equirectangular > .map {
+  width: min(100cqw, 270cqh);
+  height: min(100cqh, 100cqw / 1.4);
 }
 
 /* ---------------------------------------------------------------- top bar */
@@ -1683,4 +1703,56 @@ button.lane-name.active {
 .timeline-chart [tabindex]:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
+}
+
+.region-detail,
+.region-candidate,
+.region-export {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  min-width: 0;
+}
+
+.region-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.region-actions > button,
+.region-export > button {
+  max-width: 100%;
+  white-space: normal;
+  text-align: left;
+}
+
+.region-list {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.region-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.region-label {
+  display: block;
+  max-width: 100%;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.region-export > button {
+  align-self: flex-start;
 }

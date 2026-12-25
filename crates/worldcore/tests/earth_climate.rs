@@ -201,6 +201,7 @@ pub struct Metrics {
     pub bs: f64,
     pub antarctic_ice: f64,
     pub greenland_ice: f64,
+    pub runoff_ratio: f64,
 }
 
 fn run() -> Metrics {
@@ -412,16 +413,49 @@ fn run() -> Metrics {
     ];
     for (name, la0, la1, lo0, lo1, obs) in coasts {
         let (mut p, mut w) = (0.0, 0.0);
+        let mut pm = [0.0f64; 12];
+        let mut wind = [[0.0f64; 2]; 2];
         for c in 0..n {
             let (lat, lon) = math::to_lat_lon(mesh.points[c]);
             if world.is_land(c) && lat >= la0 && lat <= la1 && lon >= lo0 && lon <= lo1 {
-                p += mesh.area[c] * f64::from(cl.annual_precip(c));
-                w += mesh.area[c];
+                let a = mesh.area[c];
+                p += a * f64::from(cl.annual_precip(c));
+                w += a;
+                for m in 0..12 {
+                    pm[m] += a * f64::from(cl.precip[c][m]);
+                }
+                for (k, m) in [0usize, 6].into_iter().enumerate() {
+                    wind[k][0] += a * f64::from(cl.wind[c][m][0]);
+                    wind[k][1] += a * f64::from(cl.wind[c][m][1]);
+                }
             }
         }
+        if std::env::var_os("EARTH_STRIPS").is_some() {
+            let mut st = [(0.0f64, 0.0f64, 0.0f64); 8];
+            for c in 0..n {
+                let (lat, lon) = math::to_lat_lon(mesh.points[c]);
+                if world.is_land(c) && lat >= la0 && lat <= la1 && lon >= lo0 && lon <= lo1 {
+                    let k = (((lon - lo0) / (lo1 - lo0) * 8.0) as usize).min(7);
+                    st[k].0 += mesh.area[c];
+                    st[k].1 += mesh.area[c] * f64::from(cl.annual_precip(c));
+                    st[k].2 += mesh.area[c] * f64::from(world.elevation[c]);
+                }
+            }
+            let v: Vec<String> = st
+                .iter()
+                .map(|s| format!("{:.0}mm@{:.0}m", s.1 / s.0.max(1e-12), s.2 / s.0.max(1e-12)))
+                .collect();
+            println!("  strips {name}: {v:?}");
+        }
+        let w = w.max(1e-12);
+        let pm: Vec<i64> = pm.iter().map(|v| (v / w).round() as i64).collect();
         println!(
-            "coast {name:<12} P {:5.0} mm (obs ~{obs:.0})",
-            p / w.max(1e-12)
+            "coast {name:<12} P {:5.0} mm (obs ~{obs:.0})  P {pm:?}  wind Jan ({:.1}, {:.1}) Jul ({:.1}, {:.1})",
+            p / w,
+            wind[0][0] / w,
+            wind[0][1] / w,
+            wind[1][0] / w,
+            wind[1][1] / w
         );
     }
     println!("ocean site       T Jan (obs)   T Jul (obs)   SST anomaly  current");
@@ -455,6 +489,36 @@ fn run() -> Metrics {
                 land_na += a;
             }
         }
+    }
+    // Where the polar classes sit: ET and EF share of all land per 10° band outside
+    // Antarctica, and how much of the ET land stands above 1500 m (alpine tundra).
+    {
+        let mut line = String::from("polar classes by band (% of all land, ET/EF/ET>1.5km):");
+        for lo in (-60..90).step_by(10).rev() {
+            let (mut et, mut ef, mut alpine) = (0.0, 0.0, 0.0);
+            for c in 0..n {
+                let (lat, _) = math::to_lat_lon(mesh.points[c]);
+                if lat < f64::from(lo) || lat >= f64::from(lo + 10) {
+                    continue;
+                }
+                let a = mesh.area[c];
+                match life.koppen[c] {
+                    koppen::ET => {
+                        et += a;
+                        if world.elevation[c] > 1500.0 {
+                            alpine += a;
+                        }
+                    }
+                    koppen::EF => ef += a,
+                    _ => {}
+                }
+            }
+            if et + ef > 0.0 {
+                let pct = |x: f64| 100.0 * x / land;
+                line += &format!(" {lo}: {:.2}/{:.2}/{:.2}", pct(et), pct(ef), pct(alpine));
+            }
+        }
+        println!("{line}");
     }
     let share = |v: &[f64], tot: f64, f: &dyn Fn(&str) -> bool| -> f64 {
         (0..koppen::KOPPEN_COUNT)
@@ -571,6 +635,38 @@ fn run() -> Metrics {
     if let Some(dir) = std::env::var_os("EARTH_PNG_DIR") {
         render(&world, std::path::Path::new(&dir));
     }
+    // Water balance (Budyko/Fu runoff): land runoff against precipitation. No erosion, so
+    // the DEM is left as it is.
+    let runoff_ratio = {
+        let land: Vec<bool> = (0..n).map(|c| world.is_land(c)).collect();
+        world.config.hydrology.erosion_strength = 0.0;
+        worldcore::hydro::simulate(&mut world, &ctx).unwrap();
+        let mesh = world.mesh.clone();
+        let hy = world.hydro.as_ref().unwrap();
+        let cl = world.climate.as_ref().unwrap();
+        let (mut ro, mut p, mut a_tot, mut ro_dry, mut a_dry) = (0.0, 0.0, 0.0, 0.0, 0.0);
+        for c in 0..n {
+            if !land[c] {
+                continue;
+            }
+            let a = mesh.area[c];
+            let pc = f64::from(cl.annual_precip(c));
+            ro += a * f64::from(hy.runoff_mm[c]);
+            p += a * pc;
+            a_tot += a;
+            if pc < 250.0 {
+                ro_dry += a * f64::from(hy.runoff_mm[c]);
+                a_dry += a;
+            }
+        }
+        println!(
+            "water balance: land runoff {:.0} mm/yr (obs ~270), runoff ratio {:.2} (obs 0.30-0.40), arid (P<250) runoff {:.0} mm",
+            ro / a_tot,
+            ro / p,
+            ro_dry / a_dry.max(1e-12)
+        );
+        ro / p
+    };
     Metrics {
         t_all_rmse,
         p_all_rmse,
@@ -584,6 +680,7 @@ fn run() -> Metrics {
         bs,
         antarctic_ice,
         greenland_ice,
+        runoff_ratio,
     }
 }
 
@@ -639,4 +736,5 @@ fn earth_climate_validation() {
     assert!(m.tropical_rain_lag.abs() < 2.0, "{m:?}");
     assert!(m.bw > 5.0 && m.bs > 4.0, "{m:?}");
     assert!(m.antarctic_ice > 50.0, "{m:?}");
+    assert!(m.runoff_ratio > 0.25 && m.runoff_ratio < 0.45, "{m:?}");
 }

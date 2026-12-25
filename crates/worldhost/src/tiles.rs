@@ -2,6 +2,7 @@
 //! `worldId = none` serves the M0 test pattern (no world required).
 
 use worldcore::render::{self, Layer};
+use worldcore::tile::TileGrid;
 
 use crate::state::AppState;
 
@@ -18,12 +19,37 @@ pub enum TileError {
 
 pub type RouteError = (TileError, String);
 
+/// What a tile URL's query string selects.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TileOptions {
+    /// Detail erosion (`detail=1`).
+    pub detail: bool,
+    /// Tile rows: the globe's, `grid=mercator` or `grid=equirectangular`.
+    pub grid: TileGrid,
+}
+
+impl TileOptions {
+    fn parse(query: &str) -> Self {
+        let has = |want: &str| query.split('&').any(|kv| kv == want);
+        Self {
+            detail: has("detail=1"),
+            grid: if has("grid=equirectangular") {
+                TileGrid::Equirectangular
+            } else if has("grid=mercator") {
+                TileGrid::Mercator
+            } else {
+                TileGrid::Globe
+            },
+        }
+    }
+}
+
 /// Parses a tile path (leading/trailing slashes ignored) and renders it. An optional query
-/// string selects detail erosion: `?detail=1` (any `v=` parameter is a cache-busting
-/// version from [`crate::detail::DetailStatus`] and is ignored here).
+/// string selects [`TileOptions`] (any `v=` parameter is a cache-busting version from
+/// [`crate::detail::DetailStatus`] and is ignored here).
 pub fn route(state: &AppState, path: &str) -> Result<Vec<u8>, RouteError> {
     let (path, query) = path.split_once('?').unwrap_or((path, ""));
-    let detail = query.split('&').any(|kv| kv == "detail=1");
+    let options = TileOptions::parse(query);
     let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
     let [world_id, layer, z, x, y] = parts.as_slice() else {
         return Err((TileError::NotFound, format!("bad tile path: {path}")));
@@ -42,9 +68,9 @@ pub fn route(state: &AppState, path: &str) -> Result<Vec<u8>, RouteError> {
         return Err(bad("tile coordinates"));
     }
     if pbf {
-        return vector_tile(state, world_id, &percent_decode(layer), z, x, y, detail);
+        return vector_tile(state, world_id, &percent_decode(layer), z, x, y, options);
     }
-    tile_with(state, world_id, &percent_decode(layer), z, x, y, detail)
+    tile_with(state, world_id, &percent_decode(layer), z, x, y, options)
 }
 
 /// MIME type of a tile path's response (`.pbf` vector tiles, otherwise PNG).
@@ -57,7 +83,7 @@ pub fn content_type(path: &str) -> &'static str {
     }
 }
 
-/// Vector tile `/{worldId}/{kind}/{z}/{x}/{y}.pbf` (MVT). Kinds: `rivers` (with `detail`,
+/// Vector tile `/{worldId}/{kind}/{z}/{x}/{y}.pbf` (MVT). Kinds: `rivers` (with `options.detail`,
 /// lines follow detail-eroded valleys where solved; see [`crate::detail`]).
 pub fn vector_tile(
     state: &AppState,
@@ -66,15 +92,21 @@ pub fn vector_tile(
     z: u8,
     x: u32,
     y: u32,
-    detail: bool,
+    options: TileOptions,
 ) -> Result<Vec<u8>, RouteError> {
     let world = state
         .get(world_id)
         .ok_or_else(|| (TileError::NotFound, format!("unknown world {world_id}")))?;
     match kind {
-        "rivers" => Ok(state
-            .detail
-            .render_rivers(world_id, &world, z, x, y, detail)),
+        "rivers" => Ok(state.detail.render_grid_rivers(
+            world_id,
+            &world,
+            options.grid,
+            z,
+            x,
+            y,
+            options.detail,
+        )),
         other => Err((
             TileError::NotFound,
             format!("unknown vector tile kind {other}"),
@@ -91,10 +123,10 @@ pub fn tile(
     x: u32,
     y: u32,
 ) -> Result<Vec<u8>, RouteError> {
-    tile_with(state, world_id, layer, z, x, y, false)
+    tile_with(state, world_id, layer, z, x, y, TileOptions::default())
 }
 
-/// Renders one tile as PNG; with `detail`, deep-zoom elevation layers use detail-eroded
+/// Renders one tile as PNG; with `options.detail`, deep-zoom elevation layers use detail-eroded
 /// heights as far as they are solved (see [`crate::detail`]).
 pub fn tile_with(
     state: &AppState,
@@ -103,7 +135,7 @@ pub fn tile_with(
     z: u8,
     x: u32,
     y: u32,
-    detail: bool,
+    options: TileOptions,
 ) -> Result<Vec<u8>, RouteError> {
     let rgba = if world_id == "none" {
         worldcore::tile::test_pattern_rgba(z, x, y, TILE_SIZE)
@@ -113,14 +145,16 @@ pub fn tile_with(
             .ok_or_else(|| (TileError::NotFound, format!("unknown world {world_id}")))?;
         let layer = Layer::parse(layer)
             .ok_or_else(|| (TileError::NotFound, format!("unknown layer {layer}")))?;
-        let eroded = if detail {
+        let eroded = if options.detail {
             state
                 .detail
-                .render_tile(world_id, &world, layer, z, x, y, TILE_SIZE)
+                .render_grid_tile(world_id, &world, options.grid, layer, z, x, y, TILE_SIZE)
         } else {
             None
         };
-        eroded.unwrap_or_else(|| render::render_tile(&world, layer, z, x, y, TILE_SIZE))
+        eroded.unwrap_or_else(|| {
+            render::render_grid_tile(&world, options.grid, layer, z, x, y, TILE_SIZE, None)
+        })
     };
     encode_png(&rgba, TILE_SIZE, TILE_SIZE).map_err(|e| (TileError::Internal, e.to_string()))
 }
@@ -175,6 +209,19 @@ mod tests {
         assert!(route(&st, "/none/test/1/2/0.png").is_err());
         assert!(route(&st, "/w9/elevation/0/0/0.png").is_err());
         assert!(route(&st, "/none/test/0/0").is_err());
+    }
+
+    #[test]
+    fn parses_options() {
+        assert_eq!(TileOptions::parse(""), TileOptions::default());
+        let both = TileOptions::parse("detail=1&v=7&grid=equirectangular");
+        assert!(both.detail && both.grid == TileGrid::Equirectangular);
+        let plain = TileOptions::parse("v=7&grid=other");
+        assert!(!plain.detail && plain.grid == TileGrid::Globe);
+        assert_eq!(
+            TileOptions::parse("grid=mercator&detail=1").grid,
+            TileGrid::Mercator
+        );
     }
 
     #[test]

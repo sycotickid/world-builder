@@ -337,7 +337,7 @@ impl CubeGrid {
         ))
     }
 
-    fn patches_per_side(&self, patch: u32) -> u32 {
+    pub fn patches_per_side(&self, patch: u32) -> u32 {
         self.n.div_ceil(patch)
     }
 }
@@ -1014,6 +1014,62 @@ impl GeoBox {
     }
 }
 
+impl GeoBox {
+    /// Box from `[west, south, east, north]` degrees (an `east` below `west` crosses the
+    /// antimeridian).
+    pub fn from_bounds([west, south, east, north]: [f64; 4]) -> Self {
+        let east = if east < west { east + 360.0 } else { east };
+        Self {
+            lat_min: south.min(north).clamp(-89.9, 89.9),
+            lat_max: south.max(north).clamp(-89.9, 89.9),
+            lon_min: west,
+            lon_max: east,
+        }
+    }
+
+    /// East-west extent (km) along the box's widest parallel (the edge nearest the
+    /// equator, or the equator itself), and north-south extent (km).
+    pub fn size_km(&self, radius_km: f64) -> (f64, f64) {
+        let km_deg = radius_km * math::PI / 180.0;
+        let widest = if self.lat_min <= 0.0 && self.lat_max >= 0.0 {
+            0.0
+        } else {
+            self.lat_min.abs().min(self.lat_max.abs())
+        };
+        (
+            (self.lon_max - self.lon_min) * km_deg * math::cos(widest.to_radians()).max(0.0),
+            (self.lat_max - self.lat_min) * km_deg,
+        )
+    }
+
+    /// Whether `other` lies inside this box (longitudes compared modulo 360°).
+    pub fn contains_box(&self, other: &GeoBox) -> bool {
+        if other.lat_min < self.lat_min || other.lat_max > self.lat_max {
+            return false;
+        }
+        [-360.0, 0.0, 360.0].iter().any(|shift| {
+            other.lon_min + shift >= self.lon_min && other.lon_max + shift <= self.lon_max
+        })
+    }
+
+    /// Points covering the box every `step_km` or closer, edges and corners included, so
+    /// [`patches_at`] finds every patch with non-zero weight inside it.
+    pub fn cover_points(&self, step_km: f64, radius_km: f64) -> Vec<Vec3> {
+        let (w, h) = self.size_km(radius_km);
+        let nx = ((w / step_km).ceil() as usize).max(1) + 1;
+        let ny = ((h / step_km).ceil() as usize).max(1) + 1;
+        let mut out = Vec::with_capacity(nx * ny);
+        for y in 0..ny {
+            let lat = self.lat_max - (self.lat_max - self.lat_min) * y as f64 / (ny - 1) as f64;
+            for x in 0..nx {
+                let lon = self.lon_min + (self.lon_max - self.lon_min) * x as f64 / (nx - 1) as f64;
+                out.push(math::from_lat_lon(lat, lon));
+            }
+        }
+        out
+    }
+}
+
 /// A raster result.
 #[derive(Clone, Debug)]
 pub struct HeightGrid {
@@ -1026,8 +1082,9 @@ pub struct HeightGrid {
     pub patches: usize,
 }
 
-/// Solved patches by id. Callers may keep one across requests: entries never change.
-pub type PatchSet = BTreeMap<PatchId, Patch>;
+/// Solved patches by id. Callers may keep one across requests: entries never change, and
+/// are shared (`Arc`) so a host can hand its patches to an export without copying them.
+pub type PatchSet = BTreeMap<PatchId, std::sync::Arc<Patch>>;
 /// Solves the patches `ids` of one level that `cache` lacks (in parallel, in a fixed
 /// order) and inserts them. `parent` must already cover these patches' domains and
 /// parent rings (see [`ensure_cascade`]).
@@ -1052,7 +1109,7 @@ pub fn ensure_patches(
         .map(|&id| solve_patch(world, coarse, &grid, prm, parent, id))
         .collect();
     for p in solved {
-        cache.insert(p.id, p);
+        cache.insert(p.id, std::sync::Arc::new(p));
     }
 }
 
@@ -1165,7 +1222,8 @@ impl Cascade {
 #[derive(Default)]
 pub struct CascadeCache {
     pub sets: Vec<PatchSet>,
-    pub coarse: Option<Coarse>,
+    /// Shared, so a host can solve against it without holding its cache lock.
+    pub coarse: Option<std::sync::Arc<Coarse>>,
 }
 
 impl CascadeCache {
@@ -1174,7 +1232,10 @@ impl CascadeCache {
     pub fn for_world(world: &World, cascade: &Cascade) -> Self {
         Self {
             sets: (0..cascade.levels.len()).map(|_| PatchSet::new()).collect(),
-            coarse: Some(Coarse::new(world, &cascade.levels[0].relief)),
+            coarse: Some(std::sync::Arc::new(Coarse::new(
+                world,
+                &cascade.levels[0].relief,
+            ))),
         }
     }
 
@@ -1256,7 +1317,7 @@ fn ensure_ids(
     }
     let coarse = cache
         .coarse
-        .get_or_insert_with(|| Coarse::new(world, &cascade.levels[0].relief));
+        .get_or_insert_with(|| std::sync::Arc::new(Coarse::new(world, &cascade.levels[0].relief)));
     let (above, rest) = cache.sets.split_at_mut(level);
     let parent = if level > 0 {
         Some((&cascade.levels[level - 1], &above[level - 1]))
@@ -1312,6 +1373,26 @@ pub fn try_sample(world: &World, prm: &DetailParams, patches: &PatchSet, p: Vec3
     Some(h as f32)
 }
 
+/// Partial sample over the patches of `patches` that exist: the weighted height of those
+/// present and the total weight of those missing (0 when every patch with non-zero weight
+/// at `p` is present, so the height then equals [`try_sample`]'s).
+pub fn partial_sample(
+    world: &World,
+    prm: &DetailParams,
+    patches: &PatchSet,
+    p: Vec3,
+) -> (f64, f64) {
+    let grid = CubeGrid::new(world.radius_km(), prm.res_km);
+    let (mut h, mut missing) = (0.0, 0.0);
+    for (id, w, x, y) in patch_weights(&grid, prm, p) {
+        match patches.get(&id) {
+            Some(patch) => h += w * patch.bilinear(&patch.height, x, y),
+            None => missing += w,
+        }
+    }
+    (h, missing)
+}
+
 /// Read-only counterpart of [`ensure_cascade`]: the patches it would solve, per level
 /// (index = level, coarsest first). Lets a host solve them off a shared cache that tile
 /// readers keep using meanwhile (solve level `k` with [`solve_patch`] against the cache's
@@ -1328,6 +1409,26 @@ pub fn plan_cascade(
     let mut plan = vec![Vec::new(); level + 1];
     let prm = &cascade.levels[level];
     let need = needed(world, prm, points, cache.sets.get(level).unwrap_or(&empty));
+    plan_ids(world, cascade, level, need, cache, &mut plan);
+    plan
+}
+
+/// Like [`plan_cascade`], for a given set of `level` patches: those (minus held ones) and
+/// the coarser patches they depend on, per level.
+pub fn plan_for_ids(
+    world: &World,
+    cascade: &Cascade,
+    level: usize,
+    need: Vec<PatchId>,
+    cache: &CascadeCache,
+) -> Vec<Vec<PatchId>> {
+    let empty = PatchSet::new();
+    let have = cache.sets.get(level).unwrap_or(&empty);
+    let need: Vec<PatchId> = need
+        .into_iter()
+        .filter(|id| !have.contains_key(id))
+        .collect();
+    let mut plan = vec![Vec::new(); level + 1];
     plan_ids(world, cascade, level, need, cache, &mut plan);
     plan
 }

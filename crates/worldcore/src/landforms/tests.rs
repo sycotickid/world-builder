@@ -153,7 +153,7 @@ fn capped_and_local() {
     }
     // Elevation changes stay inside the process domains: former ice beds, river
     // corridors and lakes, coasts, and the features themselves, plus two cells of
-    // spill-over (fans, fills behind new dams, valley walls).
+    // spill-over (fans, valley walls), and basins filled behind any dam a process raised.
     let base = base();
     let ep = base.epoch.as_ref().unwrap();
     let h0 = base.hydro.as_ref().unwrap();
@@ -202,6 +202,14 @@ fn capped_and_local() {
             .map(|c| dom[c] || w.mesh.neighbors(c).iter().any(|&j| dom[j as usize]))
             .collect();
     }
+    for fill in &lf.basin_fills {
+        let outlet = fill.spill_outlet as usize;
+        if fill.spill_outlet != crate::hydro::NO_FLOW
+            && w.elevation[outlet] > base.elevation[outlet]
+        {
+            dom[fill.cell as usize] = true;
+        }
+    }
     let changed = (0..n)
         .filter(|&c| (w.elevation[c] - base.elevation[c]).abs() > 1.0)
         .count();
@@ -247,8 +255,9 @@ fn glacial_features_lie_on_former_ice() {
 fn depression_pass_is_identity_without_edits() {
     let w = base();
     let mut s = Sculpt::new(w, w.elevation.clone(), w.hydro.clone());
-    let lakes = basins::resolve(&mut s, |_, _, _| true);
-    assert!(lakes.is_empty());
+    let depressions = basins::resolve(&mut s, |_, _, _| true);
+    assert!(depressions.lakes.is_empty());
+    assert!(depressions.fills.is_empty());
     assert_eq!(s.e, w.elevation);
     let (h0, h1) = (w.hydro.as_ref().unwrap(), s.hy.as_ref().unwrap());
     assert_eq!(h0.flow_to, h1.flow_to);

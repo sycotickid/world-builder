@@ -3,7 +3,8 @@
 Status: wired into deep-zoom map tiles and opt-in exports (render/export time only; see
 SPEC §7.4 and §8, `worldcore::detail_view`, `worldhost::detail`). Default world output
 and goldens are unchanged. Code: `crates/worldcore/src/detail/`, preview:
-`crates/worldcore/examples/spur_preview.rs`.
+`crates/worldcore/examples/spur_preview.rs`. A fourth level at 62.5 m is solved only inside
+user-picked high-detail regions: [region-detail.md](region-detail.md).
 
 ## Problem
 

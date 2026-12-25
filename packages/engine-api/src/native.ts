@@ -4,6 +4,8 @@ import type {
   ChronicleEdits,
   Annotations,
   CellInfo,
+  DetailRegion,
+  DetailRegionPlan,
   DetailStatus,
   EngineAPI,
   EngineInfo,
@@ -16,6 +18,7 @@ import type {
   StageId,
   SunState,
   TileDetail,
+  TileGrid,
   Timeline,
   VectorKind,
   WorldConfig,
@@ -155,16 +158,25 @@ export class NativeEngine implements EngineAPI {
   projectFromRecipe(recipe: string, onProgress?: (e: ProgressEvent) => void): Promise<ProjectInfo> {
     return invoke("project_from_recipe", { recipe, onProgress: channel(onProgress) });
   }
-  tileUrl(worldId: string, layer: LayerId, detail?: TileDetail): string {
-    return `${this.tileBase}/${worldId}/${encodeURIComponent(layer)}/{z}/{x}/{y}.png${tileQuery(detail)}`;
+  tileUrl(worldId: string, layer: LayerId, detail?: TileDetail, grid?: TileGrid): string {
+    return `${this.tileBase}/${worldId}/${encodeURIComponent(layer)}/{z}/{x}/{y}.png${tileQuery(detail, grid)}`;
   }
-  vectorTileUrl(worldId: string, kind: "rivers", detail?: TileDetail): string {
-    return `${this.tileBase}/${worldId}/${kind}/{z}/{x}/{y}.pbf${tileQuery(detail)}`;
+  vectorTileUrl(worldId: string, kind: "rivers", detail?: TileDetail, grid?: TileGrid): string {
+    return `${this.tileBase}/${worldId}/${kind}/{z}/{x}/{y}.pbf${tileQuery(detail, grid)}`;
   }
   detailStatus(): Promise<DetailStatus> {
     return invoke("detail_status");
   }
   detailClear(): Promise<void> {
     return invoke("detail_clear");
+  }
+  detailRegionPlan(worldId: string, bounds: [number, number, number, number]): Promise<DetailRegionPlan> {
+    return invoke("detail_region_plan", { worldId, bounds });
+  }
+  detailRegionGenerate(worldId: string, bounds: [number, number, number, number]): Promise<DetailRegion> {
+    return invoke("detail_region_generate", { worldId, bounds });
+  }
+  detailRegionRemove(regionId: number): Promise<boolean> {
+    return invoke("detail_region_remove", { regionId });
   }
 }

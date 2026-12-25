@@ -321,6 +321,16 @@ in climate-coupling.md §7.
 - **Determinism:** no randomness.
 - **Validation:** the `earth_climate` test, aiming for zonal P RMSE < 300 mm and Namib below
   150 mm.
+- **R12b follow-up (polar climate):** interglacial-optimum survival of glacial ice sheets,
+  Clausius–Clapeyron snowfall on raised ice, a sheet-size albedo share, an overturning that
+  reaches polar-connected seas and adds poleward heat transport where no circumpolar channel
+  blocks it, and a fog-desert gate to cold upwelling coasts. See `r12b-polar-climate.md`.
+- **R12c follow-up (seasonal ocean mixed layer):** shallow summer and deep winter mixed
+  layer with heat-conserving entrainment of a subsurface reservoir (reemergence), latent
+  heat of seasonal sea ice, OLR recalibration. Earth Köppen E 17.0 → 15.1 %, C 8.8 →
+  11.8 %, zonal T RMSE 1.66 → 1.26 K. See `r12c-seasonal-mixed-layer.md`. Still open: the
+  Norwegian Sea and W European winters (an annual-mean heat deficit of the Nordic Seas, not
+  a storage problem) and zonally asymmetric subtropical highs.
 
 ### R13. Steady-state carbon cycle (outgassing vs kinetic- and supply-limited weathering) — P1 / M
 - **What:** solve CO₂ each history step, since the carbon cycle turns over in ≪ 2 Myr, so it
@@ -469,6 +479,20 @@ fallback if R2, R3 and R6 do not stop shape drift. See crust-and-cratons.md F6.
   equals the plates' net opening; mean age goes from ≈ 39 to ≈ 50 Myr.
 - **Status:** `feature/r24-ridge-production`, engine 0.15.26.
 
+### R25. Age-dependent subduction initiation — P1 / S
+- **What:** old ocean floor (> 100 Myr) founders at weak zones (passive margins; fracture
+  zones, fossil ridges and transforms with a ≥ 30 Myr age contrast), on plate
+  boundaries, where nearly all starts reverse a running trench, and inside plates. The rate of starts grows with the length
+  of such sites and the cube of the floor's excess age. Slab pull and arcs grow with the slab, a trench sinks one way along its
+  length, and a plate cut in two becomes two plates.
+- **Basis:** Stern 2004; Hall et al. 2003; Crameri et al. 2020; Scholl & von Huene 2009. See
+  r25-subduction-initiation.md.
+- **Improves:** *realism* of the oldest ocean floor. 99th-percentile age goes from 343 to 238 Myr
+  (Earth ≈ 180) over 3 Gyr on 32 seeds not used in tuning.
+- **Costs:** mean age 61 → 54 Myr (Earth 64), core share 0.016 lower at 2 Gyr, plates 13 → 25. To be
+  resolved after R28; the list is in `docs/handoff/r25-subduction-initiation.md`.
+- **Status:** `feature/r25-subduction-initiation` (PR #21), engine 0.16.16.
+
 ---
 
 ## Further candidates (P2–P3)
@@ -481,8 +505,9 @@ fallback if R2, R3 and R6 do not stop shape drift. See crust-and-cratons.md F6.
 | V2 (volcanism) | Arc–trench distance from slab dip (125–290 km); recalibrate arc output | P1 / S |
 | V3 (volcanism) | Caldera clusters (calderas within a system 15–80 km apart) instead of a ≥ 350 km rule | P2 / S |
 | V4 (volcanism) | Background seamount population (> 10⁵ seamounts taller than 1 km) | P2 / S |
-| F9 (crust) | Craton formation over time; rare craton destruction | P2 / S |
+| F9 (crust) | Craton formation over time (done in R30); rare craton destruction | P2 / S |
 | F10 (crust) | Keep thick microcontinents; ridge jumps over plumes | P3 / M |
+| F11 (crust) | Plateau and terrane docking: oceanic plateaus, ridges, arcs and microcontinents on the downgoing plate dock onto the overriding plate (Wrangellia, Caribbean plateau, Ontong Java at the Solomon arc) instead of subducting whole (follow-up to R30) | P2 / M |
 | S5 (early-earth) | Supercontinent-cycle metric and a 3 Gyr test | P2 / S |
 | S4 (early-earth) | Faint young Sun, L = L₀ / (1 + 0.4·τ/4.57 Gyr) | P3 / S |
 | F7 (isostasy) | GIA-lite for the recent epoch (−130 m LGM, forebulge) | P3 / M |

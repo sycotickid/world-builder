@@ -8,7 +8,7 @@ use rayon::prelude::*;
 
 use crate::math::{self, Vec3};
 use crate::palette;
-use crate::tile;
+use crate::tile::{self, TileGrid};
 use crate::world::World;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -243,6 +243,33 @@ pub trait ElevationDetail: Sync {
 /// used in full (smooth ramp in between). Flat land keeps the cheaper noise detail.
 pub const DETAIL_RELIEF_M: (f64, f64) = (350.0, 650.0);
 
+/// Coarse elevation (m) below which detail erosion is not used, and above which it is used
+/// in full (smooth ramp in between): coasts and the sea keep their plain surface.
+pub const DETAIL_BASE_M: (f64, f64) = (50.0, 250.0);
+
+/// The detail-erosion gate: how much of the eroded surface a point gets (0–1), from its
+/// plain detailed elevation `e`, its coarse elevation `base` and coarse relief (all m).
+/// Rendering, region planning and export reports all use this one function.
+pub fn detail_gate(e: f32, base: f32, relief: f64) -> f64 {
+    if e <= 0.0 || f64::from(base) < DETAIL_BASE_M.0 {
+        return 0.0;
+    }
+    math::smoothstep(DETAIL_RELIEF_M.0, DETAIL_RELIEF_M.1, relief)
+        * math::smoothstep(DETAIL_BASE_M.0, DETAIL_BASE_M.1, f64::from(base))
+}
+
+/// Whether [`detail_gate`] can be above 0 anywhere a coarse surface reaches at most
+/// `max_base` elevation and `max_relief` relief (m): the gate's bound for inputs that are
+/// interpolated between mesh cells (an interpolated value never exceeds its largest corner).
+pub fn detail_gate_possible(max_base: f32, max_relief: f32) -> bool {
+    f64::from(max_relief) > DETAIL_RELIEF_M.0 && f64::from(max_base) > DETAIL_BASE_M.0
+}
+
+/// [`detail_gate`] at `p`, from a fresh sampler (planning and reports).
+pub fn detail_gate_at(world: &World, p: Vec3) -> f64 {
+    Sampler::new(world).detail_gate(p)
+}
+
 /// Per-pixel sampler with a coherent cell hint.
 pub struct Sampler<'w> {
     pub world: &'w World,
@@ -306,6 +333,23 @@ impl<'w> Sampler<'w> {
         }
     }
 
+    /// [`detail_gate`] at `p`: how much of the eroded surface this sampler's elevation
+    /// would take there.
+    pub fn detail_gate(&mut self, p: Vec3) -> f64 {
+        let (t, w, c) = self.locate(self.world.coast_warp(p));
+        let base = self.interp(t, w, |i| self.world.elevation[i]);
+        let e = base + self.world.detail_at(p, c as usize, base);
+        self.gate(t, w, base, e)
+    }
+
+    fn gate(&self, t: [u32; 3], w: [f64; 3], base: f32, e: f32) -> f64 {
+        if e <= 0.0 || f64::from(base) < DETAIL_BASE_M.0 {
+            return 0.0;
+        }
+        let relief = self.world.relief();
+        detail_gate(e, base, f64::from(self.interp(t, w, |i| relief[i])))
+    }
+
     /// Cross-fades the plain detailed elevation `e` towards the eroded surface where the
     /// coarse surface is land with notable relief. Land stays land and sea is untouched,
     /// so coastlines are exactly those of the plain sampler.
@@ -319,13 +363,7 @@ impl<'w> Sampler<'w> {
         base: f32,
         e: f32,
     ) -> f32 {
-        if e <= 0.0 || base < 50.0 {
-            return e;
-        }
-        let relief = self.world.relief();
-        let r = f64::from(self.interp(t, w, |i| relief[i]));
-        let k = math::smoothstep(DETAIL_RELIEF_M.0, DETAIL_RELIEF_M.1, r)
-            * math::smoothstep(50.0, 250.0, f64::from(base));
+        let k = self.gate(t, w, base, e);
         if k <= 0.0 {
             return e;
         }
@@ -667,14 +705,35 @@ pub fn render_tile_with(
     size: u32,
     detail: Option<&dyn ElevationDetail>,
 ) -> Vec<u8> {
+    render_grid_tile(world, TileGrid::Globe, layer, z, x, y, size, detail)
+}
+
+/// [`render_tile_with`] for a tile of any grid.
+#[allow(clippy::too_many_arguments)]
+pub fn render_grid_tile(
+    world: &World,
+    grid: TileGrid,
+    layer: Layer,
+    z: u8,
+    x: u32,
+    y: u32,
+    size: u32,
+    detail: Option<&dyn ElevationDetail>,
+) -> Vec<u8> {
+    if grid == TileGrid::Equirectangular {
+        return render_equirect_tile(world, layer, z, x, y, size, detail);
+    }
     let s = f64::from(size);
     // Pole caps (see `pole_pixel`): only tiles reaching into the blend band pay for it.
     let (north_edge, south_edge) = (
         tile::tile_y_to_lat(f64::from(y), z),
         tile::tile_y_to_lat(f64::from(y) + 1.0, z),
     );
-    let north = (north_edge > POLE_BLEND_START_DEG).then(|| pole_pixel(world, layer, true));
-    let south = (south_edge < -POLE_BLEND_START_DEG).then(|| pole_pixel(world, layer, false));
+    let blend = grid == TileGrid::Globe;
+    let north =
+        (blend && north_edge > POLE_BLEND_START_DEG).then(|| pole_pixel(world, layer, true));
+    let south =
+        (blend && south_edge < -POLE_BLEND_START_DEG).then(|| pole_pixel(world, layer, false));
     let rows: Vec<Vec<u8>> = (0..size)
         .into_par_iter()
         .map(|py| {
@@ -687,6 +746,42 @@ pub fn render_tile_with(
             }
             if let Some(p) = if lat > 0.0 { north } else { south } {
                 blend_pole_row(&mut row, lat, layer, p);
+            }
+            row
+        })
+        .collect();
+    rows.concat()
+}
+
+/// Tile of [`TileGrid::Equirectangular`]: real pixels up to the poles, DEM heights scaled by
+/// [`TileGrid::dem_scale`].
+fn render_equirect_tile(
+    world: &World,
+    layer: Layer,
+    z: u8,
+    x: u32,
+    y: u32,
+    size: u32,
+    detail: Option<&dyn ElevationDetail>,
+) -> Vec<u8> {
+    let grid = TileGrid::Equirectangular;
+    let dem = matches!(layer, Layer::Dem | Layer::DemBathy);
+    let s = f64::from(size);
+    let rows: Vec<Vec<u8>> = (0..size)
+        .into_par_iter()
+        .map(|py| {
+            let mut sampler = Sampler::with_detail(world, detail);
+            let lat = grid.row_lat(f64::from(y) + (f64::from(py) + 0.5) / s, z);
+            let scale = grid.dem_scale(lat);
+            let mut row = Vec::with_capacity(size as usize * 4);
+            for px in 0..size {
+                let lon = tile::tile_x_to_lon(f64::from(x) + (f64::from(px) + 0.5) / s, z);
+                let p = math::from_lat_lon(lat, lon);
+                let mut pixel = sampler.pixel(layer, p);
+                if dem {
+                    pixel = terrarium((terrarium_decode(pixel) * scale) as f32);
+                }
+                row.extend_from_slice(&pixel);
             }
             row
         })
@@ -724,6 +819,37 @@ mod pole_tests {
     use super::*;
     use crate::config::{Quality, WorldConfig};
 
+    /// Equirectangular tiles are the pixels of the equirectangular raster (no pole blending),
+    /// and their DEM heights carry the row's scale.
+    #[test]
+    fn equirectangular_tiles_match_the_equirectangular_raster() {
+        let cfg = WorldConfig {
+            quality: Quality::Draft,
+            ..Default::default()
+        };
+        let h = crate::history::History::new(&cfg);
+        let w = h.finish_terrain(0, 0.0, &cfg);
+        let grid = TileGrid::Equirectangular;
+        // z2: 4 × 64 px across, rows 1 and 2 hold the world (128 px).
+        let raster = render_equirect_rows(&w, Layer::Elevation, 256, 128, 0, 128);
+        for y in [1u32, 2] {
+            for x in 0..4u32 {
+                let t = render_grid_tile(&w, grid, Layer::Elevation, 2, x, y, 64, None);
+                for py in 0..64usize {
+                    let at = (((y as usize - 1) * 64 + py) * 256 + x as usize * 64) * 4;
+                    assert_eq!(t[py * 256..(py + 1) * 256], raster[at..at + 256]);
+                }
+            }
+        }
+        let dem = render_grid_tile(&w, grid, Layer::DemBathy, 2, 1, 1, 64, None);
+        let lat = grid.row_lat(1.0 + 0.5 / 64.0, 2);
+        let lon = tile::tile_x_to_lon(1.0 + 0.5 / 64.0, 2);
+        let e = Sampler::new(&w).pixel(Layer::DemBathy, math::from_lat_lon(lat, lon));
+        let want = terrarium_decode(e) / math::cosh(lat.to_radians());
+        let got = terrarium_decode([dem[0], dem[1], dem[2], dem[3]]);
+        assert!((got - want).abs() < 0.01, "{got} {want}");
+    }
+
     /// The last tile row toward each pole is one uniform pixel at every zoom, so MapLibre's
     /// globe pole caps (that row stretched to the pole) render as a clean disc.
     #[test]
@@ -750,6 +876,25 @@ mod pole_tests {
                 }
             }
         }
+        // The 2D map's tiles have no caps: real pixels up to the edge, equal elsewhere.
+        let flat = render_grid_tile(&w, TileGrid::Mercator, Layer::Elevation, 1, 0, 0, 64, None);
+        let globe = render_tile(&w, Layer::Elevation, 1, 0, 0, 64);
+        let mut s = Sampler::new(&w);
+        for py in 0..64usize {
+            let lat = tile::tile_y_to_lat((py as f64 + 0.5) / 64.0, 1);
+            let row = py * 256..(py + 1) * 256;
+            for px in 0..64usize {
+                let p = math::from_lat_lon(lat, tile::tile_x_to_lon((px as f64 + 0.5) / 64.0, 1));
+                assert_eq!(
+                    flat[row.clone()][px * 4..px * 4 + 4],
+                    s.pixel(Layer::Elevation, p)
+                );
+            }
+            if lat < POLE_BLEND_START_DEG {
+                assert_eq!(flat[row.clone()], globe[row]);
+            }
+        }
+        assert_ne!(flat, globe);
         // Equatorial tiles are untouched by the blend.
         let a = render_tile(&w, Layer::Elevation, 2, 1, 1, 32);
         let mut s = Sampler::new(&w);

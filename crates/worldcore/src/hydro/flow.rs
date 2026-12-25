@@ -36,23 +36,36 @@ pub(super) fn steepest(
             if is_base(c) {
                 return c as u32;
             }
-            let off = mesh.off[c] as usize;
-            let mut best = c as u32;
-            let mut best_s = 0.0f64;
-            for (k, &j) in mesh.neighbors(c).iter().enumerate() {
-                let dz = surf[c] - surf[j as usize];
-                if dz <= 0.0 {
-                    continue;
-                }
-                let s = dz / nd[off + k];
-                if s > best_s || (s == best_s && best != c as u32 && j < best) {
-                    best_s = s;
-                    best = j;
-                }
-            }
-            best
+            steepest_neighbor(mesh, nd, c, surf[c], |j| surf[j]).unwrap_or(c as u32)
         })
         .collect()
+}
+
+/// The neighbour of `c` (at height `from`) with the steepest descent, if any lies strictly
+/// lower. Ties break by lower cell id.
+#[inline]
+pub(super) fn steepest_neighbor(
+    mesh: &SphereMesh,
+    nd: &[f64],
+    c: usize,
+    from: f64,
+    height: impl Fn(usize) -> f64,
+) -> Option<u32> {
+    let off = mesh.off[c] as usize;
+    let mut best = None;
+    let mut best_s = 0.0f64;
+    for (k, &j) in mesh.neighbors(c).iter().enumerate() {
+        let dz = from - height(j as usize);
+        if dz <= 0.0 {
+            continue;
+        }
+        let s = dz / nd[off + k];
+        if s > best_s || (s == best_s && best.is_some_and(|b| j < b)) {
+            best_s = s;
+            best = Some(j);
+        }
+    }
+    best
 }
 
 /// [`steepest`] plus the distance (m) to the chosen receiver (0 for self-receivers).
@@ -116,22 +129,29 @@ pub(super) fn upstream_order(rcv: &[u32]) -> Vec<u32> {
 }
 
 /// Accumulates local water (m³/s, may be negative on lakes) downstream; discharge is
-/// clamped at zero. Ocean cells report 0.
+/// clamped at zero. Open lakes pass on their own balance, given in `exits` as (last
+/// cell, outflow): arms of a lake without inflow lose water that only the whole lake can
+/// cover. Ocean cells report 0.
 pub(super) fn accumulate(
     up: &[u32],
     rcv: &[u32],
     local: &[f64],
+    exits: &[(u32, f64)],
     is_ocean: &impl Fn(usize) -> bool,
 ) -> Vec<f32> {
     let n = rcv.len();
     let mut acc = local.to_vec();
     let mut q = vec![0.0f32; n];
+    let mut outflow = vec![None; n];
+    for &(exit, leaving) in exits {
+        outflow[exit as usize] = Some(leaving);
+    }
     for &c in up {
         let c = c as usize;
         if is_ocean(c) {
             continue;
         }
-        let v = acc[c].max(0.0);
+        let v = outflow[c].unwrap_or(acc[c].max(0.0));
         q[c] = v as f32;
         let r = rcv[c];
         if r != NO_FLOW && r as usize != c {

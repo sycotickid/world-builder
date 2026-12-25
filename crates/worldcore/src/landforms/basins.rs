@@ -190,16 +190,29 @@ pub struct NewLake {
     pub depth_m: f32,
 }
 
+/// A cell the depression pass filled, and the cell its basin spills over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BasinFill {
+    pub cell: u32,
+    pub spill_outlet: u32,
+}
+
+/// What the depression pass did: the lakes it created and the cells it filled.
+pub struct Depressions {
+    pub lakes: Vec<NewLake>,
+    pub fills: Vec<BasinFill>,
+}
+
 /// Resolves closed depressions on old land: basins where `keep(cells, depth)` holds
 /// become lakes at their spill level draining through the spill cell; the rest are filled
 /// to the spill surface. Cells whose receiver does not lie strictly lower on the filled
-/// surface are re-routed along the flood tree. Returns the new lakes.
-pub fn resolve(
-    s: &mut Sculpt<'_>,
-    keep: impl Fn(&Sculpt<'_>, &[u32], f32) -> bool,
-) -> Vec<NewLake> {
+/// surface are re-routed along the flood tree. Returns the new lakes and the filled cells.
+pub fn resolve(s: &mut Sculpt<'_>, keep: impl Fn(&Sculpt<'_>, &[u32], f32) -> bool) -> Depressions {
     let Some(h) = s.hy.as_ref() else {
-        return Vec::new();
+        return Depressions {
+            lakes: Vec::new(),
+            fills: Vec::new(),
+        };
     };
     let n = s.n();
     // Existing lakes keep their water surface; endorheic lakes are sinks.
@@ -305,12 +318,27 @@ pub fn resolve(
         lakes.push((lc, level, depth));
     }
 
-    // Fill the remaining depression cells to the spill surface.
+    // Fill the remaining depression cells to the spill surface. Each cell takes the spill
+    // outlet of its flood parent (popped earlier), ending at the first cell outside.
+    let mut spill_outlet = vec![NO_FLOW; n];
+    let mut fills = Vec::new();
     for &c in &fl.order {
         let c = c as usize;
-        if dep[c] && lake_mark[c] == 0 {
-            let v = fl.filled[c];
-            s.raise(c, v);
+        if !dep[c] {
+            continue;
+        }
+        let parent = fl.parent[c];
+        spill_outlet[c] = if parent != NO_FLOW && dep[parent as usize] {
+            spill_outlet[parent as usize]
+        } else {
+            parent
+        };
+        if lake_mark[c] == 0 && fl.filled[c] > s.e[c] {
+            s.raise(c, fl.filled[c]);
+            fills.push(BasinFill {
+                cell: c as u32,
+                spill_outlet: spill_outlet[c],
+            });
         }
     }
 
@@ -444,7 +472,7 @@ pub fn resolve(
         lk.inflow_m3s = q;
         lk.outflow_m3s = q;
     }
-    out
+    Depressions { lakes: out, fills }
 }
 
 #[cfg(test)]

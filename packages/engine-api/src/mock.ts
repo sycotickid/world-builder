@@ -18,6 +18,8 @@ import type {
   ExportRequest,
   ExportResult,
   LayerId,
+  TileDetail,
+  TileGrid,
   Marker,
   Metrics,
   ProgressEvent,
@@ -30,6 +32,7 @@ import type {
   WorldConfig,
   WorldSummary,
 } from "./index";
+import { tileQuery } from "./tiles";
 
 // ---------------------------------------------------------------------------------------------
 // Deterministic noise
@@ -597,14 +600,15 @@ function shadePixel(w: MockWorld, name: string, arg: string | null, lat: number,
   }
 }
 
-function tileLatLon(z: number, x: number, y: number, px: number, py: number): [number, number] {
+function tileLatLon(grid: TileGrid, z: number, x: number, y: number, px: number, py: number): [number, number] {
   const n = 2 ** z;
   const lon = ((x + (px + 0.5) / TILE) / n) * 360 - 180;
-  const lat = Math.atan(Math.sinh(Math.PI * (1 - (2 * (y + (py + 0.5) / TILE)) / n))) / DEG;
+  const row = (y + (py + 0.5) / TILE) / n;
+  const lat = grid === "equirectangular" ? Math.max(-90, Math.min(90, 180 - 360 * row)) : Math.atan(Math.sinh(Math.PI * (1 - 2 * row))) / DEG;
   return [lat, lon];
 }
 
-async function renderTile(worldId: string, layer: string, z: number, x: number, y: number, signal: AbortSignal): Promise<ArrayBuffer> {
+async function renderTile(worldId: string, layer: string, grid: TileGrid, z: number, x: number, y: number, signal: AbortSignal): Promise<ArrayBuffer> {
   const canvas = new OffscreenCanvas(TILE, TILE);
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("no 2d context");
@@ -623,13 +627,13 @@ async function renderTile(worldId: string, layer: string, z: number, x: number, 
     // Low zooms are shaded in 2×2 blocks: four times cheaper and indistinguishable on a globe.
     const block = z < 4 ? 2 : 1;
     const lons: number[] = [];
-    for (let px = 0; px < TILE; px++) lons.push(tileLatLon(z, x, y, px, 0)[1]);
+    for (let px = 0; px < TILE; px++) lons.push(tileLatLon(grid, z, x, y, px, 0)[1]);
     for (let py = 0; py < TILE; py += block) {
       if (py % 32 === 0) {
         if (signal.aborted) throw new DOMException("aborted", "AbortError");
         await Promise.resolve();
       }
-      const lat = tileLatLon(z, x, y, 0, py)[0];
+      const lat = tileLatLon(grid, z, x, y, 0, py)[0];
       for (let px = 0; px < TILE; px += block) {
         const o = (py * TILE + px) * 4;
         shadePixel(w, name, arg, lat, lons[px]!, img.data, o);
@@ -654,9 +658,11 @@ export type AddProtocolFn = (
 /** Registers the `mock://{worldId}/{layer}/{z}/{x}/{y}` tile protocol with MapLibre. */
 export function registerMockProtocol(addProtocol: AddProtocolFn): void {
   addProtocol("mock", async (params, abort) => {
-    const parts = params.url.replace(/^mock:\/\//, "").split("/");
+    const [path = "", query] = params.url.replace(/^mock:\/\//, "").split("?");
+    const grid = query === "grid=equirectangular" ? "equirectangular" : "globe";
+    const parts = path.split("/");
     const [worldId = "none", layer = "test", zs = "0", xs = "0", ys = "0"] = parts;
-    const data = await renderTile(worldId, decodeURIComponent(layer), Number(zs), Number(xs), Number(ys.replace(/\..*$/, "")), abort.signal);
+    const data = await renderTile(worldId, decodeURIComponent(layer), grid, Number(zs), Number(xs), Number(ys.replace(/\..*$/, "")), abort.signal);
     return { data };
   });
 }
@@ -1401,7 +1407,7 @@ export class MockEngine implements EngineAPI {
     return structuredClone(p.info);
   }
 
-  tileUrl(worldId: string, layer: LayerId): string {
-    return `mock://${worldId}/${encodeURIComponent(layer)}/{z}/{x}/{y}`;
+  tileUrl(worldId: string, layer: LayerId, _detail?: TileDetail, grid?: TileGrid): string {
+    return `mock://${worldId}/${encodeURIComponent(layer)}/{z}/{x}/{y}${tileQuery(undefined, grid)}`;
   }
 }

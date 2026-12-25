@@ -31,21 +31,21 @@ pub fn write_color_png<W: Write>(
     Ok(())
 }
 
-/// Like [`write_color_png`], with land multiplied by a hillshade (light from the NW at 45°,
-/// vertical `exaggeration`). Gradients come from [`height_gradients`], so the shading is
-/// correct in any projection.
+/// Like [`write_color_png`], with land multiplied by a hillshade (light from the NW at 45°;
+/// see [`Hillshade`]). Gradients come from [`height_gradients`], so the shading is correct
+/// in any projection.
 pub fn write_shaded_color_png<W: Write>(
     world: &World,
     layer: Layer,
     spec: &RasterSpec,
-    exaggeration: f64,
+    shade: Hillshade,
     out: W,
     progress: Progress,
 ) -> Result<()> {
     png_stream(out, spec.width, spec.height, PngKind::Rgba8, |png| {
         raster::render_spec(world, layer, spec, |y0, rows| {
             let mut shaded = rows.to_vec();
-            shade_rows(world, spec, y0, &mut shaded, exaggeration);
+            shade_rows(world, spec, y0, &mut shaded, shade);
             png.write_rows(&shaded)?;
             progress(f64::from(y0) / f64::from(spec.height));
             Ok(())
@@ -55,16 +55,54 @@ pub fn write_shaded_color_png<W: Write>(
     Ok(())
 }
 
-/// Hillshade z-factor for a raster: coarse pixels flatten slopes, so it grows with the
-/// ground size per pixel.
-pub fn hillshade_exaggeration(world: &World, spec: &RasterSpec) -> f64 {
-    let px_km = 2.0 * worldcore::math::PI * world.radius_km() / f64::from(spec.width.max(1));
-    (3.0 * worldcore::math::sqrt(px_km.max(1.0))).clamp(3.0, 30.0)
+/// How a raster is hillshaded: the vertical exaggeration, and whether the light factor rolls
+/// off softly towards its limits (fine pixels) or is clamped (the long-standing look of
+/// maps with pixels of 1 km and more).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hillshade {
+    pub exaggeration: f64,
+    pub soft: bool,
+}
+
+/// Hillshade for a raster. Coarse pixels flatten slopes, so the exaggeration grows with the
+/// ground size of a pixel: `3·√px` for pixels in km, from 1 (true slopes, under ~110 m) to
+/// 30. Crops and azimuthal views measure their real pixel size at the centre; other full
+/// maps use the equatorial one (circumference / width), as they always have. Pixels under
+/// 1 km show true slopes, steep enough that a clamp would crush many of them to the limits,
+/// so their light factor rolls off softly ([`shade_factor`]).
+pub fn hillshade(world: &World, spec: &RasterSpec) -> Hillshade {
+    let equatorial = 2.0 * worldcore::math::PI * world.radius_km() / f64::from(spec.width.max(1));
+    let zoomed =
+        spec.crop.is_some() || matches!(spec.projection, Projection::AzimuthalEquidistant { .. });
+    let px_km = if zoomed {
+        spec.pixel_km(world).unwrap_or(equatorial)
+    } else {
+        equatorial
+    };
+    Hillshade {
+        exaggeration: (3.0 * worldcore::math::sqrt(px_km)).clamp(1.0, 30.0),
+        soft: px_km < 1.0,
+    }
+}
+
+/// Light factor for a Lambertian ratio `lambert` (1 = flat ground): clamped to
+/// [0.45, 1.25], or with `soft` a smooth roll-off (`tanh`) that equals it near flat ground
+/// and approaches 0.35 and 1.3 without reaching them, so steep slopes keep their texture.
+pub fn shade_factor(lambert: f64, soft: bool) -> f64 {
+    if !soft {
+        return lambert.clamp(0.45, 1.25);
+    }
+    let (down, up) = (0.65, 0.3);
+    if lambert < 1.0 {
+        1.0 - down * worldcore::math::tanh((1.0 - lambert) / down)
+    } else {
+        1.0 + up * worldcore::math::tanh((lambert - 1.0) / up)
+    }
 }
 
 /// Multiplies land pixels of RGBA rows starting at raster row `y0` by a hillshade (light
-/// from the NW at 45°, vertical `exaggeration`).
-pub fn shade_rows(world: &World, spec: &RasterSpec, y0: u32, rows: &mut [u8], exaggeration: f64) {
+/// from the NW at 45°).
+pub fn shade_rows(world: &World, spec: &RasterSpec, y0: u32, rows: &mut [u8], shade: Hillshade) {
     let w = spec.width as usize;
     let l = [-0.5f64, 0.5, worldcore::math::sqrt(0.5)];
     let n = (rows.len() / (w * 4)) as u32;
@@ -74,10 +112,10 @@ pub fn shade_rows(world: &World, spec: &RasterSpec, y0: u32, rows: &mut [u8], ex
             continue;
         }
         // Image-down gradient is the negative of the northward one.
-        let dx = f64::from(grad[i][0]) * exaggeration;
-        let dn = -f64::from(grad[i][1]) * exaggeration;
+        let dx = f64::from(grad[i][0]) * shade.exaggeration;
+        let dn = -f64::from(grad[i][1]) * shade.exaggeration;
         let nl = worldcore::math::sqrt(dx * dx + dn * dn + 1.0);
-        let s = ((-dx * l[0] - dn * l[1] + l[2]) / nl / l[2]).clamp(0.45, 1.25);
+        let s = shade_factor((-dx * l[0] - dn * l[1] + l[2]) / nl / l[2], shade.soft);
         for ch in px.iter_mut().take(3) {
             *ch = (f64::from(*ch) * s).round().clamp(0.0, 255.0) as u8;
         }
@@ -372,4 +410,98 @@ pub fn write_cube_map<W: Write>(
     }
     progress(1.0);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use worldcore::config::{Quality, WorldConfig};
+
+    fn world() -> World {
+        worldcore::terrain::noise_world(&WorldConfig {
+            quality: Quality::Draft,
+            ..Default::default()
+        })
+    }
+
+    /// The exaggeration follows the ground size of a pixel: a crop and a full map with the
+    /// same pixel size are shaded alike.
+    #[test]
+    fn crops_and_full_maps_with_equal_pixels_shade_alike() {
+        let w = world();
+        let full = RasterSpec::new(Projection::Equirectangular, 4096, 2048);
+        let crop =
+            raster::crop_from_bounds(Projection::Equirectangular, [10.0, -11.25, 55.0, 11.25])
+                .expect("crop");
+        let cropped = RasterSpec::new(Projection::Equirectangular, 512, 256).with_crop(Some(crop));
+        let (a, b) = (hillshade(&w, &full), hillshade(&w, &cropped));
+        assert!((full.pixel_km(&w).unwrap() / cropped.pixel_km(&w).unwrap() - 1.0).abs() < 1e-3);
+        assert!(
+            (a.exaggeration / b.exaggeration - 1.0).abs() < 1e-3,
+            "{a:?} vs {b:?}"
+        );
+        assert_eq!(a.soft, b.soft);
+    }
+
+    /// A 62.5 m crop shows true slopes with the soft roll-off; full maps at usual sizes keep
+    /// the exaggeration and clamp they always had, in every projection.
+    #[test]
+    fn fine_crops_use_true_slopes_and_full_maps_are_unchanged() {
+        let w = world();
+        let crop = raster::crop_from_bounds(Projection::Equirectangular, [10.0, 40.0, 10.2, 40.1])
+            .expect("crop");
+        let fine = RasterSpec::new(Projection::Equirectangular, 274, 178).with_crop(Some(crop));
+        assert!(fine.pixel_km(&w).unwrap() < 0.07);
+        assert_eq!(
+            hillshade(&w, &fine),
+            Hillshade {
+                exaggeration: 1.0,
+                soft: true
+            }
+        );
+        let projections = [
+            Projection::Equirectangular,
+            Projection::Mercator,
+            Projection::Robinson,
+            Projection::Mollweide,
+            Projection::Orthographic {
+                lat0: 20.0,
+                lon0: 30.0,
+            },
+            Projection::AzimuthalEquidistant {
+                lat0: 0.0,
+                lon0: 0.0,
+                max_angle_deg: 180.0,
+            },
+            Projection::CubeFace(CubeFace::PosX),
+        ];
+        for projection in projections {
+            for width in [512u32, 2048, 8192, 32768] {
+                let spec = RasterSpec::new(projection, width, width / 2);
+                let before = (3.0
+                    * math::sqrt((2.0 * math::PI * w.radius_km() / f64::from(width)).max(1.0)))
+                .clamp(3.0, 30.0);
+                let now = hillshade(&w, &spec);
+                assert!(
+                    (now.exaggeration / before - 1.0).abs() < 1e-4 && !now.soft,
+                    "{projection:?} {width}: {now:?}, was {before}"
+                );
+            }
+        }
+        for lambert in [-1.0, 0.2, 0.45, 0.8, 1.0, 1.2, 1.4] {
+            assert_eq!(shade_factor(lambert, false), lambert.clamp(0.45, 1.25));
+        }
+    }
+
+    /// The soft roll-off equals the clamp's light near flat ground and keeps steep slopes
+    /// apart instead of crushing them onto one value.
+    #[test]
+    fn soft_shading_keeps_steep_slopes_apart() {
+        assert_eq!(shade_factor(1.0, true), 1.0);
+        assert!((shade_factor(0.95, true) - 0.95).abs() < 0.002);
+        let (a, b) = (shade_factor(0.1, true), shade_factor(-0.5, true));
+        assert!(a > b && b > 0.35, "{a} {b}");
+        let (c, d) = (shade_factor(1.3, true), shade_factor(1.41, true));
+        assert!(c < d && d < 1.3, "{c} {d}");
+    }
 }

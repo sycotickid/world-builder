@@ -1,8 +1,11 @@
 import type {
   CellInfo,
+  DetailRegion,
+  DetailRegionPlan,
   EngineInfo,
   ExportKind,
   ExportRequest,
+  ExportResult,
   ProgressEvent,
   ProjectInfo,
   SunState,
@@ -10,6 +13,7 @@ import type {
   WorldConfig,
   WorldSummary,
 } from "@terraforge/engine-api";
+import type { FlatProjection, MapProjection } from "../map/flatMaps";
 
 export type TabId = "setup" | "layers" | "inspector" | "labels" | "export" | "library";
 
@@ -23,7 +27,20 @@ export type MapTool =
   | "polygon"
   | "move"
   | "measure-line"
-  | "measure-area";
+  | "measure-area"
+  | "detail-area";
+
+/** `[west, south, east, north]` degrees. */
+export type Bounds = [number, number, number, number];
+
+export interface RegionCandidate {
+  bounds: Bounds;
+  /** The engine's plan (`null` while it is being computed or after an error). */
+  plan: DetailRegionPlan | null;
+  error: string | null;
+  /** The engine is starting it (Generate pressed). */
+  generating?: boolean;
+}
 
 export type ToastKind = "error" | "info" | "success";
 export interface Toast {
@@ -126,7 +143,15 @@ export interface MapSlice {
   detailVersion: number;
   /** Detail patches queued or being solved (for a status hint). */
   detailPending: number;
-  projection: "globe" | "mercator";
+  /** High-detail regions of every world (`EngineAPI.detailStatus().regions`). */
+  detailRegions: DetailRegion[];
+  /** An area picked for high detail, awaiting the user's go-ahead. */
+  regionCandidate: RegionCandidate | null;
+  /** Rectangle being dragged with the "detail-area" tool (`[west, south, east, north]`). */
+  regionDrag: Bounds | null;
+  projection: MapProjection;
+  /** The 2D map shown last, for returning to it from the globe. */
+  flatProjection: FlatProjection;
   vectors: Record<VectorToggle, boolean>;
   contourStep: number;
   sunEnabled: boolean;
@@ -169,8 +194,8 @@ export type ExportDraft = Omit<ExportRequest, "outPath"> & { outPath: string };
 export interface ExportSlice {
   exportDraft: ExportDraft;
   setExport: (p: Partial<ExportDraft>) => void;
-  exportResult: { files: string[]; millis: number } | null;
-  setExportResult: (r: { files: string[]; millis: number } | null) => void;
+  exportResult: ExportResult | null;
+  setExportResult: (r: ExportResult | null) => void;
 }
 
 export type AppState = UiSlice & SetupSlice & ProjectSlice & MapSlice & InspectorSlice & LabelsSlice & ExportSlice;

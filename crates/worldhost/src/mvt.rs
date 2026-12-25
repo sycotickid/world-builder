@@ -1,7 +1,7 @@
 //! Minimal Mapbox Vector Tile (MVT 2.1) encoder: line features with scalar properties, one
 //! layer per tile. Enough for the detail river tiles (`crate::detail`), no dependencies.
 
-use worldcore::math;
+use worldcore::tile::TileGrid;
 
 pub const EXTENT: u32 = 4096;
 
@@ -41,19 +41,24 @@ fn zigzag(v: i64) -> u64 {
     ((v << 1) ^ (v >> 63)) as u64
 }
 
-/// Tile-local integer coordinates of `[lon, lat]` for XYZ tile `(z, x, y)`.
-fn project(z: u8, x: u32, y: u32, ll: [f64; 2]) -> (i64, i64) {
+/// Tile-local integer coordinates of `[lon, lat]` for tile `(z, x, y)` of `grid`.
+fn project(grid: TileGrid, z: u8, x: u32, y: u32, ll: [f64; 2]) -> (i64, i64) {
     let n = f64::from(1u32 << z);
     let fx = (ll[0] + 180.0) / 360.0 * n - f64::from(x);
-    let lat = ll[1].clamp(-85.0511, 85.0511).to_radians();
-    let my = (1.0 - math::ln(math::tan(lat) + 1.0 / math::cos(lat)) / math::PI) * 0.5;
-    let fy = my * n - f64::from(y);
+    let fy = grid.lat_row(ll[1], z) - f64::from(y);
     let e = f64::from(EXTENT);
     ((fx * e).round() as i64, (fy * e).round() as i64)
 }
 
 /// Encodes one layer of line features as an MVT tile.
-pub fn encode_lines(layer: &str, z: u8, x: u32, y: u32, feats: &[LineFeature]) -> Vec<u8> {
+pub fn encode_lines(
+    layer: &str,
+    grid: TileGrid,
+    z: u8,
+    x: u32,
+    y: u32,
+    feats: &[LineFeature],
+) -> Vec<u8> {
     let mut keys: Vec<&str> = Vec::new();
     let mut values: Vec<Value> = Vec::new();
     // Value interning by (tag, bits): a linear search was O(F²) on low-zoom river tiles
@@ -68,7 +73,7 @@ pub fn encode_lines(layer: &str, z: u8, x: u32, y: u32, feats: &[LineFeature]) -
         // Geometry: MoveTo(1) + LineTo(n), deltas zig-zag encoded; drop repeated points.
         let mut pts: Vec<(i64, i64)> = Vec::with_capacity(f.lonlat.len());
         for &ll in &f.lonlat {
-            let p = project(z, x, y, ll);
+            let p = project(grid, z, x, y, ll);
             if pts.last() != Some(&p) {
                 pts.push(p);
             }
@@ -160,13 +165,17 @@ mod tests {
             lonlat: vec![[-170.0, 80.0], [-100.0, 10.0]],
             props: vec![("order", Value::Int(3)), ("detail", Value::Bool(true))],
         };
-        let t = encode_lines("rivers", 0, 0, 0, &[f]);
+        let t = encode_lines("rivers", TileGrid::Mercator, 0, 0, 0, &[f]);
         // Tile.layers (field 3, length-delimited), then the layer's version 2.
         assert_eq!(t[0], 0x1a);
         assert!(t.windows(6).any(|w| w == b"rivers"));
         assert!(t.windows(5).any(|w| w == b"order"));
         assert_eq!(zigzag(-1), 1);
         assert_eq!(zigzag(1), 2);
-        assert_eq!(project(1, 1, 1, [0.0, 0.0]), (0, 0));
+        assert_eq!(project(TileGrid::Mercator, 1, 1, 1, [0.0, 0.0]), (0, 0));
+        let e = i64::from(EXTENT);
+        let equirect = |ll| project(TileGrid::Equirectangular, 2, 1, 1, ll);
+        assert_eq!(equirect([-90.0, 90.0]), (0, 0), "the pole is the row's top");
+        assert_eq!(equirect([0.0, 0.0]), (e, e));
     }
 }

@@ -998,6 +998,22 @@ impl RiverStats {
             f64::NAN
         };
         // Basins, mouths, sinuosity, endorheic share.
+        // A closed lake may cover only part of its mesh cells.
+        let mut lake_cells = vec![0.0f64; h.lakes.len()];
+        for c in 0..n {
+            if let Some(sum) = (h.lake[c] as usize)
+                .checked_sub(1)
+                .and_then(|id| lake_cells.get_mut(id))
+            {
+                *sum += mesh.area[c] * km2;
+            }
+        }
+        let wet_share = |id: u32| {
+            let id = id as usize - 1;
+            h.lakes
+                .get(id)
+                .map_or(1.0, |l| (l.area_km2 / lake_cells[id]).min(1.0))
+        };
         let mut basin_area = vec![0.0f64; n];
         let (mut land_a, mut endo, mut lake_a) = (0.0, 0.0, 0.0);
         let mut sinu = Vec::new();
@@ -1009,7 +1025,7 @@ impl RiverStats {
             let a = mesh.area[c] * km2;
             land_a += a;
             if h.lake[c] != 0 {
-                lake_a += a;
+                lake_a += a * wet_share(h.lake[c]);
             }
             let b = h.basin[c] as usize;
             if b < n {
@@ -1094,6 +1110,8 @@ pub struct HistoryTrace {
     /// (time Myr, history sea level minus the configured-ocean-fraction level, m) at each
     /// checkpoint and the branch head: the eustatic anomaly the history carried.
     pub sea_anomaly: Vec<(f64, f64)>,
+    /// Plume and large-igneous-province statistics of the branch (R11).
+    pub plumes: Option<crate::tectonics::volcanism::PlumeStats>,
 }
 
 fn is_continental(crust: u8, thick_km: f64) -> bool {
@@ -1202,11 +1220,16 @@ impl HistoryTrace {
                 }
             }
         }
+        let plumes = history.branch(branch).map(|b| {
+            let end = b.head.time_myr;
+            crate::tectonics::volcanism::plume_stats(&b.head, SETTLE_MYR.min(end), end)
+        });
         Self {
             frames: out,
             radius_km: r,
             kinematics,
             sea_anomaly,
+            plumes,
         }
     }
 
@@ -2099,6 +2122,7 @@ pub fn evaluate(world: &World, earth: Option<&Shape>, history: Option<&HistoryTr
             false,
         ));
     }
+    plume_metrics(world, history, &mut m);
 
     Report {
         seed: world.config.seed.clone(),
@@ -2293,6 +2317,74 @@ fn ocean_metrics(world: &World, mask: &[bool], k: f64, m: &mut Vec<Metric>) {
     ));
 }
 
+/// Plume lifecycle and large-igneous-province metrics over the history (R11).
+fn plume_metrics(world: &World, history: Option<&HistoryTrace>, m: &mut Vec<Metric>) {
+    const T: &str = "Plumes & LIPs";
+    let st =
+        history
+            .and_then(|h| h.plumes.clone())
+            .unwrap_or(crate::tectonics::volcanism::PlumeStats {
+                lip_per_100myr: f64::NAN,
+                active_median: f64::NAN,
+                volume_span_decades: f64::NAN,
+                pgz_head_share: f64::NAN,
+                ..Default::default()
+            });
+    let heat = world.config.tectonics.mantle_heat.clamp(0.1, 4.0);
+    m.push(Metric::new(
+        "lip_per_100myr",
+        T,
+        "Large igneous provinces per 100 Myr",
+        "",
+        st.lip_per_100myr,
+        5.0,
+        "Bryan & Ernst 2008: 1 per 13–20 Myr",
+        (3.5 * heat, 7.5 * heat),
+        (1.0 * heat, 12.0 * heat),
+        0.5,
+        false,
+    ));
+    m.push(Metric::new(
+        "active_plumes_median",
+        T,
+        "Active deep plumes, median over history (≥ 100 Myr)",
+        "",
+        st.active_median,
+        f64::NAN,
+        "Courtillot 2003: 7 primary of 49; Sleep 1990",
+        (7.0 * heat, 15.0 * heat),
+        (3.0 * heat, 30.0 * heat),
+        0.5,
+        false,
+    ));
+    m.push(Metric::new(
+        "lip_volume_span_decades",
+        T,
+        "LIP volume span, log₁₀(max / min)",
+        "",
+        st.volume_span_decades,
+        2.0,
+        "Coffin & Eldholm 1994: 10⁵–10⁷ km³",
+        (1.5, POS),
+        (0.7, POS),
+        0.5,
+        false,
+    ));
+    m.push(Metric::new(
+        "pgz_head_share",
+        T,
+        "Plume heads over generation zones",
+        "",
+        st.pgz_head_share,
+        0.8,
+        "Burke et al. 2008; Torsvik et al. 2010",
+        (0.6, POS),
+        (0.3, POS),
+        0.5,
+        false,
+    ));
+}
+
 /// Parses the raw ETOPO1 fixture bytes (little-endian i16).
 pub fn parse_dem(bytes: &[u8]) -> Vec<i16> {
     bytes
@@ -2476,6 +2568,45 @@ mod tests {
         let s = Shape::of(&w);
         assert!((s.land_pct - before).abs() < 1e-12);
         assert_eq!(s.n_landmasses, 1.0);
+    }
+
+    #[test]
+    fn a_lake_smaller_than_its_cells_counts_by_its_area() {
+        let mut w = cap_world(5_000, 0.6, 1.0);
+        let n = w.mesh.len();
+        let c = (0..n).find(|&c| w.is_land(c)).unwrap();
+        let mut lake = vec![0u32; n];
+        lake[c] = 1;
+        w.hydro = Some(crate::hydro::Hydrology {
+            flow_to: vec![NO_FLOW; n],
+            discharge: vec![0.0; n],
+            order: vec![0; n],
+            basin: (0..n as u32).collect(),
+            lakes: vec![crate::hydro::Lake {
+                id: 1,
+                level: 501.0,
+                endorheic: true,
+                salt: true,
+                outlet: NO_FLOW,
+                area_km2: 0.25 * w.cell_area_km2(c),
+                center: c as u32,
+                depth_m: 1.0,
+                inflow_m3s: 1.0,
+                outflow_m3s: 0.0,
+            }],
+            lake,
+            ..Default::default()
+        });
+        let land: f64 = (0..n)
+            .filter(|&c| w.is_land(c))
+            .map(|c| w.cell_area_km2(c))
+            .sum();
+        let expected = 25.0 * w.cell_area_km2(c) / land;
+        let lake_pct = RiverStats::of(&w).unwrap().lake_pct;
+        assert!(
+            (lake_pct - expected).abs() < 1e-6 * expected,
+            "{lake_pct} vs {expected}"
+        );
     }
 
     #[test]

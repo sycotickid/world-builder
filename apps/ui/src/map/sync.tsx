@@ -3,6 +3,7 @@
  * Sources are updated in place (`setData`, paint/layout properties) or double-buffered for tiled
  * sources (see ./buffered.ts); the map itself is never recreated.
  */
+import type { TileGrid } from "@terraforge/engine-api";
 import type { Map as MlMap } from "maplibre-gl";
 import { useEffect, useRef } from "react";
 import { engine } from "../engine";
@@ -12,9 +13,14 @@ import { densify, terminatorPolygon } from "../lib/geo";
 import { layerDef, resolveLayer, VECTOR_DEFS, vectorKind } from "../lib/layers";
 import { EMPTY_FC, fetchVectors } from "../lib/vectorCache";
 import { useChronicle } from "../features/chronicle/state";
+import { setRegions } from "../features/explore/regionDetail";
+import { ELEVATION_LAYER } from "../features/export/kinds";
 import { store, useStore } from "../store";
 import type { VectorToggle } from "../store/types";
-import { allLayers, swapSource } from "./buffered";
+import { allLayers, isReplacing, swapSource } from "./buffered";
+import { applyProjection } from "./flatCamera";
+import type { Size } from "./flatMaps";
+import { fromMap, gridBounds, tileGrid } from "./mapCoords";
 import { PRESENT_LAYERS } from "./chronicleSync";
 import type { Fonts } from "./glyphs";
 import { COARSE_RIVER_LAYERS, DETAIL_RIVERS_MINZOOM, detailRiverLayer, vectorLayers } from "./layerSpecs";
@@ -25,24 +31,22 @@ interface Props {
   map: MlMap;
 }
 
-/** Layers whose tiles change with detail erosion (`Layer::uses_elevation` in worldcore). */
-const ELEVATION_LAYER = /^(elevation|steps|dem|dem-bathy|satellite)(:|$)/;
-
 /** Tile URL; elevation-based layers carry the detail-erosion flag and version. */
-function tileUrl(worldId: string, layer: string, detailOn: boolean, version: number): string {
-  return engine.tileUrl(worldId, layer, ELEVATION_LAYER.test(layer) ? { on: detailOn, version } : undefined);
+function tileUrl(worldId: string, layer: string, grid: TileGrid, detailOn: boolean, version: number): string {
+  return engine.tileUrl(worldId, layer, ELEVATION_LAYER.test(layer) ? { on: detailOn, version } : undefined, grid);
 }
 
-function rasterSwap(map: MlMap, key: "base" | "overlay", url: string | null, slot: Slot, opacity: number): void {
+function rasterSwap(map: MlMap, key: "base" | "overlay", url: string | null, grid: TileGrid, slot: Slot, opacity: number): void {
   swapSource(map, key, url, {
-    source: (u) => ({ type: "raster", tiles: [u], tileSize: 256, maxzoom: 14 }),
+    grid,
+    source: (u) => ({ type: "raster", tiles: [u], tileSize: 256, maxzoom: 14, ...gridBounds(grid) }),
     layer: (source, id) => ({ id, type: "raster", source, paint: { "raster-fade-duration": 0, "raster-opacity": opacity } }),
     slot,
   });
 }
 
-function demSource(url: string) {
-  return { type: "raster-dem" as const, tiles: [url], tileSize: 256, encoding: "terrarium" as const, maxzoom: 12 };
+function demSource(url: string, grid: TileGrid) {
+  return { type: "raster-dem" as const, tiles: [url], tileSize: 256, encoding: "terrarium" as const, maxzoom: 12, ...gridBounds(grid) };
 }
 
 /** Applies hillshade paint/visibility from the store to every buffered hillshade layer. */
@@ -73,20 +77,21 @@ export function RasterSync({ map }: Props) {
   const terrainEx = useStore((s) => s.terrainExaggeration);
   const detailOn = useStore((s) => s.detailRelief);
   const detailVersion = useStore((s) => s.detailVersion);
+  const grid = useStore((s) => tileGrid(s.projection));
 
   useEffect(() => {
-    const url = worldId ? tileUrl(worldId, resolveLayer(base, month, stepM), detailOn, detailVersion) : null;
-    rasterSwap(map, "base", url, "base", store().baseOpacity);
-  }, [map, worldId, base, month, stepM, detailOn, detailVersion]);
+    const url = worldId ? tileUrl(worldId, resolveLayer(base, month, stepM), grid, detailOn, detailVersion) : null;
+    rasterSwap(map, "base", url, grid, "base", store().baseOpacity);
+  }, [map, worldId, base, month, stepM, grid, detailOn, detailVersion]);
 
   useEffect(() => {
     for (const id of allLayers(map, "base")) map.setPaintProperty(id, "raster-opacity", baseOpacity);
   }, [map, baseOpacity]);
 
   useEffect(() => {
-    const url = worldId && overlay ? tileUrl(worldId, resolveLayer(overlay, month, stepM), detailOn, detailVersion) : null;
-    rasterSwap(map, "overlay", url, "overlay", store().overlayOpacity);
-  }, [map, worldId, overlay, month, stepM, detailOn, detailVersion]);
+    const url = worldId && overlay ? tileUrl(worldId, resolveLayer(overlay, month, stepM), grid, detailOn, detailVersion) : null;
+    rasterSwap(map, "overlay", url, grid, "overlay", store().overlayOpacity);
+  }, [map, worldId, overlay, month, stepM, grid, detailOn, detailVersion]);
 
   useEffect(() => {
     for (const id of allLayers(map, "overlay")) map.setPaintProperty(id, "raster-opacity", overlayOpacity);
@@ -94,8 +99,9 @@ export function RasterSync({ map }: Props) {
 
   // Hillshade from the bathymetric DEM.
   useEffect(() => {
-    swapSource(map, "hillshade", worldId ? tileUrl(worldId, "dem-bathy", detailOn, detailVersion) : null, {
-      source: demSource,
+    swapSource(map, "hillshade", worldId ? tileUrl(worldId, "dem-bathy", grid, detailOn, detailVersion) : null, {
+      grid,
+      source: (u) => demSource(u, grid),
       layer: (source, id) => ({
         id,
         type: "hillshade",
@@ -105,26 +111,26 @@ export function RasterSync({ map }: Props) {
       slot: "hillshade",
     });
     applyHillshadeStyle(map);
-  }, [map, worldId, detailOn, detailVersion]);
+  }, [map, worldId, grid, detailOn, detailVersion]);
 
   useEffect(() => applyHillshadeStyle(map), [map, hillshade, hsEx, sun]);
 
   // 3D terrain from the land-only DEM (a source in use by terrain cannot be removed, so detach first).
   const terrainSrc = useRef<{ id: string; url: string } | null>(null);
   useEffect(() => {
-    const url = worldId && terrain ? tileUrl(worldId, "dem", detailOn, detailVersion) : null;
+    const url = worldId && terrain ? tileUrl(worldId, "dem", grid, detailOn, detailVersion) : null;
     if (terrainSrc.current?.url !== url) {
       if (map.getTerrain()) map.setTerrain(null);
       if (terrainSrc.current && map.getSource(terrainSrc.current.id)) map.removeSource(terrainSrc.current.id);
       terrainSrc.current = null;
       if (url) {
         const id = `terrain-src-${Date.now().toString(36)}`;
-        map.addSource(id, demSource(url));
+        map.addSource(id, demSource(url, grid));
         terrainSrc.current = { id, url };
       }
     }
     if (terrainSrc.current) map.setTerrain({ source: terrainSrc.current.id, exaggeration: terrainEx });
-  }, [map, worldId, terrain, terrainEx, detailOn, detailVersion]);
+  }, [map, worldId, terrain, terrainEx, grid, detailOn, detailVersion]);
 
   return null;
 }
@@ -296,8 +302,8 @@ export function SunSync({ map }: Props) {
       window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         const my = ++token;
-        const c = map.getCenter();
-        engine.sun(worldId, day, hour, c.lat, c.lng).then(
+        const [lon, lat] = fromMap(map.getCenter());
+        engine.sun(worldId, day, hour, lat, lon).then(
           (s) => {
             failed = false;
             if (my === token) store().setMap({ sunState: s });
@@ -330,14 +336,31 @@ export function SunSync({ map }: Props) {
   return null;
 }
 
-export function ViewSync({ map }: Props) {
+/** Mounted before the other syncs, so they see the new projection when it changes. */
+export function ProjectionSync({ map }: Props) {
   const projection = useStore((s) => s.projection);
-  const world = useStore((s) => s.world);
-  const base = useStore((s) => s.baseLayer);
+  const size = useRef<Size | null>(null);
 
   useEffect(() => {
-    map.setProjection({ type: projection });
+    const stop = applyProjection(map, projection, size.current);
+    const note = () => {
+      const box = map.getContainer();
+      size.current = { width: box.clientWidth, height: box.clientHeight };
+    };
+    note();
+    map.on("resize", note);
+    return () => {
+      stop();
+      map.off("resize", note);
+    };
   }, [map, projection]);
+
+  return null;
+}
+
+export function ViewSync() {
+  const world = useStore((s) => s.world);
+  const base = useStore((s) => s.baseLayer);
 
   // Keep the base layer valid for the world on display.
   useEffect(() => {
@@ -352,7 +375,8 @@ export function ViewSync({ map }: Props) {
  * Detail-erosion refresh: polls the engine's background solver and, when newly solved patches
  * are available, bumps the tile-URL version so deep-zoom tiles re-render (double-buffered, no
  * flash). While work is still pending, refreshes are spaced out so panning does not reload the
- * view every second; the last refresh happens as soon as the queue drains.
+ * view every second; the last refresh happens as soon as the queue drains. A refresh waits for the
+ * previous one to load: replacing it halfway would take the detail it already shows away again.
  *
  * Map gestures are reported to the engine so a patch solve (which blocks the web worker serving
  * tiles) never starts mid-gesture, and the queue is dropped when the displayed world changes so
@@ -399,10 +423,11 @@ export function DetailSync({ map }: Props) {
         if (stopped) return;
         const s = store();
         if (s.detailPending !== st.pending) s.setMap({ detailPending: st.pending });
+        setRegions(st.regions ?? []);
         const now = performance.now();
         // Shallow views have no detail tiles: keep their URLs (and tile cache) stable.
         const deep = map.getZoom() >= 5;
-        if (deep && st.version !== s.detailVersion && (st.pending === 0 || now - lastSwap > 4000)) {
+        if (deep && st.version !== s.detailVersion && !isReplacing(map) && (st.pending === 0 || now - lastSwap > 4000)) {
           lastSwap = now;
           s.setMap({ detailVersion: st.version });
         }
@@ -446,13 +471,15 @@ export function RiverDetailSync({ map }: Props) {
   const riversOn = useStore((s) => s.vectors.rivers);
   const detailOn = useStore((s) => s.detailRelief);
   const version = useStore((s) => s.detailVersion);
+  const grid = useStore((s) => tileGrid(s.projection));
   const urlOf = vectorTileUrl;
   const active = !!world && !!urlOf && riversOn && detailOn && world.stages.includes("hydrology");
 
   useEffect(() => {
-    const url = active && world && urlOf ? urlOf(world.id, "rivers", { on: true, version }) : null;
+    const url = active && world && urlOf ? urlOf(world.id, "rivers", { on: true, version }, grid) : null;
     swapSource(map, "rivers-detail", url, {
-      source: (u) => ({ type: "vector", tiles: [u], minzoom: DETAIL_RIVERS_MINZOOM, maxzoom: 10 }),
+      grid,
+      source: (u) => ({ type: "vector", tiles: [u], minzoom: DETAIL_RIVERS_MINZOOM, maxzoom: 10, ...gridBounds(grid) }),
       layer: detailRiverLayer,
       slot: "line",
     });
@@ -460,7 +487,7 @@ export function RiverDetailSync({ map }: Props) {
       const layer = map.getLayer(id);
       if (layer) map.setLayerZoomRange(id, layer.minzoom ?? 0, active ? DETAIL_RIVERS_MINZOOM : 24);
     }
-  }, [map, world, urlOf, active, version]);
+  }, [map, world, urlOf, active, version, grid]);
 
   return null;
 }

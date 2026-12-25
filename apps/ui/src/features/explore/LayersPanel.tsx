@@ -5,6 +5,8 @@ import { useShallow } from "zustand/react/shallow";
 import { useStore } from "../../store";
 import { saveDetailRelief } from "../../store/map";
 import { PHASE_F_STAGES, rerunFrom } from "../timeline/actions";
+import { RegionDetailControls } from "./RegionDetailControls";
+import { regionsSupported } from "./regionDetail";
 
 const STEPS = [50, 100, 250, 500, 1000, 2000];
 
@@ -27,6 +29,7 @@ export function LayersPanel() {
       month: st.month,
       stepM: st.stepM,
       projection: st.projection,
+      flatProjection: st.flatProjection,
       hillshade: st.hillshade,
       hillshadeExaggeration: st.hillshadeExaggeration,
       terrain3d: st.terrain3d,
@@ -116,13 +119,23 @@ export function LayersPanel() {
 
       <Section title="Relief & view">
         <Segmented
-          value={s.projection}
+          value={s.projection === "globe" ? "globe" : "flat"}
           options={[
             ["globe", "Globe"],
-            ["mercator", "Flat (Mercator)"],
+            ["flat", "2D map"],
           ]}
-          onChange={(projection) => s.setMap({ projection })}
+          onChange={(view) => s.setMap({ projection: view === "globe" ? "globe" : s.flatProjection })}
         />
+        {s.projection !== "globe" && (
+          <Segmented
+            value={s.projection}
+            options={[
+              ["equirectangular", "Equirectangular"],
+              ["mercator", "Mercator"],
+            ]}
+            onChange={(projection) => s.setMap({ projection, flatProjection: projection })}
+          />
+        )}
         <Toggle label="Hillshade" checked={s.hillshade} onChange={(hillshade) => s.setMap({ hillshade })} tip="Shaded relief from the bathymetric DEM." />
         {s.hillshade && (
           <Num label="Hillshade strength" min={0} max={1} step={0.05} value={s.hillshadeExaggeration} onChange={(v) => s.setMap({ hillshadeExaggeration: v })} />
@@ -139,9 +152,10 @@ export function LayersPanel() {
                 if (!detailRelief) void engine.detailClear?.();
                 s.setMap({ detailRelief });
               }}
-              tip="When zoomed in (≤ ~2 km per pixel), mountains get ridges, side spurs and dendritic valleys from an erosion simulation, refined 4 km → 1 km → 250 m as you zoom. Solved in the background: tiles sharpen a few seconds after they first appear."
+              tip="When zoomed in (≤ ~2 km per pixel), mountains get ridges, side spurs and dendritic valleys from an erosion simulation, refined 4 km → 1 km → 250 m as you zoom (62.5 m inside high-detail areas). Solved in the background: tiles sharpen a few seconds after they first appear."
             />
             {s.detailRelief && s.detailPending > 0 && <p className="hint">Eroding mountains… {s.detailPending} patch(es) queued</p>}
+            {regionsSupported() && <RegionDetailControls />}
           </>
         )}
       </Section>

@@ -309,9 +309,12 @@ impl History {
                 EventKind::Rift => ("rift", "Continental rift"),
                 EventKind::Collision | EventKind::Suture => ("collision", "Continental collision"),
                 EventKind::Reorganisation => ("reorganisation", "Plate reorganisation"),
-                EventKind::SubductionStart => ("subduction", "Subduction begins"),
+                EventKind::SubductionStart { at_margin: true } => {
+                    ("subduction", "Subduction begins")
+                }
+                EventKind::LargeIgneousProvince => ("lip", "Large igneous province"),
                 // Recorded in `events` but too frequent for the timeline.
-                EventKind::Microplate => continue,
+                EventKind::Microplate | EventKind::SubductionStart { at_margin: false } => continue,
             };
             out.push(Marker {
                 time_myr: e.time_myr,
@@ -562,6 +565,27 @@ mod tests {
         // Before the fork, the fork resolves through its parent.
         assert_eq!(a.state_at(f, 20.0), a.state_at(0, 20.0));
         assert!(!a.frames(f).is_empty());
+    }
+
+    #[test]
+    fn the_timeline_marks_subduction_starts_at_continental_margins_only() {
+        let mut h = History::new(&cfg());
+        let start = |time_myr: f64, at_margin: bool| TectonicEvent {
+            time_myr,
+            kind: EventKind::SubductionStart { at_margin },
+            lat: 0.0,
+            lon: 0.0,
+            plates: (0, 1),
+        };
+        h.branches[0].head.events = vec![start(2.0, false), start(4.0, true), start(6.0, false)];
+        let marked: Vec<f64> = h
+            .markers(0)
+            .iter()
+            .filter(|marker| marker.kind == "subduction")
+            .map(|marker| marker.time_myr)
+            .collect();
+        assert_eq!(marked, [4.0]);
+        assert_eq!(h.events(0).len(), 3);
     }
 
     #[test]

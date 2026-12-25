@@ -1,10 +1,13 @@
 import { CROPPABLE_PROJECTIONS, type ExportKind, type ProjectionId } from "@terraforge/engine-api";
 import { Num, ProgressBar, Section, Select, Toggle } from "../../components/controls";
 import { engineKind } from "../../engine";
-import { getMap, viewBounds } from "../../map/instance";
+import { wrapLon } from "../../lib/geo";
+import { viewCenter, viewCrop } from "../../map/instance";
 import { useShallow } from "zustand/react/shallow";
 import { useStore } from "../../store";
 import { chooseOutput, runExport } from "./actions";
+import { ExportRegionDetail, exportDetailText } from "./ExportRegionDetail";
+import { crossesAntimeridian, exportParts } from "../explore/regionDetail";
 import { cropApplies, detailEstimate, EXPORT_VECTORS, isCentered, KIND_GROUPS, KINDS, kindDefaults, projectionLabel, PROJECTIONS, RESOLUTIONS } from "./kinds";
 
 export function ExportPanel() {
@@ -22,6 +25,7 @@ export function ExportPanel() {
   const isHistory = has("history");
   const needsFinished = !isHistory && d.kind !== "worldFile";
   const cropOn = cropApplies(d);
+  const crossing = cropOn && !!d.crop && crossesAntimeridian(d.crop);
 
   return (
     <div>
@@ -119,8 +123,8 @@ export function ExportPanel() {
                 <button
                   className="small self-end"
                   onClick={() => {
-                    const c = getMap()?.getCenter();
-                    if (c) set({ centerLat: Math.round(c.lat * 100) / 100, centerLon: Math.round(c.lng * 100) / 100 });
+                    const c = viewCenter();
+                    if (c) set({ centerLat: Math.round(c[1] * 100) / 100, centerLon: Math.round(wrapLon(c[0]) * 100) / 100 });
                   }}
                 >
                   Map centre
@@ -168,7 +172,7 @@ export function ExportPanel() {
                 label="Crop to current map view"
                 checked={cropOn && !!d.crop}
                 disabled={!cropOn}
-                onChange={(on) => set({ crop: on ? (viewBounds() ?? undefined) : undefined })}
+                onChange={(on) => set({ crop: on ? (viewCrop() ?? undefined) : undefined })}
               />
               {!cropOn && (
                 <p className="hint">
@@ -178,13 +182,14 @@ export function ExportPanel() {
               {cropOn && d.crop && (
                 <p className="hint">
                   W {d.crop[0]}° S {d.crop[1]}° E {d.crop[2]}° N {d.crop[3]}°{" "}
-                  <button className="link" onClick={() => set({ crop: viewBounds() ?? undefined })}>
+                  <button className="link" onClick={() => set({ crop: viewCrop() ?? undefined })}>
                     update from view
                   </button>
                 </p>
               )}
             </>
           )}
+          <ExportRegionDetail />
         </Section>
       )}
 
@@ -234,7 +239,7 @@ export function ExportPanel() {
                 onChange={(detailErosion) => set({ detailErosion })}
                 tip="Ridge-and-spur mountains with dendritic valleys from a stream-power erosion solve (≤ 2 km per pixel only). Much slower than a plain export."
               />
-              {d.detailErosion && <p className="hint">{detailEstimate(d, engineKind === "wasm").text}</p>}
+              {d.detailErosion && world && <p className="hint">{detailEstimate(d, engineKind === "wasm", world.radiusKm).text}</p>}
             </>
           )}
         </Section>
@@ -251,7 +256,19 @@ export function ExportPanel() {
             <ProgressBar fraction={job.fraction} />
           </div>
         )}
-        <button className="primary" disabled={!!job || !d.outPath} onClick={() => void runExport()}>
+        {crossing && d.crop && (
+          <div className="region-export">
+            <p className="hint warn" role="status">
+              Export is off: the crop crosses the 180° meridian, which an export crop cannot. Export the parts on each side separately.
+            </p>
+            {exportParts(d.crop).map((part) => (
+              <button key={part.label} className="small" onClick={() => set({ crop: part.bounds })}>
+                Crop to the part {part.label}
+              </button>
+            ))}
+          </div>
+        )}
+        <button className="primary" disabled={!!job || !d.outPath || crossing} onClick={() => void runExport()}>
           Export
         </button>
         {result && (
@@ -259,6 +276,7 @@ export function ExportPanel() {
             <p className="muted small">
               {result.files.length} file(s) · {(result.millis / 1000).toFixed(1)} s
             </p>
+            {result.detail && <p className="small">{exportDetailText(result.detail)}</p>}
             <ul className="files">
               {result.files.map((f) => (
                 <li key={f}>

@@ -117,6 +117,21 @@ describe("WasmEngine crash recovery", () => {
   });
 });
 
+describe("WasmEngine status polls", () => {
+  it("posts detail status polls as quiet calls, so they never interrupt a detail solve", async () => {
+    FakeWorker.answer = (fn) => (fn === "detail_status" ? JSON.stringify({ version: 3, pending: 0 }) : null);
+    const status = await engine.detailStatus();
+    expect(status.version).toBe(3);
+    const worker = FakeWorker.all[0]!;
+    const poll = worker.received.find((m) => m.fn === "detail_status") as { quiet?: boolean } | undefined;
+    expect(poll?.quiet).toBe(true);
+    await engine.detailRegionPlan("w1", [0, 0, 1, 1]).catch(() => undefined);
+    const plan = worker.received.find((m) => m.fn === "detail_region_plan") as { quiet?: boolean; args?: unknown[] } | undefined;
+    expect(plan?.quiet).toBeUndefined();
+    expect(plan?.args).toEqual(["w1", "[0,0,1,1]"]);
+  });
+});
+
 describe("WasmEngine interaction hints", () => {
   it("forwards map gestures to the worker at most every 100 ms", async () => {
     let now = 0;

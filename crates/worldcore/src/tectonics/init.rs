@@ -451,6 +451,7 @@ pub fn initial_state(config: &WorldConfig, mesh: &SphereMesh, key: Key) -> SimSt
         co2_ppm: config.atmosphere.co2_ppm,
         global_temp_c: super::carbon::temp_proxy_c(config.atmosphere.co2_ppm),
         contact: Default::default(),
+        subduction_zones: Default::default(),
         events: Vec::new(),
         reference: Default::default(),
         rot: Vec::new(),
@@ -465,6 +466,8 @@ pub fn initial_state(config: &WorldConfig, mesh: &SphereMesh, key: Key) -> SimSt
         sea_level: 0.0,
         water_volume: 0.0,
         dyn_seed: key.derive("mantle-swells").0,
+        mantle_heat: tc.mantle_heat.clamp(0.1, 4.0),
+        mantle_clock: super::secular::Clock::of(config),
         blanket: Vec::new(),
         strata: Vec::new(),
         volc: vec![super::volcanism::Volc::NONE; n],
@@ -474,6 +477,7 @@ pub fn initial_state(config: &WorldConfig, mesh: &SphereMesh, key: Key) -> SimSt
         upwelling_center: [0.0, 0.0, 1.0],
         upwelling: 0.0,
         backarc: vec![0.0; n],
+        stable_myr: vec![0.0; n],
         slabs: Default::default(),
     };
     super::surface::init(

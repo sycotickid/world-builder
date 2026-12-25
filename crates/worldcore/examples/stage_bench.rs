@@ -47,12 +47,10 @@ fn mem_mb() -> Option<(f64, f64)> {
         };
         // SAFETY: valid out-pointer and size for the current-process pseudo handle.
         let ok = unsafe { win::K32GetProcessMemoryInfo(win::GetCurrentProcess(), &mut c, c.cb) };
-        (ok != 0).then(|| {
-            (
-                c.working_set_size as f64 / 1048576.0,
-                c.peak_working_set_size as f64 / 1048576.0,
-            )
-        })
+        (ok != 0).then_some((
+            c.working_set_size as f64 / 1048576.0,
+            c.peak_working_set_size as f64 / 1048576.0,
+        ))
     }
     #[cfg(not(windows))]
     {
