@@ -335,6 +335,7 @@ pub fn apply(world: &mut World, ctx: &Ctx) -> StageResult<Landforms> {
     ice::run(&mut s, &mut t);
     ctx.check()?;
     ctx.report("landforms", 0.4);
+    // Cut before rivers lay down sediment, so none settles behind a dam that will go.
     rivers::cut_dams(&mut s, &mut t);
     rivers::lowstand(&mut s, &mut t);
     coast::waves(&s, &mut t);

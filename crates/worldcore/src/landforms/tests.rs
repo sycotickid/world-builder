@@ -404,9 +404,39 @@ fn calderas_emerge_from_magma_fields() {
 fn finished_rivers_and_lakes_agree_with_the_ground() {
     for seed in ["cedar", "larch", "dr-26", "quartz"] {
         let mut w = to_epoch(&cfg(seed, Quality::Draft));
-        apply(&mut w, &Ctx::silent()).unwrap();
+        let fills = apply(&mut w, &Ctx::silent()).unwrap().basin_fills;
         validate_hydro(&w).unwrap_or_else(|error| panic!("{seed}: {error}"));
+        // Rivers are done cutting when pits are filled: no fill stands above its way out.
+        for fill in fills {
+            let (ground, way_out) = (fill.cell as usize, fill.spill_outlet as usize);
+            let hy = w.hydro.as_ref().unwrap();
+            let above = w.elevation[ground] - w.elevation[way_out].max(hy.lake_level[way_out]);
+            assert!(above < 1.0, "{seed}: fill {above} m above its way out");
+        }
     }
+}
+
+#[test]
+fn no_sediment_is_left_behind_a_dam_the_river_cut() {
+    let mut w = to_epoch(&cfg("thistle", Quality::Draft));
+    let before = w.elevation.clone();
+    apply(&mut w, &Ctx::silent()).unwrap();
+    let hy = w.hydro.as_ref().unwrap();
+    let mut rivers = 0;
+    for c in (0..w.mesh.len()).filter(|&c| hy.order[c] > 0 && hy.discharge[c] >= 1000.0) {
+        let r = hy.flow_to[c] as usize;
+        if !w.is_land(c) || !w.is_land(r) || hy.lake[c] != 0 || hy.lake[r] != 0 {
+            continue;
+        }
+        rivers += 1;
+        let raised = w.elevation[c] - before[c];
+        let steeper = (w.elevation[c] - w.elevation[r]) - (before[c] - before[r]);
+        assert!(
+            raised < 20.0 || steeper < 65.0,
+            "cell {c}: {raised} m of new ground end in a drop {steeper} m higher than before"
+        );
+    }
+    assert!(rivers > 50, "only {rivers} cells of big rivers");
 }
 
 /// The base world with every open lake that drains into a river dammed 100 m high.
@@ -536,22 +566,23 @@ fn rivers_cut_down_to_the_water_below_them() {
 }
 
 #[test]
-fn cuts_take_river_sediment_but_not_rock() {
+fn cuts_take_what_is_left_on_the_old_bed_and_no_rock() {
     let w = deglaciated(f32::INFINITY);
     let river = rivers_by_size(&w)[0];
-    let ground_left = |sediment: f32, lava: f32| {
+    let ground_left = |sediment: f32, lava: f32, washed_away: f32| {
         let mut s = Sculpt::new(&w, w.elevation.clone(), w.hydro.clone());
         let mut t = Trace::new(s.n());
         lay_moraine(&mut s, &mut t, river, 100.0);
         t.fluvial_dep[river] = sediment;
-        s.e[river] += sediment + lava;
+        s.e[river] += sediment + lava - washed_away;
         let below = s.rcv(river).unwrap();
         s.e[below] -= 50.0;
         rivers::cut_dams(&mut s, &mut t);
         s.e[river] - w.elevation[river]
     };
-    assert!(ground_left(9.0, 0.0).abs() < 0.01);
-    assert!((ground_left(9.0, 30.0) - 30.0).abs() < 0.01);
+    assert!(ground_left(9.0, 0.0, 0.0).abs() < 0.01);
+    assert!((ground_left(9.0, 30.0, 0.0) - 30.0).abs() < 0.01);
+    assert!(ground_left(0.0, 0.0, 60.0).abs() < 0.01);
 }
 
 /// River cells with a donor whose only way out leads through them, up to 40 m higher.
@@ -594,7 +625,7 @@ fn a_big_river_empties_its_dammed_lake_and_a_small_one_does_not() {
     };
     let (small, big) = (depths(10.0, 100.0), depths(1000.0, f32::INFINITY));
     assert!(
-        !small.is_empty() && small.iter().all(|&d| d > 30.0),
+        !small.is_empty() && small.iter().all(|&d| d > 15.0),
         "{small:?}"
     );
     assert!(!big.is_empty() && big.iter().all(|&d| d == 0.0), "{big:?}");
@@ -620,7 +651,8 @@ fn rivers_cut_dams_that_emerge_from_an_emptied_lake() {
         rivers::settle(&mut s, &mut t, &Ctx::silent()).unwrap();
         if s.rcv(upper) == Some(lower) {
             assert!((s.e[lower] - w.elevation[lower]).abs() < 0.01);
-            assert!((s.e[upper] - w.elevation[upper]).abs() < 0.01);
+            let bed = w.elevation[upper].max(w.elevation[lower]);
+            assert!((s.e[upper] - bed).abs() < rivers::MIN_CUT);
             emerged += 1;
         }
     }

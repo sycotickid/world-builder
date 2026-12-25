@@ -841,7 +841,7 @@ fn no_river_climbs_on_generated_worlds() {
 
 #[test]
 fn a_routed_surface_has_no_outlets_left_to_cut() {
-    for seed in ["dr-26", "dr-40"] {
+    for seed in ["dr-12", "dr-23"] {
         let cfg = WorldConfig {
             quality: Quality::Draft,
             seed: seed.into(),

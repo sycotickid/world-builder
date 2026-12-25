@@ -44,7 +44,7 @@ const DELTA_DEPTH: f32 = 120.0;
 /// Moraine belts are wide: the Valparaiso Moraine measures 8 to 32 km.
 const DAM_WIDTH_M: f64 = 20_000.0;
 /// Shallowest cut through a glacial dam (m).
-const MIN_CUT: f32 = 0.5;
+pub(super) const MIN_CUT: f32 = 0.5;
 
 /// Celerity (m/yr) of an incision wave through rock of erodibility `e` at area `a` (m²).
 fn celerity(e: f32, a: f64) -> f64 {

@@ -91,13 +91,7 @@ pub(super) fn run(s: &mut Sculpt<'_>, t: &mut Trace) {
     eskers_and_drumlins(s, ep, &iced, &sheet, t);
     megafloods(s, ep, &iced, t);
     for c in 0..n {
-        let laid = t.moraine[c] + t.outwash[c];
         t.preglacial_bed[c] = t.preglacial_bed[c].min(s.e[c]);
-        let left = s.e[c] - t.preglacial_bed[c];
-        if t.flood[c] > 0.0 && left < laid {
-            t.moraine[c] *= left / laid;
-            t.outwash[c] *= left / laid;
-        }
     }
 }
 
