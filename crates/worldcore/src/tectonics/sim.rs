@@ -4854,7 +4854,7 @@ mod tests {
             })
             .map(|c| mesh.area[c].sqrt() * radius_km)
             .sum();
-        let starts_per_myr_per_1000_km = INITIATION_RATE * INTRAPLATE_WEAKNESS;
+        let starts_per_myr_per_1000_km = 0.00036;
         let expected = 1.0 - math::exp(-starts_per_myr_per_1000_km * weak_zone_km / 1000.0 * myr);
         assert!((0.3..0.8).contains(&expected), "{expected}");
         for dt in [1.0, 2.0, 5.0] {
