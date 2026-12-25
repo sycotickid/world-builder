@@ -84,9 +84,21 @@ pub(super) fn run(s: &mut Sculpt<'_>, t: &mut Trace) {
         t.u_b[c] = sheet.u_b[c] as f32;
     }
     erode(s, ep, &iced, &sheet, t);
+    for c in (0..n).filter(|&c| s.e0[c] >= 0.0 && s.e[c] >= 0.0) {
+        t.preglacial_bed[c] = s.e[c];
+    }
     deposit(s, ep, &iced, &sheet, t);
     eskers_and_drumlins(s, ep, &iced, &sheet, t);
     megafloods(s, ep, &iced, t);
+    for c in 0..n {
+        let laid = t.moraine[c] + t.outwash[c];
+        t.preglacial_bed[c] = t.preglacial_bed[c].min(s.e[c]);
+        let left = s.e[c] - t.preglacial_bed[c];
+        if t.flood[c] > 0.0 && left < laid {
+            t.moraine[c] *= left / laid;
+            t.outwash[c] *= left / laid;
+        }
+    }
 }
 
 /// Reconstructed LGM ice sheet.

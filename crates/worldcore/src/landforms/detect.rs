@@ -322,7 +322,8 @@ fn glacial(s: &Sculpt<'_>, t: &Trace, basins: &[Vec<u32>], out: &mut Vec<Cand>) 
     }
     // Terminal / recessional moraine belts on land: net constructional (the bed beneath
     // the margin was not scoured away by the same ice).
-    let ridge = |c: usize| t.moraine[c] >= 25.0 && s.e[c] >= 0.0 && s.e[c] >= s.e0[c];
+    let ridge =
+        |c: usize| t.moraine[c] >= 25.0 && s.e[c] >= 0.0 && s.e[c] + t.cut_dam[c] >= s.e0[c];
     for comp in comps(s, ridge) {
         for ch in chunks(s, &comp, |c| t.moraine[c], 300.0, 1) {
             let vol = km3(s, &ch, |c| t.moraine[c]);

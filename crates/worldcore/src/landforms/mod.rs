@@ -335,6 +335,7 @@ pub fn apply(world: &mut World, ctx: &Ctx) -> StageResult<Landforms> {
     ice::run(&mut s, &mut t);
     ctx.check()?;
     ctx.report("landforms", 0.4);
+    rivers::cut_dams(&mut s, &mut t);
     rivers::lowstand(&mut s, &mut t);
     coast::waves(&s, &mut t);
     rivers::sediment(&mut s, &mut t);
@@ -345,6 +346,10 @@ pub fn apply(world: &mut World, ctx: &Ctx) -> StageResult<Landforms> {
     ctx.report("landforms", 0.65);
     magma::calderas(&mut s);
     layered::karst(&mut s, &mut t);
+    // Dams that rivers cut leave no pits: fill only what is still closed afterwards.
+    let before = s.hy.clone();
+    rivers::settle(&mut s, &mut t, ctx)?;
+    let settled = std::mem::replace(&mut s.hy, before);
     let depressions = basins::resolve(&mut s, |_, cells, depth| {
         // Closed basins become lakes on former ice-sheet beds (overdeepenings, moraine
         // dams); elsewhere small process pits are filled, as hydrology breaches them.
@@ -352,7 +357,9 @@ pub fn apply(world: &mut World, ctx: &Ctx) -> StageResult<Landforms> {
     });
     ctx.check()?;
     ctx.report("landforms", 0.8);
-    rivers::settle(&mut s, &mut t, ctx)?;
+    if let Some(steering) = settled {
+        s.hy = Some(crate::hydro::reroute(s.w, &s.e, steering, ctx)?);
+    }
     layered::sink_streams(&mut s, &mut t);
     detect::run(&mut s, &t, &depressions.lakes);
     let Sculpt {
@@ -389,8 +396,13 @@ pub(crate) struct Trace {
     pub u_b: Vec<f32>,
     /// Glacial erosion applied (m); moraine and outwash deposits (m).
     pub glacial_ero: Vec<f32>,
+    /// Glacial deposits (m) beside the rivers that cut through them.
     pub moraine: Vec<f32>,
     pub outwash: Vec<f32>,
+    /// Ground (m) under the glacial deposits on old land; the sky elsewhere.
+    pub preglacial_bed: Vec<f32>,
+    /// Depth (m) of the river cuts through glacial deposits and what lies on them.
+    pub cut_dam: Vec<f32>,
     /// Megaflood erosion (m) and flood paths.
     pub flood: Vec<f32>,
     pub flood_paths: Vec<Vec<u32>>,
@@ -432,6 +444,8 @@ impl Trace {
             glacial_ero: vec![0.0; n],
             moraine: vec![0.0; n],
             outwash: vec![0.0; n],
+            preglacial_bed: vec![f32::INFINITY; n],
+            cut_dam: vec![0.0; n],
             flood: vec![0.0; n],
             flood_paths: Vec::new(),
             esker: vec![false; n],

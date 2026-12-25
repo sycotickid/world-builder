@@ -40,6 +40,9 @@ const T_HOL: f64 = 7_000.0;
 const DEP_MAX: f32 = 60.0;
 /// Delta front: sea cells shallower than this can be built up to land.
 const DELTA_DEPTH: f32 = 120.0;
+/// Width (m) of a moraine or outwash dam along its river, whatever the size of a cell.
+/// Moraine belts are wide: the Valparaiso Moraine measures 8 to 32 km.
+const DAM_WIDTH_M: f64 = 20_000.0;
 /// Shallowest cut through a glacial dam (m).
 const MIN_CUT: f32 = 0.5;
 
@@ -231,65 +234,44 @@ fn ice_free_years(ep: &RecentEpoch) -> impl Fn(usize) -> f64 + '_ {
     }
 }
 
-/// Glacial deposits (m) on old land, in the way of its rivers.
-pub(super) fn glacial_dams(s: &Sculpt<'_>, t: &Trace) -> Vec<f32> {
-    (0..s.n())
-        .map(|c| {
-            if s.e0[c] >= 0.0 && s.e[c] >= 0.0 && s.lake(c) == 0 {
-                t.moraine[c] + t.outwash[c]
-            } else {
-                0.0
-            }
-        })
-        .collect()
-}
-
 /// Routes the finished surface: dammed lakes rise to their spill points, and rivers cut
 /// the glacial dams they had time for, until nothing changes.
 pub(super) fn settle(s: &mut Sculpt<'_>, t: &mut Trace, ctx: &Ctx) -> StageResult<()> {
-    let dams = glacial_dams(s, t);
     while let Some(steering) = s.hy.take() {
         s.hy = Some(crate::hydro::reroute(s.w, &s.e, steering, ctx)?);
-        if !cut_dams(s, &dams, t) {
+        if !cut_dams(s, t) {
             break;
         }
     }
     Ok(())
 }
 
-/// Postglacial cuts through glacial deposits. A river cuts a dam (`dams`, m) from its
-/// downstream end; the cut travels upstream at the celerity of soft sediment and leaves
-/// the old bed behind it. Dams the river did not get through since the ice left hold
-/// lakes. Returns whether any river cut down.
-pub(super) fn cut_dams(s: &mut Sculpt<'_>, dams: &[f32], t: &mut Trace) -> bool {
-    let Some(ep) = s.w.epoch.as_ref() else {
+/// Postglacial cuts through glacial deposits. A river cuts back through a dam at the
+/// celerity of soft sediment and leaves the old bed behind it. Dams it did not get through
+/// since the ice left hold lakes. The valley is narrower than a cell: the moraine or plain
+/// on its sides stays in the record. Returns whether any river cut down.
+pub(super) fn cut_dams(s: &mut Sculpt<'_>, t: &mut Trace) -> bool {
+    let Some(ep) = s.w.epoch.as_ref().filter(|_| s.hy.is_some()) else {
         return false;
     };
     let ice_free = ice_free_years(ep);
-    let mut cut_yr = vec![0.0f64; s.n()];
     let mut any = false;
     for c in downstream_order(s) {
         let c = c as usize;
         let Some(r) = s.rcv(c) else { continue };
-        if s.lake(c) != 0 {
-            cut_yr[c] = cut_yr[r];
+        if s.lake(c) != 0 || t.moraine[c] + t.outwash[c] <= 0.0 {
             continue;
         }
-        if dams[c] <= 0.0 || s.order(c) == 0 {
+        let glacial = t.moraine[c] + t.outwash[c] - t.cut_dam[c];
+        let old_bed = t.preglacial_bed[c].max(s.e[c] - glacial - t.fluvial_dep[c]);
+        let bed = old_bed.max(s.water_surface(r)).max(LAND_FLOOR);
+        let cut = s.e[c] - bed;
+        let years = DAM_WIDTH_M / (K_SOFT * math::sqrt(area_of(s.q(c))));
+        if cut < MIN_CUT || years > ice_free(c) {
             continue;
         }
-        let dx = s.dist_km(c, r) * 1000.0;
-        cut_yr[c] = cut_yr[r] + dx / (K_SOFT * math::sqrt(area_of(s.q(c))));
-        let deposit = t.moraine[c] + t.outwash[c];
-        let base = s.water_surface(r).max(LAND_FLOOR);
-        let bed = (s.e[c] - deposit).max(base);
-        if cut_yr[c] > ice_free(c) || s.e[c] - bed < MIN_CUT {
-            continue;
-        }
-        let left = 1.0 - (s.e[c] - bed) / deposit;
-        t.moraine[c] *= left;
-        t.outwash[c] *= left;
         s.e[c] = bed;
+        t.cut_dam[c] += cut;
         any = true;
     }
     any
