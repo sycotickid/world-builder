@@ -98,7 +98,11 @@ with the pull at 0, which gives the same history as master (checked on one seed 
 | 8 | basalt | 23.9 | 1.33 | 156 | 4 of 147 | 0.724 |
 | **10** | basalt | 25.2 | 1.34 | 164 | 4 of 148 | 0.727 |
 
-- **10 cm/yr is used.** It is the weakest of the strengths asked for (10 and up) that reaches Earth's
+Run afterwards, once `continent_shape` had failed at 10 (§7): **11 cm/yr** gives 30.8 % assembled, 1.57 per Gyr, mean
+tenure 171 Myr and 3 of 130 episodes over 600 Myr on onyx, and 32.6 %, 1.67, 176 Myr and 3 of 179 on basalt. It meets every
+criterion in §6 on both sets. First breakup averages 141 and 158 Myr, and none is later than 220 Myr.
+
+- **10 cm/yr is built in for now; the strength is still to be decided.** It is the weakest of the strengths asked for (10 and up) that reaches Earth's
   range, and it holds on the confirmation seeds, at the low edge.
 - **12** gathers continents too often on onyx (1.72 per Gyr, limit 1.67) and holds some together too
   long (one for 1240 Myr).
