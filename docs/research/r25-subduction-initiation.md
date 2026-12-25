@@ -210,7 +210,8 @@ Rate 0.018, Standard, 3 Gyr, means over 400–3000 Myr on 32 seeds never used be
 once after the rate was fixed, paired against master (engine 0.16.14); ± is the standard error of the
 paired difference. Trench length and subduction flux are sums over boundary cells, so use them for
 comparison, not as absolute values. All runs came before the lake routing of PR #34, which leaves the
-tectonics unchanged; land share, high land, the relief gate and R7 may shift with it. The criteria were set before the run:
+history output unchanged (3 of these seeds rerun over 3 Gyr); the relief gate and R7, measured on
+finished worlds, may shift with it. The criteria were set before the run:
 
 | Criterion | Before | After | Difference | Limit | |
 |---|---|---|---|---|---|

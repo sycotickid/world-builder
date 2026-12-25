@@ -41,8 +41,8 @@ On 32 unused seeds the 99th-percentile seafloor age goes from 343 to 238 Myr. Co
 0.0163 ± 0.0042 below master, against a limit of 0.015 set before the run. The owner accepted this on
 condition that the points below are resolved right after R28.
 
-Tectonics is the same before and after merging PR #34. Land share, high land and the other surface
-figures were measured before that change to the lakes.
+All figures were measured before merging the lake routing of PR #34. The simulated history is the same
+after it (3 seeds rerun over 3 Gyr); the relief gate and R7 of finished worlds may shift.
 
 ## To resolve after R28
 Before → after on the 32 seeds unless stated; the note has the full tables.
