@@ -685,3 +685,18 @@ fn rivers_keep_channels_that_still_run_downhill() {
     e[r] = e[c] - 1.0;
     assert_eq!(reroute(&e).flow_to[c], r as u32);
 }
+
+#[test]
+fn lowered_ground_is_warmer_and_loses_more_water() {
+    let w = base();
+    let hy = w.hydro.as_ref().unwrap();
+    let lowered: Vec<f32> = w.elevation.iter().map(|&e| e.min(e * 0.5)).collect();
+    let after = crate::hydro::reroute(w, &lowered, hy.clone(), &Ctx::silent()).unwrap();
+    let land_runoff = |h: &crate::hydro::Hydrology| -> f32 {
+        (0..w.mesh.len())
+            .filter(|&c| w.elevation[c] > 1000.0)
+            .map(|c| h.runoff_mm[c])
+            .sum()
+    };
+    assert!(land_runoff(&after) < land_runoff(hy));
+}
