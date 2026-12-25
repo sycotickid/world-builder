@@ -2571,6 +2571,45 @@ mod tests {
     }
 
     #[test]
+    fn a_lake_smaller_than_its_cells_counts_by_its_area() {
+        let mut w = cap_world(5_000, 0.6, 1.0);
+        let n = w.mesh.len();
+        let c = (0..n).find(|&c| w.is_land(c)).unwrap();
+        let mut lake = vec![0u32; n];
+        lake[c] = 1;
+        w.hydro = Some(crate::hydro::Hydrology {
+            flow_to: vec![NO_FLOW; n],
+            discharge: vec![0.0; n],
+            order: vec![0; n],
+            basin: (0..n as u32).collect(),
+            lakes: vec![crate::hydro::Lake {
+                id: 1,
+                level: 501.0,
+                endorheic: true,
+                salt: true,
+                outlet: NO_FLOW,
+                area_km2: 0.25 * w.cell_area_km2(c),
+                center: c as u32,
+                depth_m: 1.0,
+                inflow_m3s: 1.0,
+                outflow_m3s: 0.0,
+            }],
+            lake,
+            ..Default::default()
+        });
+        let land: f64 = (0..n)
+            .filter(|&c| w.is_land(c))
+            .map(|c| w.cell_area_km2(c))
+            .sum();
+        let expected = 25.0 * w.cell_area_km2(c) / land;
+        let lake_pct = RiverStats::of(&w).unwrap().lake_pct;
+        assert!(
+            (lake_pct - expected).abs() < 1e-6 * expected,
+            "{lake_pct} vs {expected}"
+        );
+    }
+
+    #[test]
     fn path_inflation_is_modest() {
         let mesh = SphereMesh::build(10_000, crate::rng::Key(3), 0.5, 1);
         let f = mesh_path_inflation(&mesh);

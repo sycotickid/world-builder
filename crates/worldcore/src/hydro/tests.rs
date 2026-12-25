@@ -272,18 +272,41 @@ fn lakes_cover_little_land() {
     );
 }
 
+/// A dry world, where the arms of large lakes lose more water than they gather.
 #[test]
 fn rivers_leave_lakes_with_their_outflow() {
-    let hy = simulated().hydro.as_ref().unwrap();
-    let mut open = 0;
-    for (c, &id) in hy.lake.iter().enumerate() {
-        let to = hy.flow_to[c];
-        if id != 0 && to != NO_FLOW && hy.lake[to as usize] != id {
-            assert_eq!(hy.discharge[c], hy.lakes[id as usize - 1].outflow_m3s);
+    let (mut open, mut corrected) = (0, 0);
+    for seed in ["terraforge", "cedar", "larch", "tarn"] {
+        let mut cfg = WorldConfig {
+            quality: Quality::Draft,
+            seed: seed.into(),
+            ..Default::default()
+        };
+        cfg.hydrology.lake_evaporation_factor = 2.0;
+        let mut w = terrain::noise_world(&cfg);
+        simulate(&mut w, &Ctx::silent()).unwrap();
+        let hy = w.hydro.as_ref().unwrap();
+        for lake in hy.lakes.iter().filter(|l| !l.endorheic) {
+            let gathered: f32 = (0..w.mesh.len())
+                .filter(|&c| hy.lake[c] == lake.id)
+                .flat_map(|c| w.mesh.neighbors(c).iter().map(move |&j| (c, j as usize)))
+                .filter(|&(c, j)| hy.flow_to[j] == c as u32 && hy.lake[j] != lake.id)
+                .map(|(_, j)| hy.discharge[j])
+                .sum();
+            let exits: Vec<usize> = (0..w.mesh.len())
+                .filter(|&c| hy.lake[c] == lake.id && hy.flow_to[c] == lake.outlet)
+                .collect();
+            assert_eq!(exits.len(), 1, "{seed}: lake {}", lake.id);
+            let leaving = hy.discharge[exits[0]];
+            assert_eq!(leaving, lake.outflow_m3s, "{seed}: below lake {}", lake.id);
             open += 1;
+            corrected += usize::from(gathered > 1.1 * leaving + 1.0);
         }
     }
-    assert!(open > 2, "too few open lakes: {open}");
+    assert!(
+        open > 20 && corrected > 0,
+        "{open} open, {corrected} losing"
+    );
 }
 
 #[test]
@@ -436,10 +459,7 @@ mod two_lows {
 
     fn assert_no_climb(b: &Basin, r: &lakes::Routed) {
         let climb = worst_climb(&b.world.mesh, &b.h, &r.flow_to, &r.lake, &r.lake_level);
-        assert!(
-            climb <= lows::MIN_CLOSED_DEPTH + ROUNDING,
-            "water climbs {climb} m"
-        );
+        assert!(climb <= 0.01 + ROUNDING, "water climbs {climb} m");
     }
 
     #[test]
@@ -559,69 +579,96 @@ mod two_lows {
     }
 }
 
-/// Three one-cell lows on level ground. Water on the sill between the first two fills both
-/// to the brim, and that brim is also their sill to the third.
-#[test]
-fn lows_that_merge_at_a_level_sill_share_one_sink() {
-    let w = base();
-    let mesh = &*w.mesh;
-    let hops = |from: usize| {
-        let mut distance = vec![usize::MAX; mesh.len()];
-        distance[from] = 0;
-        let mut reached = vec![from];
-        let mut i = 0;
-        while i < reached.len() && distance[reached[i]] < 5 {
-            let c = reached[i];
-            i += 1;
-            for &j in mesh.neighbors(c) {
-                if distance[j as usize] == usize::MAX {
-                    distance[j as usize] = distance[c] + 1;
-                    reached.push(j as usize);
+/// A closed basin on ground level at `LevelGround::SILL`, with one-cell lows two cells
+/// apart in a row. Every cell loses 1 m³/s as lake surface.
+struct LevelGround {
+    world: World,
+    h: Vec<f64>,
+    members: Vec<u32>,
+    lows: [usize; 3],
+}
+
+struct Settled {
+    lakes: Vec<lows::LowLake>,
+    flow_to: Vec<u32>,
+    climb: f64,
+}
+
+impl LevelGround {
+    const SILL: f64 = 500.0;
+
+    fn new() -> Self {
+        let world = base();
+        let mesh = world.mesh.clone();
+        let hops = |from: usize| {
+            let mut distance = vec![usize::MAX; mesh.len()];
+            distance[from] = 0;
+            let mut reached = vec![from];
+            let mut i = 0;
+            while i < reached.len() && distance[reached[i]] < 5 {
+                let c = reached[i];
+                i += 1;
+                for &j in mesh.neighbors(c) {
+                    if distance[j as usize] == usize::MAX {
+                        distance[j as usize] = distance[c] + 1;
+                        reached.push(j as usize);
+                    }
                 }
             }
+            distance
+        };
+        let second = mesh.len() / 2;
+        let from_second = hops(second);
+        let first = from_second.iter().position(|&d| d == 2).unwrap();
+        let from_first = hops(first);
+        let third = (0..mesh.len())
+            .find(|&c| from_second[c] == 2 && from_first[c] == 4)
+            .unwrap();
+        let members: Vec<u32> = (0..mesh.len() as u32)
+            .filter(|&c| from_second[c as usize] <= 4)
+            .collect();
+        let mut h = vec![1000.0; mesh.len()];
+        for &c in &members {
+            h[c as usize] = Self::SILL;
         }
-        distance
-    };
-    let second = mesh.len() / 2;
-    let from_second = hops(second);
-    let first = from_second.iter().position(|&d| d == 2).unwrap();
-    let from_first = hops(first);
-    let third = (0..mesh.len())
-        .find(|&c| from_second[c] == 2 && from_first[c] == 4)
-        .unwrap();
-    let members: Vec<u32> = (0..mesh.len() as u32)
-        .filter(|&c| from_second[c as usize] <= 4)
-        .collect();
-    let mut h = vec![1000.0; mesh.len()];
-    for &c in &members {
-        h[c as usize] = 500.0;
+        Self {
+            world,
+            h,
+            members,
+            lows: [first, second, third],
+        }
     }
-    for pit in [first, second, third] {
-        h[pit] = 450.0;
+
+    fn level_cells(&self) -> Vec<usize> {
+        let cells = self.members.iter().map(|&c| c as usize);
+        cells.filter(|&c| self.h[c] == Self::SILL).collect()
     }
-    let nd = flow::neighbor_dists(mesh, w.radius_km() * 1000.0);
-    let loss = vec![1.0; mesh.len()];
-    for &source in &members {
-        let mut entering = vec![0.0; mesh.len()];
-        entering[first] = 0.5;
-        entering[second] = 0.5;
-        entering[source as usize] += 0.8;
+
+    /// Settles the basin with `water` (cell, m³/s) and checks that every lake evaporates
+    /// what it keeps and drains to one sink or its outlet.
+    fn settle(&self, water: &[(usize, f64)]) -> Settled {
+        let mesh = &*self.world.mesh;
+        let n = mesh.len();
+        let mut entering = vec![0.0; n];
+        for &(c, inflow) in water {
+            entering[c] += inflow;
+        }
+        let nd = flow::neighbor_dists(mesh, self.world.radius_km() * 1000.0);
         let basin = lows::ClosedBasin {
             mesh,
             nd: &nd,
-            h: &h,
-            members: &members,
+            h: &self.h,
+            members: &self.members,
             rim: 600.0,
             entering: &entering,
-            loss: &loss,
+            loss: &vec![1.0; n],
         };
-        let mut flow_to = vec![NO_FLOW; mesh.len()];
-        let mut rank_of = vec![NO_FLOW; mesh.len()];
+        let mut flow_to = vec![NO_FLOW; n];
         let lakes = lows::settle(
             &basin,
-            &mut rank_of,
+            &mut vec![NO_FLOW; n],
             &mut flow_to,
-            &mut lakes::Marks::new(mesh.len()),
+            &mut lakes::Marks::new(n),
             &Ctx::silent(),
         )
         .unwrap();
@@ -631,11 +678,92 @@ fn lows_that_merge_at_a_level_sill_share_one_sink() {
                 .iter()
                 .filter(|&&c| flow_to[c as usize] == NO_FLOW);
             let expected = usize::from(lake.outlet == NO_FLOW);
-            assert_eq!(sinks.count(), expected, "water on cell {source}");
+            assert_eq!(sinks.count(), expected, "{water:?}");
+            let evaporated: f64 = lake.wet.iter().sum();
+            let kept = lake.inflow - lake.outflow;
+            assert!(
+                (evaporated - kept).abs() < 1e-9,
+                "{water:?}: a lake keeps {kept} and evaporates {evaporated}"
+            );
         }
         let kept: f64 = lakes.iter().map(|l| l.inflow - l.outflow).sum();
-        assert!((kept - 1.8).abs() < 1e-9, "water on cell {source}: {kept}");
+        let supplied: f64 = water.iter().map(|&(_, inflow)| inflow).sum();
+        assert!((kept - supplied).abs() < 1e-9, "{water:?}: {kept}");
+        let (mut lake, mut level) = (vec![0; n], vec![0.0; n]);
+        for (id, l) in lakes.iter().enumerate() {
+            for &c in &l.cells {
+                lake[c as usize] = id as u32 + 1;
+                level[c as usize] = l.level as f32;
+            }
+        }
+        let climb = worst_climb(mesh, &self.h, &flow_to, &lake, &level);
+        Settled {
+            lakes,
+            flow_to,
+            climb,
+        }
     }
+}
+
+/// Water on the sill between the first two lows fills both to the brim, or nearly, and
+/// that brim is also their sill to the third.
+#[test]
+fn lows_that_merge_at_a_level_sill_share_one_sink() {
+    let mut ground = LevelGround::new();
+    let [first, second, third] = ground.lows;
+    for pit in [first, second, third] {
+        ground.h[pit] = 450.0;
+    }
+    for source in ground.members.clone() {
+        for inflow in [0.8, 1.5] {
+            let settled = ground.settle(&[(first, 0.5), (second, 0.5), (source as usize, inflow)]);
+            assert!(settled.climb <= 0.01 + ROUNDING, "{}", settled.climb);
+        }
+    }
+}
+
+/// A shallow hollow beside a full low fills to the same level and belongs to its lake.
+#[test]
+fn a_full_low_floods_the_hollows_beside_it() {
+    let mut ground = LevelGround::new();
+    let [first, second, _] = ground.lows;
+    ground.h[first] = 450.0;
+    ground.h[second] = 450.0;
+    let mut flooded = 0;
+    for hollow in ground.level_cells() {
+        ground.h[hollow] = LevelGround::SILL - 3.0;
+        let settled = ground.settle(&[(first, 2.5)]);
+        for lake in settled.lakes.iter().filter(|l| l.outlet != NO_FLOW) {
+            let mut c = hollow;
+            while c != lake.exit as usize && settled.flow_to[c] != NO_FLOW {
+                c = settled.flow_to[c] as usize;
+            }
+            if c == lake.exit as usize {
+                assert!(lake.cells.contains(&(hollow as u32)), "hollow {hollow}");
+                flooded += 1;
+            }
+        }
+        ground.h[hollow] = LevelGround::SILL;
+    }
+    assert!(flooded > 0);
+}
+
+/// Water leaving a hollow just too shallow for a lake climbs to a lake on level ground.
+#[test]
+fn a_lake_on_level_ground_adds_no_climb() {
+    let mut ground = LevelGround::new();
+    let [first, second, _] = ground.lows;
+    ground.h[first] = 450.0;
+    ground.h[second] = LevelGround::SILL - 4.99;
+    let mut worst = 0.0f64;
+    for cells in 0..ground.members.len() - 1 {
+        let settled = ground.settle(&[(first, cells as f64 + 0.5)]);
+        worst = worst.max(settled.climb);
+    }
+    assert!(
+        worst > 4.98 && worst < CLIMB_LIMIT,
+        "water climbs {worst} m"
+    );
 }
 
 /// A canceled run stops before the lows of a basin are balanced.
@@ -654,9 +782,9 @@ fn canceling_stops_the_routing() {
 /// Heights are stored as f32 (m).
 const ROUNDING: f64 = 1e-3;
 
-/// Hollows too shallow for a lake are crossed, and a closed lake stands slightly above the
-/// highest cell it covers.
-const CLIMB_LIMIT: f64 = MIN_LAKE_DEPTH + lows::MIN_CLOSED_DEPTH + ROUNDING;
+/// Water climbs out of hollows up to 5 m deep, which hold no lake, and at most 1 cm more to
+/// a lake on level ground (m). Written out so that no constant of the model can move it.
+const CLIMB_LIMIT: f64 = 5.01 + ROUNDING;
 
 /// Largest height (m) any water regains on its way down the flow graph, on the water
 /// surface (lake level on lakes).

@@ -225,6 +225,13 @@ impl<'a> Tree<'a> {
         self.basin.h[self.order[rank] as usize]
     }
 
+    /// Whether `node` is a union whose rim is level with its sill: its lows only meet at
+    /// the brim, over ground that stays dry.
+    fn level_sill(&self, node: usize) -> bool {
+        !self.nodes[node].children.is_empty()
+            && self.height(self.nodes[node].anchor) >= self.rim(node)
+    }
+
     /// The nodes of the subtree of `node`, children before parents.
     fn subtree(&self, node: usize) -> Vec<usize> {
         let mut all = vec![node];
@@ -298,14 +305,6 @@ impl<'a> Tree<'a> {
         };
         let mut whole: Vec<f64> = (0..count).map(|k| own_loss(k, f64::INFINITY)).collect();
         let mut capacity: Vec<f64> = (0..count).map(|k| own_loss(k, self.rim(k))).collect();
-        // A union whose rim is level with its sill has no room above the sill: once merged
-        // it is at its brim.
-        let brim: Vec<bool> = (0..count)
-            .map(|k| {
-                !self.nodes[k].children.is_empty()
-                    && self.height(self.nodes[k].anchor) >= self.rim(k)
-            })
-            .collect();
         // Parents before children: a low receives water only from the sills above it.
         let mut split: Vec<usize> = (0..count).rev().filter(|&k| !single[k]).collect();
         loop {
@@ -320,9 +319,6 @@ impl<'a> Tree<'a> {
                 for &child in &node.children {
                     if single[child] {
                         surplus[child] = water[child] - capacity[child];
-                        if brim[child] {
-                            surplus[child] = surplus[child].max(0.0);
-                        }
                         spilling += surplus[child].max(0.0);
                     }
                 }
@@ -355,7 +351,7 @@ impl<'a> Tree<'a> {
                     lake_of[child] = k;
                     gathered[k] += gathered[child];
                     whole[k] += whole[child];
-                    capacity[k] += if brim[k] {
+                    capacity[k] += if self.level_sill(k) {
                         capacity[child]
                     } else {
                         whole[child]
@@ -395,7 +391,11 @@ impl<'a> Tree<'a> {
         }
         let last = covered[wet.len() - 1].1;
         let next = covered.get(wet.len()).map_or(rim, |&(_, key)| key);
-        let level = (0.5 * (last + next)).max(last + MIN_CLOSED_DEPTH).min(rim);
+        let level = if self.level_sill(node) {
+            rim
+        } else {
+            (0.5 * (last + next)).max(last + MIN_CLOSED_DEPTH).min(rim)
+        };
         let cells = covered[..wet.len()].iter().map(|&(r, _)| r).collect();
         (level, cells, wet)
     }
@@ -461,11 +461,15 @@ pub(super) fn settle(
         let rim = tree.rim(k);
         let inside =
             |c: usize, holds: &[usize]| rank_of[c] != NO_FLOW && holds[rank_of[c] as usize] == k;
-        let lake = if balance.surplus[k] >= 0.0 {
-            // Ground level with the rim is dry but may lie between the lake and its sill.
+        let spills = balance.surplus[k] >= 0.0;
+        // Ground level with the rim is dry but may lie between the lake and its sill, or
+        // between the lows of a level union.
+        if spills || tree.level_sill(k) {
             for &(r, _) in subtree.iter().flat_map(|&s| &tree.nodes[s].cells) {
                 holds[r] = k;
             }
+        }
+        let lake = if spills {
             let above = &tree.nodes[tree.nodes[k].parent];
             let outlet = cell(above.anchor);
             let side = above.children.iter().position(|&i| i == k);

@@ -30,6 +30,12 @@ is renumbered). SPEC changelog v0.4.26 and §6.7; background in `docs/research/h
 | Land draining to closed basins (Earth about 20 %) | 10.72 % | 10.72 % |
 | Scorecard aggregate | 0.8847 | 0.8847 |
 
+- basalt7 (1500 Myr), coastal population 30 → 19 %: two starting regions on one landmass score
+  within 0.3 %. The new lakes tip the choice to the less coastal one. With the same starting point,
+  both versions give the same share to within 0.5 points.
+- beta's lake share passes only because of the area count (2.96 % by area, 3.14 % by cells, limit
+  3 %).
+
 ## Left to do
 
 - **Lakes with a raised outlet.** All 69 hollows left (16 seeds) hold an open lake. In 67 the
@@ -45,6 +51,9 @@ is renumbered). SPEC changelog v0.4.26 and §6.7; background in `docs/research/h
   routing, so a lake upstream of a closed basin can carve through that basin's dry rim and open
   it. Old behavior, kept. It explains ostrava: master cut the rims of two large closed basins
   (237 → 59 m and 675 → 656 m) that now stay closed, 11.4 → 16.6 % of land.
+- **Repeated passes.** Routing a finished surface again can still lower single cells: 2 by up to
+  2.2 m on cobalt3 (High), 4 by up to 33 m on zephyrine (Standard, 1500 Myr; the same on master).
+  The cause is not traced.
 - **Early merges.** Two lows also merge when neither alone has room for the water on their sill
   but both together do. One receiver per cell cannot split that water. The lake's area and
   evaporation still match its inflow.
