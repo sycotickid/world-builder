@@ -1,67 +1,62 @@
 # Handoff: R28 re-gathering of dispersed continents (`feature/r28-continent-regathering`, PR #24)
 
-Status: on master with R25 (engine 0.16.16), prepared as **engine 0.16.18**, SPEC v0.4.29, goldens re-blessed.
-0.16.17 and v0.4.28 are held by PR #35; the numbers are settled at merge. Design, criteria and numbers:
+Status: on master with the landform outlets (engine 0.16.17), prepared as **engine 0.16.18**, SPEC v0.4.29, goldens
+re-blessed. That merge did not change the plate history. Design, criteria and numbers:
 `docs/research/r28-continent-regathering.md`.
 
 ## What
-- `tectonics/sim.rs::SlabRecord` and `SimState::slabs`: where slabs sank, fading over 300 Myr, spread evenly
-  at the start and sized by `steady_slab_mass`.
+- `tectonics/sim.rs::SlabRecord` and `SimState::slabs`: how much floor sank and where, fading over 300 Myr / mantle heat.
+  A timeline starts with an empty record.
 - `update_kinematics` fills the record (`convergence_across`) and drags each plate with the flow toward the
-  recorded slabs, continents 2.5 times harder. `MANTLE_FLOW_CM_PER_YR` = 11.
+  recorded slabs, continents 2.5 times harder. The flow grows with the amount of slab. `MANTLE_FLOW_CM_PER_YR` = 6.
+- `DEGREE_2_RESPONSE` = 3.2, the weight of the two-sided part of the slab pattern, from Stokes flow in a spherical shell. Other
+  viscosity profiles give 2.7–4.4.
 
 ## Result
-**Not ready to merge: `continent_shape` fails** on one check. Terraforge's supercontinent from 2000 to 2700 Myr lasts
-700 Myr, limit 600. That bridges three breaks under 100 Myr; the longest unbroken stretch is 350 Myr. `seafloor_age` passes. No test was changed (note §7).
+On 32 unused seeds (travertine1–32), 3 Gyr: assemblies per Gyr 0.90 → 1.25, time assembled 14 → 26 %, mean first breakup
+182 → 187 Myr. `continent_shape` and `seafloor_age` pass, unchanged.
 
-At 11 cm/yr on 32 new seeds (dolomite1–32), 3 Gyr: assemblies per Gyr 0.74 → 1.55, time assembled 15 → 31 %, mean first
-breakup 198 → 160 Myr, latest 260. `continent_shape` was one of the written criteria, and it fails; the others are met, at 10 as
-well as at 11. First breakup means the first
-time the largest landmass holds under 65 % of the continents (raw); figures that bridge short breaks are in note §6.
+**One test fails after the merge with the landform outlets:** `sediment_in_a_flood_channel_is_cut_down_to_the_scoured_ground`.
+Its test world (ridge-9, Draft) now has only four flood-cut cells, all at sea level, so the case it needs does not occur. Its check of
+each cell passes; only `cut_to_scoured_ground > 0` fails. The test is unchanged, and how to set the case up is still to be decided.
 
-**The start** holds the slabs of a steady subduction at Earth's rate of floor renewal, because the first step it was
-sized from before does not represent the world: 0.71 of the later mean instead of 0.24–0.57. It has no measurable
-effect on first breakups. On the same 35 worlds, flow under the continents at 400 Myr falls from 2.66 to 2.25 cm/yr, and
-does not change clearly from 600 Myr on. It stays well above the later ≈ 0.7, which comes from the starting layout.
+**One criterion is missed.** The median gap from the first breakup to the next assembly is 645 Myr, limit 300–600 (20 worlds, 95 % range
+465–860). The limit stays, and the strength was not chosen again.
 
-**Starting supercontinents come back too soon.** On the second review's 32 seeds, worlds that start assembled are
-assembled again for 54 % of 600–900 Myr (9 % on master), and the median gap after the first breakup falls from 650 to
-290 Myr (Earth ≈ 430). Two of 64 worlds hold one supercontinent for 1420 and 1830 Myr.
-Cause: the first slabs all lie opposite the only landmass, and the model weighs that one-sided part too heavily. A
-physical fix on the local branch `feature/r28-slab-weight-flow` removes this but misses one criterion: its median gap is 645 Myr, limit 600
-(note §6).
+**Weak points:**
+- Episodes of 1240 and 1100 Myr, and two worlds assembled 63 and 64 % of the time.
+- The strength window is narrow: of 5, 6, 7, 8 and 9 cm/yr only 6 passed the tuning.
+- A lone slab weakly pushes the surface away beyond about 108°, because only two orders of the pattern are kept.
+- `continent_shape` passes partly by luck: random sets of eight worlds pass 47 % of the time, against 70 % on master. The 64
+  worlds they come from include the 24 tuning seeds.
+- The oldest seafloor (99th percentile) goes from 238.7 to 242.3 Myr, limit 245. Dispersed continents are less rounded, 0.517 → 0.495.
+- R7 at 2000 Myr goes from 0.877 to 0.840 on 12 worlds (−0.036 ± 0.025), mostly climate shares and high land. The polar share
+  now ranges from 4 to 33 %, which follows from where the land lies (note §6).
 
-**What got worse:** the oldest seafloor (99th percentile +6.2 ± 1.6 Myr on 48 seeds, +1.7 ± 2.2 on 32 others, limit 245,
-now 240.5), roundness of dispersed continents (0.524 → 0.500), and 7 of 32 worlds are assembled for at least 45 % of the
-time (none before), one of them for more than half.
+**The earlier models at 10 and 11 cm/yr were replaced.** Their flow ignored how much slab had sunk and weighed the one-sided part
+of the pattern too heavily, so most starting supercontinents came back by about 600 Myr (note §8).
 
 ## Tests
 - `mantle_flow_converges_on_the_recorded_slabs`
 - `sinking_floor_is_recorded_where_it_sinks_in_proportion_to_its_flux`
 - `the_slab_record_gains_the_area_of_floor_that_sinks`
-- `a_timeline_starts_with_the_slabs_of_a_steady_earth`
-- `the_first_slab_record_is_near_its_later_mean`
 - `trenches_and_a_small_base_slow_the_drift_toward_the_graveyard`
 - `convergence_at_a_triple_junction_averages_the_plates_across_it`
 - `the_slab_record_does_not_depend_on_the_step_or_a_change_of_step`
-- `the_first_trenches_do_not_set_the_mantle_flow_and_old_slabs_fade`
-- `plates_drift_toward_the_slab_graveyard_at_the_speed_of_the_flow`
+- `slabs_fade_faster_in_a_hotter_mantle`
+- `plates_drift_toward_the_slab_graveyard_at_the_speed_of_the_flow` (mantle heat 0.5, 1 and 3, three planet radii)
 - `mantle_flow_drags_continents_harder_than_ocean_floor`
 - For R25: `a_start_beside_a_continent_is_recorded_as_a_margin_start`, and `start.kind` in
   `a_boundary_start_pushes_the_old_plate_once_and_splits_nothing`
 
-Each fails when its rule is broken: 19 deliberate changes tried earlier and 15 more after the reviews, all caught.
+Each fails when its rule is broken: 14 deliberate changes to the present model were tried, all caught.
 
 ## To reassess later
-- The worlds that stay assembled for long.
-- The strong flow of the first 600 Myr and the regathering it causes (note §6).
-- The start's scaling with planet radius and mantle heat: it is 0.5 to 2.6 times the later mean
-  over radius 0.3–2 and heat 0.5–4.
-- `continent_shape` rests on eight worlds, and some of its checks on terraforge alone, so passing is partly chance
-  (note §7).
+- The gap after the first breakup, and the worlds that stay assembled for long.
+- The strength, if later work changes plate speeds or subduction.
+- `continent_shape` rests on eight worlds, and some of its checks on terraforge alone (note §7).
 - A slab still hanging from its plate counts in both the slab pull and the flow (about 5 % of the record).
-
-Peaks were checked and are not on the list: on average they do not grow (note §6).
+- The effect of the step length and of the dispersal flow was measured only with an earlier model (note §4).
 
 ## Order
 R28, then the points "To resolve after R28" in the R25 handoff, then R9.

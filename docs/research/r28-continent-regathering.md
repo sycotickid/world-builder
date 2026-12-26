@@ -1,8 +1,8 @@
 # R28: re-gathering of dispersed continents (`feature/r28-continent-regathering`)
 
 Owner-approved follow-up 3 of 4 to R24 (§6, §10 and §11 of `r24-ridge-production.md`). First built on
-engine 0.16.7. Everything outside §8 was measured again on master with R25 (engine 0.16.16) and
-describes engine 0.16.18.
+engine 0.16.7. The present model, in which the weight of the slabs drives the flow, was measured on master with R25 (engine
+0.16.16) and is engine 0.16.18. Merging engine 0.16.17 did not change the plate history. §8 covers the earlier models.
 
 ## 1. Problem
 
@@ -22,7 +22,7 @@ supercontinent and fades after it. Any later assembly is a chance meeting of ran
 | Slab-driven flow | Plate motions and the geoid follow from the slab history of the last ≈ 100–200 Myr | Ricard, Richards, Lithgow-Bertelloni & Le Stunff 1993, *JGR* 98:21895, [doi:10.1029/93JB02216](https://doi.org/10.1029/93JB02216); Lithgow-Bertelloni & Richards 1998, *Rev. Geophys.* 36:27 |
 | Basal tractions | Mantle flow drags the plates at their base. Deep continental roots raise that traction ≈ 2–5 times over 100 km thick lithosphere; the model uses 2.5 | Conrad & Lithgow-Bertelloni 2006, *GRL* 33:L05312, [doi:10.1029/2005GL025621](https://doi.org/10.1029/2005GL025621) (abstract) |
 | Slab graveyards | The oldest slabs still seen in the mantle subducted ≈ 300 Myr ago. That limits how long slabs can be seen; it does not measure how their pull fades. **The 300 Myr e-folding time is a modeling choice** | van der Meer, Spakman, van Hinsbergen, Amaru & Torsvik 2010, *Nat. Geosci.* 3:36, [doi:10.1038/ngeo708](https://doi.org/10.1038/ngeo708); van der Meer, van Hinsbergen & Spakman 2018, *Tectonophysics* 723:309, [doi:10.1016/j.tecto.2017.10.004](https://doi.org/10.1016/j.tecto.2017.10.004) (abstract) |
-| Floor renewal | Ridges make, and trenches take back, ≈ 3.4 km² of ocean floor a year, about the same since 180 Ma. With an oldest floor of 180 Myr this gives ≈ 306 million km² of floor, all replaced every 90 Myr | Rowley 2002, *GSA Bull.* 114:927 (abstract; the 90 Myr is our own division). Cogné & Humler 2006 find 2.7 ± 0.2 km², and Becker et al. 2009 fit the seafloor ages as well with a rate that varies |
+| Floor renewal | Ridges make, and trenches take back, ≈ 3.4 km² of ocean floor a year, about the same since 180 Ma. With an oldest floor of 180 Myr this gives ≈ 306 million km² of floor. The model uses the rate for its reference amount of slab | Rowley 2002, *GSA Bull.* 114:927 (abstract). Cogné & Humler 2006 find 2.7 ± 0.2 km², and Becker et al. 2009 fit the seafloor ages as well with a rate that varies |
 | Introversion / extroversion | The next supercontinent forms by closing either the interior ocean (introversion: Pangaea) or the exterior ocean (extroversion: Pannotia) | Murphy & Nance 2003, *Geology* 31:873, [doi:10.1130/G19668.1](https://doi.org/10.1130/G19668.1); Murphy, Nance & Cawood 2009, *Gondwana Res.* 15:408 (abstract) |
 | Orthoversion | Successive supercontinents center ≈ 90° apart. The next one forms along the great circle of the previous one's subduction girdle | Mitchell, Kilian & Evans 2012, *Nature* 482:208, [doi:10.1038/nature10800](https://doi.org/10.1038/nature10800) |
 | Cadence | Assemblies ≈ 600–650 Myr apart; tenure ≈ 100–250 Myr; ≈ 25–40 % of the last 2 Gyr assembled | Nance, Murphy & Santosh 2014; Mitchell et al. 2021 (see R24 §6.1) |
@@ -37,74 +37,40 @@ subduction-initiation work (now on master), which this change does not duplicate
 ## 3. Change (`tectonics/sim.rs`)
 
 1. **Slab record** (`SlabRecord`, `SimState::slabs`). Every step, each subducting boundary cell adds
-   its subduction flux at its place in the mantle frame (the mesh is fixed in the mantle): convergence
-   × step length × boundary length × slab buoyancy (`slab_weight`, ∝ √age, saturating at 80 Myr). The
-   record fades with an e-folding time of 300 Myr (`SLAB_SINKING_MYR`). Only its degree-0, degree-1
-   and degree-2 moments are kept: 10 numbers.
-2. **Large-scale flow** (`SlabRecord::flow`). The surface flow is the tangential projection of
-   `(dipole + second_moment · x) / mass`. Dividing by the total means that only the clustering of the
-   slabs sets the speed. A lone slab pulls at `sin θ (1 + cos θ)`, a ring of slabs pulls the surface
-   onto the ring, and slabs spread evenly pull nowhere. Degree 2 has half the weight of degree 1, the
-   largest at which a lone slab attracts from every point of the sphere.
-3. **Basal traction.** Each plate takes the torque of that flow over its cells, weighted by area and
+   the floor that sinks there at its place in the mantle frame (the mesh is fixed in the mantle): convergence
+   × step length × boundary length × slab buoyancy (`slab_weight`, ∝ √age, saturating at 80 Myr).
+   Convergence is averaged over the neighbors on other plates. The record fades with an e-folding time of
+   300 Myr / mantle heat (`SLAB_SINKING_MYR`), because slabs sink faster through a hotter, less stiff mantle.
+   Only its one-sided (degree-1) and two-sided (degree-2) moments are kept: 9 numbers. A timeline starts
+   with an empty record.
+2. **Large-scale flow** (`SlabRecord::flow`). **The weight of the slabs drives the flow, so it grows with the amount
+   that has sunk and fades when subduction stops.** The surface flow is the tangential projection of
+   `(dipole + 3.2 · second_moment · x) / EARTH_SLAB_AMOUNT`. The reference amount is the floor that sinks on
+   Earth in 300 Myr at 3.4 km² a year. Slabs spread evenly pull nowhere, a ring of slabs pulls the surface
+   onto the ring, and a lone slab pulls at `sin θ (1 + 3.2 cos θ)`.
+3. **The weight 3.2** (`DEGREE_2_RESPONSE`) is how much more strongly the surface answers the two-sided part of
+   the load than the one-sided part. It was calculated for Stokes flow in a spherical shell (the propagator-matrix
+   method of Hager & O'Connell 1981) with free-slip top and base, slabs spread over the depth, a lower mantle 50 times stiffer
+   than the upper and a stiff lid. Six viscosity profiles give 2.7 to 4.4. The model's results were not
+   measured across that range.
+4. **Basal traction.** Each plate takes the torque of that flow over its cells, weighted by area and
    by keel grip (`1 + KEEL_DRAG`, 2.5 times under continents, the factor already used for drag), times
-   `MANTLE_FLOW_CM_PER_YR` = 11 cm/yr × mantle heat. It joins the force balance and is divided by the
-   plate's drag like every other force, so a plate with no other force moves at the speed of the flow
-   beneath it. Plates smaller than about 2 % of the globe follow it more slowly, because the model
-   sets a minimum drag.
-4. **Start of the timeline.** On the first step the record gets the slabs of a long steady subduction, spread
-   evenly (`SlabRecord::well_mixed`), so the first trenches set neither the pattern nor the amount. The amount
-   (`steady_slab_mass`) is the ocean floor's area × slab buoyancy, sinking once per 90 Myr (`FLOOR_RENEWAL_MYR`),
-   over one sinking time. It is scaled with mantle heat and with 1 / planet radius, as if plate speeds in cm/yr grew in
-   proportion to the heat and were the same at every radius. The model's speeds do not follow that (see below).
+   `MANTLE_FLOW_CM_PER_YR` = 6 cm/yr × mantle heat × planet radius / Earth's radius, as Stokes flow scales. It joins the
+   force balance and is divided by the plate's drag like every other force, so a plate with no other force moves at
+   the speed of the flow beneath it. Plates smaller than about 2 % of the globe follow it more slowly, because
+   the model sets a minimum drag.
 
-11 cm/yr is the speed 90° from a lone slab. The model's slabs lie all around the globe, so the flow
-under its continents is much slower: 0.8 cm/yr on average after 400 Myr. The first version of this note gave
-1–3 cm/yr for this, which was wrong.
+6 cm/yr is the speed 90° from a lone slab as large as the reference amount. The model's slabs lie all around the
+globe, so the flow under its continents is much slower. On the 32 worlds of §6:
 
-**Why the start changed.** Up to the first review the record started with one sinking time of the *first step's*
-flux. That step does not represent the world: plates are still slow, and on the review's 48 worlds the record held only
-0.24–0.57 of its later mean. It now holds 0.71 of the later mean (0.64–0.78 at 50 Myr, 32 worlds). It makes no measurable
-difference to first breakups (§6).
+| Time (Myr) | 50 | 100 | 200 | 300 | 400 | 600 | 800 | 1000 | mean 400–3000 |
+|---|---|---|---|---|---|---|---|---|---|
+| Flow under the continents (cm/yr) | 0.24 | 0.45 | 0.75 | 0.93 | 0.97 | 0.89 | 0.77 | 0.75 | 0.74 |
+| Slab in the record (reference 25.1) | 2.7 | 5.7 | 11.3 | 15.7 | 18.8 | 23.3 | 25.6 | 26.8 | |
 
-**The strength of the flow does not depend on how much slab has sunk.** The pattern is divided by the total, so a little
-subduction pulls as hard as a lot, and the pull does not fade when subduction stops; only the pattern counts. On Earth
-the weight of the slabs drives the flow.
-
-**The early flow is weaker, but still strong.** Mean flow under the continents, cm/yr at a pull of 11, on the
-35 jasper worlds that start as one supercontinent, the same worlds with both starts:
-
-| Time (Myr) | 100 | 200 | 300 | 400 | 600 | 800 | 1000 |
-|---|---|---|---|---|---|---|---|
-| First-step start | 1.39 | 2.24 | 2.71 | 2.66 | 1.57 | 0.96 | 0.86 |
-| Steady start | 0.84 | 1.62 | 2.15 | 2.25 | 1.49 | 1.04 | 0.77 |
-| Paired difference | −0.54 ± 0.04 | −0.62 ± 0.06 | −0.56 ± 0.08 | −0.42 ± 0.10 | −0.08 ± 0.10 | +0.08 ± 0.09 | −0.09 ± 0.07 |
-
-On the 32 dolomite worlds, a mix of starts, the steady start gives 1.68 at 400 Myr and 0.66 at 1000 Myr. So default
-worlds, 400 Myr long, feel a much stronger flow than the long-run average.
-
-**What is known about the cause.**
-- It comes from the starting layout. At 400 Myr the dolomite worlds that start as one landmass average 2.02 cm/yr, the
-  others 0.82. The slab pattern is there without the pull too: 1.68 and 0.71.
-- A supercontinent alone does not do it. After 1000 Myr the flow averages 0.76 while one landmass holds at least 75 % of the
-  continents and 0.64 while none holds 65 %.
-- The lighter record explains only a factor of about 1.1 (24.5 at 400 Myr against 27.4 at 1000).
-- The first slabs lie to one side of the globe, opposite the only landmass (§6).
-- There are fewer plates early on (14.7 at 100 Myr, 20.5 at 400, 22.1 at 1000), which may contribute. Not tested.
-
-**Known limit: worlds unlike Earth.** The model's plate speeds rise with planet radius, and less than in proportion to
-mantle heat, so the scaling of the start is wrong away from Earth's values. Starting mass over later mean, two worlds
-each over 1.2 Gyr:
-
-| | Earth-like | Radius 0.3 | Radius 0.5 | Radius 2 | Heat 0.5 | Heat 2 | Heat 4 |
-|---|---|---|---|---|---|---|---|
-| Start / later mean | 0.7–0.8 | 2.0 | 1.3 | 0.5 | 0.5 | 1.3 | 2.6 |
-
-Changed since the first version:
-- The flux now includes the step length. Without it, a fork with another step length would weigh old and
-  new slabs wrongly.
-- Convergence is averaged over the neighbors on other plates. Before, the last neighbor in mesh order
-  decided it where three plates meet.
+**Known limit: a lone slab pushes from far away.** With only two orders kept, a lone slab weakly pushes the surface
+away beyond about 108° from it. In full Stokes flow a lone slab's pull is regional and close to zero beyond ≈ 85–100°.
+The push comes from leaving out the higher orders, not from physics.
 
 ## 4. Does it still fit the current model?
 
@@ -113,132 +79,135 @@ Changed since the first version:
   reach 660 km, and 15 of 300 Myr is about 5 % of a steady record. Both effects exist on Earth (Conrad &
   Lithgow-Bertelloni 2002, *Science* 298:207). Not corrected.
 - **Dispersal flow (R24).** Both flows can pull fragments off an old supercontinent toward its girdle.
-  They are not the same effect: with the dispersal flow switched off and the pull at 10, time assembled
-  rises from 31 to 44 %, mean tenure from 164 to 254 Myr, and episodes over 600 Myr from 1 to 10 (24
-  seeds). Both stay.
-- **Plate speed.** The median speed does not rise (3.12 → 3.17 cm/yr), so the flow does not drive the
+  They are not the same effect: in the earlier 10 cm/yr model, switching the dispersal flow off raised time
+  assembled from 31 to 44 % and episodes over 600 Myr from 1 to 10 (24 seeds). Both stay.
+- **Plate speed.** The median speed does not rise (3.20 → 3.18 cm/yr), so the flow does not drive the
   plates a second time on top of the random drive.
 - **Subduction starts (R25), plumes (R11), rifting, cratons (R30).** None reads the slab record or the flow.
-  Plates fall by 1.3, probably because continents are joined for more of the time.
-- **Step length** (measured at a pull of 10). On the same 8 seeds the pull raises time assembled by 23 ± 4 points at 1 Myr steps, 19 ± 5
-  at 2 Myr and 23 ± 3 at 4 Myr. Core share averages 0.69 at 1 Myr steps against 0.71 at 2 Myr, with and without
-  the pull; that is R25's open point on step length.
-
-The figures for the dispersal flow and the step length above were measured with the first-step start.
+  Plates fall by 1.2, probably because continents are joined for more of the time.
+- **Step length.** Only measured in the earlier 10 cm/yr model: on 8 seeds the pull raised time assembled by 23 ± 4
+  points at 1 Myr steps, 19 ± 5 at 2 Myr and 23 ± 3 at 4 Myr. In the present model a unit test holds the
+  record equal at different step lengths.
 
 ## 5. Choosing the strength
 
-**The decision that counts** is the last one, on 32 seeds nobody had used (dolomite1–32), with the steady start. The
-rule was written down before the runs: keep 11 if it meets every criterion, otherwise 10, otherwise neither. One
-criterion was added for it: at most a tenth of worlds assembled half the time or more. Both strengths meet
-everything (§6), so 11 stays.
+The rule was written down before the runs: on 24 seeds used for nothing else (marl1–24), 3 Gyr, take the weakest of
+5, 6, 7, 8 and 9 cm/yr that meets every criterion and has 25–40 % of the time assembled. Then confirm it once
+on 32 other unused seeds, with no second choice.
 
-### Earlier runs, with the first-step start
-
-The criteria in §6 were written down before any run, the last one excepted. Strength was first chosen on 24 seeds
-(onyx1–24) and 10 confirmed on 32 others (basalt1–32); neither set had been used before. 3 Gyr each, against the same build
-with the pull at 0, which gives the same history as master (checked on one seed over 600 Myr).
-
-| Pull (cm/yr) | Seeds | Assembled (%) | Per Gyr | Mean tenure (Myr) | Episodes over 600 Myr | Core at 2 Gyr |
+| Strength (cm/yr) | Assembled (%) | Per Gyr | Episodes over 600 Myr | Worlds assembled half the time | Median gap (Myr) | Result |
 |---|---|---|---|---|---|---|
-| 0 | onyx | 15.6 | 0.88 | 140 | 1 of 80 | 0.715 |
-| 8 | onyx | 28.7 | 1.64 | 154 | 1 of 135 | 0.719 |
-| 10 | onyx | 31.1 | 1.67 | 164 | 1 of 137 | 0.726 |
-| **11** | onyx | 30.8 | 1.57 | 171 | 3 of 130 | 0.720 |
-| 12 | onyx | 39.6 | 1.72 | 203 | 5 of 141 | 0.725 |
-| 0 | basalt | 17.4 | 0.93 | 155 | 3 of 108 | 0.713 |
-| 8 | basalt | 23.9 | 1.33 | 156 | 4 of 147 | 0.724 |
-| 10 | basalt | 25.2 | 1.34 | 164 | 4 of 148 | 0.727 |
-| **11** | basalt | 32.6 | 1.67 | 176 | 3 of 179 | 0.724 |
+| 0 (master) | 16.7 | 0.89 | 1 of 80 | 1 of 24 | 420 | |
+| 5 | 22.7 | 1.26 | 1 of 107 | 0 | 405 | too weak |
+| **6** | 26.7 | 1.35 | 4 of 113 | 2 | 535 | meets all |
+| 7 | 31.7 | 1.42 | 7 of 118 | 6 | 385 | fails: long episodes, half the time |
+| 8 | 37.4 | 1.53 | 7 of 126 | 4 | 470 | fails: the same |
+| 9 | 39.6 | 1.71 | 8 of 139 | 6 | 415 | fails: the same, and too often |
 
-**The order matters for how much these numbers prove:**
-1. 10 cm/yr was chosen first, as the weakest of the strengths asked for (10 and up) that met the criteria, and
-   met them again on basalt. 8, an extra run, met them on onyx but fell short of 25 % on basalt. 12 gathers
-   continents too often (1.72 per Gyr, limit 1.67) and held one together for 1240 Myr.
-   The rule as written (the weakest strength that meets the criteria on onyx) would have picked 8. It was set aside,
-   because 8 and 10 differed by less than the noise and the owner had asked for 10 or a little more.
-2. At 10, `continent_shape` then failed on one world: kepler's core share at 2000 Myr was 0.6499 against the
-   floor of 0.65. No test was changed.
-3. **11 cm/yr was run after that**, on both seed sets. It meets every criterion on both, and the owner had asked
-   for a pull a little above 10 if R25 did not close the gap. `continent_shape` and
-   `seafloor_age` passed at 11 with that start. But 11 also held one supercontinent together for 1350 Myr (onyx3), longer than the one
-   that counted against 12.
-4. **The review ran 11 on 48 more seeds** (jasper1–48). One supercontinent lasted 1860 Myr. The review also found that
-   this note left out the limit "no first breakup over 600 Myr", and that the start came from an unrepresentative
-   first step. The start was changed for that reason. §6 gives the first breakups with both starts.
+**The window is narrow: only 6 of the five passed.** One step weaker gathers too little, and one step stronger keeps
+too many worlds assembled for too long.
 
-So basalt was no longer unseen when 11 was picked. Worlds also differ a lot: the share assembled has a standard
-deviation of 11–14 points between seeds, so 10 and 11 cannot be told apart reliably on this many.
+## 6. Results (32 unused seeds, travertine1–32, 3 Gyr)
 
-**Tried and not used** (at 10): letting small plates follow the flow without the minimum drag. Time assembled 31.1 →
-31.5 ± 3.6 %.
+The criteria were written down before the runs. **One is missed: the median gap from the first breakup to the next assembly
+is 645 Myr, limit 600.** The limit was not relaxed and the strength not chosen again. The gap rests on
+20 worlds, and master's own median ran from 385 to 790 Myr over five sets of seeds.
 
-## 6. Results with the steady start (32 new seeds, dolomite1–32, 3 Gyr)
+Seafloor, plates, land and speed are means over 400–3000 Myr. ± is the standard error of the paired difference to
+master. Master is the same build with the pull at 0. First breakup means the first time the largest landmass holds
+less than 65 % of the continents.
 
-Seafloor, plates, land and speed are means over 400–3000 Myr. ± is the standard error of the paired
-difference to master. "Before" is the same build with the pull at 0, which gives master's history exactly (checked
-on one seed over 3 Gyr).
+| 32 worlds, 3 Gyr | Master | R28 | Difference | Limit | Met | Earth |
+|---|---|---|---|---|---|---|
+| Time assembled (%) | 14.0 | 25.9 | +11.9 ± 2.7 | above master by over 2 standard errors, at most 40 (target 25–40) | yes | 25–40 |
+| Assemblies per Gyr | 0.90 | 1.25 | | 0.59–1.67 (target from 1.0) | yes | 1.0–1.7 |
+| Spacings under 200 Myr | 5 % | 4 % | | ≤ 20 % | yes | none known |
+| Mean length of an episode (Myr) | 127 | 178 | | 100–250 | yes | 100–250 |
+| Episodes over 600 Myr | 0 of 106 | 6 of 140 (4.3 %) | | ≤ 5 % | yes | none |
+| Worlds assembled at least half the time | 0 | 2 | | ≤ a tenth | yes | |
+| First breakup, mean / median (Myr, 20 worlds) | 182 / 175 | 187 / 175 | | both 100–250 | yes | |
+| First breakups after 250 Myr | 3 of 20 | 5 of 20 | | ≤ a third | yes | |
+| Latest first breakup (Myr) | 330 | 290 | | none over 600 | yes | |
+| Assembled at 600–900 Myr, against 1500–3000 Myr (%, worlds that start assembled) | 8 / 11 | 24 / 29 | | at most 1.25 times, or within 2 standard errors | yes | |
+| **Median gap, first breakup to next assembly (Myr, 20 worlds)** | 385 | **645** (95 % range 465–860) | | 300–600 | **NO** | ≈ 430 |
+| Core share at 1 / 2 / 3 Gyr | 0.736 / 0.716 / 0.707 | 0.730 / 0.716 / 0.705 | −0.006 / 0.000 / −0.002 (± 0.004) | at most 0.015 lower, ≥ 0.70 | yes | 0.74–0.76 |
+| Thin share at 1 / 2 / 3 Gyr | 0.036 / 0.039 / 0.040 | 0.037 / 0.038 / 0.039 | +0.001 / 0.000 / −0.001 (± 0.001) | at most 0.002 higher, < 0.042 | yes | 0.04–0.05 |
+| 99th-percentile seafloor age (Myr) | 238.7 | 242.3 | +3.7 ± 1.8 | ≤ 245 | yes | ≈ 180 |
+| Mean seafloor age (Myr) | 54.1 | 56.1 | +2.0 ± 0.5 | > 50 | yes | 64 |
+| Plates, mean / highest | 24.2 / 38 | 23.0 / 37 | −1.2 ± 0.3 | at most +1 / < 40 | yes | |
+| Median plate speed (cm/yr) | 3.20 | 3.18 | −0.02 ± 0.04 | 3–5 | yes | ≈ 4 |
+| Land above 2 km (% of land) | 9.8 | 9.8 | 0.0 ± 0.3 | at most 1 lower | yes | ≈ 11 |
+| Roundness of dispersed continents (fatness) | 0.517 | 0.495 | −0.022 ± 0.007 | none set | | |
 
-| | Before | 10 | **11** | Difference at 11 | Criterion | At 10 / 11 | Earth |
-|---|---|---|---|---|---|---|---|
-| Time assembled (%) | 14.7 | 27.6 | 30.5 | +15.8 ± 2.3 | above master by over 2 standard errors, at most 40 (target 25–40) | met / met | 25–40 |
-| Assemblies per Gyr | 0.74 | 1.53 | 1.55 | +0.81 ± 0.11 | 0.59–1.67 (target from 1.0) | met / met | 1.0–1.7 |
-| Spacings under 200 Myr | 5 % | 8 % | 6 % | | ≤ 20 % | met / met | none known |
-| Mean tenure (Myr) | 155 | 159 | 174 | | 100–250 | met / met | 100–250 |
-| Episodes over 600 Myr | 1 of 91 | 3 of 167 | 2 of 169 (longest 680) | | ≤ 5 % | met / met | none |
-| First breakup, raw: mean / median (Myr, 20 worlds) | 198 / 190 | 173 / 170 | 160 / 160 | | both 100–250 | met / met | |
-| First breakups over 250 Myr, raw | 3 | 2 | 1 | | ≤ a third | met / met | |
-| **Latest first breakup, raw (Myr)** | 310 | 270 | 260 | | none over 600 | met / met | |
-| **Worlds assembled ≥ 50 % of the time** | 0 | 3 | 1 | | ≤ a tenth | met / met | |
-| Core share at 1 / 2 / 3 Gyr | 0.740 / 0.717 / 0.710 | 0.739 / 0.718 / 0.709 | 0.744 / 0.719 / 0.709 | +0.005 / +0.002 / −0.001 (± 0.006) | at most 0.015 lower, ≥ 0.70 | met / met | 0.74–0.76 |
-| Thin share at 1 / 2 / 3 Gyr | 0.035 / 0.039 / 0.039 | 0.035 / 0.037 / 0.039 | 0.034 / 0.038 / 0.039 | −0.001 / −0.001 / −0.000 (± 0.001) | at most 0.002 higher, < 0.042 | met / met | 0.04–0.05 |
-| 99th-percentile seafloor age (Myr) | 238.8 | 240.8 | 240.5 | +1.7 ± 2.2 | ≤ 245 | met / met | ≈ 180 |
-| Mean seafloor age (Myr) | 54.5 | 55.8 | 56.3 | +1.8 ± 0.6 | > 50 | met / met | 64 |
-| Plates | 24.3 | 23.3 | 22.9 | −1.4 ± 0.3 | at most +1 | met / met | |
-| Highest plate count | 37 | 38 | 38 | | < 40 | met / met | |
-| Land above 2 km (% of land) | 10.1 | 9.9 | 9.9 | −0.2 ± 0.3 | at most 1 lower | met / met | ≈ 11 |
-| Median plate speed (cm/yr) | 3.17 | 3.19 | 3.19 | +0.03 ± 0.04 | 3–5 | met / met | ≈ 4 |
-| Mean spacing (Myr) | 793 | 538 | 556 | | none set | | 600–650 |
-| Roundness of dispersed continents (fatness) | 0.524 | 0.498 | 0.500 | −0.024 ± 0.007 | none set | | |
+**Starting supercontinents no longer come back at once.** 5 of 32 worlds are assembled at 600 Myr, against 2 on master.
 
-**First breakup, two definitions.** The criterion and the table use the **raw** one: the first time the largest
-landmass holds less than 65 % of the continents. The **merged** one, which the engine's tenures and the review's first
-figures use, bridges breaks shorter than 100 Myr. The two must not be compared with each other. Mean / latest, Myr:
+### What got worse or stays weak
+- **Some supercontinents last far too long.** The longest episodes are 1240 and 1100 Myr (master's longest is 500), and two
+  worlds are assembled 63 and 64 % of the time.
+- **The oldest seafloor gets older**, 238.7 → 242.3 Myr. The limit is 245 and Earth's value ≈ 180.
+- **Dispersed continents are less rounded**, 0.517 → 0.495.
 
-| Worlds | Definition | Master | 11, first-step start | 11, steady start |
-|---|---|---|---|---|
-| 35 jasper | raw | 189 / 320 | 163 / 320 | 168 / 270 |
-| 35 jasper | merged | 227 / 500 | 226 / 1040 | 193 / 770 |
-| 20 dolomite | raw | 198 / 310 | | 160 / 260 |
-| 20 dolomite | merged | 246 / 480 | | 169 / 280 |
+### Finished worlds (Standard)
 
-By the criterion's definition no run went over 600 Myr, with either start. By the merged one two of the 35 jasper
-worlds do at 11 with the first-step start and one with the steady start. The new start has no measurable effect on first breakups: paired, +5 ± 9 Myr raw and −32 ± 40 merged.
+Measured before the merge of the landform outlets (engine 0.16.17), which changed only the terrain stages; both
+sides use the same terrain code. At 400 Myr on 40 seeds (the eight test seeds and basalt1–32), paired:
 
-### Second review: supercontinents come back too soon
-
-The second review ran 32 more seeds (kestrel1–32). The averages hold, but **starting supercontinents break up on time and
-then mostly come together again by about 600 Myr**.
-
-| 32 kestrel worlds, 3 Gyr | Master | 11 | Limit |
+| | Master | R28 | Difference |
 |---|---|---|---|
-| Time assembled (%) | 16.3 | 33.0 | 20–40 |
-| Assembled at 600–900 Myr, worlds that start assembled (%) | 9 | 54 ± 7 | near the later share, 21–35 |
-| Worlds assembled at 600 Myr | 3 | 16 | |
-| Median gap, first breakup to next assembly (Myr) | 650 | 290 | Earth ≈ 430 |
-| Longest episodes (Myr) | 630, 540 | 1830, 1420 | |
-| Worlds assembled for more than half the time | 0 | 2 (76 % each) | ≤ a tenth |
-| 99th-percentile seafloor age (Myr) | 234.4 | 240.0 (+5.7 ± 1.8) | ≤ 245 |
-| Large continents, mean number | 4.39 | 3.50 (−0.89 ± 0.14) | |
-| Land in finished worlds at 400 Myr (% of globe) | | +1.2 ± 0.4 | |
+| Highest peak (km) | 7.09 (5.5–9.8) | 7.28 (5.6–9.0) | +0.19 ± 0.17 |
+| Land above 2 km (% of land) | 6.5 | 6.9 | +0.4 ± 0.4 |
+| Coast 0–100 km (m) | 199 | 201 | +2 ± 5 |
+| Land (% of globe) | 25.3 | 25.6 | +0.4 ± 0.3 |
 
-On these seeds and dolomite, 2 of 64 worlds hold one supercontinent for over 1000 Myr.
+No world passes 9 km; one did before (basalt15, 9.8 km).
 
-### Why they come back, and a trial of a physical fix
+**R7**, no hard failures anywhere:
 
-**Cause: the slabs of the first 300 Myr.** Tested on the 20 dolomite worlds that start assembled, at 11 cm/yr:
+| | Worlds | Master | R28 | Difference |
+|---|---|---|---|---|
+| 400 Myr | terraforge, alpha, kepler, beta | 0.864 | 0.866 | |
+| 2000 Myr | the same four and schist1–8 | 0.877 | 0.840 | −0.036 ± 0.025 |
+| 2000 Myr | schist1–8 alone (never used before) | 0.871 | 0.847 | −0.024 ± 0.029 |
 
-| Change | Assembled at 600–900 Myr (%) | Assembled at 600 Myr | Median gap (Myr) |
+The drop at 2000 Myr is 1.5 standard errors. The scores that fall most are the climate shares (polar, tropical and temperate
+land) and high land. The polar score falls clearly (−0.19 ± 0.07), although the mean polar share hardly moves (17.6 →
+16.5 %): it scatters much more between worlds (standard deviation 2.6 → 9.0 points, from 4 to 33 %).
+
+**That follows from where the land lies.** The chance of a polar climate was measured by latitude and height on the 12 master
+worlds, and applied to the land of the 12 R28 worlds. This predicts their polar shares closely (correlation 0.98, scatter 7.5 points);
+the climate code is the same. The two worlds with the most polar land (terraforge and schist8) have 16–18 % of their land above 60° and
+26–28 % at 40–60°, and the two with the least (alpha and schist7) have 1–2 % above 60°. Land above
+2 km goes from 8.0 to 6.6 % (± 1.0) at that time, within its error, and the 32 worlds above show no change. No fault was found.
+
+## 7. `continent_shape` and `seafloor_age`
+
+Both pass; no test, limit or seed was changed. On the eight worlds of `continent_shape` supercontinents form 1.25 times per Gyr, and
+the core share is 0.741 / 0.722 / 0.719 at 1 / 2 / 3 Gyr. `seafloor_age` gives a 99th percentile of 239.5 Myr.
+
+**The pass of `continent_shape` is partly luck.** Random sets of eight worlds would pass the whole test 47 % of the time, against
+70 % on master. The sets were drawn from 64 worlds: the eight test seeds, travertine1–32 and the 24 marl worlds on which the
+strength was chosen. 19 of the 64 would miss one of the checks the test makes on terraforge alone, against 5 on master.
+
+## 8. History: the models this one replaced
+
+The first versions divided the slab pattern by the total amount and weighed its one-sided and two-sided parts equally
+(3.2 times less weight on the two-sided part than now). The strength was 10 cm/yr, then 11, and the record started full: first sized from
+the first step, then from Earth's floor renewal. Each time the averages met their criteria:
+
+| Model | Seeds | Assembled (%) | Per Gyr | Assembled at 600–900 Myr (%) | Median gap (Myr) | `continent_shape` |
+|---|---|---|---|---|---|---|
+| 10, first-step start | basalt | 25.2 | 1.34 | not measured | not measured | failed: kepler's core share 0.6499, limit 0.65 |
+| 11, first-step start | basalt | 32.6 | 1.67 | not measured | not measured | passed |
+| 11, steady start | dolomite | 30.5 | 1.55 | 66 | 275 | failed: terraforge assembled for 700 Myr, limit 600 |
+| 11, steady start | kestrel | 33.0 | 1.54 | 54 | 290 | |
+
+**Why they were replaced:** starting supercontinents broke up on time and then mostly came together again by about 600 Myr
+(16 of 32 kestrel worlds, 3 on master). Two of 64 worlds held one supercontinent for 1420 and 1830 Myr, and
+`continent_shape` failed.
+
+**Cause: the slabs of the first 300 Myr.** Tested on the 20 dolomite worlds that start assembled:
+
+| Change to the 11 cm/yr model | Assembled at 600–900 Myr (%) | Assembled at 600 Myr | Median gap (Myr) |
 |---|---|---|---|
 | None | 66 ± 6 | 18 of 20 | 275 |
 | No pull | 7 ± 4 | 1 | 580 |
@@ -249,135 +218,25 @@ On these seeds and dolomite, 2 of 64 worlds hold one supercontinent for over 100
 | One-sided (degree-1) part only | 49 ± 8 | 13 | 245 |
 | Two-sided (degree-2) part only | 10 ± 5 | 2 | 745 |
 
-There is only one landmass at the start, so its slabs lie to one side of the globe: the record's one-sided part points at
-the opposite ocean (cosine to the center of the continents ≈ −0.85 at 50–200 Myr). All fragments drift there and
-meet. Two simplifications make this too strong: the flow ignores how much slab there is, and it weighs the one-sided part
-too heavily. Stokes flow in a spherical shell answers the two-sided part 2.7–4.4 times as strongly, not equally. The 300 Myr
-fading time is not the cause; a shorter one brings the continents back sooner.
+There is only one landmass at the start, so its slabs lie to one side of the globe: the record's one-sided part
+points at the opposite ocean (cosine to the center of the continents ≈ −0.85 at 50–200 Myr). All fragments drifted
+there and met. Two simplifications made this too strong: the flow ignored how much slab there was, and it weighed the
+one-sided part too heavily. The 300 Myr fading time was not the cause; a shorter one brought the continents back sooner.
 
-**The trial** (local branch `feature/r28-slab-weight-flow`, not merged here) lets the weight of the slabs drive the flow, measured against
-the floor that sinks on Earth in 300 Myr, weighs the two-sided part 3.2 times, and starts with an empty record. Its strength was
-chosen once, on 24 other seeds (marl1–24): 6 cm/yr, the weakest that met every criterion there; 5 was too weak, and
-7 to 9 kept too many worlds assembled for too long. On 32 seeds used for nothing before (travertine1–32), 3 Gyr:
-
-| | Master | Trial | Limit | Met |
-|---|---|---|---|---|
-| Time assembled (%) | 14.0 | 25.9 (+11.9 ± 2.7) | 25–40 | yes |
-| Assemblies per Gyr | 0.90 | 1.25 | 0.59–1.67 | yes |
-| Mean length of an episode (Myr) | 127 | 178 | 100–250 | yes |
-| Episodes over 600 Myr | 0 of 106 | 6 of 140, longest 1240 | ≤ 5 % | yes |
-| Worlds assembled at least half the time | 0 | 2 of 32 | ≤ a tenth | yes |
-| First breakup, mean / latest (Myr) | 182 / 330 | 187 / 290 | mean 100–250 | yes |
-| Assembled at 600–900 Myr, against 1500–3000 (%) | 8 / 11 | 24 / 29 | within 1.25 times | yes |
-| **Median gap, first breakup to next assembly (Myr)** | 385 | **645** (95 % range 465–860) | 300–600 | **no** |
-| 99th-percentile seafloor age (Myr) | 238.7 | 242.3 (+3.7 ± 1.8) | ≤ 245 | yes |
-| Core share at 2 Gyr | 0.716 | 0.716 | ≥ 0.70 | yes |
-
-`continent_shape` and `seafloor_age` pass with it. Random sets of eight out of 64 worlds pass `continent_shape` 47 % of the
-time, against 70 % without the pull, so that pass is partly luck. R7 averages 0.866 at 400 Myr (0.864 on master) and 0.827 at
-2000 Myr (0.887), on four worlds. The early regathering is gone, but one criterion is missed, so the trial is not adopted.
-
-### Finished worlds (Standard, 11 cm/yr)
-
-At 400 Myr on 40 seeds (the eight test seeds and basalt1–32), paired:
-
-| | Before | After | Difference |
-|---|---|---|---|
-| Highest peak (km) | 7.09 (5.5–9.8) | 6.96 (5.1–9.0) | −0.14 ± 0.18 |
-| Land above 2 km (% of land) | 6.5 | 5.9 | −0.6 ± 0.5 |
-| Coast 0–100 km (m) | 199 | 198 | −1 ± 5 |
-| Land (% of globe) | 25.3 | 26.1 | +0.8 ± 0.4 |
-
-- **Peaks do not grow on average.** One world passes 9 km, terraforge at 9.04 km; one did before (basalt15, 9.8 km).
-- **R7** (terraforge / alpha / kepler / beta), no hard failures:
-
-| | Before | After |
-|---|---|---|
-| 400 Myr | 0.857 / 0.912 / 0.844 / 0.841, mean 0.864 | 0.889 / 0.877 / 0.748 / 0.941, mean 0.864 |
-| 2000 Myr | 0.933 / 0.936 / 0.765 / 0.913, mean 0.887 | 0.875 / 0.943 / 0.877 / 0.856, mean 0.888 |
-
-### What got worse
-- **The oldest seafloor gets older.** The 99th-percentile age rises by 6.2 ± 1.6 Myr on the 48 jasper seeds
-  (first-step start), by 5.7 ± 1.8 on kestrel and by 1.7 ± 2.2 on dolomite, but not on basalt (−0.4 ± 1.8). At 240.5 Myr the margin to the
-  limit of 245 is thin, and Earth's value is ≈ 180.
-- **Some worlds stay assembled for long.** 7 of the 32 dolomite worlds are assembled for at least 45 % of the time, against
-  none before, and one of them for more than half.
-- **Dispersed continents are less rounded**, 0.524 → 0.500.
-- **Kepler at 400 Myr** falls from 0.844 to 0.748 on R7; only 2.3 % of its land there lies above 2 km. The mean does not change.
-- **High land at 400 Myr** may fall slightly, 6.5 → 5.9 % of land; the difference is about its own error.
-
-## 7. `continent_shape` fails with the steady start
-
-`seafloor_age` passes, unchanged. **`continent_shape` fails**: terraforge's supercontinent from 2000 to 2700 Myr lasts
-700 Myr, and the test allows 600 on that one world. The test, its limits and its seeds are unchanged.
-
-The 700 Myr are a merged episode. The largest landmass falls apart briefly at 2190, 2270–2290 and 2310–2340 Myr, and
-breaks under 100 Myr are bridged. The longest unbroken stretch is 350 Myr.
-
-The test's own eight worlds, judged by its limits (at 11 the test itself was run too, with the same result):
-
-| Pull (cm/yr) | Start | Time assembled | Per Gyr | Core at 1 / 2 / 3 Gyr | Lowest world | Result |
-|---|---|---|---|---|---|---|
-| 0 | – | 11 % | 0.88 | 0.731 / 0.718 / 0.711 | 0.673 | meets all |
-| 10 | first step | 34 % | 1.75 | 0.742 / 0.709 / 0.710 | 0.6499 | kepler's core share below 0.65 |
-| 11 | first step | 31 % | 1.62 | 0.727 / 0.718 / 0.717 | 0.656 | meets all |
-| 10 | steady | 29 % | 1.71 | 0.730 / 0.714 / 0.708 | 0.675 | terraforge's least round moment 0.285, limit 0.30 |
-| **11** | steady | 34 % | 1.62 | 0.750 / 0.725 / 0.711 | 0.682 | terraforge assembled for 700 Myr, limit 600 |
-
-**What the result says.** All limits on averages and on the compactness of the eight worlds are met, with more room than
-before. What fails is one check on a single world, for an episode of a kind the criteria allow in up to 5 % of cases
-(2 of 169 on dolomite). Any change to the start gives terraforge a different history. Random sets of eight out of 40
-worlds (dolomite and the test seeds) meet every limit of the test 56 % of the time without the pull, 75 % at 10 and
-54 % at 11. At 11, 13 of 40 worlds would miss one of the checks made on terraforge alone, against 7 at 10
-and 4 without the pull, so the pull does make those checks harder to pass.
-
-## 8. Earlier search (engines 0.16.6 and 0.16.7)
-
-8 seeds × 3 Gyr. `drive` scales the random mantle drive, `τ` is the sinking time and `V` the pull. Rows
-before "well mixed" start with an empty record. These numbers are out of date and kept only for the
-choices they led to.
-
-| Base | drive | τ (Myr) | V (cm/yr) | assemblies / Gyr | mean tenure (Myr) | mean spacing (Myr) | share assembled |
-|---|---|---|---|---|---|---|---|
-| 0.16.6 master | 1 | – | 0 | 1.12 | 137 | 823 | 0.153 |
-| 0.16.6 | 0.6 | 150 | 6 | 1.25 | 110 | 671 | 0.137 |
-| 0.16.6 | 0.6 | 300 | 6 | 1.12 | 152 | 654 | 0.171 |
-| 0.16.6 | **0.3** | 300 | **0** | **0.50** | 117 | 1654 | **0.058** |
-| 0.16.6 | **0.3** | 300 | **6** | **1.21** | 120 | 685 | **0.144** |
-| 0.16.6 | 0.5 | 300 | 6 | 1.12 | 109 | 729 | 0.122 |
-| 0.16.6 | 0.5 | 500 | 6 | 1.12 | 130 | 768 | 0.146 |
-| 0.16.6 | 0.5 | 300 | 8 | 1.00 | 172 | 913 | 0.172 |
-| 0.16.6 | 0.5 | 300 | 10 | 1.50 | 197 | 572 | 0.294 |
-| 0.16.6 | 0.5 | 200 | 10 | 1.46 | 155 | 707 | 0.225 |
-| 0.16.6 | 0.7 | 300 | 10 | 1.33 | 184 | 684 | 0.245 |
-| 0.16.6 | 1 | 300 | 6 | 1.12 | 129 | 597 | 0.145 |
-| 0.16.6 | 1 | 300 | 10 | 1.42 | 195 | 718 | 0.275 (alpha's start 800 Myr) |
-| 0.16.6 | 0.7 / 0.5 | 300 | 14 | 1.38 / 1.83 | 271 / 233 | 763 / 573 | 0.372 / 0.426 |
-| 0.16.6, well mixed | 1 | 300 | 10 | 1.42 | 168 (max 450) | 680 | 0.237 |
-| 0.16.6, well mixed | 1 | 300 | 12 | 1.71 | 191 (gamma's start 990) | 517 | 0.326 |
-| 0.16.6, well mixed | 1 | 300 | 14 | 1.67 | 209 (max 840) | 626 | 0.347 |
-| 0.16.6, well mixed | 0.7 | 300 | 14 | 1.58 | 221 (max 920) | 638 | 0.348 |
-| 0.16.7 master | 1 | – | 0 | 1.00 | 120 | 544 | 0.120 |
-| **0.16.7, well mixed (chosen)** | **1** | **300** | **10** | **1.42** | **128** (max 560) | **652** | **0.180** |
-| 0.16.7, well mixed | 1 | 300 | 12 | 1.75 | 185 (max 580) | 537 | 0.323 |
-| 0.16.7, well mixed | 1 | 300 | 14 | 1.79 | 197 (max 1220) | 570 | 0.352 |
-
-- **The flow gathers continents.** With the random drive at 0.3, the flow lifts assemblies from 0.50 to
-  1.21 per Gyr.
-- **The random drive stays.** Cutting it slowed the plates from 2.85 to 2.33 cm/yr and aged the ocean floor
-  from 67 to 81 Myr.
-- **Starting with an empty record** let the first step's trenches hold alpha's starting supercontinent together
-  for 800 Myr, hence the evenly spread start.
+**From the first search** (engines 0.16.6 and 0.16.7, 8 seeds):
+- With the random mantle drive at 0.3, the flow lifted assemblies from 0.50 to 1.21 per Gyr, so it does gather continents.
+- Cutting the random drive slowed the plates from 2.85 to 2.33 cm/yr and aged the floor from 67 to 81 Myr, so it stays.
+- Starting with an empty record let the first trenches hold one supercontinent together for 800 Myr, because the flow did not
+  depend on the amount. Now that it does, few slabs pull weakly and the record can start empty.
 
 ## 9. Open
 
-- **`continent_shape` fails** at both strengths on one terraforge check each (§7).
-- **The early flow** under the continents is 1.7 cm/yr at 400 Myr against 0.7 later. It comes from the first slabs,
-  which lie opposite the only landmass, and it brings starting supercontinents back by about 600 Myr. A trial fix misses one criterion (§6).
-- **The start is wrong for worlds unlike Earth:** from half to about 2.6 times the later mean over radius 0.3–2
-  and heat 0.5–4 (§3).
-- **The start is still 29 % light**, probably because the model renews its floor faster than Earth does. It was not raised to fit.
-- **The oldest floor**, at 240.5 Myr, is close to the limit of 245.
+- **The gap criterion is missed** (645 Myr, limit 600), on 20 worlds with a wide range (§6).
+- **A few supercontinents last over 1000 Myr**, and two of 32 worlds are assembled 63–64 % of the time (§6).
+- **The strength window is narrow** (§5), so a later change to the plates may need it chosen again.
+- **`continent_shape` passes partly by luck** (§7).
+- **A lone slab weakly pushes** beyond ≈ 108° (§3).
+- **The oldest floor**, at 242 Myr, is close to the limit of 245.
 - **Slabs are too evenly spread.** The slab pattern is weak because trenches ring most dispersed
   continents, instead of one ocean as around the Pacific today.
 - **One flow.** R24's upwelling and this flow are separate terms of what is one convection field on Earth.
@@ -387,6 +246,6 @@ choices they led to.
 
 ```
 cargo run -p terraforge-worldcore --release --example supercontinent_cycle            # 8 seeds × 3 Gyr
-CYCLE_TRACE=1 cargo run -p terraforge-worldcore --release --example supercontinent_cycle -- alpha 900 30  # prints slab dipole and flow under the continents in cm/yr
+CYCLE_TRACE=1 cargo run -p terraforge-worldcore --release --example supercontinent_cycle -- alpha 900 30  # prints the amount of slab and the flow under the continents in cm/yr
 PREVIEW_TERRAIN_ONLY=1 cargo run -p terraforge-worldcore --release --example preview -- out/<seed> <seed> standard
 ```
