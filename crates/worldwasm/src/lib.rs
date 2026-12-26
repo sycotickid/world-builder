@@ -521,6 +521,20 @@ pub fn project_file(project_id: &str) -> Result<String, JsError> {
     }))
 }
 
+/// Which engine version a saved project (`ProjectFile` JSON) was made with (`VersionCheck`).
+#[wasm_bindgen]
+pub fn project_version(file: &str) -> Result<String, JsError> {
+    ok_json(
+        worldhost::validate::parse_project(file.as_bytes()).map(|f| worldhost::version::check(&f)),
+    )
+}
+
+/// [`project_version`] for a recipe string.
+#[wasm_bindgen]
+pub fn recipe_version(recipe: &str) -> Result<String, JsError> {
+    ok_json(worldhost::store::decode_recipe(recipe).map(|f| worldhost::version::check(&f)))
+}
+
 /// Opens a saved project (`ProjectFile` JSON): validated first (HOST-03), then its main
 /// branch is replayed as a cancellable job with `replay` progress (HOST-18).
 #[wasm_bindgen]

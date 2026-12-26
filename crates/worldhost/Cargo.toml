@@ -13,7 +13,7 @@ base64 = "0.22"
 png = "0.18.1"
 rayon = "1.12.0"
 serde = { version = "1.0.230", features = ["derive"] }
-serde_json = "1.0.157"
+serde_json = { version = "1.0.157", features = ["raw_value"] }
 terraforge-worldcore = { path = "../worldcore" }
 terraforge-worldexport = { path = "../worldexport" }
 miniz_oxide = "0.8"
