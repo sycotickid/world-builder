@@ -839,6 +839,29 @@ fn no_river_climbs_on_generated_worlds() {
     }
 }
 
+#[test]
+fn a_routed_surface_has_no_outlets_left_to_cut() {
+    for seed in ["dr-12", "dr-23"] {
+        let cfg = WorldConfig {
+            quality: Quality::Draft,
+            seed: seed.into(),
+            ..Default::default()
+        };
+        let mut history = crate::history::History::new(&cfg);
+        let end = cfg.timeline.duration_myr;
+        history.run(0, end, &Ctx::silent()).unwrap();
+        let mut w = history.finish_terrain(0, end, &cfg);
+        let climate = |w: &World| Some(crate::climate::simulate(w, &Ctx::silent()).unwrap());
+        w.climate = climate(&w);
+        simulate(&mut w, &Ctx::silent()).unwrap();
+        w.climate = climate(&w);
+        route(&mut w, &Ctx::silent()).unwrap();
+        let settled = w.elevation.clone();
+        route(&mut w, &Ctx::silent()).unwrap();
+        assert!(w.elevation == settled, "{seed}: a repeat cut deeper");
+    }
+}
+
 /// Follows the runoff down the flow graph and checks that every lake receives the inflow
 /// its balance was made with.
 fn assert_lakes_get_their_inflow(world: &World, water: &water::Water, r: &lakes::Routed) {
