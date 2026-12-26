@@ -6,6 +6,7 @@
 //! order, so each sees the surplus of the lakes above it: if the inflow covers the
 //! evaporation of the full lake it becomes an open lake. Otherwise it stays closed, and
 //! each of its lows holds its own lake, spilling into the next low only when full (`lows`).
+//! A planet without an ocean is one closed depression with no spill point.
 
 use std::collections::VecDeque;
 
@@ -96,7 +97,11 @@ pub(super) fn route_in_channels(
     }
 
     // Label depressions (adjacent flooded cells always share the spill level).
-    let flooded: Vec<bool> = (0..n).map(|c| !ocean(c) && w[c] > h[c]).collect();
+    let summit = h.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let oceanless = !(0..n).any(ocean);
+    let flooded: Vec<bool> = (0..n)
+        .map(|c| oceanless || (!ocean(c) && w[c] > h[c]))
+        .collect();
     let mut dep = vec![u32::MAX; n];
     let mut deps: Vec<Depression> = Vec::new();
     for s in 0..n {
@@ -129,7 +134,11 @@ pub(super) fn route_in_channels(
             .expect("non-empty");
         deps.push(Depression {
             spill: fe.parent[exit],
-            level: w[exit],
+            level: if oceanless {
+                summit + MIN_LAKE_DEPTH
+            } else {
+                w[exit]
+            },
             members,
             exit,
             pit,
@@ -208,7 +217,7 @@ pub(super) fn route_in_channels(
             let d = &deps[exit_of[c] as usize];
             let inflow = acc[c].max(0.0);
             let full_loss: f64 = d.members.iter().map(|&m| loss[m as usize]).sum();
-            if inflow >= full_loss {
+            if inflow >= full_loss && d.spill != NO_FLOW {
                 let id = lakes.len() as u32 + 1;
                 let mut a = 0.0;
                 for &m in &d.members {

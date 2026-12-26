@@ -30,6 +30,7 @@ use std::collections::BinaryHeap;
 
 use rayon::prelude::*;
 
+use crate::config::PlanetConfig;
 use crate::math::{self, Vec3};
 use crate::mesh::SphereMesh;
 use crate::rng::Key;
@@ -38,6 +39,15 @@ use super::sim::{SimParams, SimState, coast_hops, isostasy};
 use super::strata::{Column, Lith};
 use super::volcanism::{self, Volc};
 use super::{CrustType, OCEAN_THICKNESS, is_cont};
+
+/// Column units (`thick`, `sed`) per true metre of rock or sediment. Columns are measured by
+/// the load they carry: height times gravity, so the same crust stands 1/g as high on a
+/// small planet, and its lift per unit is a density ratio over g. A true metre worn off or
+/// laid down is therefore g units. Counted from the default planet, whose rates the
+/// constants below are calibrated on.
+fn column_units(g_rel: f64) -> f32 {
+    (g_rel / PlanetConfig::default().g_rel()) as f32
+}
 
 /// Surface lift per metre of sediment at Earth gravity (light sediment over mantle).
 pub const SED_LIFT: f32 = 0.30;
@@ -424,8 +434,12 @@ impl Hyps {
 
 /// Eustatic sea level (SPEC §6.8b): the level that holds the ocean's water volume, fixed
 /// at the start. Young ridges, sediment and continental collisions raise or lower it as they
-/// change the basins' shape, so the ocean area follows the tectonics as on Earth.
+/// change the basins' shape, so the ocean area follows the tectonics as on Earth. A planet
+/// without ocean water has its level below its lowest ground.
 fn solve_sea_level(h: &[f32], area: &[f64], volume: f64, prev: f32) -> f32 {
+    if volume <= 0.0 {
+        return crate::sealevel::solve(h, area, 0.0);
+    }
     Hyps::new(h, area, prev - 1200.0, prev + 1200.0)
         .level_for_volume(volume)
         .unwrap_or_else(|| level_for_volume(h, area, volume))
@@ -512,6 +526,7 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
     let n = mesh.len();
     let dt = p.dt;
     let g = p.g_rel as f32;
+    let units = column_units(p.g_rel);
     let t = st.time_myr + dt;
     update_blanket(st, mesh, dt);
     let mut h = equilibrium(st, mesh, g, t);
@@ -599,29 +614,16 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
 
     // Hillslope diffusion between land parcels (symmetric, mass-conserving).
     let kd = diffusion_k(mesh.spacing, p.radius_km) * dt as f32;
-    let diff: Vec<f32> = (0..n)
-        .into_par_iter()
-        .map(|c| {
-            if h[c] < sl {
-                return 0.0;
-            }
-            let mut d = 0.0;
-            for &j in mesh.neighbors(c) {
-                let j = j as usize;
-                if h[j] >= sl {
-                    d += h[j] - h[c];
-                }
-            }
-            kd * d
-        })
-        .collect();
+    let diff = hillslope(mesh, &h, sl, kd);
 
-    // Material removed (m of column) and deposited (m of sediment) per parcel.
+    // Column units removed and deposited per parcel.
     let mut removed = vec![0.0f32; n];
     let mut dep = vec![0.0f32; n];
     for c in 0..n {
-        removed[c] = erosion[c] + (-diff[c]).max(0.0);
-        dep[c] = diff[c].max(0.0);
+        erosion[c] *= units;
+        let moved = diff[c] * units;
+        removed[c] = erosion[c] + (-moved).max(0.0);
+        dep[c] = moved.max(0.0);
     }
 
     let sed_lift = SED_LIFT / g;
@@ -656,7 +658,7 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
         let pile = st.volc.get(c).map_or(0.0, |v| v.pile);
         let from_pile = (rest / VOLC_LIFT).min(pile);
         let from_rock = (rest - from_pile * VOLC_LIFT) / (ROCK_LIFT / g);
-        let cut = from_sed + from_pile + from_rock;
+        let cut = from_sed + from_pile * units + from_rock;
         if cut > 0.0 {
             removed[c] += cut;
             sea_in[s] += f64::from(cut) * mesh.area[c];
@@ -782,7 +784,8 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
             let (clay, ooze) = if land || is_cont(crust[c]) {
                 (0.0, 0.0)
             } else {
-                pelagic(sl - hm[c], dt)
+                let (clay, ooze) = pelagic(sl - hm[c], dt);
+                (clay * units, ooze * units)
             };
             let (carb, basalt, diss) = if is_cont(crust[c]) {
                 strata_sources(
@@ -794,6 +797,7 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
                     dep[c],
                     wx[c],
                     sed_lift,
+                    units,
                     dt,
                 )
             } else {
@@ -808,8 +812,8 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
                 let from_sed = r.min(*sed);
                 *sed -= from_sed;
                 // Then the volcanic pile, then the crust beneath.
-                let from_pile = volcanism::erode(volc, r - from_sed);
-                let from_rock = r - from_sed - from_pile;
+                let from_pile = volcanism::erode(volc, (r - from_sed) / units);
+                let from_rock = r - from_sed - from_pile * units;
                 ex[1] = from_rock;
                 ex[2] = from_sed;
                 *thick = (*thick - from_rock / 1000.0).max(OCEAN_THICKNESS);
@@ -910,6 +914,43 @@ pub fn diffusion_k(spacing: f64, radius_km: f64) -> f32 {
     (KAPPA_M2_PER_YR * 1.0e6 / (dx * dx)) as f32
 }
 
+/// Height change (m) of each land cell by hillslope diffusion over one step, where `k` is the
+/// share of each neighbour difference that moves. Water cells take no part. One pass moves
+/// at most the whole difference to the neighbours' mean only while `k` times the neighbour
+/// count stays below 1. Where the cells are small (small planets) or the steps long, more
+/// passes keep it so: a single pass would overshoot and grow into a sawtooth.
+fn hillslope(mesh: &SphereMesh, h: &[f32], sl: f32, k: f32) -> Vec<f32> {
+    let n = mesh.len();
+    let most = (0..n).map(|c| mesh.neighbors(c).len()).max().unwrap_or(0);
+    let passes = (k * most as f32).ceil().max(1.0);
+    let k = k / passes;
+    let mut total = vec![0.0f32; n];
+    for pass in 0..passes as usize {
+        let change: Vec<f32> = (0..n)
+            .into_par_iter()
+            .map(|c| {
+                if h[c] < sl {
+                    return 0.0;
+                }
+                let mut d = 0.0;
+                for &j in mesh.neighbors(c) {
+                    let j = j as usize;
+                    if h[j] >= sl {
+                        d += (h[j] + total[j]) - (h[c] + total[c]);
+                    }
+                }
+                k * d
+            })
+            .collect();
+        if pass == 0 {
+            total = change;
+        } else {
+            total.iter_mut().zip(change).for_each(|(t, d)| *t += d);
+        }
+    }
+    total
+}
+
 /// Pelagic sediment (clay, carbonate ooze) settling this step on oceanic floor `depth`
 /// m below sea level: ooze only above the carbonate compensation depth.
 fn pelagic(depth: f32, dt: f64) -> (f32, f32) {
@@ -935,7 +976,7 @@ pub(super) const BASALT_MAX: f32 = 1500.0;
 const DISSOLVE: f64 = 45.0;
 
 /// Carbonate production, flood basalt (`basalt_in`, from `volcanism`) and carbonate
-/// dissolution (m) this step on a
+/// dissolution (column units) this step on a
 /// continental parcel at `p` (`depth` below sea level after this step's marine
 /// deposition; `mud` = clastic deposit this step).
 #[allow(clippy::too_many_arguments)]
@@ -948,6 +989,7 @@ fn strata_sources(
     mud: f32,
     wet: f64,
     sed_lift: f32,
+    units: f32,
     dt: f64,
 ) -> (f32, f32, f32) {
     let z = p[2].abs();
@@ -958,15 +1000,17 @@ fn strata_sources(
         let warm = 1.0 - math::smoothstep(0.4, 0.6, z);
         let smother = math::smoothstep(0.0, 10.0, f64::from(mud));
         let room = f64::from((depth - CARB_TOP) / sed_lift);
-        carb = (CARB_RATE * warm * (1.0 - smother) * dt).min(room).max(0.0) as f32;
+        carb = (CARB_RATE * warm * (1.0 - smother) * dt * f64::from(units))
+            .min(room)
+            .max(0.0) as f32;
     }
     // Continental basalt erupted this step (plume tracks, traps, rifts: `volcanism`).
-    let basalt = basalt_in;
+    let basalt = basalt_in * units;
     // Exposed carbonate dissolves with rain and warmth (soil CO₂).
     let mut diss = 0.0;
     if land && col.top() == Lith::Carbonate {
         let warm = 1.3 - 0.8 * math::smoothstep(0.3, 0.9, z);
-        diss = ((DISSOLVE * wet * warm * dt) as f32).min(col.top_m());
+        diss = ((DISSOLVE * wet * warm * dt * f64::from(units)) as f32).min(col.top_m());
     }
     (carb, basalt, diss)
 }
@@ -1093,6 +1137,57 @@ mod tests {
         let kappa = |r: f64| f64::from(diffusion_k(spacing, r)) * dx(r) * dx(r) / 1.0e6;
         assert!((k_phys(2.0 * earth) / k_phys(earth) - 1.0).abs() < 1e-12);
         assert!((kappa(2.0 * earth) / kappa(earth) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn default_gravity_is_one_column_unit_per_metre() {
+        let default = WorldConfig::default().planet.g_rel();
+        assert_eq!(column_units(default), 1.0);
+        // A metre worn off sediment lowers the surface by the same share on any planet.
+        for g in [0.05, 0.3, 2.0, 5.0] {
+            let lowered = column_units(g) * sediment_lift(CrustType::Continental as u8, g as f32);
+            assert!(
+                (lowered / SED_LIFT - 1.0).abs() < 1e-3,
+                "{lowered} at {g} g"
+            );
+        }
+    }
+
+    #[test]
+    fn hillslopes_smooth_without_overshooting() {
+        let mesh = SphereMesh::build(2_000, Key::from_seed("hillslope"), 0.5, 1);
+        let h: Vec<f32> = (0..mesh.len())
+            .map(|c| if c % 3 == 0 { 900.0 } else { 100.0 })
+            .collect();
+        for k in [0.01, 0.13, 0.7, 4.0] {
+            let change = hillslope(&mesh, &h, 0.0, k);
+            let moved: f64 = change.iter().map(|&d| f64::from(d)).sum();
+            assert!(moved.abs() < 1.0, "{moved} m made at k = {k}");
+            for (c, (&height, &d)) in h.iter().zip(&change).enumerate() {
+                let after = height + d;
+                assert!(
+                    (99.9..=900.1).contains(&after),
+                    "cell {c} at {after} m, k = {k}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn hillslopes_leave_the_sea_floor_alone() {
+        let mesh = SphereMesh::build(2_000, Key::from_seed("hillslope"), 0.5, 1);
+        let h: Vec<f32> = (0..mesh.len()).map(|c| (c % 7) as f32 * 100.0).collect();
+        let change = hillslope(&mesh, &h, 250.0, 2.0);
+        assert!((0..mesh.len()).all(|c| h[c] >= 250.0 || change[c] == 0.0));
+    }
+
+    #[test]
+    fn a_planet_without_water_has_no_sea() {
+        let (h, area) = ([-5000.0, 20.0, 300.0], [1.0; 3]);
+        for previous in [-5001.0, 9000.0] {
+            let level = solve_sea_level(&h, &area, 0.0, previous);
+            assert!(level.is_finite() && level < -5000.0, "level {level}");
+        }
     }
 
     #[test]
