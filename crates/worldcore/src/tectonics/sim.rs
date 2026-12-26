@@ -5051,6 +5051,32 @@ mod tests {
     }
 
     #[test]
+    fn a_collision_resists_with_under_twice_the_push_of_a_ridge() {
+        let mesh = draft_mesh();
+        let params = params_with_step(2.0);
+        let mut closing = colliding_continents(&mesh, 5.0);
+        closing.boundary = classify_boundaries(&mesh, &closing, params.radius_km).kind;
+        let mut free = closing.clone();
+        free.boundary.fill(Boundary::None as u8);
+        let key = Key::from_seed("resist");
+        for st in [&mut closing, &mut free] {
+            for step in 0..30 {
+                st.update_kinematics(&mesh, &params, key.child(step));
+            }
+        }
+        // The front runs along half of a great circle. A unit force per length turns the plate by
+        // ∫ sin θ dθ = 2 about its middle, of which the cells of a straight boundary count some 0.7.
+        let hemisphere = 2.0 * math::PI * (1.0 + KEEL_DRAG);
+        let expected = 0.7 * 2.75 * 2.0 / hemisphere;
+        let slowed = math::sub(free.plates[1].w, closing.plates[1].w);
+        let slowed_cm = rad_per_myr_to_cm_per_yr(math::len(slowed), params.radius_km);
+        assert!(
+            (slowed_cm / expected - 1.0).abs() < 0.1,
+            "slowed by {slowed_cm} cm/yr, expected {expected}"
+        );
+    }
+
+    #[test]
     fn a_collision_welds_after_the_same_time_at_any_step() {
         let mesh = draft_mesh();
         for dt in [1.0, 2.0, 5.0, 10.0] {
