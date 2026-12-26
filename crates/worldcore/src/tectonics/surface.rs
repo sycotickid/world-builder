@@ -659,7 +659,8 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
             let r = rcv[c] as usize;
             let take = if in_dep(c) {
                 // Closed basin: fill toward the spill level.
-                let cap = f64::from((fill[c] - h[c]) / sed_lift) * a;
+                let room = fill[c] - h[c];
+                let cap = f64::from(fill_to_raise(room, CrustType::Continental as u8, units)) * a;
                 vol.min(cap)
             } else {
                 // Low-gradient plains keep part of the load (alluvial and foreland fill),
@@ -668,7 +669,7 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
                 let s = f64::from(h[c] - h[r].max(sl)) / spacing_m;
                 let graded = h[r].max(sl) + (GRADE * spacing_m) as f32;
                 let room = (graded - h[c] - dep[c] * sed_lift).max(0.0);
-                let cap = f64::from(room / sed_lift) * a;
+                let cap = f64::from(fill_to_raise(room, CrustType::Continental as u8, units)) * a;
                 (vol * 0.2 * (1.0 - math::smoothstep(0.0003, 0.003, s))).min(cap)
             };
             dep[c] += (take / a) as f32;
