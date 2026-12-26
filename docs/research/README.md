@@ -499,7 +499,8 @@ fallback if R2, R3 and R6 do not stop shape drift. See crust-and-cratons.md F6.
 - **Basis:** Gurnis 1988; Ricard et al. 1993; Zhong et al. 2007; Mitchell et al. 2012. See
   r28-continent-regathering.md.
 - **Improves:** *realism* of the supercontinent cycle. Over 3 Gyr on 32 seeds used for nothing before, assemblies
-  per Gyr go from 0.74 to 1.55 (Earth 1.0–1.7) and time assembled from 15 to 31 % (Earth 25–40 %).
+  per Gyr go from 0.74 to 1.55 (Earth 1.0–1.7) and time assembled from 15 to 31 % (Earth 25–40 %). Most starting
+  supercontinents come together again by about 600 Myr, sooner than on Earth.
 - **Status:** `feature/r28-continent-regathering` (PR #24), engine 0.16.18.
 
 ---

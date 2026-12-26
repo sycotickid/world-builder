@@ -27,6 +27,9 @@ does not change clearly from 600 Myr on. It stays well above the later ≈ 0.7, 
 **Starting supercontinents come back too soon.** On the second review's 32 seeds, worlds that start assembled are
 assembled again for 54 % of 600–900 Myr (9 % on master), and the median gap after the first breakup falls from 650 to
 290 Myr (Earth ≈ 430). Two of 64 worlds hold one supercontinent for 1420 and 1830 Myr.
+Cause: the first slabs all lie opposite the only landmass, and the model weighs that one-sided part too heavily. A
+physical fix on the local branch `feature/r28-slab-weight-flow` removes this but misses one criterion: its median gap is 645 Myr, limit 600
+(note §6).
 
 **What got worse:** the oldest seafloor (99th percentile +6.2 ± 1.6 Myr on 48 seeds, +1.7 ± 2.2 on 32 others, limit 245,
 now 240.5), roundness of dispersed continents (0.524 → 0.500), and 7 of 32 worlds are assembled for at least 45 % of the
@@ -51,7 +54,7 @@ Each fails when its rule is broken: 19 deliberate changes tried earlier and 15 m
 
 ## To reassess later
 - The worlds that stay assembled for long.
-- The strong flow of the first 600 Myr, whose mechanism is not known (note §3).
+- The strong flow of the first 600 Myr and the regathering it causes (note §6).
 - The start's scaling with planet radius and mantle heat: it is 0.5 to 2.6 times the later mean
   over radius 0.3–2 and heat 0.5–4.
 - `continent_shape` rests on eight worlds, and some of its checks on terraforge alone, so passing is partly chance

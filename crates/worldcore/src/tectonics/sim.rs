@@ -4875,11 +4875,13 @@ mod tests {
                 "{held} at a step of {dt} Myr"
             );
         }
-        let hot = SimParams {
-            mantle_heat: 1.5,
-            ..earth.clone()
-        };
-        assert!((mass(&hot, 0.0) / expected - 1.5).abs() < 1e-3);
+        for heat in [0.5, 1.5, 3.0] {
+            let params = SimParams {
+                mantle_heat: heat,
+                ..earth.clone()
+            };
+            assert!((mass(&params, 0.0) / expected - heat).abs() < 1e-3);
+        }
         let small = SimParams {
             radius_km: earth.radius_km / 2.0,
             ..earth
@@ -5049,13 +5051,15 @@ mod tests {
     #[test]
     fn plates_drift_toward_the_slab_graveyard_at_the_speed_of_the_flow() {
         let mesh = draft_mesh();
-        let drift = drift_to_graveyard(&mesh, 1.0, |_| true);
-        assert!((9.0..10.5).contains(&drift), "{drift} cm/yr");
-        let hot = drift_to_graveyard(&mesh, 1.5, |_| true);
-        assert!(
-            (hot / drift - 1.5).abs() < 0.02,
-            "{hot} against {drift} cm/yr"
-        );
+        for heat in [0.5, 1.0, 3.0] {
+            let drift = drift_to_graveyard(&mesh, heat, |_| false);
+            // Mean flow over a cap of 0.7 rad that turns as one plate.
+            let expected = MANTLE_FLOW_CM_PER_YR * heat * (1.0 + math::cos(0.7)) / 2.0;
+            assert!(
+                (drift / expected - 1.0).abs() < 0.005,
+                "{drift} against {expected} cm/yr at heat {heat}"
+            );
+        }
     }
 
     #[test]

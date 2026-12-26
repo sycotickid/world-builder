@@ -89,6 +89,7 @@ worlds, 400 Myr long, feel a much stronger flow than the long-run average.
 - A supercontinent alone does not do it. After 1000 Myr the flow averages 0.76 while one landmass holds at least 75 % of the
   continents and 0.64 while none holds 65 %.
 - The lighter record explains only a factor of about 1.1 (24.5 at 400 Myr against 27.4 at 1000).
+- The first slabs lie to one side of the globe, opposite the only landmass (§6).
 - There are fewer plates early on (14.7 at 100 Myr, 20.5 at 400, 22.1 at 1000), which may contribute. Not tested.
 
 **Known limit: worlds unlike Earth.** The model's plate speeds rise with planet radius, and less than in proportion to
@@ -233,6 +234,49 @@ then mostly come together again by about 600 Myr**.
 
 On these seeds and dolomite, 2 of 64 worlds hold one supercontinent for over 1000 Myr.
 
+### Why they come back, and a trial of a physical fix
+
+**Cause: the slabs of the first 300 Myr.** Tested on the 20 dolomite worlds that start assembled, at 11 cm/yr:
+
+| Change | Assembled at 600–900 Myr (%) | Assembled at 600 Myr | Median gap (Myr) |
+|---|---|---|---|
+| None | 66 ± 6 | 18 of 20 | 275 |
+| No pull | 7 ± 4 | 1 | 580 |
+| Slab record wiped at 300 Myr | 12 ± 5 | 1 | 765 |
+| Pull only from 600 Myr on | 10 ± 5 | 1 | 645 |
+| Record fades over 150 Myr | 34 ± 6 | | 200 |
+| Flow grows with the amount of slab | 43 ± 8 | 13 | 340 |
+| One-sided (degree-1) part only | 49 ± 8 | 13 | 245 |
+| Two-sided (degree-2) part only | 10 ± 5 | 2 | 745 |
+
+There is only one landmass at the start, so its slabs lie to one side of the globe: the record's one-sided part points at
+the opposite ocean (cosine to the center of the continents ≈ −0.85 at 50–200 Myr). All fragments drift there and
+meet. Two simplifications make this too strong: the flow ignores how much slab there is, and it weighs the one-sided part
+too heavily. Stokes flow in a spherical shell answers the two-sided part 2.7–4.4 times as strongly, not equally. The 300 Myr
+fading time is not the cause; a shorter one brings the continents back sooner.
+
+**The trial** (local branch `feature/r28-slab-weight-flow`, not merged here) lets the weight of the slabs drive the flow, measured against
+the floor that sinks on Earth in 300 Myr, weighs the two-sided part 3.2 times, and starts with an empty record. Its strength was
+chosen once, on 24 other seeds (marl1–24): 6 cm/yr, the weakest that met every criterion there; 5 was too weak, and
+7 to 9 kept too many worlds assembled for too long. On 32 seeds used for nothing before (travertine1–32), 3 Gyr:
+
+| | Master | Trial | Limit | Met |
+|---|---|---|---|---|
+| Time assembled (%) | 14.0 | 25.9 (+11.9 ± 2.7) | 25–40 | yes |
+| Assemblies per Gyr | 0.90 | 1.25 | 0.59–1.67 | yes |
+| Mean length of an episode (Myr) | 127 | 178 | 100–250 | yes |
+| Episodes over 600 Myr | 0 of 106 | 6 of 140, longest 1240 | ≤ 5 % | yes |
+| Worlds assembled at least half the time | 0 | 2 of 32 | ≤ a tenth | yes |
+| First breakup, mean / latest (Myr) | 182 / 330 | 187 / 290 | mean 100–250 | yes |
+| Assembled at 600–900 Myr, against 1500–3000 (%) | 8 / 11 | 24 / 29 | within 1.25 times | yes |
+| **Median gap, first breakup to next assembly (Myr)** | 385 | **645** (95 % range 465–860) | 300–600 | **no** |
+| 99th-percentile seafloor age (Myr) | 238.7 | 242.3 (+3.7 ± 1.8) | ≤ 245 | yes |
+| Core share at 2 Gyr | 0.716 | 0.716 | ≥ 0.70 | yes |
+
+`continent_shape` and `seafloor_age` pass with it. Random sets of eight out of 64 worlds pass `continent_shape` 47 % of the
+time, against 70 % without the pull, so that pass is partly luck. R7 averages 0.866 at 400 Myr (0.864 on master) and 0.827 at
+2000 Myr (0.887), on four worlds. The early regathering is gone, but one criterion is missed, so the trial is not adopted.
+
 ### Finished worlds (Standard, 11 cm/yr)
 
 At 400 Myr on 40 seeds (the eight test seeds and basalt1–32), paired:
@@ -328,8 +372,8 @@ choices they led to.
 ## 9. Open
 
 - **`continent_shape` fails** at both strengths on one terraforge check each (§7).
-- **The early flow** under the continents is 1.7 cm/yr at 400 Myr against 0.7 later. It comes from the starting layout; the
-  mechanism is not known (§3).
+- **The early flow** under the continents is 1.7 cm/yr at 400 Myr against 0.7 later. It comes from the first slabs,
+  which lie opposite the only landmass, and it brings starting supercontinents back by about 600 Myr. A trial fix misses one criterion (§6).
 - **The start is wrong for worlds unlike Earth:** from half to about 2.6 times the later mean over radius 0.3–2
   and heat 0.5–4 (§3).
 - **The start is still 29 % light**, probably because the model renews its floor faster than Earth does. It was not raised to fit.
