@@ -494,15 +494,15 @@ fallback if R2, R3 and R6 do not stop shape drift. See crust-and-cratons.md F6.
 - **Status:** `feature/r25-subduction-initiation` (PR #21), engine 0.16.16.
 
 ### R28. Continents gather again after a breakup — P1 / S
-- **What:** slabs are recorded where they sank and fade over 300 Myr; their weight drives a mantle flow toward
-  them that drags the plates, continents 2.5 times harder.
-- **Basis:** Gurnis 1988; Ricard et al. 1993; Lithgow-Bertelloni & Richards 1998; Zhong et al. 2007; Mitchell et al.
-  2012. See r28-continent-regathering.md.
-- **Improves:** *realism* of the supercontinent cycle. Over 3 Gyr on 32 seeds used for nothing before, assemblies
-  per Gyr go from 0.90 to 1.25 (Earth 1.0–1.7) and time assembled from 14 to 26 % (Earth 25–40 %).
-- **Missed:** the median gap from the first breakup to the next assembly is 645 Myr, limit 600. A few supercontinents last over
-  1000 Myr.
-- **Status:** `feature/r28-continent-regathering` (PR #24), engine 0.16.18.
+- **What:** while continents are dispersed, the mantle sinks on one side and drags them there; under a supercontinent
+  that flow dies down. Colliding continents converge for 70 Myr before their plates weld.
+- **Basis:** Gurnis 1988; McNamara & Zhong 2005; Zhong et al. 2007; Copley et al. 2010; van Hinsbergen et al. 2012. See
+  r28-continent-regathering.md.
+- **Improves:** *realism* of the supercontinent cycle. On 32 seeds used for nothing before, 29 worlds gather
+  again within 2 Gyr (0 before) and are gathered 14 % of the time. Continents are more compact and the oldest floor is younger.
+- **Costs:** plates move 16 % faster (3.69 cm/yr, Earth ≈ 4).
+- **Note:** earlier figures for assemblies in R24, R25 and R30 also counted continents strung together by narrow necks.
+- **Status:** `feature/r28-continent-regathering` (PR #24), version tag 0.16.18-r28.
 
 ---
 

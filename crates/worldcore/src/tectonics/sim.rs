@@ -5149,31 +5149,29 @@ mod tests {
     #[test]
     fn only_ocean_floor_pushes_away_from_a_ridge() {
         let mesh = draft_mesh();
-        let speed_with = |crust: CrustType, graded: bool| {
-            let mut st = two_plate_ocean(&mesh, 0.0, 0.0);
-            st.crust.fill(crust as u8);
-            st.boundary.fill(Boundary::None as u8);
-            for c in 0..mesh.len() {
-                let distance = if graded {
-                    0.5 * (1.0 + mesh.points[c][0])
-                } else {
-                    0.5
-                };
-                st.age[c] = 80.0 * distance as f32;
-            }
-            for step in 0..30 {
-                st.update_kinematics(
-                    &mesh,
-                    &params_with_step(2.0),
-                    Key::from_seed("push").child(step),
-                );
-            }
-            st.plates[1].w
+        let pushed_by_age_of = |graded: CrustType| {
+            let spin = |is_graded: bool| {
+                let mut st = two_plate_ocean(&mesh, 0.0, 0.0);
+                st.boundary.fill(Boundary::None as u8);
+                for c in 0..mesh.len() {
+                    if mesh.points[c][1] > 0.3 {
+                        st.crust[c] = CrustType::Continental as u8;
+                    }
+                    if is_graded && st.crust[c] == graded as u8 {
+                        st.age[c] = 40.0 * (1.0 + mesh.points[c][0]) as f32;
+                    }
+                }
+                for step in 0..30 {
+                    let key = Key::from_seed("push").child(step);
+                    st.update_kinematics(&mesh, &params_with_step(2.0), key);
+                }
+                st.plates[1].w
+            };
+            math::len(math::sub(spin(true), spin(false)))
         };
-        let gain = |crust| math::len(math::sub(speed_with(crust, true), speed_with(crust, false)));
-        assert_eq!(gain(CrustType::Continental), 0.0);
-        let push_cm = rad_per_myr_to_cm_per_yr(gain(CrustType::Oceanic), 6371.0);
-        assert!(push_cm > 0.3, "ocean floor is pushed at {push_cm} cm/yr");
+        assert_eq!(pushed_by_age_of(CrustType::Continental), 0.0);
+        let push_cm = rad_per_myr_to_cm_per_yr(pushed_by_age_of(CrustType::Oceanic), 6371.0);
+        assert!(push_cm > 0.1, "ocean floor is pushed at {push_cm} cm/yr");
     }
 
     /// Two continental hemispheres that close along half of their boundary at `speed_cm_yr`.

@@ -271,10 +271,8 @@ pub struct GatheringCycle {
 impl GatheringCycle {
     /// Records the state at `time_myr`, standing for the next `interval_myr`.
     pub fn record(&mut self, time_myr: f64, interval_myr: f64, now: &Gathering) {
-        let reaches = |level: &Gathering| {
-            now.body_share >= level.body_share && now.clustering >= level.clustering
-        };
-        self.open = reaches(if self.open { &DISPERSED } else { &GATHERED });
+        let level = if self.open { &DISPERSED } else { &GATHERED };
+        self.open = now.body_share >= level.body_share && now.clustering >= level.clustering;
         if !self.open {
             return;
         }
@@ -442,7 +440,7 @@ mod tests {
             let landmass = shape_metrics(&mesh, &crust).largest_share;
             (landmass, gathering(&mesh, &crust).body_share)
         };
-        let (landmass, body) = joined_by(300.0);
+        let (landmass, body) = joined_by(420.0);
         assert!(landmass > 0.99 && body < 0.6, "{landmass} {body}");
         let (landmass, body) = joined_by(900.0);
         assert!(landmass > 0.99 && body > 0.99, "{landmass} {body}");

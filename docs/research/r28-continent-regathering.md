@@ -1,251 +1,190 @@
-# R28: re-gathering of dispersed continents (`feature/r28-continent-regathering`)
+# R28: continents that gather again (`feature/r28-continent-regathering`)
 
-Owner-approved follow-up 3 of 4 to R24 (§6, §10 and §11 of `r24-ridge-production.md`). First built on
-engine 0.16.7. The present model, in which the weight of the slabs drives the flow, was measured on master with R25 (engine
-0.16.16) and is engine 0.16.18. Merging engine 0.16.17 did not change the plate history. §8 covers the earlier models.
+Owner-approved follow-up 3 of 4 to R24 (§6, §10 and §11 of `r24-ridge-production.md`). Built on engine 0.16.18, version tag
+`0.16.18-r28`. The first model of this branch, a flow toward the pattern of sunken slabs, did not gather continents
+and is gone (§3, §9).
 
 ## 1. Problem
 
-After a supercontinent breaks up, the continents rarely gather again. On master (0.16.16) 56 worlds
-over 3 Gyr assemble 0.90 times per Gyr (Earth 1.0–1.7) and spend 17 % of the time assembled (Earth
-25–40 %). R25 did not change this (0.73 → 0.71 per Gyr on its 32 seeds). Nothing in the model
-gathers continents: plates move by slab pull, ridge push, collision resistance, trench suction and
-an independent random mantle drive, and R24's dispersal flow carries continents away from the old
-supercontinent and fades after it. Any later assembly is a chance meeting of random walks.
+After a supercontinent breaks up, the continents never gather again. On 32 worlds over 2 Gyr with the earlier model of this branch
+none did. Its continents lie more evenly over the globe than the same continents placed at random.
 
-## 2. Earth references
+**The earlier supercontinent figures were measured wrongly.** R24, R25, R30 and the first versions of R28 counted a supercontinent
+when the largest connected landmass held 75 % of the continental crust. Continents strung together by narrow necks, all around the
+globe, pass that. So does today's Earth once its shelves count as land. "Assemblies per Gyr" and "time assembled" in those notes
+therefore do not say how often supercontinents formed.
+
+## 2. How gathering is measured (`tectonics/shape.rs::gathering`)
+
+Two numbers, taken on the 112 km mesh:
+
+- **Body share.** Strip about 225 km from the edge of all continental crust, find the connected pieces, give the edge back. The body share is
+  the largest piece's part of all continental crust. Its parts are joined over at least about 500 km.
+- **Clustering (R\*).** The length of the mean position vector of the continental crust, divided by that of one round continent of the
+  same area. 1 is a single disk, 0 is evenly spread.
+
+A gathering starts at a body share of 0.75 and a clustering of 0.70, and ends when either falls below 0.65. Gaps under 50 Myr are
+joined. The limits were fixed before any model world was judged, from five published plate reconstructions put on the same mesh
+(Merdith et al. 2021; Scotese 2016; Matthews et al. 2016; Torsvik & Cocks 2016; Wright et al. 2013):
+
+| Earth | Body share | Clustering |
+|---|---|---|
+| Today | 0.50–0.76 | 0.50–0.52 |
+| Pangaea, 320–160 Ma | 0.86–0.98 | 0.73–0.81 |
+| Mean of the last 540 Myr | | 0.66–0.69 |
+
+The reconstructions disagree about older times: 20 % of the time is gathered in Merdith's (0–1000 Ma), about 50 % in those of the last
+410 Myr and 68 % in Scotese's. Rodinia is gathered in Scotese's only.
+
+## 3. Why continents did not gather
+
+Tested one change at a time on worlds not used before.
+
+- **The rules for motion, collision and breakup allow it.** A test pull of 5 cm/yr toward one point gathered 8 of 8 worlds.
+- **The slab flow had no measurable effect.** It followed the pattern of sunken slabs, which is even because trenches ring continents that
+  are spread out. It stayed near 0.7 cm/yr. Clustering was 0.22 with it and 0.25 ± 0.05 without. Three times as strong, it only strung continents into
+  belts.
+- **Plates welded at first touch.** Continents that did meet froze into rings and arms around trapped seas.
+- **Not causes:** breakup, the dispersal flow, the random mantle drive, trenches that start inside plates, the step length.
+
+## 4. Earth references
 
 | Topic | Finding | Source |
 |---|---|---|
-| Continents gather over downwellings | In convection models, continents drift toward the downwellings and gather over them. A supercontinent forms where slabs sink, insulates the mantle beneath it, and the flow then reverses | Gurnis 1988, *Nature* 332:695, [doi:10.1038/332695a0](https://doi.org/10.1038/332695a0) |
-| Degree-1 / degree-2 cycle | Mantle convection with continents alternates between degree 1 (one downwelling hemisphere, where the supercontinent gathers) and degree 2 (two antipodal upwellings after it forms; the girdle's slabs sink between them) | Zhong, Zhang, Li & Wang 2007, *EPSL* 261:551, [doi:10.1016/j.epsl.2007.07.049](https://doi.org/10.1016/j.epsl.2007.07.049) |
-| Slab-driven flow | Plate motions and the geoid follow from the slab history of the last ≈ 100–200 Myr | Ricard, Richards, Lithgow-Bertelloni & Le Stunff 1993, *JGR* 98:21895, [doi:10.1029/93JB02216](https://doi.org/10.1029/93JB02216); Lithgow-Bertelloni & Richards 1998, *Rev. Geophys.* 36:27 |
-| Basal tractions | Mantle flow drags the plates at their base. Deep continental roots raise that traction ≈ 2–5 times over 100 km thick lithosphere; the model uses 2.5 | Conrad & Lithgow-Bertelloni 2006, *GRL* 33:L05312, [doi:10.1029/2005GL025621](https://doi.org/10.1029/2005GL025621) (abstract) |
-| Slab graveyards | The oldest slabs still seen in the mantle subducted ≈ 300 Myr ago. That limits how long slabs can be seen; it does not measure how their pull fades. **The 300 Myr e-folding time is a modeling choice** | van der Meer, Spakman, van Hinsbergen, Amaru & Torsvik 2010, *Nat. Geosci.* 3:36, [doi:10.1038/ngeo708](https://doi.org/10.1038/ngeo708); van der Meer, van Hinsbergen & Spakman 2018, *Tectonophysics* 723:309, [doi:10.1016/j.tecto.2017.10.004](https://doi.org/10.1016/j.tecto.2017.10.004) (abstract) |
-| Floor renewal | Ridges make, and trenches take back, ≈ 3.4 km² of ocean floor a year, about the same since 180 Ma. With an oldest floor of 180 Myr this gives ≈ 306 million km² of floor. The model uses the rate for its reference amount of slab | Rowley 2002, *GSA Bull.* 114:927 (abstract). Cogné & Humler 2006 find 2.7 ± 0.2 km², and Becker et al. 2009 fit the seafloor ages as well with a rate that varies |
-| Introversion / extroversion | The next supercontinent forms by closing either the interior ocean (introversion: Pangaea) or the exterior ocean (extroversion: Pannotia) | Murphy & Nance 2003, *Geology* 31:873, [doi:10.1130/G19668.1](https://doi.org/10.1130/G19668.1); Murphy, Nance & Cawood 2009, *Gondwana Res.* 15:408 (abstract) |
-| Orthoversion | Successive supercontinents center ≈ 90° apart. The next one forms along the great circle of the previous one's subduction girdle | Mitchell, Kilian & Evans 2012, *Nature* 482:208, [doi:10.1038/nature10800](https://doi.org/10.1038/nature10800) |
-| Cadence | Assemblies ≈ 600–650 Myr apart; tenure ≈ 100–250 Myr; ≈ 25–40 % of the last 2 Gyr assembled | Nance, Murphy & Santosh 2014; Mitchell et al. 2021 (see R24 §6.1) |
+| One-sided overturn | Mantle convection with a stiff lower mantle settles into one downwelling hemisphere when continents are dispersed. They drift there and collide. Under the supercontinent an upwelling forms and the pattern turns over | Zhong, Zhang, Li & Roberts 2007, *EPSL* 261:551, [doi:10.1016/j.epsl.2007.07.049](https://doi.org/10.1016/j.epsl.2007.07.049) (abstract); McNamara & Zhong 2005 |
+| Continents drift to downwellings | A supercontinent forms over sinking mantle, insulates the mantle beneath it, and the flow then reverses | Gurnis 1988, *Nature* 332:695 |
+| Plate speeds | Median ≈ 4 cm/yr over the last 200 Myr | Zahirovic et al. 2015, *EPSL* 418:40 (abstract) |
+| Slab sinking | 12 ± 3 mm/yr through the lower mantle, so ≈ 180 Myr for its 2200 km (our arithmetic; the rate falls with depth). The oldest slabs seen sank ≈ 300 Myr ago | van der Meer et al. 2010, *Nat. Geosci.* 3:36; van der Meer et al. 2018, *Tectonophysics* 723:309 |
+| Resistance of a collision | Raising the Himalaya and Tibet holds India back with ≈ 5–6·10¹² N/m | Copley, Avouac & Royer 2010, *JGR* 115:B03410 (abstract) |
+| Ridge push | ≈ 3·10¹² N/m (2–4) for mature floor | Parsons & Richter 1980; Turcotte & Schubert 2014, §6.20 |
+| Convergence after contact | India's approach fell from ≈ 15 to ≈ 4 cm/yr between 50 and 35 Ma and goes on today. 2860–3600 km since 52 Ma | Copley et al. 2010; van Hinsbergen et al. 2012, *PNAS* 109:7659 |
+| Length of a collision | 50–85 Myr from collision to the collapse of the mountain belt | Review article, [doi:10.1007/s11430-015-5102-x](https://doi.org/10.1007/s11430-015-5102-x) (search summary only; the article could not be opened) |
+| Basal drag | Deep continental roots raise the traction ≈ 2–5 times; the model uses 2.5 | Conrad & Lithgow-Bertelloni 2006, *GRL* 33:L05312 (abstract) |
+| Cadence | Assemblies ≈ 600–650 Myr apart, tenure ≈ 100–250 Myr | Nance, Murphy & Santosh 2014; Mitchell et al. 2021 |
 
-Orthoversion is what a slab record predicts. The girdle that rings a supercontinent leaves a
-ring of slabs in the mantle 90° from its center. Once the supercontinent breaks up, its
-fragments drift outward onto that ring, then along it toward the part where most slab sank.
-Introversion and extroversion are then the two ways that convergence can close an ocean.
-Introversion also needs the interior ocean's old floor to start subducting. That is R25's
-subduction-initiation work (now on master), which this change does not duplicate.
+## 5. Change (`tectonics/sim.rs`)
 
-## 3. Change (`tectonics/sim.rs`)
+1. **Slab record** (`slab_dipole`). Each trench adds the floor that sinks there (convergence × length × √age) at its place in the mantle. The sum
+   of positions fades over 300 Myr / mantle heat. Only its direction is used: the side on which more floor sank.
+2. **Overturn** (`overturn`, `update_overturn`). A one-sided flow, `sin θ` at angle θ from its downwelling. Without a
+   supercontinent it grows toward the slab direction and away from the last supercontinent's upwelling; under one it dies down. Both take 100 Myr / mantle heat.
+   At full strength it runs at 5 cm/yr × mantle heat and drags plates at their base, continents 2.5 times harder.
+3. **What counts as a supercontinent.** The largest landmass must still hold 65 % of the continental crust, and the clustering must now reach 0.55.
+4. **Collisions** (`track_collisions`). Two continents press on each other for 70 Myr before their plates weld. The clock runs back while they
+   do not, and goes on when one of the plates joins a third. The resistance is 2.75 cm/yr in the model's units; it was 20.
+5. **Unchanged:** the push on rift halves, the dispersal flow, slab pull, breakup.
 
-1. **Slab record** (`SlabRecord`, `SimState::slabs`). Every step, each subducting boundary cell adds
-   the floor that sinks there at its place in the mantle frame (the mesh is fixed in the mantle): convergence
-   × step length × boundary length × slab buoyancy (`slab_weight`, ∝ √age, saturating at 80 Myr).
-   Convergence is averaged over the neighbors on other plates. The record fades with an e-folding time of
-   300 Myr / mantle heat (`SLAB_SINKING_MYR`), because slabs sink faster through a hotter, less stiff mantle.
-   Only its one-sided (degree-1) and two-sided (degree-2) moments are kept: 9 numbers. A timeline starts
-   with an empty record.
-2. **Large-scale flow** (`SlabRecord::flow`). **The weight of the slabs drives the flow, so it grows with the amount
-   that has sunk and fades when subduction stops.** The surface flow is the tangential projection of
-   `(dipole + 3.2 · second_moment · x) / EARTH_SLAB_AMOUNT`. The reference amount is the floor that sinks on
-   Earth in 300 Myr at 3.4 km² a year. Slabs spread evenly pull nowhere, a ring of slabs pulls the surface
-   onto the ring, and a lone slab pulls at `sin θ (1 + 3.2 cos θ)`.
-3. **The weight 3.2** (`DEGREE_2_RESPONSE`) is how much more strongly the surface answers the two-sided part of
-   the load than the one-sided part. It was calculated for Stokes flow in a spherical shell (the propagator-matrix
-   method of Hager & O'Connell 1981) with free-slip top and base, slabs spread over the depth, a lower mantle 50 times stiffer
-   than the upper and a stiff lid. Six viscosity profiles give 2.7 to 4.4. The model's results were not
-   measured across that range.
-4. **Basal traction.** Each plate takes the torque of that flow over its cells, weighted by area and
-   by keel grip (`1 + KEEL_DRAG`, 2.5 times under continents, the factor already used for drag), times
-   `MANTLE_FLOW_CM_PER_YR` = 6 cm/yr × mantle heat × planet radius / Earth's radius, as Stokes flow scales. It joins the
-   force balance and is divided by the plate's drag like every other force, so a plate with no other force moves at
-   the speed of the flow beneath it. Plates smaller than about 2 % of the globe follow it more slowly, because
-   the model sets a minimum drag.
+| Number | Value | Where it comes from |
+|---|---|---|
+| Collision resistance | 2.75 cm/yr | published: 5.5·10¹² against 3·10¹² N/m for ridge push, which is 1.5 cm/yr in the model |
+| Time before welding | 70 Myr | published range 50–85. 60, 70 and 80 give the same result within the errors, 30 gathers half as many worlds |
+| Growth of the overturn | 100 Myr | about half the time a slab takes through the lower mantle; the shape of the growth is a modeling choice |
+| Fading of the slab record | 300 Myr | bounded by the oldest slabs seen; a modeling choice |
+| Speed of the overturn | 5 cm/yr | **tuned.** Near Earth's median plate speed; no published value for the overturn itself was found. 4 gathers for 9 % of the time, below the 10 % asked |
+| Clustering limit | 0.55 | **tuned**, between today's Earth (0.52) and Pangaea (0.73) |
+| Weight of the old upwelling | 2 | **a modeling choice**: a fully warmed upwelling outweighs the slabs |
 
-6 cm/yr is the speed 90° from a lone slab as large as the reference amount. The model's slabs lie all around the
-globe, so the flow under its continents is much slower. On the 32 worlds of §6:
+## 6. Results (32 worlds used for nothing before, ochre101–132, 2 Gyr)
 
-| Time (Myr) | 50 | 100 | 200 | 300 | 400 | 600 | 800 | 1000 | mean 400–3000 |
-|---|---|---|---|---|---|---|---|---|---|
-| Flow under the continents (cm/yr) | 0.24 | 0.45 | 0.75 | 0.93 | 0.97 | 0.89 | 0.77 | 0.75 | 0.74 |
-| Slab in the record (reference 25.1) | 2.7 | 5.7 | 11.3 | 15.7 | 18.8 | 23.3 | 25.6 | 26.8 | |
+Criteria, seeds and settings were fixed before the runs. **All criteria are met.** ochre133–164 were left untouched. Before is this branch
+with the slab-pattern flow (ffa8b3f). Means after 400 Myr, ± the standard error of the paired difference.
 
-**Known limit: a lone slab pushes from far away.** With only two orders kept, a lone slab weakly pushes the surface
-away beyond about 108° from it. In full Stokes flow a lone slab's pull is regional and close to zero beyond ≈ 85–100°.
-The push comes from leaving out the higher orders, not from physics.
+| | Before | Now | Limit | Met | Earth |
+|---|---|---|---|---|---|
+| Worlds that gather again after a breakup | 0 of 32 | 29 of 32 | at least half | yes | |
+| Time gathered (%) | 0 | 14.1 ± 1.8 | 10–50 | yes | 20–68 |
+| Core share | 0.737 | 0.802 ± 0.003 | at most 0.02 lower | yes | 0.74–0.76 |
+| 99th-percentile seafloor age (Myr) | 239.1 | 222.9 ± 2.0 | at most 5 higher | yes | ≈ 180 |
+| Median plate speed (cm/yr) | 3.18 | 3.69 ± 0.05 (+16 %) | within 20 % | yes | ≈ 4 |
+| Clustering | 0.229 | 0.587 ± 0.011 | | | 0.66–0.69 |
+| Body share | 0.409 | 0.591 ± 0.012 | | | |
+| Mean seafloor age (Myr) | 56.1 | 59.5 ± 0.5 | | | 64 |
+| Plates | 22.8 | 20.8 ± 0.4 | | | |
+| Speed of continents (cm/yr) | 1.38 | 2.00 ± 0.03 | | | |
+| Trapped seas over 0.25 million km², total (million km²) | 2.3 | 1.6 | | | 1–12 |
+| Coast with trenches (%) | 48.3 | 48.3 | | | 14–19 |
+| Trenches (thousand km) | 108.7 | 93.0 | | | 62.8 |
 
-## 4. Does it still fit the current model?
+Cycle on the same worlds:
 
-- **Slab pull (R10, R25).** A slab pulls its own plate directly while it hangs from it. The record also
-  counts it from the moment it sinks, so for that time it acts twice. At 5 cm/yr a slab takes ≈ 15 Myr to
-  reach 660 km, and 15 of 300 Myr is about 5 % of a steady record. Both effects exist on Earth (Conrad &
-  Lithgow-Bertelloni 2002, *Science* 298:207). Not corrected.
-- **Dispersal flow (R24).** Both flows can pull fragments off an old supercontinent toward its girdle.
-  They are not the same effect: in the earlier 10 cm/yr model, switching the dispersal flow off raised time
-  assembled from 31 to 44 % and episodes over 600 Myr from 1 to 10 (24 seeds). Both stay.
-- **Plate speed.** The median speed does not rise (3.20 → 3.18 cm/yr), so the flow does not drive the
-  plates a second time on top of the random drive.
-- **Subduction starts (R25), plumes (R11), rifting, cratons (R30).** None reads the slab record or the flow.
-  Plates fall by 1.2, probably because continents are joined for more of the time.
-- **Step length.** Only measured in the earlier 10 cm/yr model: on 8 seeds the pull raised time assembled by 23 ± 4
-  points at 1 Myr steps, 19 ± 5 at 2 Myr and 23 ± 3 at 4 Myr. In the present model a unit test holds the
-  record equal at different step lengths.
+- **The starting supercontinent** ends after 154 Myr on average, between 100 and 220 Myr (19 worlds); before 162, between 40 and 280.
+- **The next one** follows after a median of 380 Myr. In 3 of the 19 worlds none comes within 2 Gyr.
+- **New gatherings:** 1.2 per Gyr, 113 Myr long on average, the longest 220 Myr.
+- **Distances between continents** change by 4.1 / 16.8 / 25.8° over 20 / 100 / 190 Myr. Earth: 3.9–6.0 / 14–18 / 20–25°. Before: 2.8 / 10.4 / 15.6° (16 other worlds).
 
-## 5. Choosing the strength
+### Step length
 
-The rule was written down before the runs: on 24 seeds used for nothing else (marl1–24), 3 Gyr, take the weakest of
-5, 6, 7, 8 and 9 cm/yr that meets every criterion and has 25–40 % of the time assembled. Then confirm it once
-on 32 other unused seeds, with no second choice.
+Two continents weld after exactly 70 Myr at steps of 1, 2, 5 and 10 Myr (unit test). Whole worlds, ochre1–8:
 
-| Strength (cm/yr) | Assembled (%) | Per Gyr | Episodes over 600 Myr | Worlds assembled half the time | Median gap (Myr) | Result |
-|---|---|---|---|---|---|---|
-| 0 (master) | 16.7 | 0.89 | 1 of 80 | 1 of 24 | 420 | |
-| 5 | 22.7 | 1.26 | 1 of 107 | 0 | 405 | too weak |
-| **6** | 26.7 | 1.35 | 4 of 113 | 2 | 535 | meets all |
-| 7 | 31.7 | 1.42 | 7 of 118 | 6 | 385 | fails: long episodes, half the time |
-| 8 | 37.4 | 1.53 | 7 of 126 | 4 | 470 | fails: the same |
-| 9 | 39.6 | 1.71 | 8 of 139 | 6 | 415 | fails: the same, and too often |
+| Step (Myr) | Clustering | Time gathered (%) | Gather again | Welds per world | p99 floor age (Myr) |
+|---|---|---|---|---|---|
+| 1 | **0.554 ± 0.010** | 11.6 ± 3.0 | 7 of 8 | 52.5 | 222 |
+| 2 (default) | 0.594 | 16.4 | 8 of 8 | 46.3 | 222 |
+| 5 | 0.604 ± 0.008 | 14.5 ± 2.4 | 7 of 8 | 45.4 | 225 |
+| 10 | 0.587 ± 0.009 | 15.3 ± 3.2 | 8 of 8 | 42.4 | 242 |
 
-**The window is narrow: only 6 of the five passed.** One step weaker gathers too little, and one step stronger keeps
-too many worlds assembled for too long.
-
-## 6. Results (32 unused seeds, travertine1–32, 3 Gyr)
-
-The criteria were written down before the runs. **One is missed: the median gap from the first breakup to the next assembly
-is 645 Myr, limit 600.** The limit was not relaxed and the strength not chosen again. The gap rests on
-20 worlds, and master's own median ran from 385 to 790 Myr over five sets of seeds.
-
-Seafloor, plates, land and speed are means over 400–3000 Myr. ± is the standard error of the paired difference to
-master. Master is the same build with the pull at 0. First breakup means the first time the largest landmass holds
-less than 65 % of the continents.
-
-| 32 worlds, 3 Gyr | Master | R28 | Difference | Limit | Met | Earth |
-|---|---|---|---|---|---|---|
-| Time assembled (%) | 14.0 | 25.9 | +11.9 ± 2.7 | above master by over 2 standard errors, at most 40 (target 25–40) | yes | 25–40 |
-| Assemblies per Gyr | 0.90 | 1.25 | | 0.59–1.67 (target from 1.0) | yes | 1.0–1.7 |
-| Spacings under 200 Myr | 5 % | 4 % | | ≤ 20 % | yes | none known |
-| Mean length of an episode (Myr) | 127 | 178 | | 100–250 | yes | 100–250 |
-| Episodes over 600 Myr | 0 of 106 | 6 of 140 (4.3 %) | | ≤ 5 % | yes | none |
-| Worlds assembled at least half the time | 0 | 2 | | ≤ a tenth | yes | |
-| First breakup, mean / median (Myr, 20 worlds) | 182 / 175 | 187 / 175 | | both 100–250 | yes | |
-| First breakups after 250 Myr | 3 of 20 | 5 of 20 | | ≤ a third | yes | |
-| Latest first breakup (Myr) | 330 | 290 | | none over 600 | yes | |
-| Assembled at 600–900 Myr, against 1500–3000 Myr (%, worlds that start assembled) | 8 / 11 | 24 / 29 | | at most 1.25 times, or within 2 standard errors | yes | |
-| **Median gap, first breakup to next assembly (Myr, 20 worlds)** | 385 | **645** (95 % range 465–860) | | 300–600 | **NO** | ≈ 430 |
-| Core share at 1 / 2 / 3 Gyr | 0.736 / 0.716 / 0.707 | 0.730 / 0.716 / 0.705 | −0.006 / 0.000 / −0.002 (± 0.004) | at most 0.015 lower, ≥ 0.70 | yes | 0.74–0.76 |
-| Thin share at 1 / 2 / 3 Gyr | 0.036 / 0.039 / 0.040 | 0.037 / 0.038 / 0.039 | +0.001 / 0.000 / −0.001 (± 0.001) | at most 0.002 higher, < 0.042 | yes | 0.04–0.05 |
-| 99th-percentile seafloor age (Myr) | 238.7 | 242.3 | +3.7 ± 1.8 | ≤ 245 | yes | ≈ 180 |
-| Mean seafloor age (Myr) | 54.1 | 56.1 | +2.0 ± 0.5 | > 50 | yes | 64 |
-| Plates, mean / highest | 24.2 / 38 | 23.0 / 37 | −1.2 ± 0.3 | at most +1 / < 40 | yes | |
-| Median plate speed (cm/yr) | 3.20 | 3.18 | −0.02 ± 0.04 | 3–5 | yes | ≈ 4 |
-| Land above 2 km (% of land) | 9.8 | 9.8 | 0.0 ± 0.3 | at most 1 lower | yes | ≈ 11 |
-| Roundness of dispersed continents (fatness) | 0.517 | 0.495 | −0.022 ± 0.007 | none set | | |
-
-**Starting supercontinents no longer come back at once.** 5 of 32 worlds are assembled at 600 Myr, against 2 on master.
-
-### What got worse or stays weak
-- **Some supercontinents last far too long.** The longest episodes are 1240 and 1100 Myr (master's longest is 500), and two
-  worlds are assembled 63 and 64 % of the time.
-- **The oldest seafloor gets older**, 238.7 → 242.3 Myr. The limit is 245 and Earth's value ≈ 180.
-- **Dispersed continents are less rounded**, 0.517 → 0.495.
+**One miss:** every difference had to stay within 3 standard errors, and clustering at 1 Myr steps is 4 below. With eight more worlds it is 0.030 ± 0.013
+lower, with 13 % more welds. The earlier model had a similar offset at 1 Myr, so the new welding rule is probably not the cause. Mean floor age
+rises with the step (55 to 73 Myr).
 
 ### Finished worlds (Standard)
 
-Measured before the merge of the landform outlets (engine 0.16.17), which changed only the terrain stages; both
-sides use the same terrain code. At 400 Myr on 40 seeds (the eight test seeds and basalt1–32), paired:
+At 400 Myr on 16 worlds (terraforge, alpha, kepler, beta, ochre101–112), terrain only, paired:
 
-| | Master | R28 | Difference |
-|---|---|---|---|
-| Highest peak (km) | 7.09 (5.5–9.8) | 7.28 (5.6–9.0) | +0.19 ± 0.17 |
-| Land above 2 km (% of land) | 6.5 | 6.9 | +0.4 ± 0.4 |
-| Coast 0–100 km (m) | 199 | 201 | +2 ± 5 |
-| Land (% of globe) | 25.3 | 25.6 | +0.4 ± 0.3 |
-
-No world passes 9 km; one did before (basalt15, 9.8 km).
-
-**R7**, no hard failures anywhere:
-
-| | Worlds | Master | R28 | Difference |
+| | Before | Now | Difference | Earth |
 |---|---|---|---|---|
-| 400 Myr | terraforge, alpha, kepler, beta | 0.864 | 0.866 | |
-| 2000 Myr | the same four and schist1–8 | 0.877 | 0.840 | −0.036 ± 0.025 |
-| 2000 Myr | schist1–8 alone (never used before) | 0.871 | 0.847 | −0.024 ± 0.029 |
+| Land (% of globe) | 25.1 (22–29) | 25.4 (19–30) | +0.3 ± 0.9 | 29 |
+| Land above 2 km (% of land) | 5.7 | 7.9 | +2.3 ± 0.7 | ≈ 11 |
+| Highest ground (km) | 4.7 (4.0–6.7) | 4.7 (4.2–5.5) | 0.0 ± 0.2 | |
 
-The drop at 2000 Myr is 1.5 standard errors. The scores that fall most are the climate shares (polar, tropical and temperate
-land) and high land. The polar score falls clearly (−0.19 ± 0.07), although the mean polar share hardly moves (17.6 →
-16.5 %): it scatters much more between worlds (standard deviation 2.6 → 9.0 points, from 4 to 33 %).
-
-**That follows from where the land lies.** The chance of a polar climate was measured by latitude and height on the 12 master
-worlds, and applied to the land of the 12 R28 worlds. This predicts their polar shares closely (correlation 0.98, scatter 7.5 points);
-the climate code is the same. The two worlds with the most polar land (terraforge and schist8) have 16–18 % of their land above 60° and
-26–28 % at 40–60°, and the two with the least (alpha and schist7) have 1–2 % above 60°. Land above
-2 km goes from 8.0 to 6.6 % (± 1.0) at that time, within its error, and the 32 worlds above show no change. No fault was found.
+**R7** on terraforge, alpha, kepler and beta, no hard failures: 0.871 at 400 Myr (earlier model 0.866) and 0.924 at 2000 Myr (0.827 with the earlier
+model, 0.887 before R28). The land share now varies more: kepler has 19–20 % of land.
 
 ## 7. `continent_shape` and `seafloor_age`
 
-Both pass; no test, limit or seed was changed. On the eight worlds of `continent_shape` supercontinents form 1.25 times per Gyr, and
-the core share is 0.741 / 0.722 / 0.719 at 1 / 2 / 3 Gyr. `seafloor_age` gives a 99th percentile of 239.5 Myr.
+`seafloor_age` passes: mean 60.8 Myr, 99th percentile 220.5 Myr, limit 245.
 
-**The pass of `continent_shape` is partly luck.** Random sets of eight worlds would pass the whole test 47 % of the time, against
-70 % on master. The sets were drawn from 64 worlds: the eight test seeds, travertine1–32 and the 24 marl worlds on which the
-strength was chosen. 19 of the 64 would miss one of the checks the test makes on terraforge alone, against 5 on master.
+**`continent_shape` fails one check, and neither the test nor a limit was changed.** On terraforge the largest landmass holds 75 % of the crust for 47.5 % of
+the time, limit 45 %. That is the old measure (§1), which joins continents over narrow necks. The other limits hold (table).
 
-## 8. History: the models this one replaced
-
-The first versions divided the slab pattern by the total amount and weighed its one-sided and two-sided parts equally
-(3.2 times less weight on the two-sided part than now). The strength was 10 cm/yr, then 11, and the record started full: first sized from
-the first step, then from Earth's floor renewal. Each time the averages met their criteria:
-
-| Model | Seeds | Assembled (%) | Per Gyr | Assembled at 600–900 Myr (%) | Median gap (Myr) | `continent_shape` |
-|---|---|---|---|---|---|---|
-| 10, first-step start | basalt | 25.2 | 1.34 | not measured | not measured | failed: kepler's core share 0.6499, limit 0.65 |
-| 11, first-step start | basalt | 32.6 | 1.67 | not measured | not measured | passed |
-| 11, steady start | dolomite | 30.5 | 1.55 | 66 | 275 | failed: terraforge assembled for 700 Myr, limit 600 |
-| 11, steady start | kestrel | 33.0 | 1.54 | 54 | 290 | |
-
-**Why they were replaced:** starting supercontinents broke up on time and then mostly came together again by about 600 Myr
-(16 of 32 kestrel worlds, 3 on master). Two of 64 worlds held one supercontinent for 1420 and 1830 Myr, and
-`continent_shape` failed.
-
-**Cause: the slabs of the first 300 Myr.** Tested on the 20 dolomite worlds that start assembled:
-
-| Change to the 11 cm/yr model | Assembled at 600–900 Myr (%) | Assembled at 600 Myr | Median gap (Myr) |
+| Eight test worlds, 3 Gyr | Old measure | New measure (§2) | Limit |
 |---|---|---|---|
-| None | 66 ± 6 | 18 of 20 | 275 |
-| No pull | 7 ± 4 | 1 | 580 |
-| Slab record wiped at 300 Myr | 12 ± 5 | 1 | 765 |
-| Pull only from 600 Myr on | 10 ± 5 | 1 | 645 |
-| Record fades over 150 Myr | 34 ± 6 | | 200 |
-| Flow grows with the amount of slab | 43 ± 8 | 13 | 340 |
-| One-sided (degree-1) part only | 49 ± 8 | 13 | 245 |
-| Two-sided (degree-2) part only | 10 ± 5 | 2 | 745 |
+| Assemblies per Gyr | 2.12 | 1.38 | 0.59–2.19 |
+| Spacings under 200 Myr | 1 of 48 | 2 of 29 | ≤ 20 % |
+| Time assembled, terraforge | **0.475** | 0.137 | < 0.45 |
+| Time assembled, all eight | 0.45–0.62 | 0.14–0.24 | (terraforge only) |
+| Longest, terraforge / all (Myr) | 280 / 640 | 210 / 250 | ≤ 600 (terraforge only) |
+| Lowest / mean fatness while dispersed, terraforge | 0.42 / 0.63 | same | > 0.30 / > 0.45 |
 
-There is only one landmass at the start, so its slabs lie to one side of the globe: the record's one-sided part
-points at the opposite ocean (cosine to the center of the continents ≈ −0.85 at 50–200 Myr). All fragments drifted
-there and met. Two simplifications made this too strong: the flow ignored how much slab there was, and it weighed the
-one-sided part too heavily. The 300 Myr fading time was not the cause; a shorter one brought the continents back sooner.
+Core share is 0.81 / 0.78 / 0.78 at 1 / 2 / 3 Gyr (limit 0.70).
 
-**From the first search** (engines 0.16.6 and 0.16.7, 8 seeds):
-- With the random mantle drive at 0.3, the flow lifted assemblies from 0.50 to 1.21 per Gyr, so it does gather continents.
-- Cutting the random drive slowed the plates from 2.85 to 2.33 cm/yr and aged the floor from 67 to 81 Myr, so it stays.
-- Starting with an empty record let the first trenches hold one supercontinent together for 800 Myr, because the flow did not
-  depend on the amount. Now that it does, few slabs pull weakly and the record can start empty.
+Proposed, for the owner to decide: take the assemblies, spacings, tenures and share of time from `GatheringCycle`, and keep every limit, the seeds and the other
+checks. With that change the test passes.
 
-## 9. Open
+**`extreme_settings` fails one check too:** `the_smallest_planet_takes_the_longest_steps` (0.3 Earth radii, 10 Myr steps, 60 Myr) finds 48 km of sediment on one cell, limit 40 km. This
+is the known fault that drops leftover sediment on one cell, which has its own change. Master breaks the same limit on all 12 seeds tried
+within 200 Myr, and passes the test because it stops at 60 Myr. R28 makes these piles about twice as thick there (median of the 12 worst 98 → 195 km). At default settings
+the thickest sediment is the same (13–15 km before, 13–18 km now, 10 worlds).
 
-- **The gap criterion is missed** (645 Myr, limit 600), on 20 worlds with a wide range (§6).
-- **A few supercontinents last over 1000 Myr**, and two of 32 worlds are assembled 63–64 % of the time (§6).
-- **The strength window is narrow** (§5), so a later change to the plates may need it chosen again.
-- **`continent_shape` passes partly by luck** (§7).
-- **A lone slab weakly pushes** beyond ≈ 108° (§3).
-- **The oldest floor**, at 242 Myr, is close to the limit of 245.
-- **Slabs are too evenly spread.** The slab pattern is weak because trenches ring most dispersed
-  continents, instead of one ocean as around the Pacific today.
-- **One flow.** R24's upwelling and this flow are separate terms of what is one convection field on Earth.
-- **Plate speed** is still about 20 % below Earth's.
+## 8. Open
+
+- **Continents are still less clustered than Earth's** over the last 540 Myr (0.59 against 0.66–0.69).
+- **Trenches still ring half of every coast.** On Earth it is 14–19 %. This belongs to the R25 follow-up.
+- **The overturn's speed is tuned**, and one convection field is still written as separate terms (upwelling, dispersal flow, overturn).
+- **A plate that splits during a collision** starts a new clock on the half that gets the new number.
+- **Trench length in the slab record** is the square root of the cell's area. No test tells that from the mean cell spacing.
+
+## 9. History
+
+The earlier models of this branch dragged plates toward the one-sided and two-sided parts of the slab pattern: normalized by the amount of slab at 10 and 11 cm/yr,
+then growing with that amount at 6 cm/yr. Each was tuned to the share of time in which the largest landmass held 75 % of the crust. Measured as in §2, the last one
+left clustering unchanged. Its notes, tables and tuning are in this file's history up to ffa8b3f. The reviews also corrected its text: the weight
+of the two-sided part, given as 2.7–4.4, depends on the lid and ranges from 1.4 to 4.9, and the false push beyond 108° was 40 % of the pull, not weak.
 
 ## 10. Commands
 
 ```
-cargo run -p terraforge-worldcore --release --example supercontinent_cycle            # 8 seeds × 3 Gyr
-CYCLE_TRACE=1 cargo run -p terraforge-worldcore --release --example supercontinent_cycle -- alpha 900 30  # prints the amount of slab and the flow under the continents in cm/yr
+cargo run -p terraforge-worldcore --release --example supercontinent_cycle            # 8 seeds × 3 Gyr, both measures
+CYCLE_TRACE=1 cargo run -p terraforge-worldcore --release --example supercontinent_cycle -- alpha 900 30  # overturn, body share and clustering over time
 PREVIEW_TERRAIN_ONLY=1 cargo run -p terraforge-worldcore --release --example preview -- out/<seed> <seed> standard
 ```
