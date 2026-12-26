@@ -176,6 +176,121 @@ pub fn shape_metrics(mesh: &SphereMesh, crust: &[u8]) -> ShapeMetrics {
     shape_metrics_by(mesh, |c| is_cont(crust[c]))
 }
 
+/// How closely the continental crust is gathered: the length of its mean position vector over
+/// that of one round continent of the same area. 1 for a single disk, 0 for crust spread
+/// evenly; today's Earth scores ≈ 0.5 and Pangaea 0.73–0.81.
+pub fn clustering(mesh: &SphereMesh, crust: &[u8]) -> f64 {
+    let (mut sum, mut area) = ([0.0; 3], 0.0);
+    for c in (0..mesh.len()).filter(|&c| is_cont(crust[c])) {
+        sum = math::add(sum, math::scale(mesh.points[c], mesh.area[c]));
+        area += mesh.area[c];
+    }
+    if area <= 0.0 {
+        return 0.0;
+    }
+    math::len(sum) / area / (1.0 - area / (4.0 * math::PI)).max(1e-9)
+}
+
+/// How far the continents are gathered into one supercontinent. Unlike
+/// [`ShapeMetrics::largest_share`] it does not count continents strung together by narrow necks.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Gathering {
+    /// Share of the continental crust in the largest body whose parts are joined over at least
+    /// four times `BODY_RIM_RAD` (≈ 500 km on Earth, with the cell between the rims).
+    pub body_share: f64,
+    /// [`clustering`] of the continental crust.
+    pub clustering: f64,
+}
+
+/// Width (radians) of the rim taken off the continents before looking for bodies: ≈ 225 km on
+/// Earth, two rings of the Draft mesh.
+const BODY_RIM_RAD: f64 = 0.0353;
+/// Values at which a supercontinent counts as gathered. In five published plate reconstructions
+/// Pangaea reaches a body share of 0.86–0.98 and a clustering of 0.73–0.81, today's Earth
+/// 0.50–0.76 and 0.50–0.52.
+pub const GATHERED: Gathering = Gathering {
+    body_share: 0.75,
+    clustering: 0.70,
+};
+/// Values below either of which a gathered supercontinent counts as broken up.
+pub const DISPERSED: Gathering = Gathering {
+    body_share: 0.65,
+    clustering: 0.65,
+};
+/// Gaps (Myr) shorter than this do not end a gathering.
+pub const GATHERING_GAP_MYR: f64 = 50.0;
+
+/// Measures how far the continental crust is gathered.
+pub fn gathering(mesh: &SphereMesh, crust: &[u8]) -> Gathering {
+    let is_land: Vec<bool> = crust.iter().map(|&code| is_cont(code)).collect();
+    let total: f64 = (0..mesh.len())
+        .filter(|&c| is_land[c])
+        .map(|c| mesh.area[c])
+        .sum();
+    if total <= 0.0 {
+        return Gathering::default();
+    }
+    let rings = (BODY_RIM_RAD / mesh.spacing).round().max(1.0) as u32;
+    let mut core = is_land.clone();
+    for _ in 0..rings {
+        core = (0..mesh.len())
+            .map(|c| core[c] && mesh.neighbors(c).iter().all(|&nb| core[nb as usize]))
+            .collect();
+    }
+    let (mut body, bodies) = graph::components(mesh, |c| core[c]);
+    for _ in 0..=rings {
+        body = (0..mesh.len())
+            .map(|c| {
+                if body[c] != u32::MAX || !is_land[c] {
+                    return body[c];
+                }
+                let beside = mesh.neighbors(c).iter().map(|&nb| body[nb as usize]);
+                beside.min().unwrap_or(u32::MAX)
+            })
+            .collect();
+    }
+    let mut area = vec![0.0; bodies.len()];
+    for (c, &own) in body.iter().enumerate() {
+        if own != u32::MAX {
+            area[own as usize] += mesh.area[c];
+        }
+    }
+    Gathering {
+        body_share: area.into_iter().fold(0.0, f64::max) / total,
+        clustering: clustering(mesh, crust),
+    }
+}
+
+/// Gatherings of the continents along a sampled timeline.
+#[derive(Clone, Debug, Default)]
+pub struct GatheringCycle {
+    episodes: Vec<(f64, f64)>,
+    open: bool,
+}
+
+impl GatheringCycle {
+    /// Records the state at `time_myr`, standing for the next `interval_myr`.
+    pub fn record(&mut self, time_myr: f64, interval_myr: f64, now: &Gathering) {
+        let reaches = |level: &Gathering| {
+            now.body_share >= level.body_share && now.clustering >= level.clustering
+        };
+        self.open = reaches(if self.open { &DISPERSED } else { &GATHERED });
+        if !self.open {
+            return;
+        }
+        let end = time_myr + interval_myr;
+        match self.episodes.last_mut() {
+            Some(last) if time_myr - last.1 < GATHERING_GAP_MYR => last.1 = end,
+            _ => self.episodes.push((time_myr, end)),
+        }
+    }
+
+    /// Start and end (Myr) of every gathering, gaps under [`GATHERING_GAP_MYR`] joined.
+    pub fn episodes(&self) -> &[(f64, f64)] {
+        &self.episodes
+    }
+}
+
 /// Largest-landmass share of the continental crust at which a supercontinent counts as
 /// assembled: about three quarters of the continental crust (Meert 2012).
 pub const ASSEMBLED_SHARE: f64 = 0.75;
@@ -266,5 +381,98 @@ impl SupercontinentCycle {
             dispersed_fatness_min: fatness.iter().copied().fold(f64::INFINITY, f64::min),
             dispersed_fatness_mean: fatness.iter().sum::<f64>() / fatness.len().max(1) as f64,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::CrustType;
+    use super::*;
+    use crate::config::{Quality, WorldConfig};
+    use crate::math::Vec3;
+    use crate::rng::Key;
+
+    fn draft_mesh() -> SphereMesh {
+        let cells = crate::mesh::cells_for_quality(Quality::Draft);
+        SphereMesh::build(cells, Key::from_seed("shape-tests"), 0.5, 1)
+    }
+
+    fn crust_where(mesh: &SphereMesh, is_land: impl Fn(Vec3) -> bool) -> Vec<u8> {
+        mesh.points
+            .iter()
+            .map(|&point| match is_land(point) {
+                true => CrustType::Continental as u8,
+                false => CrustType::Oceanic as u8,
+            })
+            .collect()
+    }
+
+    fn within(point: Vec3, longitude: f64, radius: f64) -> bool {
+        let center = [math::cos(longitude), math::sin(longitude), 0.0];
+        math::dot(point, center) > math::cos(radius)
+    }
+
+    #[test]
+    fn one_round_continent_is_fully_gathered_and_two_opposite_ones_are_not() {
+        let mesh = draft_mesh();
+        let one = gathering(&mesh, &crust_where(&mesh, |p| within(p, 0.0, 1.1)));
+        assert!((one.body_share - 1.0).abs() < 1e-9, "{one:?}");
+        assert!((one.clustering - 1.0).abs() < 0.01, "{one:?}");
+        let two = gathering(
+            &mesh,
+            &crust_where(&mesh, |p| within(p, 0.0, 0.8) || within(p, math::PI, 0.8)),
+        );
+        assert!((two.body_share - 0.5).abs() < 0.02, "{two:?}");
+        assert!(two.clustering < 0.02, "{two:?}");
+        assert_eq!(
+            gathering(&mesh, &crust_where(&mesh, |_| false)),
+            Gathering::default()
+        );
+    }
+
+    #[test]
+    fn a_narrow_neck_joins_a_landmass_but_not_a_body() {
+        let mesh = draft_mesh();
+        let joined_by = |neck_km: f64| {
+            let half = 0.5 * neck_km / WorldConfig::default().planet.radius_km();
+            let crust = crust_where(&mesh, |p| {
+                let between = p[2].abs() < half && p[0] > 0.0 && p[1] > 0.0;
+                within(p, 0.0, 0.5) || within(p, 1.5, 0.5) || between
+            });
+            let landmass = shape_metrics(&mesh, &crust).largest_share;
+            (landmass, gathering(&mesh, &crust).body_share)
+        };
+        let (landmass, body) = joined_by(300.0);
+        assert!(landmass > 0.99 && body < 0.6, "{landmass} {body}");
+        let (landmass, body) = joined_by(900.0);
+        assert!(landmass > 0.99 && body > 0.99, "{landmass} {body}");
+    }
+
+    #[test]
+    fn gatherings_need_both_measures_and_join_across_short_gaps() {
+        let mut cycle = GatheringCycle::default();
+        let whole = Gathering {
+            body_share: 0.9,
+            clustering: 0.75,
+        };
+        let string = Gathering {
+            clustering: 0.4,
+            ..whole
+        };
+        let loosening = Gathering {
+            clustering: 0.67,
+            ..whole
+        };
+        let swarm = Gathering {
+            body_share: 0.6,
+            ..whole
+        };
+        let timeline = [
+            string, loosening, whole, loosening, string, whole, swarm, swarm, swarm, whole,
+        ];
+        for (index, now) in timeline.iter().enumerate() {
+            cycle.record(20.0 * index as f64, 20.0, now);
+        }
+        assert_eq!(cycle.episodes(), [(40.0, 120.0), (180.0, 200.0)]);
     }
 }

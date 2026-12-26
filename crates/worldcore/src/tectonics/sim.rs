@@ -25,6 +25,7 @@ use crate::mesh::SphereMesh;
 use crate::noise;
 use crate::rng::Key;
 
+use super::shape;
 use super::volcanism::{self, Volc};
 use super::{
     Boundary, CONT_THICKNESS, CrustType, OCEAN_THICKNESS, PlateState, cm_per_yr_to_rad_per_myr,
@@ -34,8 +35,8 @@ use super::{
 /// Continental collision between two plates.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Contact {
-    /// Accumulated collision area (steradians, decaying).
-    pub area: f64,
+    /// How long the two continents have been pressed together (Myr); runs back while they part.
+    pub pressed_myr: f64,
     /// When the two plates' continents first met in this collision (Myr).
     pub since_myr: f64,
 }
@@ -164,72 +165,14 @@ pub struct SimState {
     /// a plate boundary or active margin); ordinary continental crust quiet for
     /// `CRATON_STABLE_MYR` becomes craton.
     pub stable_myr: Vec<f32>,
-    /// Where slabs have sunk into the mantle recently (`SlabRecord`), in the mantle frame.
-    pub slabs: SlabRecord,
-}
-
-/// Low-degree record of the slabs sinking into the mantle (mantle frame), each trench's
-/// subduction flux (convergence × length × slab buoyancy, ∝ √age) decaying as its slab sinks through
-/// the mantle over `SLAB_SINKING_MYR`. The weight of these slabs drives the large-scale mantle
-/// flow, which converges on them (Ricard et al. 1993; Lithgow-Bertelloni & Richards 1998), so
-/// continents drift toward the slab graveyards of past subduction (Gurnis 1988; Zhong et al.
-/// 2007). A timeline starts with an empty record: slabs spread evenly draw no flow.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct SlabRecord {
-    /// Flux-weighted sum of the trench positions.
-    pub dipole: Vec3,
-    /// Flux-weighted sum of `p pᵀ`: xx, yy, zz, xy, xz, yz.
-    pub second_moment: [f64; 6],
-}
-
-impl SlabRecord {
-    /// Slab in the record: area of old floor (steradians) that has sunk and not yet faded.
-    pub fn amount(&self) -> f64 {
-        self.second_moment[..3].iter().sum()
-    }
-
-    fn decay(&mut self, factor: f64) {
-        self.dipole = math::scale(self.dipole, factor);
-        for moment in &mut self.second_moment {
-            *moment *= factor;
-        }
-    }
-
-    fn add(&mut self, point: Vec3, flux: f64) {
-        let [x, y, z] = point;
-        self.dipole = math::add(self.dipole, math::scale(point, flux));
-        let products = [x * x, y * y, z * z, x * y, x * z, y * z];
-        for (moment, product) in self.second_moment.iter_mut().zip(products) {
-            *moment += flux * product;
-        }
-    }
-
-    fn merge(&mut self, other: &SlabRecord) {
-        self.dipole = math::add(self.dipole, other.dipole);
-        for (moment, extra) in self.second_moment.iter_mut().zip(other.second_moment) {
-            *moment += extra;
-        }
-    }
-
-    /// Surface flow toward the recorded slabs at `point`, in units of `MANTLE_FLOW_CM_PER_YR`: the
-    /// tangential gradient of the degree-1 and degree-2 parts of the record, which grows with
-    /// the amount of slab. A lone slab draws the surface at `sin θ (1 + DEGREE_2_RESPONSE cos θ)`,
-    /// which weakly pushes it away beyond ≈ 108° because higher degrees are left out. A ring of
-    /// slabs draws the surface onto the ring.
-    pub fn flow(&self, point: Vec3) -> Vec3 {
-        let [xx, yy, zz, xy, xz, yz] = self.second_moment;
-        let [x, y, z] = point;
-        let second = [
-            xx * x + xy * y + xz * z,
-            xy * x + yy * y + yz * z,
-            xz * x + yz * y + zz * z,
-        ];
-        let pull = math::scale(
-            math::add(self.dipole, math::scale(second, DEGREE_2_RESPONSE)),
-            1.0 / EARTH_SLAB_AMOUNT,
-        );
-        math::sub(pull, math::scale(point, math::dot(pull, point)))
-    }
+    /// Where slabs have sunk into the mantle recently (mantle frame): the sum of the trench
+    /// positions, weighted by the area of floor (steradians) that sank there and √age, fading
+    /// over `SLAB_SINKING_MYR`. Slabs spread evenly cancel; its direction is the side on which
+    /// more floor sank.
+    pub slab_dipole: Vec3,
+    /// One-sided overturn of the mantle (mantle frame): points at its downwelling, with its
+    /// strength (0…1) as length.
+    pub overturn: Vec3,
 }
 
 /// The subduction girdle of every connected landmass (`SimState::landmass_girdle`).
@@ -802,8 +745,6 @@ struct Cell {
     exhum: f32,
     upl: f32,
     stable_myr: f32,
-    /// Collision between (winner, loser) plates, if any.
-    collision: Option<(u16, u16)>,
     src: u32,
     /// Gap cell whose stratigraphy and volcanic record it takes from the previous step's
     /// state (itself when a gap persists, a neighbour when one fills it); `u32::MAX` if none.
@@ -1204,7 +1145,6 @@ impl SimState {
                     exhum: rf.exhum[s],
                     upl: rf.upl[s],
                     stable_myr: rf.stable_myr[s],
-                    collision: None,
                     src: s as u32,
                     fill: u32::MAX,
                 };
@@ -1242,7 +1182,6 @@ impl SimState {
                                 exhum: st.exhum[c],
                                 upl: st.upl[c],
                                 stable_myr: st.stable_myr[c],
-                                collision: None,
                                 src: u32::MAX,
                                 fill: u32::MAX,
                             }
@@ -1262,7 +1201,6 @@ impl SimState {
                                 exhum: st.exhum[c],
                                 upl: st.upl[c],
                                 stable_myr: 0.0,
-                                collision: None,
                                 src: u32::MAX,
                                 fill: u32::MAX,
                             }
@@ -1283,7 +1221,6 @@ impl SimState {
                                 exhum: st.exhum[c],
                                 upl: st.upl[c],
                                 stable_myr: st.stable_myr[c],
-                                collision: None,
                                 src: u32::MAX,
                                 fill: c as u32,
                             }
@@ -1307,7 +1244,6 @@ impl SimState {
                                     exhum: 0.0,
                                     upl: 0.0,
                                     stable_myr: 0.0,
-                                    collision: None,
                                     src: u32::MAX,
                                     fill: f as u32,
                                 },
@@ -1322,7 +1258,6 @@ impl SimState {
                                     exhum: 0.0,
                                     upl: 0.0,
                                     stable_myr: 0.0,
-                                    collision: None,
                                     src: u32::MAX,
                                     fill: u32::MAX,
                                 },
@@ -1348,7 +1283,7 @@ impl SimState {
                         }
                         let (wp, ws) = (found[wi].0, found[wi].1 as usize);
                         let mut cell = copy(wp, ws);
-                        for (i, &(lp, ls)) in found[..nf].iter().enumerate() {
+                        for (i, &(_, ls)) in found[..nf].iter().enumerate() {
                             let ls = ls as usize;
                             if i == wi || !is_cont(rf.crust[ls]) || !is_cont(rf.crust[ws]) {
                                 continue;
@@ -1357,7 +1292,6 @@ impl SimState {
                             cell.thick =
                                 (cell.thick + 0.012 * h as f32 * rf.thick[ls]).min(MAX_THICKNESS);
                             cell.crust = CrustType::Orogen as u8;
-                            cell.collision = Some((wp, lp));
                         }
                         cell
                     }
@@ -1416,16 +1350,6 @@ impl SimState {
                 s => self.reference.volc[s as usize],
             };
             self.src[c] = cell.src;
-            if let Some((a, b)) = cell.collision {
-                let since_myr = self.time_myr;
-                self.contact
-                    .entry((a.min(b), a.max(b)))
-                    .or_insert(Contact {
-                        area: 0.0,
-                        since_myr,
-                    })
-                    .area += mesh.area[c];
-            }
         }
     }
 
@@ -1973,7 +1897,7 @@ impl SimState {
         let mut coll = vec![[0.0; 3]; np];
         let mut suct = vec![[0.0; 3]; np];
         let mut trench = vec![0.0; np];
-        let mut sunk = SlabRecord::default();
+        let mut sunk = [0.0; 3];
         for c in 0..n {
             let a = self.plate[c] as usize;
             area[a] += mesh.area[c];
@@ -2012,10 +1936,8 @@ impl SimState {
                 slab[a] = math::add(slab[a], math::scale(t, pull));
                 trench[a] += math::sqrt(mesh.area[c]);
                 let convergence = self.convergence_across(mesh, c, math::normalize(nsum));
-                sunk.add(
-                    pc,
-                    convergence * dt * slab_weight(self.age[c]) * math::sqrt(mesh.area[c]),
-                );
+                let flux = convergence * slab_weight(self.age[c]) * math::sqrt(mesh.area[c]);
+                sunk = math::add(sunk, math::scale(pc, flux * dt));
             } else if kind == Boundary::Divergent as u8 {
             } else if is_cont(self.crust[c]) && nb_cont {
                 coll[a] = math::sub(coll[a], t);
@@ -2028,8 +1950,11 @@ impl SimState {
                 suct[a] = math::add(suct[a], math::scale(t, rollback));
             }
         }
-        self.slabs.decay(math::exp(-dt * mh / SLAB_SINKING_MYR));
-        self.slabs.merge(&sunk);
+        self.slab_dipole = math::add(
+            math::scale(self.slab_dipole, math::exp(-dt * mh / SLAB_SINKING_MYR)),
+            sunk,
+        );
+        self.update_overturn(dt * mh);
         let mut traction = vec![[0.0; 3]; np];
         for c in 0..n {
             let a = self.plate[c] as usize;
@@ -2040,15 +1965,18 @@ impl SimState {
                 ridge[a] = math::add(ridge[a], ridge_push_torque(mesh, self, c));
                 1.0
             };
-            let pull = math::cross(pc, self.slabs.flow(pc));
+            let pull = math::cross(pc, self.overturn);
             traction[a] = math::add(traction[a], math::scale(pull, coupling * mesh.area[c]));
         }
         let trench_resistance = TRENCH_RESISTANCE_KM / params.radius_km;
-        let (k_slab, k_ridge, k_coll, k_suct) =
-            (cm(K_SLAB_CM_YR) * mh, cm(1.5) * mh, cm(20.0), cm(1.0) * mh);
+        let (k_slab, k_ridge, k_coll, k_suct) = (
+            cm(K_SLAB_CM_YR) * mh,
+            cm(K_RIDGE_CM_YR) * mh,
+            cm(K_COLLISION_CM_YR),
+            cm(1.0) * mh,
+        );
         let dispersal = self.dispersal_flow(mesh, cm(DISPERSAL_CM_PER_YR) * mh);
-        let k_flow =
-            cm_per_yr_to_rad_per_myr(MANTLE_FLOW_CM_PER_YR, crate::config::EARTH_RADIUS_KM) * mh;
+        let k_flow = cm(OVERTURN_CM_PER_YR) * mh;
         let relax = 1.0 - math::exp(-dt / 8.0);
         let decay = math::exp(-dt / 35.0);
         let tau_d = 70.0;
@@ -2376,7 +2304,8 @@ impl SimState {
     fn track_supercontinent(&mut self, mesh: &SphereMesh, girdle: &LandmassGirdle, dt: f64) {
         let total: f64 = girdle.area.iter().sum();
         let supercontinent = (0..girdle.area.len())
-            .find(|&landmass| total > 0.0 && girdle.area[landmass] >= SUPERCONTINENT_SHARE * total);
+            .find(|&landmass| total > 0.0 && girdle.area[landmass] >= SUPERCONTINENT_SHARE * total)
+            .filter(|_| shape::clustering(mesh, &self.crust) >= SUPERCONTINENT_CLUSTERING);
         let target = match supercontinent {
             Some(landmass) => {
                 let mut center = [0.0; 3];
@@ -2396,6 +2325,27 @@ impl SimState {
         };
         let relax = 1.0 - math::exp(-dt / WARMING_MYR);
         self.upwelling += (target - self.upwelling) * relax;
+    }
+
+    /// Advances the one-sided overturn of the mantle by `dt` Myr (longer in a hotter, faster
+    /// mantle). Without a supercontinent it grows toward the side where more slabs sank and away
+    /// from the upwelling of the last supercontinent; under one it dies down.
+    fn update_overturn(&mut self, dt: f64) {
+        let target =
+            if self.supercontinent_since_myr.is_some() || math::len(self.slab_dipole) < 1e-9 {
+                [0.0; 3]
+            } else {
+                let toward = math::sub(
+                    math::normalize(self.slab_dipole),
+                    math::scale(self.upwelling_center, OVERTURN_REPULSION * self.upwelling),
+                );
+                math::scale(toward, 1.0 / math::len(toward).max(0.2))
+            };
+        let relax = 1.0 - math::exp(-dt / OVERTURN_GROWTH_MYR);
+        self.overturn = math::add(
+            self.overturn,
+            math::scale(math::sub(target, self.overturn), relax),
+        );
     }
 
     /// Per plate, the rotation (rad/Myr) that carries its continental crust away from the
@@ -2648,9 +2598,21 @@ impl SimState {
             }
         }
         self.plates[gone].alive = false;
-        self.contact
-            .retain(|k, _| k.0 as usize != gone && k.1 as usize != gone);
         let (gone, keep) = (gone as u16, keep as u16);
+        let contacts = std::mem::take(&mut self.contact);
+        for ((a, b), contact) in contacts {
+            let swap = |plate: u16| if plate == gone { keep } else { plate };
+            let (a, b) = (swap(a), swap(b));
+            if a != b {
+                self.contact
+                    .entry((a.min(b), a.max(b)))
+                    .and_modify(|other| {
+                        other.pressed_myr = other.pressed_myr.max(contact.pressed_myr);
+                        other.since_myr = other.since_myr.min(contact.since_myr);
+                    })
+                    .or_insert(contact);
+            }
+        }
         let moved: Vec<((u16, u16), SubductionZone)> = self
             .subduction_zones
             .iter()
@@ -2696,6 +2658,47 @@ impl SimState {
                 zone.beneath_ocean = false;
             }
         }
+    }
+
+    /// Advances the clock of every continental collision by `dt` Myr: forward while continents
+    /// press on each other across the boundary of two plates, back while they do not. Returns
+    /// the area of the cells along each such front.
+    fn track_collisions(&mut self, mesh: &SphereMesh, dt: f64) -> BTreeMap<(u16, u16), f64> {
+        let mut fronts: BTreeMap<(u16, u16), f64> = BTreeMap::new();
+        if self.boundary.len() != mesh.len() {
+            return fronts;
+        }
+        for c in 0..mesh.len() {
+            if self.boundary[c] != Boundary::Convergent as u8 || !is_cont(self.crust[c]) {
+                continue;
+            }
+            let own = self.plate[c];
+            let mut across: Vec<u16> = mesh
+                .neighbors(c)
+                .iter()
+                .filter(|&&nb| self.plate[nb as usize] != own && is_cont(self.crust[nb as usize]))
+                .map(|&nb| self.plate[nb as usize])
+                .collect();
+            across.sort_unstable();
+            across.dedup();
+            for other in across {
+                *fronts
+                    .entry((own.min(other), own.max(other)))
+                    .or_insert(0.0) += mesh.area[c];
+            }
+        }
+        for (pair, contact) in &mut self.contact {
+            let direction = if fronts.contains_key(pair) { 1.0 } else { -1.0 };
+            contact.pressed_myr += direction * dt;
+        }
+        self.contact.retain(|_, contact| contact.pressed_myr > 1e-9);
+        for &pair in fronts.keys() {
+            self.contact.entry(pair).or_insert(Contact {
+                pressed_myr: dt,
+                since_myr: self.time_myr,
+            });
+        }
+        fronts
     }
 
     /// Adds a plate, reusing the lowest dead plate id no cell still carries, so ids stay
@@ -2747,20 +2750,19 @@ impl SimState {
             }
         }
 
-        // Suturing: sustained continental collision merges the smaller plate into the larger.
-        let merge_area = 20.0 * sphere / mesh.len() as f64;
-        let ready: Vec<(u16, u16)> = self
-            .contact
-            .iter()
-            .filter(|(_, v)| v.area > merge_area)
-            .map(|(k, _)| *k)
+        // Suturing: a collision that has run its course merges the smaller plate into the larger.
+        let fronts = self.track_collisions(mesh, dt);
+        let ready: Vec<(u16, u16)> = fronts
+            .keys()
+            .copied()
+            .filter(|pair| self.contact[pair].pressed_myr > COLLISION_MYR - 1e-6)
             .collect();
         let spreading = self.spreading_between(mesh, &ready);
         for (a, b) in ready {
-            let (contact, met_myr) = self
-                .contact
-                .get(&(a, b))
-                .map_or((0.0, self.time_myr), |v| (v.area, v.since_myr));
+            let Some(met_myr) = self.contact.get(&(a, b)).map(|contact| contact.since_myr) else {
+                continue;
+            };
+            let front_area = fronts[&(a, b)];
             let spreading_area = spreading.get(&(a, b)).copied().unwrap_or(0.0);
             let (a, b) = (a as usize, b as usize);
             if !self.plates[a].alive || !self.plates[b].alive {
@@ -2770,7 +2772,7 @@ impl SimState {
             // Plates still spreading apart along more of their shared boundary than they
             // collide on do not weld: the far end of a scissor-opening rift buckles into a
             // fold belt (the Pyrenees as Biscay opened) while the rift keeps opening.
-            if spreading_area > contact {
+            if spreading_area > front_area {
                 continue;
             }
             let (keep, gone) = if stats.area[a] >= stats.area[b] {
@@ -2841,10 +2843,6 @@ impl SimState {
             });
             changed = true;
         }
-        for v in self.contact.values_mut() {
-            v.area *= 0.85;
-        }
-        self.contact.retain(|_, v| v.area > 1e-9);
 
         // Rifting: large continental plates break up after a randomised incubation
         // (supercontinent instability); big oceanic plates split when plates are scarce.
@@ -3772,6 +3770,10 @@ const ROLLBACK_GAIN: f64 = 1.0;
 /// Share of the continental crust a connected landmass must hold for the mantle under it to
 /// drive dispersal of the whole assembly (the cadence measure's breakup level).
 const SUPERCONTINENT_SHARE: f64 = 0.65;
+/// How closely the continents must be gathered (`shape::clustering`) for that. Tuned, between today's
+/// Earth (≈ 0.52) and Pangaea (0.73–0.81): a chain of continents strung around a trapped sea does
+/// not count.
+const SUPERCONTINENT_CLUSTERING: f64 = 0.55;
 /// Speed (cm/yr) of the dispersal flow 90° from the upwelling of a warmed supercontinent
 /// fully ringed by subduction: trenches retreat ≈ 1–4 cm/yr (Schellart et al. 2008), and
 /// Pangaea's fragments first drifted apart at ≈ 1–3 cm/yr.
@@ -3892,25 +3894,30 @@ const TRENCH_RESISTANCE_KM: f64 = 400.0;
 /// to the mantle beneath them, both to the drag at rest and to its large-scale flow. Deep roots
 /// raise basal tractions ≈ 2–5× (Conrad & Lithgow-Bertelloni 2006).
 const KEEL_DRAG: f64 = 1.5;
-/// Time (Myr) over which a slab's pull on the large-scale mantle flow fades by a factor e; shorter
-/// in a hotter mantle, which is less stiff. A modeling choice: the oldest slabs still seen in the
-/// mantle sank ≈ 300 Myr ago (van der Meer et al. 2018), which bounds how long they last but
-/// not how their pull fades.
+/// Time (Myr) over which sunken slabs lose their say in which side of the mantle sinks; shorter
+/// in a hotter mantle. The oldest slabs still seen in the mantle sank ≈ 300 Myr ago (van der
+/// Meer et al. 2018).
 const SLAB_SINKING_MYR: f64 = 300.0;
-/// Area (steradians) of old floor that sinks in one sinking time on Earth, at 3.4 km² a year
-/// (Rowley 2002).
-const EARTH_SLAB_AMOUNT: f64 =
-    3.4e6 * SLAB_SINKING_MYR / (crate::config::EARTH_RADIUS_KM * crate::config::EARTH_RADIUS_KM);
-/// How much stronger the surface flow answers the degree-2 part of the slab load than the
-/// degree-1 part (weights of `(M x)` and `D`): Stokes flow in a spherical shell with free-slip
-/// top and base, slabs spread over its depth, a lower mantle 50 times stiffer than the upper
-/// and a stiff lid. Other viscosity profiles give 2.7–4.4.
-const DEGREE_2_RESPONSE: f64 = 3.2;
-/// Speed (cm/yr) of the large-scale mantle flow 90° from a lone slab as large as
-/// `EARTH_SLAB_AMOUNT`, on Earth's size and heat. The model's slabs lie all around the globe,
-/// which leaves much less under its continents. Chosen so that supercontinents form as often,
-/// and last as large a share of the time, as on Earth.
-pub const MANTLE_FLOW_CM_PER_YR: f64 = 6.0;
+/// Speed (cm/yr) of the mantle's one-sided overturn 90° from its downwelling. Tuned (4 gathers the
+/// continents for too little of the time); Earth's plates move at a median of ≈ 4 (Zahirovic et
+/// al. 2015).
+const OVERTURN_CM_PER_YR: f64 = 5.0;
+/// Time (Myr) over which the overturn grows and dies down. A slab sinks through the lower mantle at
+/// 12 ± 3 mm/yr, in ≈ 180 Myr (van der Meer et al. 2010), so its flow builds up over about half that.
+const OVERTURN_GROWTH_MYR: f64 = 100.0;
+/// Weight of the last supercontinent's upwelling against the slabs in choosing where the mantle
+/// sinks next. A modeling choice: a fully warmed upwelling outweighs the slabs.
+const OVERTURN_REPULSION: f64 = 2.0;
+/// Push of a mature ridge (cm/yr), on Earth ≈ 3·10¹² N per meter of boundary (Parsons & Richter
+/// 1980).
+const K_RIDGE_CM_YR: f64 = 1.5;
+/// Resistance of a continental collision (cm/yr). Raising the Himalaya and Tibet holds India back
+/// with 5–6·10¹² N/m (Copley et al. 2010), 1.8 times the push of a mature ridge.
+const K_COLLISION_CM_YR: f64 = 2.75;
+/// How long continents press on each other before their plates weld into one (Myr): collision
+/// belts take 50–85 Myr from first contact to collapse, and India still closes on Asia ≈ 50 Myr
+/// after they met.
+const COLLISION_MYR: f64 = 70.0;
 
 /// Age (Myr) by which oceanic lithosphere has cooled through its full plate thickness, so
 /// its ridge push stops growing (the plate model flattens at ≈ 80 Myr).
@@ -4695,68 +4702,6 @@ mod tests {
         assert!(stretched > trench.len(), "{stretched} cells stretched");
     }
 
-    #[test]
-    fn mantle_flow_converges_on_the_recorded_slabs() {
-        let at_colatitude = |theta: f64| [math::sin(theta), 0.0, math::cos(theta)];
-        let lone_slab = |point: Vec3| {
-            let mut lone = SlabRecord::default();
-            lone.add(point, 2.0 * EARTH_SLAB_AMOUNT);
-            lone
-        };
-        let lone = lone_slab([0.0, 0.0, 1.0]);
-        assert!((EARTH_SLAB_AMOUNT - 25.13).abs() < 0.01);
-        for theta in [0.3, 1.0, math::FRAC_PI_2, 2.5] {
-            let flow = lone.flow(at_colatitude(theta));
-            let expected = 2.0 * math::sin(theta) * (1.0 + 3.2 * math::cos(theta));
-            assert!(
-                (math::len(flow) - expected.abs()).abs() < 1e-9,
-                "lone slab at colatitude {theta}: {flow:?}"
-            );
-            assert_eq!(flow[2] > 0.0, expected > 0.0, "direction at {theta}");
-        }
-
-        let slab = math::normalize([1.0, 2.0, 3.0]);
-        let oblique = lone_slab(slab);
-        for point in [
-            [1.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0],
-            math::normalize([-1.0, 1.0, -0.5]),
-        ] {
-            let cos = math::dot(slab, point);
-            let toward = math::sub(slab, math::scale(point, cos));
-            let expected = math::scale(toward, 2.0 * (1.0 + 3.2 * cos));
-            let error = math::sub(oblique.flow(point), expected);
-            assert!(
-                math::len(error) < 1e-9,
-                "off-axis slab at {point:?}: {error:?}"
-            );
-        }
-
-        let mut ring = SlabRecord::default();
-        for step in 0..72 {
-            let longitude = f64::from(step) * math::PI / 36.0;
-            ring.add([math::cos(longitude), math::sin(longitude), 0.0], 1.0);
-        }
-        assert!(math::len(ring.dipole) < 1e-9);
-        assert!(math::len(ring.flow([1.0, 0.0, 0.0])) < 1e-9);
-        let north = ring.flow(at_colatitude(0.6));
-        let south = ring.flow(at_colatitude(math::PI - 0.6));
-        assert!(north[2] < 0.0 && south[2] > 0.0, "{north:?} {south:?}");
-
-        let mesh = draft_mesh();
-        let mut everywhere = SlabRecord::default();
-        for c in 0..mesh.len() {
-            everywhere.add(
-                mesh.points[c],
-                mesh.area[c] * EARTH_SLAB_AMOUNT / (4.0 * math::PI),
-            );
-        }
-        let strongest = (0..mesh.len())
-            .map(|c| math::len(everywhere.flow(mesh.points[c])))
-            .fold(0.0, f64::max);
-        assert!(strongest < 0.02, "uniform slabs draw no flow: {strongest}");
-    }
-
     /// Records the slabs of `myr` at the trenches of `st`, whose plates keep their speeds.
     fn record_slabs_for(mesh: &SphereMesh, st: &mut SimState, dt: f64, myr: f64) {
         let params = params_with_step(dt);
@@ -4780,17 +4725,17 @@ mod tests {
             }
             let (side, _) = convergence(&mesh, &st, &params_with_step(2.0));
             record_slabs_for(&mesh, &mut st, 2.0, 2.0);
-            (st.slabs, side)
+            (st.slab_dipole, side)
         };
         let (slow, side) = record(3.0, 80.0);
-        let [x, y, z] = math::scale(slow.dipole, 1.0 / slow.amount());
-        assert!(y * side > 0.7, "slabs lie at the trench: {x} {y} {z}");
+        let [x, y, z] = math::normalize(slow);
+        assert!(y * side > 0.99, "slabs lie at the trench: {x} {y} {z}");
         assert!(x.abs() < 0.05 && z.abs() < 0.05, "{x} {y} {z}");
 
         let (fast, _) = record(6.0, 80.0);
-        assert!((fast.amount() / slow.amount() - 2.0).abs() < 0.05);
+        assert!((math::len(fast) / math::len(slow) - 2.0).abs() < 0.05);
         let (young, _) = record(3.0, 20.0);
-        assert!((young.amount() / slow.amount() - 0.5).abs() < 0.05);
+        assert!((math::len(young) / math::len(slow) - 0.5).abs() < 0.05);
     }
 
     #[test]
@@ -4798,14 +4743,15 @@ mod tests {
         let mesh = draft_mesh();
         let recorded = |st: &mut SimState, dt: f64| {
             record_slabs_for(&mesh, st, dt, dt);
-            st.slabs.amount()
+            math::len(st.slab_dipole)
         };
-        // The half ring that closes about a pole on the ring sweeps ∫ ω sin θ dθ = 2 ω, of
-        // which the cells on the sinking side of a straight boundary count some 0.7.
+        // The half ring that closes about a pole on the ring sinks ∫ ω sin θ · sin θ dθ = π ω / 2
+        // toward its middle, of which the cells on the sinking side of a straight boundary
+        // count some 0.7.
         let speed = cm_per_yr_to_rad_per_myr(5.0, params_with_step(2.0).radius_km);
         for dt in [1.0, 2.0] {
             let gained = recorded(&mut ocean_ocean_subduction(&mesh, 5.0), dt);
-            let swept = 2.0 * speed * dt;
+            let swept = math::FRAC_PI_2 * speed * dt;
             assert!(
                 (0.6..0.8).contains(&(gained / swept)),
                 "{gained} against {swept}"
@@ -4851,7 +4797,7 @@ mod tests {
             for &(dt, myr) in steps {
                 record_slabs_for(&mesh, &mut st, dt, myr);
             }
-            math::len(st.slabs.dipole)
+            math::len(st.slab_dipole)
         };
         let expected = record(&[(1.0, 200.0)]);
         assert!(expected > 0.0);
@@ -4874,7 +4820,7 @@ mod tests {
         for heat in [0.5, 1.0, 3.0] {
             let mut st = ocean_ocean_subduction(&mesh, 5.0);
             st.boundary.fill(Boundary::None as u8);
-            st.slabs.add([0.0, 0.0, 1.0], 1.0);
+            st.slab_dipole = [0.0, 0.0, 1.0];
             let params = SimParams {
                 mantle_heat: heat,
                 ..params_with_step(2.0)
@@ -4882,7 +4828,7 @@ mod tests {
             for step in 0..150 {
                 st.update_kinematics(&mesh, &params, Key::from_seed("fade").child(step));
             }
-            let left = st.slabs.amount();
+            let left = st.slab_dipole[2];
             assert!(
                 (left / math::exp(-heat) - 1.0).abs() < 1e-6,
                 "{left} at heat {heat}"
@@ -4890,13 +4836,90 @@ mod tests {
         }
     }
 
-    /// Extra speed (cm/yr) toward a slab graveyard at the north pole of a plate around the
-    /// x axis that carries a continent where `is_land` says.
-    fn drift_to_graveyard(mesh: &SphereMesh, is_land: impl Fn(Vec3) -> bool) -> f64 {
-        drift_of_cap(mesh, 0.7, false, &params_with_step(2.0), is_land)
+    #[test]
+    fn the_overturn_grows_toward_the_side_where_more_slabs_sank() {
+        let mesh = draft_mesh();
+        let after = |dt: f64, heat: f64, change: &dyn Fn(&mut SimState)| {
+            let mut st = two_plate_ocean(&mesh, 0.0, 0.0);
+            st.boundary.fill(Boundary::None as u8);
+            change(&mut st);
+            let params = SimParams {
+                mantle_heat: heat,
+                ..params_with_step(dt)
+            };
+            for step in 0..(100.0 / dt) as u64 {
+                st.slab_dipole = [0.0, 0.0, 0.01];
+                st.update_kinematics(&mesh, &params, Key::from_seed("overturn").child(step));
+            }
+            st.overturn
+        };
+        for dt in [1.0, 2.0, 5.0, 10.0] {
+            let [x, y, z] = after(dt, 1.0, &|_| {});
+            assert!(x.abs() + y.abs() < 1e-9);
+            assert!((z - (1.0 - math::exp(-1.0))).abs() < 1e-3, "{z} at {dt}");
+        }
+        let hot = after(2.0, 2.0, &|_| {})[2];
+        assert!((hot - (1.0 - math::exp(-2.0))).abs() < 1e-3, "{hot}");
+
+        let under_supercontinent = after(2.0, 1.0, &|st| {
+            st.supercontinent_since_myr = Some(0.0);
+            st.overturn = [0.0, 1.0, 0.0];
+        });
+        assert!((under_supercontinent[1] - math::exp(-1.0)).abs() < 1e-3);
+        assert_eq!(under_supercontinent[2], 0.0);
+
+        let beside_upwelling = after(2.0, 1.0, &|st| {
+            st.upwelling_center = math::normalize([1.0, 0.0, 1.0]);
+            st.upwelling = 1.0;
+        });
+        assert!(beside_upwelling[0] < -0.3 && beside_upwelling[2] < 0.0);
     }
 
-    /// `drift_to_graveyard` of a plate with the given angular radius, `ringed` by trenches or not.
+    #[test]
+    fn only_closely_gathered_continents_turn_the_mantle_over() {
+        let mesh = draft_mesh();
+        let assembled = |is_land: &dyn Fn(Vec3) -> bool| {
+            let mut st = two_plate_ocean(&mesh, 0.0, 0.0);
+            for c in 0..mesh.len() {
+                if is_land(mesh.points[c]) {
+                    st.crust[c] = CrustType::Continental as u8;
+                }
+            }
+            let radius_km = params_with_step(2.0).radius_km;
+            let girdle = st.landmass_girdle(&mesh, radius_km);
+            st.track_supercontinent(&mesh, &girdle, 2.0);
+            st.supercontinent_since_myr.is_some()
+        };
+        assert!(assembled(&|point| point[2] > 0.3));
+        assert!(!assembled(&|point| point[2].abs() < 0.3));
+    }
+
+    #[test]
+    fn the_slab_record_and_the_overturn_survive_a_full_step() {
+        let mesh = draft_mesh();
+        let params = params_with_step(2.0);
+        let key = Key::from_seed("survival");
+        let config = crate::config::WorldConfig::default();
+        let mut st = super::super::init::initial_state(&config, &mesh, key);
+        st.supercontinent_since_myr = None;
+        st.slab_dipole = [0.0, 0.0, 50.0];
+        st.overturn = [0.0, 0.0, 1.0];
+        let steps = 2 * RESAMPLE_EVERY;
+        for _ in 0..steps {
+            st.step(&mesh, &params, key);
+        }
+        let faded = math::exp(-2.0 * f64::from(steps) / 300.0);
+        assert!(
+            (st.slab_dipole[2] / 50.0 - faded).abs() < 0.05,
+            "{:?}",
+            st.slab_dipole
+        );
+        assert!(st.overturn[2] > 0.8, "{:?}", st.overturn);
+    }
+
+    /// Speed (cm/yr) at which a full overturn sinking under the north pole carries a plate of
+    /// the given angular radius around the x axis, ringed by trenches or not, that carries a
+    /// continent where `is_land` says.
     fn drift_of_cap(
         mesh: &SphereMesh,
         angular_radius: f64,
@@ -4904,7 +4927,7 @@ mod tests {
         params: &SimParams,
         is_land: impl Fn(Vec3) -> bool,
     ) -> f64 {
-        let velocity_with = |slabs: SlabRecord| {
+        let velocity_with = |overturn: Vec3| {
             let mut st = two_plate_ocean(mesh, 0.0, 0.0);
             for c in 0..mesh.len() {
                 let inside = mesh.points[c][0] > math::cos(angular_radius);
@@ -4925,22 +4948,18 @@ mod tests {
                 }
             }
             for step in 0..30 {
-                st.slabs = slabs;
+                st.slab_dipole = overturn;
+                st.overturn = overturn;
                 st.update_kinematics(mesh, params, Key::from_seed("drift").child(step));
             }
             st.plates[1].velocity([1.0, 0.0, 0.0])
         };
-        let mut graveyard = SlabRecord::default();
-        graveyard.add([0.0, 0.0, 1.0], EARTH_SLAB_AMOUNT);
-        let extra = math::sub(
-            velocity_with(graveyard),
-            velocity_with(SlabRecord::default()),
-        );
+        let extra = math::sub(velocity_with([0.0, 0.0, 1.0]), velocity_with([0.0; 3]));
         rad_per_myr_to_cm_per_yr(extra[2], params.radius_km)
     }
 
     #[test]
-    fn plates_drift_toward_the_slab_graveyard_at_the_speed_of_the_flow() {
+    fn a_full_overturn_carries_plates_at_five_cm_per_yr() {
         let mesh = draft_mesh();
         for (heat, radius) in [(1.0, 1.0), (0.5, 1.0), (3.0, 1.0), (1.0, 0.5), (1.0, 1.25)] {
             let earth = params_with_step(2.0);
@@ -4950,9 +4969,8 @@ mod tests {
                 ..earth
             };
             let drift = drift_of_cap(&mesh, 0.7, false, &params, |_| false);
-            // Mean flow over a cap of 0.7 rad that turns as one plate, after a step of fading.
-            let expected = MANTLE_FLOW_CM_PER_YR * heat * radius * (1.0 + math::cos(0.7)) / 2.0
-                * math::exp(-2.0 * heat / SLAB_SINKING_MYR);
+            // Mean flow over a cap of 0.7 rad that turns as one plate.
+            let expected = 5.0 * heat * (1.0 + math::cos(0.7)) / 2.0;
             assert!(
                 (drift / expected - 1.0).abs() < 0.005,
                 "{drift} against {expected} cm/yr at heat {heat} and {radius} Earth radii"
@@ -4961,10 +4979,11 @@ mod tests {
     }
 
     #[test]
-    fn trenches_and_a_small_base_slow_the_drift_toward_the_graveyard() {
+    fn trenches_and_a_small_base_slow_the_overturns_drift() {
         let mesh = draft_mesh();
-        let free = drift_of_cap(&mesh, 0.7, false, &params_with_step(2.0), |_| false);
-        let ringed = drift_of_cap(&mesh, 0.7, true, &params_with_step(2.0), |_| false);
+        let params = params_with_step(2.0);
+        let free = drift_of_cap(&mesh, 0.7, false, &params, |_| false);
+        let ringed = drift_of_cap(&mesh, 0.7, true, &params, |_| false);
         let base = 2.0 * math::PI * (1.0 - math::cos(0.7));
         let trench = 2.0 * math::PI * math::sin(0.7) * TRENCH_RESISTANCE_KM / 6371.0;
         let expected = base / (base + trench);
@@ -4973,29 +4992,133 @@ mod tests {
             "{ringed} against {free} cm/yr, expected a share of {expected}"
         );
 
-        let small = drift_of_cap(&mesh, 0.15, false, &params_with_step(2.0), |_| false);
+        let small = drift_of_cap(&mesh, 0.15, false, &params, |_| false);
         let small_base = 2.0 * math::PI * (1.0 - math::cos(0.15));
         assert!(
-            (small / MANTLE_FLOW_CM_PER_YR - small_base / 0.25).abs() < 0.03,
+            (small / OVERTURN_CM_PER_YR - small_base / 0.25).abs() < 0.03,
             "{small} cm/yr"
         );
     }
 
     #[test]
-    fn mantle_flow_drags_continents_harder_than_ocean_floor() {
+    fn the_overturn_drags_continents_harder_than_ocean_floor() {
         let mesh = draft_mesh();
-        let floor = drift_of_cap(&mesh, 0.15, false, &params_with_step(2.0), |_| false);
-        let continent = drift_of_cap(&mesh, 0.15, false, &params_with_step(2.0), |_| true);
+        let params = params_with_step(2.0);
+        let floor = drift_of_cap(&mesh, 0.15, false, &params, |_| false);
+        let continent = drift_of_cap(&mesh, 0.15, false, &params, |_| true);
         assert!(
             (continent / floor - 2.5).abs() < 0.05,
             "{continent} against {floor} cm/yr"
         );
-        let near_slabs = drift_to_graveyard(&mesh, |point| point[2] > 0.0);
-        let far_from_slabs = drift_to_graveyard(&mesh, |point| point[2] < 0.0);
-        assert!(
-            near_slabs > far_from_slabs + 0.5,
-            "{near_slabs} {far_from_slabs} cm/yr"
-        );
+    }
+
+    #[test]
+    fn only_ocean_floor_pushes_away_from_a_ridge() {
+        let mesh = draft_mesh();
+        let speed_with = |crust: CrustType, graded: bool| {
+            let mut st = two_plate_ocean(&mesh, 0.0, 0.0);
+            st.crust.fill(crust as u8);
+            st.boundary.fill(Boundary::None as u8);
+            for c in 0..mesh.len() {
+                let distance = if graded {
+                    0.5 * (1.0 + mesh.points[c][0])
+                } else {
+                    0.5
+                };
+                st.age[c] = 80.0 * distance as f32;
+            }
+            for step in 0..30 {
+                st.update_kinematics(
+                    &mesh,
+                    &params_with_step(2.0),
+                    Key::from_seed("push").child(step),
+                );
+            }
+            st.plates[1].w
+        };
+        let gain = |crust| math::len(math::sub(speed_with(crust, true), speed_with(crust, false)));
+        assert_eq!(gain(CrustType::Continental), 0.0);
+        let push_cm = rad_per_myr_to_cm_per_yr(gain(CrustType::Oceanic), 6371.0);
+        assert!(push_cm > 0.3, "ocean floor is pushed at {push_cm} cm/yr");
+    }
+
+    /// Two continental hemispheres that close along half of their boundary at `speed_cm_yr`.
+    fn colliding_continents(mesh: &SphereMesh, speed_cm_yr: f64) -> SimState {
+        let mut st = two_plate_ocean(mesh, 0.0, speed_cm_yr);
+        st.crust.fill(CrustType::Continental as u8);
+        st.contact.clear();
+        st
+    }
+
+    #[test]
+    fn a_collision_welds_after_the_same_time_at_any_step() {
+        let mesh = draft_mesh();
+        for dt in [1.0, 2.0, 5.0, 10.0] {
+            for speed_cm_yr in [1.0, 5.0] {
+                let mut st = colliding_continents(&mesh, speed_cm_yr);
+                let params = params_with_step(dt);
+                st.boundary = classify_boundaries(&mesh, &st, params.radius_km).kind;
+                for kind in &mut st.boundary {
+                    if *kind == Boundary::Divergent as u8 {
+                        *kind = Boundary::Transform as u8;
+                    }
+                }
+                let girdle = st.landmass_girdle(&mesh, params.radius_km);
+                let mut pressed = 0.0;
+                while !st
+                    .events
+                    .iter()
+                    .any(|event| event.kind == EventKind::Suture)
+                {
+                    assert!(pressed < 100.0, "never welds at {dt} Myr steps");
+                    st.plate_events(&mesh, &params, Key::from_seed("weld"), &girdle);
+                    pressed += dt;
+                }
+                assert!((pressed - 70.0).abs() < 1e-6, "{pressed} at {dt} Myr steps");
+            }
+        }
+    }
+
+    #[test]
+    fn a_collision_that_stops_runs_its_clock_back() {
+        let mesh = draft_mesh();
+        let mut st = colliding_continents(&mesh, 5.0);
+        st.time_myr = 100.0;
+        st.boundary = classify_boundaries(&mesh, &st, params_with_step(2.0).radius_km).kind;
+        for _ in 0..10 {
+            st.track_collisions(&mesh, 2.0);
+        }
+        st.boundary.fill(Boundary::None as u8);
+        for _ in 0..5 {
+            st.track_collisions(&mesh, 2.0);
+        }
+        let contact = st.contact[&(0, 1)];
+        assert!((contact.pressed_myr - 10.0).abs() < 1e-9, "{contact:?}");
+        assert_eq!(contact.since_myr, 100.0);
+        for _ in 0..5 {
+            st.track_collisions(&mesh, 2.0);
+        }
+        assert!(st.contact.is_empty());
+    }
+
+    #[test]
+    fn a_collision_goes_on_when_one_of_its_plates_joins_a_third() {
+        let mesh = draft_mesh();
+        let mut st = two_plate_ocean(&mesh, 0.0, 0.0);
+        let contact = |pressed_myr: f64, since_myr: f64| Contact {
+            pressed_myr,
+            since_myr,
+        };
+        st.contact = BTreeMap::from([
+            ((0, 1), contact(60.0, 0.0)),
+            ((0, 2), contact(10.0, 50.0)),
+            ((1, 2), contact(30.0, 30.0)),
+            ((1, 3), contact(5.0, 55.0)),
+        ]);
+        st.merge_plate(1, 0);
+        let expected =
+            BTreeMap::from([((0, 2), contact(30.0, 30.0)), ((0, 3), contact(5.0, 55.0))]);
+        assert_eq!(st.contact, expected);
     }
 
     #[test]
