@@ -144,3 +144,25 @@ fn a_warm_planet_without_an_ocean_has_many_small_lakes() {
         }
     }
 }
+
+/// A small sea fills with sediment without growing heaps: sediment used to stand up to
+/// 127 km high where the sea had no room for it.
+#[test]
+fn small_oceans_and_high_gravity_grow_no_sediment_heaps() {
+    for (ocean_fraction, gravity) in [(0.2, None), (0.4, None), (0.3, Some(20.0))] {
+        let config = config("juniper", |c| {
+            c.planet.ocean_fraction = ocean_fraction;
+            c.planet.gravity_override = gravity;
+        });
+        let mut history = History::new(&config);
+        for myr in [40.0, 80.0, 120.0] {
+            history.run(0, myr, &Ctx::silent()).unwrap();
+            let state = &history.branches[0].head;
+            let thickest = state.sed.iter().copied().fold(0.0, f32::max);
+            let highest = state.surf.iter().copied().fold(f32::MIN, f32::max) - state.sea_level;
+            let name = format!("ocean {ocean_fraction}, gravity {gravity:?}, {myr} Myr");
+            assert!(thickest < 20_000.0, "{name}: {thickest} m of sediment");
+            assert!(highest < 15_000.0, "{name}: ground at {highest} m");
+        }
+    }
+}

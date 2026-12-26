@@ -3561,7 +3561,7 @@ pub fn isostasy(crust: u8, thick: f32, age: f32, g_rel: f32) -> f32 {
     if is_cont(crust) {
         400.0 + (thick - CONT_THICKNESS) * lift
     } else {
-        -ocean_depth_gdh1(age) + (thick - OCEAN_THICKNESS).max(0.0) * lift
+        -ocean_depth_gdh1(age) + (thick - OCEAN_THICKNESS) * lift
     }
 }
 

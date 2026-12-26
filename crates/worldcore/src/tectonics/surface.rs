@@ -11,7 +11,7 @@
 //! * **Sediment routing:** eroded volume travels down the drainage network, filling closed
 //!   depressions (intracratonic and foreland basins), dropping on low-gradient plains
 //!   only up to their graded profile, and building shelves and continental rises where
-//!   rivers reach the sea.
+//!   rivers reach the sea. What the shelf has no room for runs on downhill (`seabed`).
 //! * **Wave planation:** the sea bevels coastal land toward sea level (fast on soft
 //!   cover, slow on basement), so coasts retreat into low coastal plains.
 //! * **Stratigraphy** (`strata`): each deposit is recorded by its environment (shale,
@@ -34,11 +34,12 @@ use crate::math::{self, Vec3};
 use crate::mesh::SphereMesh;
 use crate::rng::Key;
 
+use super::seabed;
 use super::sim::{SimParams, SimState, coast_hops, isostasy};
 use super::strata::{Column, Lith};
 use super::units::Units;
 use super::volcanism::{self, Volc};
-use super::{CrustType, OCEAN_THICKNESS, is_cont};
+use super::{CrustType, is_cont};
 
 /// Surface lift per metre of load of sediment at Earth gravity (light sediment over mantle).
 pub const SED_LIFT: f32 = 0.30;
@@ -48,11 +49,6 @@ pub const SED_LIFT: f32 = 0.30;
 pub const SED_LIFT_SUBMARINE: f32 = 0.44;
 /// Surface lift per metre of load of crustal rock at Earth gravity (matches `isostasy`).
 pub const ROCK_LIFT: f32 = 0.15;
-/// Depth of wave base: rivers fill the inner shelf up to this depth below sea level (m).
-const WAVE_BASE: f32 = crate::consts::WAVE_BASE_M as f32;
-/// Shelf break (m below sea level): the shelf progrades seaward at this depth once its
-/// inner part is filled to wave base.
-const SHELF_BREAK: f32 = crate::consts::SHELF_BREAK_M as f32;
 /// Pelagic rain on oceanic floor (m of sediment per Myr): red clay everywhere, plus
 /// carbonate ooze above the carbonate compensation depth (blended between `CCD_TOP` and
 /// `CCD_BOTTOM` m below sea level). Earth: clay ≈ 1 mm/kyr, ooze ≈ 10–50 m/Myr.
@@ -86,6 +82,8 @@ const BURIAL_MYR: f64 = 150.0;
 /// Mass of buried, compacted sediment per unit volume relative to crustal rock
 /// (≈ 2500 / 2800 kg/m³): a metre of it becomes this many metres of crust.
 const BURIED_ROCK: f32 = 0.893;
+/// Crust (km of load) that rivers and waves leave: they cannot dig up the mantle.
+const UNERODED_CRUST_KM: f32 = 1.0;
 /// Graded slope of an alluvial plain (m/m): rivers aggrade no higher above their outlet.
 const GRADE: f64 = 0.0002;
 /// Wave planation of coastal land: share of its height above sea level cut per Myr at
@@ -359,7 +357,7 @@ pub fn init(st: &mut SimState, mesh: &SphereMesh, g_rel: f64, ocean_fraction: f6
     st.water_volume = water_volume(&st.surf, &mesh.area, sl);
 }
 
-fn water_volume(h: &[f32], area: &[f64], sl: f32) -> f64 {
+pub(super) fn water_volume(h: &[f32], area: &[f64], sl: f32) -> f64 {
     h.iter()
         .zip(area)
         .map(|(&e, &a)| f64::from((sl - e).max(0.0)) * a)
@@ -439,7 +437,7 @@ fn solve_sea_level(h: &[f32], area: &[f64], volume: f64, prev: f32) -> f32 {
 }
 
 /// Level holding water volume `volume` anywhere on the surface (bisection).
-fn level_for_volume(h: &[f32], area: &[f64], volume: f64) -> f32 {
+pub(super) fn level_for_volume(h: &[f32], area: &[f64], volume: f64) -> f32 {
     let (mut low, mut high) = h
         .iter()
         .fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), &e| {
@@ -459,10 +457,16 @@ fn level_for_volume(h: &[f32], area: &[f64], volume: f64) -> f32 {
 /// Priority-flood key: order-preserving bits of the level, then the cell id (so ties
 /// break by id), complemented for a min-heap.
 #[inline]
-fn heap_key(level: f32, cell: u32) -> u64 {
+pub(super) fn heap_key(level: f32, cell: u32) -> u64 {
     let b = level.to_bits();
     let ord = if b >> 31 == 1 { !b } else { b | 0x8000_0000 };
     !((u64::from(ord) << 32) | u64::from(cell))
+}
+
+/// The cell of a [`heap_key`].
+#[inline]
+pub(super) fn heap_cell(key: u64) -> usize {
+    (!key & 0xFFFF_FFFF) as usize
 }
 
 /// Drainage from the sea inward: receivers, the land stack (receivers first) and the
@@ -480,7 +484,7 @@ fn route(mesh: &SphereMesh, h: &[f32], sl: f32) -> (Vec<u32>, Vec<u32>, Vec<f32>
     }
     let mut stack = Vec::with_capacity(n);
     while let Some(k) = heap.pop() {
-        let c = (!k & 0xFFFF_FFFF) as usize;
+        let c = heap_cell(k);
         let level = if h[c] < sl { sl } else { fill[c] };
         if h[c] >= sl {
             stack.push(c as u32);
@@ -602,7 +606,7 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
         let d = f64::from(h[c] - base);
         let dn = (math::sqrt(1.0 + 4.0 * gq * d) - 1.0) / (2.0 * gq);
         hn[c] = base + dn as f32;
-        erosion[c] = h[c] - hn[c];
+        erosion[c] = (h[c] - hn[c]).min(erodible(st, c, units));
     }
 
     // Hillslope diffusion between land parcels (symmetric, mass-conserving).
@@ -642,7 +646,8 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
         let lower = ((WAVE * k * dt).min(0.5) * f64::from(h[c] - sl)) as f32;
         let sed_left = (st.sed[c] - removed[c]).max(0.0);
         let pile = st.volc.get(c).map_or(0.0, |v| v.pile);
-        let cut = cut_to_lower(lower, sed_left, pile, st.crust[c], units);
+        let left = (erodible(st, c, units) - removed[c]).max(0.0);
+        let cut = cut_to_lower(lower, sed_left, pile, st.crust[c], units).min(left);
         if cut > 0.0 {
             removed[c] += cut;
             sea_in[s] += f64::from(cut) * mesh.area[c];
@@ -685,59 +690,8 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
         }
     }
 
-    // Marine deposition: fill the inner shelf to wave base, prograde the shelf seaward at
-    // the shelf-break depth, then build the slope and rise beyond the shelf edge.
-    let mut hm = h.clone();
-    for (o, &inflow) in sea_in.iter().enumerate() {
-        let mut vol = inflow;
-        if vol <= 0.0 {
-            continue;
-        }
-        let mut c = o;
-        let mut visited = [u32::MAX; 16];
-        for hop in 0..16 {
-            visited[hop] = c as u32;
-            let a = mesh.area[c];
-            let fill_depth = if hop == 0 { WAVE_BASE } else { SHELF_BREAK };
-            let room = (sl - fill_depth - hm[c]).max(0.0);
-            let take = vol.min(f64::from(fill_to_raise(room, st.crust[c], units)) * a);
-            let d = (take / a) as f32;
-            dep[c] += d;
-            hm[c] += d * units.sediment_lift(st.crust[c]);
-            vol -= take;
-            if vol <= 1e-12 {
-                break;
-            }
-            // Next: the shallowest neighbouring sea cell still below the shelf break, else
-            // the deepest neighbour (over the shelf edge).
-            let mut best_shelf: Option<(f32, usize)> = None;
-            let mut best_deep: Option<(f32, usize)> = None;
-            for &j in mesh.neighbors(c) {
-                let j = j as usize;
-                if hm[j] >= sl || visited.contains(&(j as u32)) {
-                    continue;
-                }
-                let room = sl - SHELF_BREAK - hm[j];
-                if room > 1.0 {
-                    if best_shelf.is_none_or(|b| room < b.0) {
-                        best_shelf = Some((room, j));
-                    }
-                } else if best_deep.is_none_or(|b| hm[j] < b.0) {
-                    best_deep = Some((hm[j], j));
-                }
-            }
-            match best_shelf.or(best_deep) {
-                Some((_, j)) => c = j,
-                None => break,
-            }
-        }
-        // Whatever is left settles as a thin apron where the path ended.
-        if vol > 0.0 {
-            let d = (vol / mesh.area[c]) as f32;
-            dep[c] += d;
-            hm[c] += d * units.sediment_lift(st.crust[c]);
-        }
-    }
+    let plain = sl + (GRADE * spacing_m) as f32;
+    let hm = seabed::deposit(mesh, &h, sl, plain, &sea_in, &st.crust, units, &mut dep);
 
     // Apply, per parcel: erosion strips sediment first, then rock (thinning the crust);
     // deposits add to the sediment layer; the surface follows isostatically. The
@@ -796,7 +750,7 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
                 let from_rock = r - from_sed - from_pile;
                 ex[1] = from_rock;
                 ex[2] = from_sed;
-                *thick = (*thick - units.load(from_rock) / 1000.0).max(OCEAN_THICKNESS);
+                *thick = (*thick - units.load(from_rock) / 1000.0).max(0.0);
                 *exhum += from_rock;
                 dz -= from_sed * lift + from_pile * VOLC_LIFT + from_rock * rock_lift;
             }
@@ -867,6 +821,13 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
     st.sea_level = sl;
 }
 
+/// Metres of the column that rivers and waves can still remove.
+fn erodible(st: &SimState, c: usize, units: Units) -> f32 {
+    let pile = st.volc.get(c).map_or(0.0, |v| v.pile);
+    let rock = (st.thick[c] - UNERODED_CRUST_KM).max(0.0) * 1000.0 / units.load(1.0);
+    st.sed[c] + pile + rock
+}
+
 /// Metres of the column that must go to lower the surface by `lower` m: sediment first, then
 /// the volcanic pile (islands become guyots), then rock. Each rebounds isostatically.
 fn cut_to_lower(lower: f32, sed: f32, pile: f32, crust: u8, units: Units) -> f32 {
@@ -879,7 +840,7 @@ fn cut_to_lower(lower: f32, sed: f32, pile: f32, crust: u8, units: Units) -> f32
 }
 
 /// Metres of sediment that raise the floor by `room` m, as it sinks under them.
-fn fill_to_raise(room: f32, crust: u8, units: Units) -> f32 {
+pub(super) fn fill_to_raise(room: f32, crust: u8, units: Units) -> f32 {
     room / units.sediment_lift(crust)
 }
 
@@ -1023,6 +984,7 @@ mod tests {
     use crate::config::{Quality, WorldConfig};
     use crate::history::History;
     use crate::progress::Ctx;
+    use crate::tectonics::OCEAN_THICKNESS;
 
     fn cfg() -> WorldConfig {
         WorldConfig {
@@ -1281,6 +1243,31 @@ mod tests {
     }
 
     /// Waves cut and rivers fill to a level, which takes the same metres at any gravity.
+    /// Ocean floor above the sea wears down for good: the rock the rivers carry off is gone
+    /// from the crust, down to a thin rest, so no floor feeds the sea without end.
+    #[test]
+    fn exposed_ocean_floor_loses_the_rock_it_sheds() {
+        let config = WorldConfig {
+            planet: crate::config::PlanetConfig {
+                ocean_fraction: 0.4,
+                ..Default::default()
+            },
+            ..cfg()
+        };
+        let (mesh, start) = grown_with(&config);
+        let mut worn = 0;
+        for (g, st) in steps_by_gravity(&start, &mesh) {
+            let units = Units::new(g as f32);
+            for c in (0..mesh.len()).filter(|&c| !is_cont(st.crust[c])) {
+                let rock = units.load(st.exhum[c] - start.exhum[c]);
+                let lost = (start.thick[c] - st.thick[c]) * 1000.0;
+                assert!((lost - rock).abs() < 0.1, "{lost} of {rock} m at {g} g");
+                worn += usize::from(rock > 20.0);
+            }
+        }
+        assert!(worn > 100, "{worn}");
+    }
+
     #[test]
     fn cutting_and_filling_to_a_level_take_the_same_metres_at_any_gravity() {
         for g in [0.3, 1.0, 2.0] {
