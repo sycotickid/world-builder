@@ -6,7 +6,8 @@
 //! order, so each sees the surplus of the lakes above it: if the inflow covers the
 //! evaporation of the full lake it becomes an open lake. Otherwise it stays closed, and
 //! each of its lows holds its own lake, spilling into the next low only when full (`lows`).
-//! A planet without an ocean is one closed depression with no spill point.
+//! A planet without an ocean is one closed depression with no spill point, whose lows hold
+//! lakes only where water reaches them.
 
 use std::collections::VecDeque;
 
@@ -258,6 +259,9 @@ pub(super) fn route_in_channels(
                     loss: &loss,
                 };
                 for low in lows::settle(&basin, &mut rank_of, &mut rcv, &mut marks, ctx)? {
+                    if oceanless && low.inflow <= 0.0 {
+                        continue;
+                    }
                     let id = lakes.len() as u32 + 1;
                     let endorheic = low.outlet == NO_FLOW;
                     let (mut a, mut ev, mut pr) = (0.0, 0.0, 0.0);

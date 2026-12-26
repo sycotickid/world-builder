@@ -1,7 +1,8 @@
 //! Continental mass budget of a history (diagnostic only; nothing reads it back into the
 //! simulation). Volumes are cumulative since the start of the timeline in metres ×
 //! steradians (multiply by r² · 1e-3 for km³ at radius r km), summed in cell order so they
-//! are deterministic.
+//! are deterministic. Sediment and eroded rock are true metres. Crust volumes and fluxes
+//! (km·sr) are counted by load at the default gravity, like the crust itself (`units`).
 
 use crate::mesh::SphereMesh;
 

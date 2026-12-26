@@ -352,7 +352,9 @@ pub fn validate_hydro(world: &World) -> Result<(), String> {
         }
         if r == NO_FLOW {
             let l = hy.lake[c];
-            if l == 0 || !hy.lakes[l as usize - 1].endorheic {
+            // Water ends in an endorheic lake; a low no water reaches holds none.
+            let dry = l == 0 && hy.discharge[c] <= 0.0;
+            if !dry && (l == 0 || !hy.lakes[l as usize - 1].endorheic) {
                 return Err(format!("land cell {c} is a sink outside an endorheic lake"));
             }
             continue;

@@ -30,32 +30,23 @@ use std::collections::BinaryHeap;
 
 use rayon::prelude::*;
 
-use crate::config::PlanetConfig;
 use crate::math::{self, Vec3};
 use crate::mesh::SphereMesh;
 use crate::rng::Key;
 
 use super::sim::{SimParams, SimState, coast_hops, isostasy};
 use super::strata::{Column, Lith};
+use super::units::Units;
 use super::volcanism::{self, Volc};
 use super::{CrustType, OCEAN_THICKNESS, is_cont};
 
-/// Column units (`thick`, `sed`) per true metre of rock or sediment. Columns are measured by
-/// the load they carry: height times gravity, so the same crust stands 1/g as high on a
-/// small planet, and its lift per unit is a density ratio over g. A true metre worn off or
-/// laid down is therefore g units. Counted from the default planet, whose rates the
-/// constants below are calibrated on.
-fn column_units(g_rel: f64) -> f32 {
-    (g_rel / PlanetConfig::default().g_rel()) as f32
-}
-
-/// Surface lift per metre of sediment at Earth gravity (light sediment over mantle).
+/// Surface lift per metre of load of sediment at Earth gravity (light sediment over mantle).
 pub const SED_LIFT: f32 = 0.30;
 /// Surface lift per metre of sediment on oceanic crust, which lies under water: the
 /// column displaces water, not air, so it lifts the floor by (ρm − ρs)/(ρm − ρw) =
 /// (3300 − 2310)/(3300 − 1030) ≈ 0.44.
 pub const SED_LIFT_SUBMARINE: f32 = 0.44;
-/// Surface lift per metre of crustal rock at Earth gravity (matches `isostasy`).
+/// Surface lift per metre of load of crustal rock at Earth gravity (matches `isostasy`).
 pub const ROCK_LIFT: f32 = 0.15;
 /// Depth of wave base: rivers fill the inner shelf up to this depth below sea level (m).
 const WAVE_BASE: f32 = crate::consts::WAVE_BASE_M as f32;
@@ -87,7 +78,8 @@ const DROP_REF: f64 = 1000.0;
 const KAPPA_M2_PER_YR: f64 = 74.7128;
 /// Depth (m) below which continental sediment cover starts to compact and cement into crust:
 /// porosity is ≈ 37 % at 1 km and ≈ 12 % by ≈ 3 km (Sclater & Christie 1980), which the slow
-/// conversion below spreads over.
+/// conversion below spreads over. Compaction follows the pressure of the cover, so this is a
+/// depth at the default gravity.
 const BURIAL_DEPTH_M: f32 = 1000.0;
 /// E-folding time (Myr) of the conversion of cover below `BURIAL_DEPTH_M` into crust.
 const BURIAL_MYR: f64 = 150.0;
@@ -256,7 +248,7 @@ fn mantle_topo(blobs: &[Blob], hotspots: &[Vec3], p: Vec3) -> f64 {
     v
 }
 
-/// Surface lift per metre of sediment on a parcel of crust type `crust` at relative
+/// Surface lift per metre of load (`units`) of sediment on a parcel of crust type `crust` at relative
 /// gravity `g`: chosen by crust type (oceanic crust is submarine) rather than by sea level,
 /// because the equilibrium is computed before this step's sea level is solved.
 #[inline]
@@ -271,7 +263,8 @@ pub fn sediment_lift(crust: u8, g: f32) -> f32 {
 /// Per-parcel local equilibrium surface (raw datum, m): crust and sediment isostasy.
 #[inline]
 fn local_eq(st: &SimState, c: usize, g: f32) -> f32 {
-    isostasy(st.crust[c], st.thick[c], st.age[c], g) + sediment_lift(st.crust[c], g) * st.sed[c]
+    isostasy(st.crust[c], st.thick[c], st.age[c], g)
+        + Units::new(g).sediment_lift(st.crust[c]) * st.sed[c]
 }
 
 /// Equilibrium surface of the current crust (raw datum, m): local isostasy, flexural
@@ -526,7 +519,7 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
     let n = mesh.len();
     let dt = p.dt;
     let g = p.g_rel as f32;
-    let units = column_units(p.g_rel);
+    let units = p.units();
     let t = st.time_myr + dt;
     update_blanket(st, mesh, dt);
     let mut h = equilibrium(st, mesh, g, t);
@@ -616,17 +609,16 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
     let kd = diffusion_k(mesh.spacing, p.radius_km) * dt as f32;
     let diff = hillslope(mesh, &h, sl, kd);
 
-    // Column units removed and deposited per parcel.
+    // True metres of the column removed and deposited per parcel.
     let mut removed = vec![0.0f32; n];
     let mut dep = vec![0.0f32; n];
     for c in 0..n {
-        erosion[c] *= units;
-        let moved = diff[c] * units;
-        removed[c] = erosion[c] + (-moved).max(0.0);
-        dep[c] = moved.max(0.0);
+        removed[c] = erosion[c] + (-diff[c]).max(0.0);
+        dep[c] = diff[c].max(0.0);
     }
 
-    let sed_lift = SED_LIFT / g;
+    let sed_lift = units.sediment_lift(CrustType::Continental as u8);
+    let rock_lift = units.rock_lift();
     let spacing_m = mesh.spacing * p.radius_km * 1000.0;
     let mut qs = vec![0.0f64; n];
     let mut sea_in = vec![0.0f64; n];
@@ -651,14 +643,14 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
         // (sediment first, then rock; each rebounds isostatically).
         let lower = ((WAVE * k * dt).min(0.5) * f64::from(h[c] - sl)) as f32;
         let sed_left = (st.sed[c] - removed[c]).max(0.0);
-        let lift = sediment_lift(st.crust[c], g);
+        let lift = units.sediment_lift(st.crust[c]);
         let from_sed = (lower / lift).min(sed_left);
         let rest = lower - from_sed * lift;
         // A volcanic island is cut down through its pile (guyots) before its basement.
         let pile = st.volc.get(c).map_or(0.0, |v| v.pile);
         let from_pile = (rest / VOLC_LIFT).min(pile);
-        let from_rock = (rest - from_pile * VOLC_LIFT) / (ROCK_LIFT / g);
-        let cut = from_sed + from_pile * units + from_rock;
+        let from_rock = (rest - from_pile * VOLC_LIFT) / rock_lift;
+        let cut = from_sed + from_pile + from_rock;
         if cut > 0.0 {
             removed[c] += cut;
             sea_in[s] += f64::from(cut) * mesh.area[c];
@@ -713,7 +705,7 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
         for hop in 0..16 {
             visited[hop] = c as u32;
             let a = mesh.area[c];
-            let lift = sediment_lift(st.crust[c], g);
+            let lift = units.sediment_lift(st.crust[c]);
             let fill_depth = if hop == 0 { WAVE_BASE } else { SHELF_BREAK };
             let room = (sl - fill_depth - hm[c]).max(0.0);
             let cap = f64::from(room / lift) * a;
@@ -752,7 +744,7 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
         if vol > 0.0 {
             let d = (vol / mesh.area[c]) as f32;
             dep[c] += d;
-            hm[c] += d * sediment_lift(st.crust[c], g);
+            hm[c] += d * units.sediment_lift(st.crust[c]);
         }
     }
 
@@ -761,7 +753,6 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
     // stratigraphy records each deposit by environment, grows carbonate on warm shallow
     // seas, erupts flood basalt over plumes and dissolves exposed carbonate (removed in
     // solution, not routed as sediment).
-    let rock_lift = ROCK_LIFT / g;
     let burial = (1.0 - math::exp(-dt / BURIAL_MYR)) as f32;
     if st.volc.len() != n {
         st.volc = vec![Volc::NONE; n];
@@ -780,12 +771,11 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
         .enumerate()
         .map(|(c, (((((sed, volc), thick), exhum), hc), col))| {
             let land = *hc >= sl;
-            let lift = sediment_lift(crust[c], g);
+            let lift = units.sediment_lift(crust[c]);
             let (clay, ooze) = if land || is_cont(crust[c]) {
                 (0.0, 0.0)
             } else {
-                let (clay, ooze) = pelagic(sl - hm[c], dt);
-                (clay * units, ooze * units)
+                pelagic(sl - hm[c], dt)
             };
             let (carb, basalt, diss) = if is_cont(crust[c]) {
                 strata_sources(
@@ -797,7 +787,6 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
                     dep[c],
                     wx[c],
                     sed_lift,
-                    units,
                     dt,
                 )
             } else {
@@ -812,11 +801,11 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
                 let from_sed = r.min(*sed);
                 *sed -= from_sed;
                 // Then the volcanic pile, then the crust beneath.
-                let from_pile = volcanism::erode(volc, (r - from_sed) / units);
-                let from_rock = r - from_sed - from_pile * units;
+                let from_pile = volcanism::erode(volc, r - from_sed);
+                let from_rock = r - from_sed - from_pile;
                 ex[1] = from_rock;
                 ex[2] = from_sed;
-                *thick = (*thick - from_rock / 1000.0).max(OCEAN_THICKNESS);
+                *thick = (*thick - units.load(from_rock) / 1000.0).max(OCEAN_THICKNESS);
                 *exhum += from_rock;
                 dz -= from_sed * lift + from_pile * VOLC_LIFT + from_rock * rock_lift;
             }
@@ -825,7 +814,7 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
                 dz += d * lift;
             }
             if is_cont(crust[c]) {
-                let x = lithify_deep_cover(sed, thick, burial);
+                let x = bury_deep_cover(sed, thick, burial, units);
                 if x > 0.0 {
                     dz -= x * (sed_lift - rock_lift * BURIED_ROCK);
                     col.bury(x);
@@ -887,9 +876,18 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
     st.sea_level = sl;
 }
 
+/// [`lithify_deep_cover`] for cover in true metres; returns the true metres converted.
+fn bury_deep_cover(sed: &mut f32, thick: &mut f32, rate: f32, units: Units) -> f32 {
+    let mut load = units.load(*sed);
+    let x = units.same_pressure(lithify_deep_cover(&mut load, thick, rate));
+    *sed -= x;
+    x
+}
+
 /// Converts continental cover deeper than `BURIAL_DEPTH_M` into crust of the same mass
-/// (step fraction `rate`); returns the metres of sediment converted. The lithified rock
-/// lifts the surface like crust rather than like loose sediment.
+/// (step fraction `rate`); returns the metres of sediment converted. All in
+/// metres of load. The lithified rock lifts the surface like crust rather than like loose
+/// sediment.
 pub fn lithify_deep_cover(sed: &mut f32, thick: &mut f32, rate: f32) -> f32 {
     if *sed <= BURIAL_DEPTH_M {
         return 0.0;
@@ -976,7 +974,7 @@ pub(super) const BASALT_MAX: f32 = 1500.0;
 const DISSOLVE: f64 = 45.0;
 
 /// Carbonate production, flood basalt (`basalt_in`, from `volcanism`) and carbonate
-/// dissolution (column units) this step on a
+/// dissolution (m) this step on a
 /// continental parcel at `p` (`depth` below sea level after this step's marine
 /// deposition; `mud` = clastic deposit this step).
 #[allow(clippy::too_many_arguments)]
@@ -989,7 +987,6 @@ fn strata_sources(
     mud: f32,
     wet: f64,
     sed_lift: f32,
-    units: f32,
     dt: f64,
 ) -> (f32, f32, f32) {
     let z = p[2].abs();
@@ -1000,17 +997,15 @@ fn strata_sources(
         let warm = 1.0 - math::smoothstep(0.4, 0.6, z);
         let smother = math::smoothstep(0.0, 10.0, f64::from(mud));
         let room = f64::from((depth - CARB_TOP) / sed_lift);
-        carb = (CARB_RATE * warm * (1.0 - smother) * dt * f64::from(units))
-            .min(room)
-            .max(0.0) as f32;
+        carb = (CARB_RATE * warm * (1.0 - smother) * dt).min(room).max(0.0) as f32;
     }
     // Continental basalt erupted this step (plume tracks, traps, rifts: `volcanism`).
-    let basalt = basalt_in * units;
+    let basalt = basalt_in;
     // Exposed carbonate dissolves with rain and warmth (soil CO₂).
     let mut diss = 0.0;
     if land && col.top() == Lith::Carbonate {
         let warm = 1.3 - 0.8 * math::smoothstep(0.3, 0.9, z);
-        diss = ((DISSOLVE * wet * warm * dt * f64::from(units)) as f32).min(col.top_m());
+        diss = ((DISSOLVE * wet * warm * dt) as f32).min(col.top_m());
     }
     (carb, basalt, diss)
 }
@@ -1139,17 +1134,159 @@ mod tests {
         assert!((kappa(2.0 * earth) / kappa(earth) - 1.0).abs() < 1e-6);
     }
 
+    /// One surface step at each of a low, the default and a high gravity, from the same state.
+    fn steps_by_gravity(start: &SimState, mesh: &SphereMesh) -> Vec<(f64, SimState)> {
+        [0.3, cfg().planet.g_rel(), 2.0]
+            .into_iter()
+            .map(|g_rel| {
+                let mut st = start.clone();
+                let params = SimParams {
+                    g_rel,
+                    ..SimParams::from_config(&cfg())
+                };
+                step(&mut st, mesh, &params);
+                (g_rel, st)
+            })
+            .collect()
+    }
+
+    fn young_world() -> (std::sync::Arc<SphereMesh>, SimState) {
+        grown_with(&cfg())
+    }
+
+    fn grown_with(config: &WorldConfig) -> (std::sync::Arc<SphereMesh>, SimState) {
+        let mut h = History::new(config);
+        h.run(0, 30.0, &Ctx::silent()).unwrap();
+        (h.mesh.clone(), h.branches[0].head.clone())
+    }
+
+    fn median(mut values: Vec<f32>) -> f32 {
+        assert!(values.len() > 20, "only {} cells", values.len());
+        values.sort_by(f32::total_cmp);
+        values[values.len() / 2]
+    }
+
     #[test]
-    fn default_gravity_is_one_column_unit_per_metre() {
-        let default = WorldConfig::default().planet.g_rel();
-        assert_eq!(column_units(default), 1.0);
-        // A metre worn off sediment lowers the surface by the same share on any planet.
-        for g in [0.05, 0.3, 2.0, 5.0] {
-            let lowered = column_units(g) * sediment_lift(CrustType::Continental as u8, g as f32);
+    fn the_sea_lays_down_the_same_sediment_at_any_gravity() {
+        for g in [0.3, 1.0, 2.0] {
+            let mut config = cfg();
+            config.planet.gravity_override = Some(g * 9.81);
+            let params = SimParams::from_config(&config);
+            let dt = params.dt as f32;
+            let (mesh, mut start) = grown_with(&config);
+            // Mud under the reefs, so that the carbonate on top is this step's.
+            for c in (0..mesh.len()).filter(|&c| is_cont(start.crust[c])) {
+                start.sed[c] = 100.0;
+                start.strata[c] = Column::of(Lith::Shale, 100.0);
+            }
+            let mut st = start.clone();
+            step(&mut st, &mesh, &params);
+            let gain = |c: usize| st.sed[c] - start.sed[c];
+            let abyss = (0..mesh.len()).filter(|&c| {
+                !is_cont(st.crust[c]) && st.sea_level - st.surf[c] > CCD_BOTTOM as f32 + 100.0
+            });
+            let clay = median(abyss.map(gain).collect());
             assert!(
-                (lowered / SED_LIFT - 1.0).abs() < 1e-3,
-                "{lowered} at {g} g"
+                (clay - PELAGIC_CLAY as f32 * dt).abs() < 0.01,
+                "{clay} m of clay at {g} g"
             );
+            let ridge = (0..mesh.len()).filter(|&c| {
+                !is_cont(st.crust[c])
+                    && (2000.0..CCD_TOP as f32 - 100.0).contains(&(st.sea_level - st.surf[c]))
+            });
+            let ooze = median(ridge.map(gain).collect());
+            let expected = (PELAGIC_CLAY + PELAGIC_OOZE) as f32 * dt;
+            assert!((ooze - expected).abs() < 0.01, "{ooze} m of ooze at {g} g");
+            // Reefs grow at full speed where no river brings mud.
+            let reef = (0..mesh.len())
+                .filter(|&c| is_cont(st.crust[c]) && st.strata[c].top() == Lith::Carbonate)
+                .map(|c| st.strata[c].top_m())
+                .fold(0.0, f32::max);
+            let expected = CARB_RATE as f32 * dt;
+            assert!((reef - expected).abs() < 1.0, "{reef} m of reef at {g} g");
+        }
+    }
+
+    #[test]
+    fn flood_basalt_buries_and_raises_the_same_at_any_gravity() {
+        let (mesh, mut start) = young_world();
+        start.basalt_pending = vec![0.0; mesh.len()];
+        let mut flooded = start.clone();
+        flooded.basalt_pending = vec![100.0; mesh.len()];
+        let pairs = steps_by_gravity(&start, &mesh)
+            .into_iter()
+            .zip(steps_by_gravity(&flooded, &mesh));
+        for ((g, bare), (_, flooded)) in pairs {
+            // Thin cover: none of it is deep enough to turn to crust.
+            let cells =
+                || (0..mesh.len()).filter(|&c| is_cont(bare.crust[c]) && bare.sed[c] < 300.0);
+            assert!(cells().count() > 100);
+            for c in cells() {
+                let cover = flooded.sed[c] - bare.sed[c];
+                let raised = flooded.surf[c] - bare.surf[c];
+                assert!((cover - 100.0).abs() < 0.1, "{cover} m at {g} g");
+                assert!((raised - 30.0).abs() < 0.1, "raised {raised} m at {g} g");
+            }
+        }
+    }
+
+    #[test]
+    fn rain_dissolves_the_same_limestone_at_any_gravity() {
+        let (mesh, mut start) = young_world();
+        for c in (0..mesh.len()).filter(|&c| is_cont(start.crust[c])) {
+            start.sed[c] = 600.0;
+            start.strata[c] = Column::of(Lith::Carbonate, 600.0);
+        }
+        let lost: Vec<f32> = steps_by_gravity(&start, &mesh)
+            .iter()
+            .map(|(_, st)| {
+                let land = (0..mesh.len())
+                    .filter(|&c| is_cont(st.crust[c]) && st.surf[c] > st.sea_level + 50.0);
+                median(land.map(|c| start.sed[c] - st.sed[c]).collect())
+            })
+            .collect();
+        assert!(lost[1] > 10.0, "{lost:?}");
+        for loss in [lost[0], lost[2]] {
+            assert!((loss / lost[1] - 1.0).abs() < 0.2, "lost {lost:?} m");
+        }
+    }
+
+    /// Eroded rock is a true thickness: the crust loses its load.
+    #[test]
+    fn eroded_rock_takes_its_load_off_the_crust() {
+        let (mesh, mut start) = young_world();
+        start.sed.fill(0.0);
+        start.strata.fill(Column::default());
+        for (g, st) in steps_by_gravity(&start, &mesh) {
+            let units = Units::new(g as f32);
+            let worn = |c: &usize| st.exhum[*c] - start.exhum[*c] > 20.0;
+            let cells: Vec<usize> = (0..mesh.len())
+                .filter(|&c| is_cont(st.crust[c]))
+                .filter(worn)
+                .collect();
+            assert!(cells.len() > 20);
+            for c in cells {
+                let rock = units.load(st.exhum[c] - start.exhum[c]);
+                let lost = (start.thick[c] - st.thick[c]) * 1000.0;
+                assert!((lost - rock).abs() < 0.1, "{lost} of {rock} m at {g} g");
+            }
+        }
+    }
+
+    /// Cover compacts under its own pressure, which a metre of it builds up with gravity.
+    #[test]
+    fn cover_turns_to_crust_by_pressure() {
+        for g in [0.3, 2.0] {
+            let units = Units::new(g);
+            let depth = units.same_pressure(BURIAL_DEPTH_M);
+            let (mut sed, mut thick) = (0.99 * depth, 36.0);
+            assert_eq!(bury_deep_cover(&mut sed, &mut thick, 0.2, units), 0.0);
+            sed = depth + 500.0;
+            let buried = bury_deep_cover(&mut sed, &mut thick, 0.2, units);
+            assert!((buried - 100.0).abs() < 0.1, "{buried} m at {g} g");
+            assert!((sed - depth - 400.0).abs() < 0.1);
+            let crust = (thick - 36.0) * 1000.0;
+            assert!((crust - units.load(buried * BURIED_ROCK)).abs() < 0.1);
         }
     }
 

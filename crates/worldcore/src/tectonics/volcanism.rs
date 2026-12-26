@@ -114,6 +114,8 @@ const HEAD_MYR: f64 = 4.0;
 const HEAD_R_KM: f64 = 1000.0;
 const HEAD_RATE: f64 = 520.0;
 const HEAD_THICKEN: f64 = 2.5;
+/// Thickest ocean crust a plume head builds (km).
+const HEAD_CRUST_MAX: f32 = 32.0;
 /// Underplating beneath an oceanic plume track (km/Myr at the axis) and its ceiling (km).
 const UNDERPLATE: f64 = 1.0;
 const UNDERPLATE_MAX: f32 = 10.0;
@@ -555,6 +557,7 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams, arc_rate: &[f32
     let n = mesh.len();
     let dt = p.dt;
     let t = st.time_myr + dt;
+    let units = p.units();
     let mh = p.mantle_heat as f32;
     if st.volc.len() != n {
         st.volc = vec![Volc::NONE; n];
@@ -605,8 +608,9 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams, arc_rate: &[f32
                     );
                 } else {
                     s.add(c, (PLUME_RATE * w) as f32, 0.03, Source::Hotspot);
-                    let up = st.thick[c] + (UNDERPLATE * w * dt) as f32;
-                    st.thick[c] = st.thick[c].max(up.min(UNDERPLATE_MAX));
+                    let up = st.thick[c] + units.load((UNDERPLATE * w * dt) as f32);
+                    let ceiling = units.thickened_floor(UNDERPLATE_MAX);
+                    st.thick[c] = st.thick[c].max(up.min(ceiling));
                 }
             }
         }
@@ -641,7 +645,10 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams, arc_rate: &[f32
             if !is_cont(st.crust[c]) {
                 // Oceanic plateau: the head's melt thickens the crust (Ontong Java).
                 let thicken = HEAD_THICKEN * rate / HEAD_RATE * w * dt;
-                st.thick[c] = (st.thick[c] + thicken as f32).min(32.0);
+                let ceiling = units
+                    .thickened_floor(HEAD_CRUST_MAX)
+                    .max(st.thick[c].min(HEAD_CRUST_MAX));
+                st.thick[c] = (st.thick[c] + units.load(thicken as f32)).min(ceiling);
             }
         }
     }
@@ -671,7 +678,7 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams, arc_rate: &[f32
             // Arc growth in `SimState::interact` already counts arc magmatism in the crust
             // thickness; other piles (plume tracks, traps, rifts) add to the column.
             if v.source != Source::Arc as u8 {
-                st.thick[c] += x / 1000.0;
+                st.thick[c] += units.load(x) / 1000.0;
             }
         }
         let add = rate * dtf;
@@ -792,12 +799,90 @@ mod tests {
     use crate::config::{Quality, WorldConfig};
     use crate::history::History;
     use crate::progress::Ctx;
+    use crate::tectonics::OCEAN_THICKNESS;
 
     fn cfg() -> WorldConfig {
         WorldConfig {
             seed: "volcanism-test".into(),
             quality: Quality::Draft,
             ..Default::default()
+        }
+    }
+
+    fn at_gravity(g_rel: f64) -> SimParams {
+        SimParams {
+            g_rel,
+            ..SimParams::from_config(&cfg())
+        }
+    }
+
+    /// Melt is a true thickness, so the crust gains its load, up to ceilings that are true
+    /// thicknesses too.
+    #[test]
+    fn plume_melt_thickens_ocean_crust_by_its_load() {
+        let h = History::new(&cfg());
+        let magma = |g_rel: f64| {
+            let mut st = h.branches[0].head.clone();
+            let p = at_gravity(g_rel);
+            for step in 0..100 {
+                st.time_myr = f64::from(step) * p.dt;
+                super::step(&mut st, &h.mesh, &p, &vec![0.0; h.mesh.len()]);
+            }
+            st.thick
+        };
+        let default = cfg().planet.g_rel();
+        let earth = magma(default);
+        let start = &h.branches[0].head;
+        let ocean: Vec<usize> = (0..h.mesh.len())
+            .filter(|&c| !is_cont(start.crust[c]) && start.thick[c] == OCEAN_THICKNESS)
+            .collect();
+        let excess = |thick: &[f32], c: usize| thick[c] - OCEAN_THICKNESS;
+        let most = ocean.iter().map(|&c| excess(&earth, c)).fold(0.0, f32::max);
+        assert!(most > 5.0, "no plateau: {most} km");
+        for g_rel in [0.3, 2.0] {
+            let other = magma(g_rel);
+            for &c in &ocean {
+                let expected = excess(&earth, c) * (g_rel / default) as f32;
+                let got = excess(&other, c);
+                assert!(
+                    (got - expected).abs() < 1e-3,
+                    "{got} of {expected} km at {g_rel} g"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_pile_that_turns_to_crust_adds_its_load() {
+        let h = History::new(&cfg());
+        let start = &h.branches[0].head;
+        let gained = |g_rel: f64| {
+            let mut st = start.clone();
+            for v in &mut st.volc {
+                *v = Volc {
+                    pile: 1000.0,
+                    since: 50.0,
+                    source: Source::Rift as u8,
+                    ..Volc::NONE
+                };
+            }
+            super::step(
+                &mut st,
+                &h.mesh,
+                &at_gravity(g_rel),
+                &vec![0.0; h.mesh.len()],
+            );
+            let c = (0..h.mesh.len())
+                .find(|&c| is_cont(start.crust[c]) && st.volc[c].since > 50.0)
+                .unwrap();
+            (st.thick[c] - start.thick[c]) * 1000.0
+        };
+        let default = cfg().planet.g_rel();
+        let earth = gained(default);
+        assert!(earth > 10.0, "{earth} m");
+        for g_rel in [0.3, 2.0] {
+            let expected = earth * (g_rel / default) as f32;
+            assert!((gained(g_rel) - expected).abs() < 0.1, "at {g_rel} g");
         }
     }
 
