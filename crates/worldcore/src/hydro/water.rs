@@ -23,7 +23,7 @@ const SUBLIMATION_MM: f64 = 10.0;
 pub(super) struct Water {
     /// Annual runoff (mm/yr).
     pub runoff_mm: Vec<f32>,
-    /// Annual precipitation (mm/yr); without an ocean only what falls in thaw.
+    /// Annual precipitation (mm/yr); without an ocean, 0 where no month thaws.
     pub precip_mm: Vec<f32>,
     /// Annual open-water evaporation (mm/yr), including `lake_evaporation_factor`.
     pub lake_evap_mm: Vec<f32>,
@@ -89,7 +89,8 @@ fn bucket(t: &[f64; 12], p: &[f64; 12], lat_deg: f64, tilt_deg: f64) -> (f64, f6
 
 /// [`bucket`] on a planet without an ocean, with the precipitation that can run off. All
 /// rain and snow there comes from the land and its lakes and must return to the air from
-/// them. Snow that falls in frost stays ice and sublimates: no glacier carries it to a sea.
+/// them. Winter snow melts with the next thaw, but where no month thaws it stays ice and
+/// sublimates: no glacier carries it to a sea.
 /// Lakes lose at least what the soil beside them could (PET), whatever the
 /// `lake_evaporation_factor`, because evaporation is their only outlet.
 fn closed_bucket(
@@ -99,10 +100,9 @@ fn closed_bucket(
     tilt_deg: f64,
     evap_factor: f64,
 ) -> (f64, f64) {
-    for (p, &t) in p.iter_mut().zip(t) {
-        if t <= 0.0 {
-            *p = 0.0;
-        }
+    let thaws = t.iter().any(|&t| t > 0.0);
+    if !thaws {
+        p.fill(0.0);
     }
     let (runoff, evap) = bucket(t, p, lat_deg, tilt_deg);
     let pet: f64 = crate::biome::pet_thornthwaite_f64(t, lat_deg, tilt_deg)
@@ -195,7 +195,7 @@ pub(super) fn mm_to_m3s(mm: f64, area_km2: f64) -> f64 {
 
 #[cfg(test)]
 mod budyko {
-    use super::{FU_OMEGA, bucket, fu_et_ratio};
+    use super::{FU_OMEGA, SUBLIMATION_MM, bucket, closed_bucket, fu_et_ratio};
     use crate::biome::pet_thornthwaite_f64;
     use crate::math;
 
@@ -232,5 +232,28 @@ mod budyko {
         assert!((fu_et_ratio(1.0, FU_OMEGA) - 0.695).abs() < 0.005);
         assert!(fu_et_ratio(5.0, FU_OMEGA) > 0.97);
         assert!(fu_et_ratio(0.2, FU_OMEGA) > 0.19 && fu_et_ratio(0.2, FU_OMEGA) < 0.2);
+    }
+
+    /// Without an ocean, snow of the frost months runs off with the thaw as it does
+    /// elsewhere. Only ground that never thaws keeps it.
+    #[test]
+    fn winter_snow_without_an_ocean_melts_unless_no_month_thaws() {
+        let (lat, tilt) = (50.0, 23.44);
+        let year = |t_ann: f64| -> [f64; 12] {
+            std::array::from_fn(|m| t_ann - 15.0 * math::cos(math::TAU * (m as f64 + 0.5) / 12.0))
+        };
+        let snow = [60.0; 12];
+        for t_ann in [-10.0, 0.0, 10.0] {
+            let t = year(t_ann);
+            assert!(t.iter().any(|&t| t <= 0.0) && t.iter().any(|&t| t > 0.0));
+            let mut p = snow;
+            let (runoff, loss) = closed_bucket(&t, &mut p, lat, tilt, 1.0);
+            let (expected, evaporation) = bucket(&t, &snow, lat, tilt);
+            assert_eq!((p, runoff), (snow, expected), "{t_ann} °C");
+            assert!(runoff > 0.0 && loss >= evaporation);
+        }
+        let mut p = snow;
+        let frozen = closed_bucket(&year(-20.0), &mut p, lat, tilt, 1.0);
+        assert_eq!((p, frozen), ([0.0; 12], (0.0, SUBLIMATION_MM)));
     }
 }

@@ -639,18 +639,10 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
         }
         let Some(s) = sink else { continue };
         let k = erod(st, c);
-        // Surface lowering this step, then the column that must go to achieve it
-        // (sediment first, then rock; each rebounds isostatically).
         let lower = ((WAVE * k * dt).min(0.5) * f64::from(h[c] - sl)) as f32;
         let sed_left = (st.sed[c] - removed[c]).max(0.0);
-        let lift = units.sediment_lift(st.crust[c]);
-        let from_sed = (lower / lift).min(sed_left);
-        let rest = lower - from_sed * lift;
-        // A volcanic island is cut down through its pile (guyots) before its basement.
         let pile = st.volc.get(c).map_or(0.0, |v| v.pile);
-        let from_pile = (rest / VOLC_LIFT).min(pile);
-        let from_rock = (rest - from_pile * VOLC_LIFT) / rock_lift;
-        let cut = from_sed + from_pile + from_rock;
+        let cut = cut_to_lower(lower, sed_left, pile, st.crust[c], units);
         if cut > 0.0 {
             removed[c] += cut;
             sea_in[s] += f64::from(cut) * mesh.area[c];
@@ -705,14 +697,12 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
         for hop in 0..16 {
             visited[hop] = c as u32;
             let a = mesh.area[c];
-            let lift = units.sediment_lift(st.crust[c]);
             let fill_depth = if hop == 0 { WAVE_BASE } else { SHELF_BREAK };
             let room = (sl - fill_depth - hm[c]).max(0.0);
-            let cap = f64::from(room / lift) * a;
-            let take = vol.min(cap);
+            let take = vol.min(f64::from(fill_to_raise(room, st.crust[c], units)) * a);
             let d = (take / a) as f32;
             dep[c] += d;
-            hm[c] += d * lift;
+            hm[c] += d * units.sediment_lift(st.crust[c]);
             vol -= take;
             if vol <= 1e-12 {
                 break;
@@ -874,6 +864,22 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
     }
     st.surf = h;
     st.sea_level = sl;
+}
+
+/// Metres of the column that must go to lower the surface by `lower` m: sediment first, then
+/// the volcanic pile (islands become guyots), then rock. Each rebounds isostatically.
+fn cut_to_lower(lower: f32, sed: f32, pile: f32, crust: u8, units: Units) -> f32 {
+    let lift = units.sediment_lift(crust);
+    let from_sed = (lower / lift).min(sed);
+    let rest = lower - from_sed * lift;
+    let from_pile = (rest / VOLC_LIFT).min(pile);
+    let from_rock = (rest - from_pile * VOLC_LIFT) / units.rock_lift();
+    from_sed + from_pile + from_rock
+}
+
+/// Metres of sediment that raise the floor by `room` m, as it sinks under them.
+fn fill_to_raise(room: f32, crust: u8, units: Units) -> f32 {
+    room / units.sediment_lift(crust)
 }
 
 /// [`lithify_deep_cover`] for cover in true metres; returns the true metres converted.
@@ -1269,6 +1275,30 @@ mod tests {
                 let rock = units.load(st.exhum[c] - start.exhum[c]);
                 let lost = (start.thick[c] - st.thick[c]) * 1000.0;
                 assert!((lost - rock).abs() < 0.1, "{lost} of {rock} m at {g} g");
+            }
+        }
+    }
+
+    /// Waves cut and rivers fill to a level, which takes the same metres at any gravity.
+    #[test]
+    fn cutting_and_filling_to_a_level_take_the_same_metres_at_any_gravity() {
+        for g in [0.3, 1.0, 2.0] {
+            let units = Units::new(g);
+            for (crust, lift) in [
+                (CrustType::Continental as u8, SED_LIFT),
+                (CrustType::Oceanic as u8, SED_LIFT_SUBMARINE),
+            ] {
+                let near = |metres: f32, expected: f32| {
+                    assert!(
+                        (metres / expected - 1.0).abs() < 1e-3,
+                        "{metres} m, not {expected} m, at {g} g"
+                    );
+                };
+                near(fill_to_raise(12.0, crust, units), 12.0 / lift);
+                near(cut_to_lower(12.0, 1e4, 0.0, crust, units), 12.0 / lift);
+                // Through 10 m of sediment and 5 m of lava into rock.
+                let rock = (12.0 - 10.0 * lift - 5.0 * VOLC_LIFT) / ROCK_LIFT;
+                near(cut_to_lower(12.0, 10.0, 5.0, crust, units), 15.0 + rock);
             }
         }
     }
