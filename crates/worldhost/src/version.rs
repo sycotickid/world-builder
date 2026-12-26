@@ -24,19 +24,36 @@ pub enum VersionRelation {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VersionCheck {
-    /// `None` when the file names no version.
+    /// Shortened for display; `None` when the file names no version.
     pub file_version: Option<String>,
     pub engine_version: String,
     pub relation: VersionRelation,
+    /// Worlds whose chronicle renames and notes are in the file but belong to no world this
+    /// engine can rebuild from it. They stay in the project, unseen.
+    pub unmatched_chronicles: usize,
 }
 
 /// Compares a project's recorded engine version with this engine's.
 pub fn check(file: &ProjectFile) -> VersionCheck {
     let recorded = file.engine_version.trim();
     VersionCheck {
-        file_version: (!recorded.is_empty()).then(|| recorded.to_string()),
+        file_version: (!recorded.is_empty()).then(|| shown(recorded)),
         engine_version: worldcore::ENGINE_VERSION.into(),
-        relation: relation(recorded, worldcore::ENGINE_VERSION),
+        relation: check_relation(file),
+        unmatched_chronicles: crate::chronicle_keys::unmatched(file),
+    }
+}
+
+pub(crate) fn check_relation(file: &ProjectFile) -> VersionRelation {
+    relation(file.engine_version.trim(), worldcore::ENGINE_VERSION)
+}
+
+/// A version cut to a length that fits a sentence.
+fn shown(version: &str) -> String {
+    const MAX_CHARS: usize = 40;
+    match version.char_indices().nth(MAX_CHARS) {
+        Some((end, _)) => format!("{}…", &version[..end]),
+        None => version.into(),
     }
 }
 
@@ -45,10 +62,10 @@ pub fn check(file: &ProjectFile) -> VersionCheck {
 pub(crate) fn newer_file_hint(value: &serde_json::Value) -> Option<String> {
     let recorded = value.get("engineVersion")?.as_str()?.trim();
     (relation(recorded, worldcore::ENGINE_VERSION) == VersionRelation::Newer).then(|| {
-        let shown: String = recorded.chars().take(40).collect();
+        let shown = shown(recorded);
         format!(
             "this project was made with engine {shown}, which is newer than this app's engine \
-             {}; update the app to open it",
+             {}; update the app (in a browser, reload the page) to open it",
             worldcore::ENGINE_VERSION
         )
     })
@@ -112,6 +129,29 @@ mod tests {
             file["engineVersion"] = version.into();
         }
         serde_json::to_vec(&file).unwrap()
+    }
+
+    #[test]
+    fn damaged_versions_open_as_unknown() {
+        for version in [
+            serde_json::Value::Null,
+            17.into(),
+            serde_json::json!({ "major": 0 }),
+            "9".repeat(5_000).into(),
+        ] {
+            let mut file: serde_json::Value = serde_json::from_slice(&saved_with(None)).unwrap();
+            file["engineVersion"] = version;
+            let json = serde_json::to_vec(&file).unwrap();
+            let c = check(&crate::validate::parse_project(&json).unwrap());
+            assert_eq!((c.file_version, c.relation), (None, Unknown));
+        }
+    }
+
+    #[test]
+    fn long_versions_are_shortened() {
+        let c = check_file(Some(&format!("0.1.0-{}", "é".repeat(200))));
+        assert_eq!(c.relation, Older);
+        assert_eq!(c.file_version.unwrap().chars().count(), 41);
     }
 
     fn check_file(version: Option<&str>) -> VersionCheck {

@@ -7,6 +7,7 @@
 
 pub mod api;
 pub mod chronicle;
+pub(crate) mod chronicle_keys;
 pub mod detail;
 pub mod export;
 pub mod grants;

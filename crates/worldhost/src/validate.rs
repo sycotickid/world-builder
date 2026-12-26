@@ -10,6 +10,7 @@
 use worldcore::config::WorldConfig;
 
 use crate::api::R;
+use crate::chronicle_keys;
 use crate::store::ProjectFile;
 
 /// Latest simulated time a branch may reach (Myr). Long histories are supported, but a
@@ -168,7 +169,6 @@ pub fn config(c: &WorldConfig) -> R<()> {
 pub fn project_file(f: &ProjectFile) -> R<()> {
     let bad = |m: String| Err(format!("invalid project file: {m}"));
     name("name", &f.name)?;
-    name("engine version", &f.engine_version)?;
     config(&f.config)?;
     if f.branches.len() > MAX_BRANCHES {
         return bad(format!("more than {MAX_BRANCHES} branches"));
@@ -263,8 +263,10 @@ pub fn parse_project(bytes: &[u8]) -> R<ProjectFile> {
 /// reported as such, not as damaged.
 pub(crate) fn read_project(json: &[u8], problem: &str) -> R<ProjectFile> {
     let read = || {
-        let f: ProjectFile = serde_json::from_slice(json).map_err(|e| format!("{problem}: {e}"))?;
+        let mut f: ProjectFile =
+            serde_json::from_slice(json).map_err(|e| format!("{problem}: {e}"))?;
         project_file(&f)?;
+        chronicle_keys::adopt(&mut f, json);
         Ok(f)
     };
     read().map_err(|error: String| {

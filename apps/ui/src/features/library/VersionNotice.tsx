@@ -6,13 +6,16 @@ export type ProjectSource =
   | { kind: "file"; path: string }
   /** A project in the browser's library, which has no file the user could copy. */
   | { kind: "browserLibrary" }
-  /** A recipe or a file picked in the browser: saving makes a new library entry. */
-  | { kind: "original" };
+  /** A file picked in the browser: saving makes a new library entry. */
+  | { kind: "pickedFile" }
+  /** Settings and history steps only, without pins, labels or notes. */
+  | { kind: "recipe" };
 
 /** Asks before a project from another engine version is opened, because it is rebuilt differently. */
 export function VersionNotice({
   check,
   source,
+  inBrowser,
   busy,
   onOpen,
   onCancel,
@@ -20,6 +23,7 @@ export function VersionNotice({
 }: {
   check: VersionCheck;
   source: ProjectSource;
+  inBrowser: boolean;
   busy: boolean;
   onOpen: () => void;
   onCancel: () => void;
@@ -29,6 +33,7 @@ export function VersionNotice({
     <Modal
       title="Made with another engine version"
       onClose={onCancel}
+      isMessage
       footer={
         <>
           <button onClick={onCancel}>Cancel</button>
@@ -51,17 +56,28 @@ export function VersionNotice({
         )}
       </p>
       {check.relation === "newer" && (
-        <p className="warn">The project is newer than this app. Update the app first if you can: this version ignores settings it does not know, and saving would drop them.</p>
+        <p className="warn">
+          The project is newer than this app. {inBrowser ? "Reload the page first: that may load a newer version." : "Update the app first if you can."} This version ignores settings it does not
+          know, and saving would drop them.
+        </p>
       )}
       <p>
         A project stores settings and history steps, not the terrain itself, so opening it builds the world again. Coastlines, terrain, rivers, lakes, climate and settlements may come out
         different, and the world as it was saved cannot be shown here.
       </p>
-      <p>
-        Your pins, labels and chronicle notes are kept, but they are not matched to the new terrain: pins stay at their coordinates, and renamed places may turn out to be different ones.
-      </p>
+      {source.kind !== "recipe" && (
+        <p>
+          Your pins, labels and chronicle notes are kept, but they are not matched to the new terrain: pins stay at their coordinates, and renamed places may turn out to be different ones.
+        </p>
+      )}
+      {check.unmatchedChronicles > 0 && (
+        <p className="warn">
+          Chronicle names and notes of {check.unmatchedChronicles === 1 ? "one world" : `${check.unmatchedChronicles} worlds`} cannot be shown, because they belong to no world this version can
+          rebuild from the file. They stay in the project when you save.
+        </p>
+      )}
       <p className="wrap-anywhere">
-        {source.kind === "original" ? (
+        {source.kind === "pickedFile" || source.kind === "recipe" ? (
           "Saving adds a new project to the library. What you opened is not changed."
         ) : (
           <>

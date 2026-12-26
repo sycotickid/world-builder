@@ -1,5 +1,6 @@
 import type { ProjectInfo, SavedProject, VersionCheck } from "@terraforge/engine-api";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { Modal } from "../../components/Modal";
 import { Section } from "../../components/controls";
 import { engine } from "../../engine";
@@ -19,13 +20,17 @@ interface PendingOpen {
 
 export function LibraryPanel() {
   const project = useStore((s) => s.project);
-  const busy = useStore((s) => s.job !== null);
+  const jobRunning = useStore((s) => s.job !== null);
   const pushToast = useStore((s) => s.pushToast);
   const [items, setItems] = useState<SavedProject[] | null>(null);
   const [recipeOpen, setRecipeOpen] = useState(false);
   const [recipe, setRecipe] = useState("");
   const [confirmDelete, setConfirmDelete] = useState<SavedProject | null>(null);
   const [pendingOpen, setPendingOpen] = useState<PendingOpen | null>(null);
+  const [checking, setChecking] = useState(false);
+  const checkRunning = useRef(false);
+  const busy = jobRunning || checking;
+  const inBrowser = engine.downloadProject !== undefined;
 
   const refresh = useCallback(async () => {
     setItems((await attempt("Library", () => engine.listProjects())) ?? []);
@@ -41,17 +46,25 @@ export function LibraryPanel() {
   };
 
   /** Opens at once when the engine version matches, else asks first. */
-  const openChecked = async (check: VersionCheck | null, pending: Omit<PendingOpen, "check">) => {
+  const openChecked = async (label: string, readVersion: () => Promise<VersionCheck>, pending: Omit<PendingOpen, "check">) => {
+    if (checkRunning.current) return;
+    checkRunning.current = true;
+    const opener = document.activeElement;
+    setChecking(true);
+    const check = await attempt(label, readVersion);
+    checkRunning.current = false;
+    flushSync(() => setChecking(false));
+    // A disabled button loses focus, and the notice returns focus to where it was.
+    if (document.activeElement === document.body && opener instanceof HTMLElement) opener.focus();
     if (!check) return;
     if (check.relation === "same") await pending.open();
     else setPendingOpen({ check, ...pending });
   };
 
   const open = async (path: string, from: "library" | "dialog") => {
-    const browser = engine.downloadProject !== undefined;
-    const fromBrowser: ProjectSource = { kind: from === "library" ? "browserLibrary" : "original" };
-    await openChecked(await attempt("Open project", () => engine.projectVersion(path)), {
-      source: browser ? fromBrowser : { kind: "file", path },
+    const fromBrowser: ProjectSource = { kind: from === "library" ? "browserLibrary" : "pickedFile" };
+    await openChecked("Open project", () => engine.projectVersion(path), {
+      source: inBrowser ? fromBrowser : { kind: "file", path },
       open: () => adopt(runJob("other", "Open project", (onP) => engine.openProject(path, onP))),
       download: () => void attempt("Download project", async () => engine.downloadProject?.(path)),
     });
@@ -92,10 +105,11 @@ export function LibraryPanel() {
   };
 
   const fromRecipe = async () => {
-    setRecipeOpen(false);
+    // Closed at once, so that focus is back on the panel before its buttons are disabled.
+    flushSync(() => setRecipeOpen(false));
     const text = recipe.trim();
-    await openChecked(await attempt("Recipe", () => engine.recipeVersion(text)), {
-      source: { kind: "original" },
+    await openChecked("Recipe", () => engine.recipeVersion(text), {
+      source: { kind: "recipe" },
       open: () => adopt(runJob("history", "Rebuild from recipe", (onP) => engine.projectFromRecipe(text, onP))),
       download: () => {},
     });
@@ -149,6 +163,9 @@ export function LibraryPanel() {
             Open file…
           </button>
         </div>
+        <p className="hint" role="status">
+          {checking && "Reading the project…"}
+        </p>
       </Section>
 
       <Section
@@ -208,6 +225,7 @@ export function LibraryPanel() {
         <VersionNotice
           check={pendingOpen.check}
           source={pendingOpen.source}
+          inBrowser={inBrowser}
           busy={busy}
           onCancel={() => setPendingOpen(null)}
           onDownload={pendingOpen.download}

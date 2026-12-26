@@ -45,7 +45,7 @@ pub struct FinishedRef {
 pub struct ProjectFile {
     pub format: u32,
     /// Engine that last saved the file; empty when the file does not say (`version::check`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_version")]
     pub engine_version: String,
     pub name: String,
     pub config: WorldConfig,
@@ -61,6 +61,18 @@ pub struct ProjectFile {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub chronicle:
         std::collections::BTreeMap<String, worldcore::population::chronicle::ChronicleEdits>,
+}
+
+/// Longest engine version kept from a file.
+const MAX_VERSION_CHARS: usize = 1_000;
+
+/// Anything but text of a sane length reads as no version, so that a damaged version gets the
+/// notice of an unknown one instead of making the project unreadable.
+fn lenient_version<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::String(v) if v.chars().count() <= MAX_VERSION_CHARS => v,
+        _ => String::new(),
+    })
 }
 
 pub fn branch_ops(h: &History) -> Vec<BranchOp> {

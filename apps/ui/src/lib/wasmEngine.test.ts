@@ -150,6 +150,21 @@ describe("WasmEngine version check", () => {
     expect(called("load_project")).toEqual([file]);
   });
 
+  it("downloads a library project as it was saved", async () => {
+    let blob: Blob | undefined;
+    let link = { name: "", href: "" };
+    vi.spyOn(URL, "createObjectURL").mockImplementation((object) => {
+      blob = object as Blob;
+      return "blob:copy";
+    });
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      link = { name: this.download, href: this.href };
+    });
+    await engine.downloadProject(path);
+    expect(link).toEqual({ name: `${path.replace("idb:", "")}.terracana`, href: "blob:copy" });
+    expect(await blob?.text()).toBe(file);
+  });
+
   it("checks recipes", async () => {
     await expect(engine.recipeVersion("TF1.abc")).resolves.toEqual(older);
     expect(called("recipe_version")).toEqual(["TF1.abc"]);

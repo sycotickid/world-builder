@@ -1371,11 +1371,11 @@ export class MockEngine implements EngineAPI {
   }
 
   async projectVersion(_path: string): Promise<VersionCheck> {
-    return { fileVersion: MOCK_VERSION, engineVersion: MOCK_VERSION, relation: "same" };
+    return { fileVersion: MOCK_VERSION, engineVersion: MOCK_VERSION, relation: "same", unmatchedChronicles: 0 };
   }
 
   async recipeVersion(_recipe: string): Promise<VersionCheck> {
-    return { fileVersion: MOCK_VERSION, engineVersion: MOCK_VERSION, relation: "same" };
+    return { fileVersion: MOCK_VERSION, engineVersion: MOCK_VERSION, relation: "same", unmatchedChronicles: 0 };
   }
 
   async deleteProject(path: string): Promise<void> {

@@ -12,7 +12,7 @@ import { LibraryPanel } from "./LibraryPanel";
 
 const PATH = "/library/old.terracana";
 const saved: SavedProject = { id: "old", name: "Old world", path: PATH, modified: "2026-12-01T00:00:00Z", thumbnail: null };
-const older: VersionCheck = { fileVersion: "0.16.9", engineVersion: "0.16.17", relation: "older" };
+const older: VersionCheck = { fileVersion: "0.16.9", engineVersion: "0.16.17", relation: "older", unmatchedChronicles: 0 };
 
 let container: HTMLDivElement;
 let root: Root;
@@ -39,6 +39,16 @@ async function show(check: VersionCheck): Promise<void> {
     root.render(<LibraryPanel />);
     await flush();
   });
+}
+
+async function openRecipe(recipe: string): Promise<void> {
+  await press("Open from recipe…");
+  const text = container.querySelector<HTMLTextAreaElement>("textarea.recipe")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(text, recipe);
+    text.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await press("Open from recipe");
 }
 
 beforeEach(() => {
@@ -128,17 +138,63 @@ describe("opening a project from another engine version", () => {
 
   it("asks for a recipe too, which saving never changes", async () => {
     await show(older);
-    await press("Open from recipe…");
-    const text = container.querySelector<HTMLTextAreaElement>("textarea.recipe")!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(text, " TF1.abc ");
-      text.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await press("Open from recipe");
+    await openRecipe(" TF1.abc ");
     expect(dialog()?.textContent).toContain("What you opened is not changed");
     expect(calls).toEqual([]);
     await press("Open and rebuild");
     expect(calls).toEqual(["recipe:TF1.abc"]);
+  });
+
+  it("mentions pins and notes for projects only, as recipes have none", async () => {
+    await show(older);
+    await press("Open", libraryRow());
+    expect(dialog()?.textContent).toContain("Your pins, labels and chronicle notes are kept");
+    await press("Cancel");
+    await openRecipe("TF1.abc");
+    expect(dialog()?.textContent).not.toContain("pins");
+  });
+
+  it("says when notes cannot be shown", async () => {
+    await show({ ...older, unmatchedChronicles: 2 });
+    await press("Open", libraryRow());
+    expect(dialog()?.textContent).toContain("Chronicle names and notes of 2 worlds cannot be shown");
+    await press("Cancel");
+    await show(older);
+    await press("Open", libraryRow());
+    expect(dialog()?.textContent).not.toContain("cannot be shown, because");
+  });
+
+  it("describes the dialog with its text", async () => {
+    await show(older);
+    await press("Open", libraryRow());
+    const description = document.getElementById(dialog()!.getAttribute("aria-describedby")!);
+    expect(description?.textContent).toContain("saved with engine 0.16.9");
+  });
+
+  it("reads the version once on a double click and shows that it is working", async () => {
+    await show({ ...older, relation: "same" });
+    let answer = (_: VersionCheck) => {};
+    let reads = 0;
+    engine.projectVersion = () => {
+      reads++;
+      return new Promise((resolve) => (answer = resolve));
+    };
+    const open = libraryRow().querySelector("button")!;
+    await act(async () => {
+      open.click();
+      open.click();
+    });
+    expect(open.disabled).toBe(true);
+    expect(container.querySelector('[role="status"]')?.textContent).toBe("Reading the project…");
+    await act(async () => {
+      answer({ ...older, relation: "same" });
+      await flush();
+    });
+    expect(reads).toBe(1);
+    expect(calls).toEqual([`open:${PATH}`]);
+    expect(open.disabled).toBe(false);
+    expect(container.querySelector('[role="status"]')?.textContent).toBe("");
+    expect(useStore.getState().toasts.filter((toast) => toast.text.includes("Busy"))).toEqual([]);
   });
 
   it("shows why a file cannot be read instead of opening it", async () => {
@@ -164,6 +220,13 @@ describe("in the browser, where the library is not a folder", () => {
     await press("Download a copy");
     expect(calls).toEqual([`download:${PATH}`]);
     expect(dialog()).not.toBeNull();
+  });
+
+  it("suggests a reload for a newer project, as there is no app to update", async () => {
+    await show({ ...older, fileVersion: "0.17.0", relation: "newer" });
+    await press("Open", libraryRow());
+    expect(dialog()?.textContent).toContain("Reload the page first");
+    expect(dialog()?.textContent).not.toContain("Update the app");
   });
 
   it("offers no copy of a picked file, which saving never changes", async () => {

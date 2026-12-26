@@ -21,11 +21,13 @@ export interface EngineInfo {
  * hold settings and history steps, not terrain, so another version may rebuild a different world.
  */
 export interface VersionCheck {
-  /** Null when the file names no version. */
+  /** Shortened for display; null when the file names no version. */
   fileVersion: string | null;
   engineVersion: string;
   /** `unknown`: no version, or one that has no order against this engine's. */
   relation: "same" | "older" | "newer" | "unknown";
+  /** Worlds whose chronicle renames and notes fit no world rebuilt from the file. They stay in it, unseen. */
+  unmatchedChronicles: number;
 }
 
 export interface WorldSummary {
