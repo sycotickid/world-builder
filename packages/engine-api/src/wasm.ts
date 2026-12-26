@@ -21,6 +21,7 @@ import type {
   TileGrid,
   Timeline,
   VectorKind,
+  VersionCheck,
   WorldConfig,
   WorldSummary,
 } from "./index";
@@ -438,6 +439,7 @@ export class WasmEngine implements EngineAPI {
       input.onchange = async () => {
         const f = input.files?.[0];
         if (!f) return resolve(null);
+        this.uploads.clear();
         const key = `upload:${++this.uploadCounter}:${f.name}`;
         this.uploads.set(key, await f.text());
         resolve(key);
@@ -471,19 +473,32 @@ export class WasmEngine implements EngineAPI {
   }
 
   async openProject(path: string, onProgress?: (e: ProgressEvent) => void): Promise<ProjectInfo> {
-    let file: string | undefined;
-    let recordId: string | null = null;
-    if (path.startsWith("upload:")) {
-      file = this.uploads.get(path);
-      this.uploads.delete(path);
-    } else {
-      recordId = path.replace(/^idb:/, "");
-      file = (await idb<LibraryRecord | undefined>("readonly", (s) => s.get(recordId!)))?.file;
-    }
-    if (!file) throw new Error(`project not found: ${path}`);
+    const { file, recordId } = await this.storedProject(path);
+    this.uploads.delete(path);
     const info = await this.json<ProjectInfo>("load_project", [file], onProgress ?? (() => {}));
     if (recordId) this.savedAs.set(info.id, recordId);
     return info;
+  }
+
+  async projectVersion(path: string): Promise<VersionCheck> {
+    return this.json("project_version", [(await this.storedProject(path)).file]);
+  }
+
+  recipeVersion(recipe: string): Promise<VersionCheck> {
+    return this.json("recipe_version", [recipe]);
+  }
+
+  async downloadProject(path: string): Promise<void> {
+    const { file, recordId } = await this.storedProject(path);
+    download(`${recordId ?? "project"}.terracana`, new TextEncoder().encode(file));
+  }
+
+  /** The saved text of a library record (`recordId` set) or of a file the user picked. */
+  private async storedProject(path: string): Promise<{ file: string; recordId: string | null }> {
+    const recordId = path.startsWith("upload:") ? null : path.replace(/^idb:/, "");
+    const file = recordId === null ? this.uploads.get(path) : (await idb<LibraryRecord | undefined>("readonly", (s) => s.get(recordId)))?.file;
+    if (!file) throw new Error(`project not found: ${path}`);
+    return { file, recordId };
   }
 
   async deleteProject(path: string): Promise<void> {

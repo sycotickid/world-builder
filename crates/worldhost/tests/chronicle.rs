@@ -195,3 +195,36 @@ fn chronicle_at_extreme_detail_has_language_drift_and_causes() {
     let pdf = export(&state, &wid, "chronicleBook");
     assert!(worldexport::pdf::page_count_of(&pdf) > 5);
 }
+
+/// A file saved by engine 0.16.4 (without `planetAgeGyr` and `secularCooling`) holding a
+/// world and its re-run with less ocean, each with a note.
+#[test]
+fn notes_from_an_older_engine_reach_their_worlds() {
+    let file = worldhost::validate::parse_project(include_bytes!("data/project-0.16.4.terracana"))
+        .unwrap();
+    let state = AppState::default();
+    let rep = |_: &str, _: f64, _: Option<f64>| {};
+    let never = AtomicBool::new(false);
+    let info = api::open(&state, file).unwrap();
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        let w = api::finish_world(&state, &info.id, 0, 10.0, None, &rep, &never).unwrap();
+        let edits: serde_json::Value =
+            serde_json::from_str(&api::get_chronicle_edits(&state, &w.id).unwrap()).unwrap();
+        let ocean = state.get(&w.id).unwrap().config.planet.ocean_fraction;
+        seen.push((ocean, edits["notes"]["era:0"].as_str().map(String::from)));
+    }
+    assert_eq!(
+        seen,
+        [
+            (0.71, Some("original".into())),
+            (0.55, Some("re-run".into()))
+        ]
+    );
+    // Saved again by this engine, nothing needs to move.
+    let saved = api::project_file(&state, &state.project(&info.id).unwrap());
+    let json = serde_json::to_vec(&saved).unwrap();
+    let again = worldhost::validate::parse_project(&json).unwrap();
+    assert_eq!(again.chronicle.len(), 2);
+    assert_eq!(worldhost::version::check(&again).unmatched_chronicles, 0);
+}
