@@ -18,6 +18,7 @@ use worldhost::grants::PathGrants;
 use worldhost::state::AppState;
 use worldhost::store::{self, ProjectFile};
 use worldhost::sync::MutexExt;
+use worldhost::version::{self, VersionCheck};
 
 // ---------------------------------------------------------------------------------------
 // helpers
@@ -558,19 +559,7 @@ pub async fn open_project(
     on_progress: Channel<ProgressEvent>,
 ) -> R<ProjectInfo> {
     blocking(move || {
-        if !app.state::<PathGrants>().is_granted(Path::new(&path)) && !in_library(&app, &path) {
-            return Err(format!(
-                "{path} was not chosen in a file dialog or the project library"
-            ));
-        }
-        let len = std::fs::metadata(&path)
-            .map_err(|e| format!("{path}: {e}"))?
-            .len();
-        if len > worldhost::validate::MAX_FILE_BYTES as u64 {
-            return Err(format!("{path}: project file is too large"));
-        }
-        let bytes = std::fs::read(&path).map_err(|e| format!("{path}: {e}"))?;
-        let file = worldhost::validate::parse_project(&bytes)?;
+        let file = read_project(&app, &path)?;
         let s = app.state::<AppState>();
         let info = job(&s, on_progress, |rep, flag| {
             api::open_job(&s, file, &|st, f, t| rep.send(st, f, t), flag)
@@ -579,6 +568,35 @@ pub async fn open_project(
         Ok(info)
     })
     .await
+}
+
+/// Which engine version a project file was made with, compared with this one. Reads only.
+#[tauri::command]
+pub async fn project_version(app: AppHandle, path: String) -> R<VersionCheck> {
+    blocking(move || Ok(version::check(&read_project(&app, &path)?))).await
+}
+
+/// [`project_version`] for a recipe string.
+#[tauri::command]
+pub async fn recipe_version(recipe: String) -> R<VersionCheck> {
+    blocking(move || Ok(version::check(&store::decode_recipe(&recipe)?))).await
+}
+
+/// Reads and validates a project file the user chose in a dialog or the library.
+fn read_project(app: &AppHandle, path: &str) -> R<ProjectFile> {
+    if !app.state::<PathGrants>().is_granted(Path::new(path)) && !in_library(app, path) {
+        return Err(format!(
+            "{path} was not chosen in a file dialog or the project library"
+        ));
+    }
+    let len = std::fs::metadata(path)
+        .map_err(|e| format!("{path}: {e}"))?
+        .len();
+    if len > worldhost::validate::MAX_FILE_BYTES as u64 {
+        return Err(format!("{path}: project file is too large"));
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+    worldhost::validate::parse_project(&bytes)
 }
 
 /// A project file directly inside the library folder (as listed by `list_projects`).

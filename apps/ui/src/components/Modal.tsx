@@ -2,15 +2,26 @@ import { type ReactNode, useEffect, useId, useRef } from "react";
 
 const FOCUSABLE = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
+interface ModalProps {
+  title: string;
+  children: ReactNode;
+  onClose: () => void;
+  footer?: ReactNode;
+  wide?: boolean;
+  /** The body is text to act on: screen readers read it when the dialog opens. */
+  isMessage?: boolean;
+}
+
 /**
  * Modal dialog: focuses the first field (else the first control) on open, keeps Tab inside, restores
  * focus on close, and handles Escape before the map's global shortcuts see it.
  */
-export function Modal({ title, children, onClose, footer, wide }: { title: string; children: ReactNode; onClose: () => void; footer?: ReactNode; wide?: boolean }) {
+export function Modal({ title, children, onClose, footer, wide, isMessage }: ModalProps) {
   const dialog = useRef<HTMLDivElement>(null);
   const close = useRef(onClose);
   close.current = onClose;
   const titleId = useId();
+  const bodyId = useId();
 
   useEffect(() => {
     const restore = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -48,14 +59,14 @@ export function Modal({ title, children, onClose, footer, wide }: { title: strin
 
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && close.current()}>
-      <div ref={dialog} className={`modal ${wide ? "wide" : ""}`} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1}>
+      <div ref={dialog} className={`modal ${wide ? "wide" : ""}`} role="dialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={isMessage ? bodyId : undefined} tabIndex={-1}>
         <header>
           <h3 id={titleId}>{title}</h3>
           <button className="icon" onClick={() => close.current()} aria-label="Close">
             ×
           </button>
         </header>
-        <div className="modal-body">{children}</div>
+        <div id={bodyId} className="modal-body">{children}</div>
         {footer && <footer>{footer}</footer>}
       </div>
     </div>
