@@ -86,12 +86,17 @@ Deposits that rose out of the sea are included.
   two cells before the stage, on a cell the stage raised by 20 m or more. The 18 worlds have 23
   (master: 573). 19 are as steep on master, within 2 m. Four are new or steeper (master in
   brackets): umber cell 156464, 104 m (1 m), 1,535 m³/s; condor 17316, 71 m (1 m), 2,060 m³/s;
-  condor 17693, 65 m (none; it stood 5 m lower), 3,306 m³/s; thistle Standard 115534, 41 m (21 m),
+  condor 17693, 65 m (32 m, into another cell), 3,306 m³/s; thistle Standard 115534, 41 m (21 m),
   2,922 m³/s. The first three lie directly above a dam that was cut. The count leaves out 14 drops
   with 20 m or more of sediment on cells the stage did not raise that much, mostly because glaciers
-  lowered them. Three of these are steeper than on master: gannet 3234, 59 m (0 m), 3,749 m³/s;
+  lowered them. Three of these are steeper than between the same two
+  cells on master: gannet 3234, 59 m (0 m), 3,749 m³/s;
   umber Draft 6498, 61 m (28 m), 12,862 m³/s; isthmus 28900, 465 m (272 m), 1,315 m³/s.
-- The last two are glacial steps in rock, not routing or cutting faults. Isthmus 28900 stands at 562 m
+  Five more rivers now go down a glacial step that they avoided on master (isthmus 140312, 165 m;
+  caraway 13512, 184 m; marsh 15856, 173 m; thistle Standard 18723, 56 m; bramble High 596800, 84 m).
+- A dam width of 30 km instead of 20 also passes every test, because the test allows a threshold
+  anywhere between 100 and 400 m³/s.
+- Umber Draft 6498 and isthmus 28900 are glacial steps in rock, not routing or cutting faults. Isthmus 28900 stands at 562 m
   on both (bed 530 m plus 32 m of sediment) above a trough the ice carved to 56 m. On master, 194 m of
   moraine and outwash held a lake in the trough at 291 m; a river of 1,927 m³/s now cuts them, and the
   lake stands at 97 m, the height of the rock below. Umber Draft 6498 is cut 40 m, down to its bed at
