@@ -21,6 +21,7 @@ import type {
   TileGrid,
   Timeline,
   VectorKind,
+  VersionCheck,
   WorldConfig,
   WorldSummary,
 } from "./index";
@@ -148,6 +149,12 @@ export class NativeEngine implements EngineAPI {
   }
   openProject(path: string, onProgress?: (e: ProgressEvent) => void): Promise<ProjectInfo> {
     return invoke("open_project", { path, onProgress: channel(onProgress) });
+  }
+  projectVersion(path: string): Promise<VersionCheck> {
+    return invoke("project_version", { path });
+  }
+  recipeVersion(recipe: string): Promise<VersionCheck> {
+    return invoke("recipe_version", { recipe });
   }
   deleteProject(path: string): Promise<void> {
     return invoke("delete_project", { path });

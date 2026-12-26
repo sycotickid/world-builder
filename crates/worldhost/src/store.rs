@@ -44,6 +44,8 @@ pub struct FinishedRef {
 #[serde(rename_all = "camelCase")]
 pub struct ProjectFile {
     pub format: u32,
+    /// Engine that last saved the file; empty when the file does not say (`version::check`).
+    #[serde(default)]
     pub engine_version: String,
     pub name: String,
     pub config: WorldConfig,
@@ -126,10 +128,7 @@ pub fn decode_recipe(s: &str) -> Result<ProjectFile, String> {
     let json = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(body)
         .map_err(|e| format!("bad recipe encoding: {e}"))?;
-    let file: ProjectFile =
-        serde_json::from_slice(&json).map_err(|e| format!("bad recipe: {e}"))?;
-    crate::validate::project_file(&file)?;
-    Ok(file)
+    crate::validate::read_project(&json, "bad recipe")
 }
 
 /// File-name-safe stem.

@@ -168,6 +168,7 @@ pub fn config(c: &WorldConfig) -> R<()> {
 pub fn project_file(f: &ProjectFile) -> R<()> {
     let bad = |m: String| Err(format!("invalid project file: {m}"));
     name("name", &f.name)?;
+    name("engine version", &f.engine_version)?;
     config(&f.config)?;
     if f.branches.len() > MAX_BRANCHES {
         return bad(format!("more than {MAX_BRANCHES} branches"));
@@ -255,10 +256,23 @@ pub fn parse_project(bytes: &[u8]) -> R<ProjectFile> {
             MAX_FILE_BYTES >> 20
         ));
     }
-    let f: ProjectFile =
-        serde_json::from_slice(bytes).map_err(|e| format!("not a Terracana project: {e}"))?;
-    project_file(&f)?;
-    Ok(f)
+    read_project(bytes, "not a Terracana project")
+}
+
+/// Reads and validates project JSON. A file from a newer engine that this one cannot read is
+/// reported as such, not as damaged.
+pub(crate) fn read_project(json: &[u8], problem: &str) -> R<ProjectFile> {
+    let read = || {
+        let f: ProjectFile = serde_json::from_slice(json).map_err(|e| format!("{problem}: {e}"))?;
+        project_file(&f)?;
+        Ok(f)
+    };
+    read().map_err(|error: String| {
+        serde_json::from_slice(json)
+            .ok()
+            .and_then(|value| crate::version::newer_file_hint(&value))
+            .map_or_else(|| error.clone(), |hint| format!("{hint} ({error})"))
+    })
 }
 
 fn annotations_value(v: &serde_json::Value) -> R<()> {

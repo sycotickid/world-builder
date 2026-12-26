@@ -29,10 +29,13 @@ import type {
   SunState,
   Timeline,
   VectorKind,
+  VersionCheck,
   WorldConfig,
   WorldSummary,
 } from "./index";
 import { tileQuery } from "./tiles";
+
+const MOCK_VERSION = "0.1.0-mock";
 
 // ---------------------------------------------------------------------------------------------
 // Deterministic noise
@@ -1068,7 +1071,7 @@ export class MockEngine implements EngineAPI {
   }
 
   async info(): Promise<EngineInfo> {
-    return { engineVersion: "0.1.0-mock", appVersion: "0.1.0", host: "wasm", threads: navigator.hardwareConcurrency || 4 };
+    return { engineVersion: MOCK_VERSION, appVersion: "0.1.0", host: "wasm", threads: navigator.hardwareConcurrency || 4 };
   }
 
   async previewPlates(config: WorldConfig): Promise<WorldSummary> {
@@ -1365,6 +1368,14 @@ export class MockEngine implements EngineAPI {
     const info = await this.projectFromRecipe(recipe);
     this.project(info.id).savedPath = path;
     return info;
+  }
+
+  async projectVersion(_path: string): Promise<VersionCheck> {
+    return { fileVersion: MOCK_VERSION, engineVersion: MOCK_VERSION, relation: "same" };
+  }
+
+  async recipeVersion(_recipe: string): Promise<VersionCheck> {
+    return { fileVersion: MOCK_VERSION, engineVersion: MOCK_VERSION, relation: "same" };
   }
 
   async deleteProject(path: string): Promise<void> {

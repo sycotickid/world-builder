@@ -1,4 +1,4 @@
-import type { SavedProject } from "@terraforge/engine-api";
+import type { ProjectInfo, SavedProject, VersionCheck } from "@terraforge/engine-api";
 import { useCallback, useEffect, useState } from "react";
 import { Modal } from "../../components/Modal";
 import { Section } from "../../components/controls";
@@ -7,6 +7,15 @@ import { attempt, runJob } from "../../lib/jobs";
 import { useStore } from "../../store";
 import { adoptProject, openFinished } from "../timeline/actions";
 import { saveCurrentProject } from "./actions";
+import { type ProjectSource, VersionNotice } from "./VersionNotice";
+
+/** A project made with another engine version, waiting for the user to agree to rebuild it. */
+interface PendingOpen {
+  check: VersionCheck;
+  source: ProjectSource;
+  open: () => Promise<void>;
+  download: () => void;
+}
 
 export function LibraryPanel() {
   const project = useStore((s) => s.project);
@@ -16,6 +25,7 @@ export function LibraryPanel() {
   const [recipeOpen, setRecipeOpen] = useState(false);
   const [recipe, setRecipe] = useState("");
   const [confirmDelete, setConfirmDelete] = useState<SavedProject | null>(null);
+  const [pendingOpen, setPendingOpen] = useState<PendingOpen | null>(null);
 
   const refresh = useCallback(async () => {
     setItems((await attempt("Library", () => engine.listProjects())) ?? []);
@@ -25,9 +35,26 @@ export function LibraryPanel() {
     void refresh();
   }, [refresh]);
 
-  const open = async (path: string) => {
-    const p = await runJob("other", "Open project", (onP) => engine.openProject(path, onP));
+  const adopt = async (opening: Promise<ProjectInfo | null>) => {
+    const p = await opening;
     if (p) await adoptProject(p);
+  };
+
+  /** Opens at once when the engine version matches, else asks first. */
+  const openChecked = async (check: VersionCheck | null, pending: Omit<PendingOpen, "check">) => {
+    if (!check) return;
+    if (check.relation === "same") await pending.open();
+    else setPendingOpen({ check, ...pending });
+  };
+
+  const open = async (path: string, from: "library" | "dialog") => {
+    const browser = engine.downloadProject !== undefined;
+    const fromBrowser: ProjectSource = { kind: from === "library" ? "browserLibrary" : "original" };
+    await openChecked(await attempt("Open project", () => engine.projectVersion(path)), {
+      source: browser ? fromBrowser : { kind: "file", path },
+      open: () => adopt(runJob("other", "Open project", (onP) => engine.openProject(path, onP))),
+      download: () => void attempt("Download project", async () => engine.downloadProject?.(path)),
+    });
   };
 
   const save = async () => {
@@ -66,13 +93,17 @@ export function LibraryPanel() {
 
   const fromRecipe = async () => {
     setRecipeOpen(false);
-    const p = await runJob("history", "Rebuild from recipe", (onP) => engine.projectFromRecipe(recipe.trim(), onP));
-    if (p) await adoptProject(p);
+    const text = recipe.trim();
+    await openChecked(await attempt("Recipe", () => engine.recipeVersion(text)), {
+      source: { kind: "original" },
+      open: () => adopt(runJob("history", "Rebuild from recipe", (onP) => engine.projectFromRecipe(text, onP))),
+      download: () => {},
+    });
   };
 
   const openFile = async () => {
     const path = await attempt("Open dialog", () => engine.pickOpenPath([{ name: "Terracana project", extensions: ["terracana", "terraforge"] }]));
-    if (path) await open(path);
+    if (path) await open(path, "dialog");
   };
 
   return (
@@ -142,7 +173,7 @@ export function LibraryPanel() {
                 </span>
               </div>
               <div className="actions">
-                <button className="small" disabled={busy} onClick={() => void open(it.path)}>
+                <button className="small" disabled={busy} onClick={() => void open(it.path, "library")}>
                   Open
                 </button>
                 <button className="small danger" disabled={busy} onClick={() => setConfirmDelete(it)}>
@@ -173,6 +204,20 @@ export function LibraryPanel() {
         </Modal>
       )}
 
+      {pendingOpen && (
+        <VersionNotice
+          check={pendingOpen.check}
+          source={pendingOpen.source}
+          busy={busy}
+          onCancel={() => setPendingOpen(null)}
+          onDownload={pendingOpen.download}
+          onOpen={() => {
+            setPendingOpen(null);
+            void pendingOpen.open();
+          }}
+        />
+      )}
+
       {recipeOpen && (
         <Modal
           title="Recipe"
@@ -186,7 +231,7 @@ export function LibraryPanel() {
             </>
           }
         >
-          <p className="hint">A recipe recreates the world exactly: config, seed and branch operations.</p>
+          <p className="hint">A recipe holds the config, seed and branch operations. It recreates the world exactly in the engine version that made it.</p>
           <textarea aria-label="Recipe" className="recipe" value={recipe} onChange={(e) => setRecipe(e.target.value)} rows={8} spellCheck={false} />
         </Modal>
       )}

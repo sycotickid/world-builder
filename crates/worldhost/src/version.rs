@@ -1,0 +1,178 @@
+//! Which engine version a saved project was made with, compared with this one (SPEC §4.5).
+//!
+//! A project stores settings and branch steps, not terrain, so another engine version
+//! rebuilds it into a different world. The UI asks for this check before it opens a file.
+
+use std::cmp::Ordering;
+
+use serde::Serialize;
+
+use crate::store::ProjectFile;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VersionRelation {
+    Same,
+    Older,
+    Newer,
+    /// The file names no version, or one that has no order against this engine's (such as
+    /// two research builds of the same release).
+    Unknown,
+}
+
+/// Mirrored by `VersionCheck` in `packages/engine-api`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VersionCheck {
+    /// `None` when the file names no version.
+    pub file_version: Option<String>,
+    pub engine_version: String,
+    pub relation: VersionRelation,
+}
+
+/// Compares a project's recorded engine version with this engine's.
+pub fn check(file: &ProjectFile) -> VersionCheck {
+    let recorded = file.engine_version.trim();
+    VersionCheck {
+        file_version: (!recorded.is_empty()).then(|| recorded.to_string()),
+        engine_version: worldcore::ENGINE_VERSION.into(),
+        relation: relation(recorded, worldcore::ENGINE_VERSION),
+    }
+}
+
+/// Explains a file this engine cannot read because a newer engine made it. `value` is the
+/// file as plain JSON, so this works when it does not parse as a [`ProjectFile`].
+pub(crate) fn newer_file_hint(value: &serde_json::Value) -> Option<String> {
+    let recorded = value.get("engineVersion")?.as_str()?.trim();
+    (relation(recorded, worldcore::ENGINE_VERSION) == VersionRelation::Newer).then(|| {
+        let shown: String = recorded.chars().take(40).collect();
+        format!(
+            "this project was made with engine {shown}, which is newer than this app's engine \
+             {}; update the app to open it",
+            worldcore::ENGINE_VERSION
+        )
+    })
+}
+
+fn relation(recorded: &str, current: &str) -> VersionRelation {
+    if recorded == current {
+        return VersionRelation::Same;
+    }
+    match (numbers(recorded), numbers(current)) {
+        (Some(a), Some(b)) => match a.cmp(&b) {
+            Ordering::Less => VersionRelation::Older,
+            Ordering::Greater => VersionRelation::Newer,
+            // Only the tags differ. They name research branches, which have no order.
+            Ordering::Equal => VersionRelation::Unknown,
+        },
+        _ => VersionRelation::Unknown,
+    }
+}
+
+/// The numbers of `major.minor.patch`, optionally followed by `-tag`.
+fn numbers(version: &str) -> Option<[u32; 3]> {
+    let (numbers, tag) = version.split_once('-').unwrap_or((version, "none"));
+    let mut parts = numbers.split('.').map(|part| part.parse::<u32>().ok());
+    let numbers = [parts.next()??, parts.next()??, parts.next()??];
+    (parts.next().is_none() && !tag.is_empty()).then_some(numbers)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use VersionRelation::*;
+
+    #[test]
+    fn versions_are_ordered_by_number_not_by_text() {
+        for (recorded, current, expected) in [
+            ("0.16.17", "0.16.17", Same),
+            ("0.16.9", "0.16.17", Older),
+            ("0.9.20", "0.16.0", Older),
+            ("0.16.18", "0.16.17", Newer),
+            ("1.0.0", "0.16.17", Newer),
+            ("0.16.17-r28", "0.16.17", Unknown),
+            ("0.16.17", "0.16.17-r28", Unknown),
+            ("0.16.18-r28", "0.16.17", Newer),
+            ("0.16.16-r25", "0.16.17", Older),
+            ("0.16.17-r28", "0.16.17-r28", Same),
+            ("0.16.17-r9", "0.16.17-r28", Unknown),
+        ] {
+            assert_eq!(relation(recorded, current), expected, "{recorded}");
+        }
+    }
+
+    fn saved_with(version: Option<&str>) -> Vec<u8> {
+        let mut file = serde_json::json!({
+            "format": 1,
+            "name": "T",
+            "config": worldcore::config::WorldConfig::default(),
+            "branches": [],
+        });
+        if let Some(version) = version {
+            file["engineVersion"] = version.into();
+        }
+        serde_json::to_vec(&file).unwrap()
+    }
+
+    fn check_file(version: Option<&str>) -> VersionCheck {
+        check(&crate::validate::parse_project(&saved_with(version)).unwrap())
+    }
+
+    #[test]
+    fn files_are_checked_against_this_engine() {
+        let older = check_file(Some("0.1.0"));
+        assert_eq!(older.file_version.as_deref(), Some("0.1.0"));
+        assert_eq!(older.engine_version, worldcore::ENGINE_VERSION);
+        assert_eq!(older.relation, Older);
+        assert_eq!(check_file(Some(worldcore::ENGINE_VERSION)).relation, Same);
+        assert_eq!(check_file(Some("999.0.0")).relation, Newer);
+    }
+
+    #[test]
+    fn files_without_a_version_open_as_unknown() {
+        for version in [None, Some(""), Some("  ")] {
+            let c = check_file(version);
+            assert_eq!((c.file_version, c.relation), (None, Unknown));
+        }
+    }
+
+    /// Opening keeps the old version out of the project: only a save records this engine's.
+    #[test]
+    fn a_reopened_project_is_saved_with_this_engine() {
+        let state = crate::state::AppState::default();
+        let file = crate::validate::parse_project(&saved_with(Some("0.1.0"))).unwrap();
+        let p = crate::api::load(&state, file).unwrap();
+        let saved = crate::api::project_file(&state, &p);
+        assert_eq!(check(&saved).relation, Same);
+    }
+
+    #[test]
+    fn recipes_carry_their_version() {
+        let mut file = crate::validate::parse_project(&saved_with(None)).unwrap();
+        file.engine_version = "0.1.0".into();
+        let decoded = crate::store::decode_recipe(&crate::store::encode_recipe(&file)).unwrap();
+        assert_eq!(check(&decoded).relation, Older);
+    }
+
+    #[test]
+    fn an_unreadable_file_from_a_newer_engine_says_so() {
+        let with_new_quality = |version: &str| {
+            let mut file: serde_json::Value =
+                serde_json::from_slice(&saved_with(Some(version))).unwrap();
+            file["config"]["quality"] = "colossal".into();
+            crate::validate::parse_project(&serde_json::to_vec(&file).unwrap()).unwrap_err()
+        };
+        let newer = with_new_quality("999.0.0");
+        assert!(newer.contains("engine 999.0.0"), "{newer}");
+        assert!(newer.contains("update the app"), "{newer}");
+        let older = with_new_quality("0.1.0");
+        assert!(older.starts_with("not a Terracana project"), "{older}");
+    }
+
+    #[test]
+    fn unreadable_versions_are_unknown() {
+        for recorded in ["", "x", "0.16", "0.16.17.1", "0.16.17-", "-1.0.0", "0.16.x"] {
+            assert_eq!(relation(recorded, "0.16.17"), Unknown, "{recorded}");
+        }
+    }
+}

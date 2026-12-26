@@ -16,6 +16,18 @@ export interface EngineInfo {
   threads: number;
 }
 
+/**
+ * The engine version a saved project was made with, compared with the running engine. Project files
+ * hold settings and history steps, not terrain, so another version may rebuild a different world.
+ */
+export interface VersionCheck {
+  /** Null when the file names no version. */
+  fileVersion: string | null;
+  engineVersion: string;
+  /** `unknown`: no version, or one that has no order against this engine's. */
+  relation: "same" | "older" | "newer" | "unknown";
+}
+
 export interface WorldSummary {
   id: string;
   cells: number;
@@ -457,6 +469,12 @@ export interface EngineAPI {
    * branch is then replayed, reporting `replay` progress (cancellable via `cancel(jobId)`).
    */
   openProject(path: string, onProgress?: (e: ProgressEvent) => void): Promise<ProjectInfo>;
+  /** Compares a saved project's engine version with this engine's. Opens and changes nothing. */
+  projectVersion(path: string): Promise<VersionCheck>;
+  /** {@link projectVersion} for a recipe string. */
+  recipeVersion(recipe: string): Promise<VersionCheck>;
+  /** Optional: downloads a library project as a file (hosts whose library is not a folder). */
+  downloadProject?(path: string): Promise<void>;
   deleteProject(path: string): Promise<void>;
   /** Compact shareable recipe (config + seed + branch ops). */
   recipe(projectId: string): Promise<string>;

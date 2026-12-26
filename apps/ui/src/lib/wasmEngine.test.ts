@@ -117,6 +117,45 @@ describe("WasmEngine crash recovery", () => {
   });
 });
 
+describe("WasmEngine version check", () => {
+  const file = '{"name":"Old","engineVersion":"0.16.9"}';
+  const older = { fileVersion: "0.16.9", engineVersion: "0.16.17", relation: "older" };
+  const called = (fn: string) => FakeWorker.all[0]!.received.filter((m) => m.fn === fn).map((m) => m.args?.[0]);
+  let path: string;
+
+  beforeEach(async () => {
+    const answers: Record<string, string> = { project_file: file, load_project: '{"id":"p2"}' };
+    FakeWorker.answer = (fn) => answers[fn] ?? JSON.stringify(older);
+    path = (await engine.saveProject("p1")).path;
+  });
+
+  it("checks a library project without opening it", async () => {
+    await expect(engine.projectVersion(path)).resolves.toEqual(older);
+    expect(called("project_version")).toEqual([file]);
+    expect(called("load_project")).toEqual([]);
+  });
+
+  it("leaves the library as it was when a project is checked and opened", async () => {
+    const before = await engine.listProjects();
+    await engine.projectVersion(path);
+    await engine.openProject(path);
+    expect(await engine.listProjects()).toEqual(before);
+    expect(called("load_project")).toEqual([file]);
+  });
+
+  it("can still open a picked file after checking it", async () => {
+    (engine as unknown as { uploads: Map<string, string> }).uploads.set("upload:1:a.terracana", file);
+    await engine.projectVersion("upload:1:a.terracana");
+    await engine.openProject("upload:1:a.terracana");
+    expect(called("load_project")).toEqual([file]);
+  });
+
+  it("checks recipes", async () => {
+    await expect(engine.recipeVersion("TF1.abc")).resolves.toEqual(older);
+    expect(called("recipe_version")).toEqual(["TF1.abc"]);
+  });
+});
+
 describe("WasmEngine status polls", () => {
   it("posts detail status polls as quiet calls, so they never interrupt a detail solve", async () => {
     FakeWorker.answer = (fn) => (fn === "detail_status" ? JSON.stringify({ version: 3, pending: 0 }) : null);
