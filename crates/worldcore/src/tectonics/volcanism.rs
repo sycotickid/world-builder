@@ -858,14 +858,12 @@ mod tests {
         let start = &h.branches[0].head;
         let gained = |g_rel: f64| {
             let mut st = start.clone();
-            for v in &mut st.volc {
-                *v = Volc {
-                    pile: 1000.0,
-                    since: 50.0,
-                    source: Source::Rift as u8,
-                    ..Volc::NONE
-                };
-            }
+            st.volc.fill(Volc {
+                pile: 1000.0,
+                since: 50.0,
+                source: Source::Rift as u8,
+                ..Volc::NONE
+            });
             super::step(
                 &mut st,
                 &h.mesh,
