@@ -9,7 +9,7 @@ use std::time::Instant;
 use worldcore::config::WorldConfig;
 use worldcore::history::History;
 use worldcore::tectonics::shape::{self, SupercontinentCycle};
-use worldcore::tectonics::sim::SimParams;
+use worldcore::tectonics::sim::{MANTLE_FLOW_CM_PER_YR, SimParams};
 
 fn main() {
     let mut arguments = std::env::args().skip(1);
@@ -54,6 +54,20 @@ fn main() {
                     .max_by(|a, b| girdle.area[*a].total_cmp(&girdle.area[*b]))
                     .unwrap_or(0);
                 let largest = girdle.share.get(big).copied().unwrap_or(0.0);
+                let mesh = &history.mesh;
+                let (mut flow_sum, mut cont_area) = (0.0, 0.0);
+                for c in 0..mesh.len() {
+                    if worldcore::tectonics::is_cont(state.crust[c]) {
+                        flow_sum +=
+                            worldcore::math::len(state.slabs.flow(mesh.points[c])) * mesh.area[c];
+                        cont_area += mesh.area[c];
+                    }
+                }
+                print!(
+                    "slabs {:.1} flow {:.2} cm/yr | ",
+                    state.slabs.amount(),
+                    MANTLE_FLOW_CM_PER_YR * params.mantle_heat * flow_sum / cont_area.max(1e-12)
+                );
                 println!(
                     "{seed} t {:>5.0} big {:.2} major {} fat {:.3} plates {} girdle {:.2} upwelling {:.2}",
                     state.time_myr,
