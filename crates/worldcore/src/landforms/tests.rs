@@ -721,6 +721,8 @@ fn sediment_in_a_flood_channel_is_cut_down_to_the_scoured_ground() {
         let Some(below) = s.rcv(c).filter(|_| s.lake(c) == 0 && s.e[c] >= 0.0) else {
             continue;
         };
+        s.e[c] += 20.0;
+        t.preglacial_bed[c] += 20.0;
         let scoured_ground = s.e[c];
         s.hy.as_mut().unwrap().discharge[c] = 20_000.0;
         t.outwash[c] += 1.0;
