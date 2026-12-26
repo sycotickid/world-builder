@@ -16,10 +16,14 @@ const FU_OMEGA: f64 = 2.6;
 /// estimate).
 const ARID_EVAP_BOOST: f64 = 0.6;
 
+/// Ice and frozen ground lose this much to the air by sublimation (mm/yr): tens of mm on
+/// Antarctica's margins, a few mm on its cold plateau.
+const SUBLIMATION_MM: f64 = 10.0;
+
 pub(super) struct Water {
     /// Annual runoff (mm/yr).
     pub runoff_mm: Vec<f32>,
-    /// Annual precipitation (mm/yr).
+    /// Annual precipitation (mm/yr); without an ocean only what falls in thaw.
     pub precip_mm: Vec<f32>,
     /// Annual open-water evaporation (mm/yr), including `lake_evaporation_factor`.
     pub lake_evap_mm: Vec<f32>,
@@ -83,6 +87,30 @@ fn bucket(t: &[f64; 12], p: &[f64; 12], lat_deg: f64, tilt_deg: f64) -> (f64, f6
     (runoff, evap_t * (1.0 + ARID_EVAP_BOOST * dry))
 }
 
+/// [`bucket`] on a planet without an ocean, with the precipitation that can run off. All
+/// rain and snow there comes from the land and its lakes and must return to the air from
+/// them. Snow that falls in frost stays ice and sublimates: no glacier carries it to a sea.
+/// Lakes lose at least what the soil beside them could (PET), whatever the
+/// `lake_evaporation_factor`, because evaporation is their only outlet.
+fn closed_bucket(
+    t: &[f64; 12],
+    p: &mut [f64; 12],
+    lat_deg: f64,
+    tilt_deg: f64,
+    evap_factor: f64,
+) -> (f64, f64) {
+    for (p, &t) in p.iter_mut().zip(t) {
+        if t <= 0.0 {
+            *p = 0.0;
+        }
+    }
+    let (runoff, evap) = bucket(t, p, lat_deg, tilt_deg);
+    let pet: f64 = crate::biome::pet_thornthwaite_f64(t, lat_deg, tilt_deg)
+        .iter()
+        .sum();
+    (runoff, (evap * evap_factor).max(pet) + SUBLIMATION_MM)
+}
+
 /// Water balance on surface `h` (m). `ref_elev` is the surface the climate fields were
 /// computed for (temperatures are lapse-rate corrected for elevation changes).
 pub(super) fn balance(world: &World, h: &[f64], ref_elev: &[f32]) -> Water {
@@ -90,6 +118,7 @@ pub(super) fn balance(world: &World, h: &[f64], ref_elev: &[f32]) -> Water {
     let n = mesh.len();
     let evap_factor = world.config.hydrology.lake_evaporation_factor.max(0.0);
     let tilt = world.config.planet.axial_tilt_deg;
+    let oceanless = h.iter().all(|&e| e >= 0.0);
     let climate = world
         .climate
         .as_ref()
@@ -136,12 +165,17 @@ pub(super) fn balance(world: &World, h: &[f64], ref_elev: &[f32]) -> Water {
                     p[m] = pann / 12.0;
                 }
             }
-            let (ro, ev) = bucket(&t, &p, lat, tilt);
+            let (ro, ev) = if oceanless {
+                closed_bucket(&t, &mut p, lat, tilt, evap_factor)
+            } else {
+                let (ro, ev) = bucket(&t, &p, lat, tilt);
+                (ro, ev * evap_factor)
+            };
             let tann = t.iter().sum::<f64>() / 12.0;
             (
                 ro as f32,
                 p.iter().sum::<f64>() as f32,
-                (ev * evap_factor) as f32,
+                ev as f32,
                 tann as f32,
             )
         })

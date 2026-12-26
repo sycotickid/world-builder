@@ -25,6 +25,7 @@ use crate::mesh::SphereMesh;
 use crate::noise;
 use crate::rng::Key;
 
+use super::units::Units;
 use super::volcanism::{self, Volc};
 use super::{
     Boundary, CONT_THICKNESS, CrustType, OCEAN_THICKNESS, PlateState, cm_per_yr_to_rad_per_myr,
@@ -631,6 +632,10 @@ pub struct SimParams {
 }
 
 impl SimParams {
+    pub(super) fn units(&self) -> Units {
+        Units::new(self.g_rel as f32)
+    }
+
     pub fn from_config(cfg: &crate::config::WorldConfig) -> Self {
         Self {
             dt: cfg.timeline.step_myr.clamp(0.5, 10.0),
@@ -845,7 +850,9 @@ impl SimState {
         let dt = params.dt;
         let width_km = mesh.spacing * params.radius_km;
         let forearc_cells = f32::from(SUBDUCTION_EROSION_HOPS + 1);
-        let thin_ref = (SUBDUCTION_EROSION_KM3_PER_KM_MYR / width_km * dt) as f32;
+        let thin_ref = params
+            .units()
+            .load((SUBDUCTION_EROSION_KM3_PER_KM_MYR / width_km * dt) as f32);
         let ef = (1.0 - math::exp(-dt / FOUNDER_MYR)) as f32;
         for c in 0..mesh.len() {
             let ct = CrustType::from_u8(self.crust[c]);
@@ -1365,6 +1372,7 @@ impl SimState {
 
     fn interact(&mut self, mesh: &SphereMesh, params: &SimParams, key: Key) {
         let dt = params.dt;
+        let units = params.units();
         let n = mesh.len();
         let info = classify_boundaries(mesh, self, params.radius_km);
         let before = self.thick.clone();
@@ -1520,7 +1528,8 @@ impl SimState {
                 continue;
             }
             let scale = r * mh * dt as f32;
-            // Growth (km) by ledger flux: index and amount of up to three parts.
+            // Growth (km) by ledger flux: index and amount of up to three parts. Shortening
+            // thickens the crust in proportion to itself; arc magma adds a true thickness.
             let parts: [(usize, f32); 3] = if collide[c] && hop[c] > 3 {
                 let g = [0.30, 0.27, 0.24, 0.20, 0.16][hop[c] as usize - 4] * weak();
                 [(super::ledger::FAR_FIELD, g), (0, 0.0), (0, 0.0)]
@@ -1552,13 +1561,16 @@ impl SimState {
                     0.0
                 };
                 [
-                    (super::ledger::ARC, arc * mature[c] * (1.0 - 0.7 * flat[c])),
+                    (
+                        super::ledger::ARC,
+                        units.load(arc * mature[c] * (1.0 - 0.7 * flat[c])),
+                    ),
                     (super::ledger::FLAT_SLAB, fs * flat[c]),
                     (super::ledger::RETROARC, ra * retro[c]),
                 ]
             } else if hop[c] <= 3 {
                 // Intra-oceanic arc: grows slowly, so island arcs need long-lived subduction.
-                let g = [0.0, 0.10, 0.12, 0.03][hop[c] as usize] * mature[c];
+                let g = units.load([0.0, 0.10, 0.12, 0.03][hop[c] as usize] * mature[c]);
                 [(super::ledger::ARC, g), (0, 0.0), (0, 0.0)]
             } else {
                 [(0, 0.0); 3]
@@ -1610,9 +1622,9 @@ impl SimState {
         for (h, env) in volcanism::active_plumes(self, self.time_myr + dt) {
             let c = mesh.nearest(h, None) as usize;
             let target = if is_cont(self.crust[c]) {
-                self.thick[c] + 0.05 * (dt * env.min(2.0)) as f32
+                self.thick[c] + units.load(0.05 * (dt * env.min(2.0)) as f32)
             } else {
-                30.0
+                units.thickened_floor(30.0)
             };
             self.thick[c] = self.thick[c].max(target).min(MAX_THICKNESS);
         }
@@ -4031,6 +4043,128 @@ mod tests {
         );
         let following = TrenchMotion::of(2.0, -slow.neutral_cm, 120.0);
         assert!(following.shortening_cm.abs() < 1e-9, "{following:?}");
+    }
+
+    fn params_at_gravity(g_rel: f64) -> SimParams {
+        SimParams {
+            g_rel,
+            ..params_with_step(2.0)
+        }
+    }
+
+    /// Arc magma and the crust that subduction grinds away are true volumes: the crust gains
+    /// and loses their load. Shortening thickens crust in proportion to itself.
+    #[test]
+    fn magma_and_subduction_erosion_move_their_load() {
+        use super::super::ledger::{ARC, FAR_FIELD, RETROARC, SUBDUCTION_EROSION, SUTURE};
+        let config = crate::config::WorldConfig {
+            seed: "gravity".into(),
+            quality: crate::config::Quality::Draft,
+            ..Default::default()
+        };
+        let mut h = crate::history::History::new(&config);
+        h.run(0, 60.0, &crate::progress::Ctx::silent()).unwrap();
+        let start = &h.branches[0].head;
+        let fluxes = |g_rel: f64| {
+            let mut st = start.clone();
+            // Far from the floor that ends subduction erosion and the ceiling of growth.
+            for c in 0..h.mesh.len() {
+                if is_cont(st.crust[c]) {
+                    st.thick[c] = 45.0;
+                }
+            }
+            let before = st.ledger.flux;
+            st.interact(
+                &h.mesh,
+                &params_at_gravity(g_rel),
+                Key::from_seed("gravity"),
+            );
+            std::array::from_fn::<f64, { super::super::ledger::FLUXES }, _>(|i| {
+                st.ledger.flux[i] - before[i]
+            })
+        };
+        let default = config.planet.g_rel();
+        let earth = fluxes(default);
+        for g_rel in [0.3, 2.0] {
+            let other = fluxes(g_rel);
+            for flux in [ARC, SUBDUCTION_EROSION] {
+                assert!(earth[flux] > 0.0);
+                let ratio = other[flux] / earth[flux] / (g_rel / default);
+                assert!(
+                    (ratio - 1.0).abs() < 0.01,
+                    "flux {flux}: {ratio} at {g_rel} g"
+                );
+            }
+            for flux in [SUTURE, FAR_FIELD, RETROARC] {
+                let change = (other[flux] - earth[flux]).abs();
+                assert!(change <= 0.01 * earth[flux], "flux {flux} at {g_rel} g");
+            }
+        }
+    }
+
+    #[test]
+    fn an_island_arc_grows_by_the_load_of_its_magma() {
+        let mesh = SphereMesh::build(2_000, Key::from_seed("arc"), 0.5, 1);
+        let gained = |g_rel: f64| {
+            let params = params_at_gravity(g_rel);
+            let mut st = ocean_ocean_subduction(&mesh, 6.0);
+            let (side, _) = convergence(&mesh, &st, &params);
+            let arc = band(&mesh, &st, side, 0, 1.5..3.5);
+            let before = st.thick.clone();
+            interact_for(&mesh, &mut st, &params, 16.0, |_| {});
+            assert!(arc.iter().all(|&c| !is_cont(st.crust[c])));
+            arc.iter()
+                .map(|&c| f64::from(st.thick[c] - before[c]))
+                .sum::<f64>()
+        };
+        let default = crate::config::WorldConfig::default().planet.g_rel();
+        let earth = gained(default);
+        assert!(earth > 0.1, "no arc: {earth} km");
+        for g_rel in [0.3, 2.0] {
+            let ratio = gained(g_rel) / earth / (g_rel / default);
+            assert!((ratio - 1.0).abs() < 0.01, "{ratio} at {g_rel} g");
+        }
+    }
+
+    /// A plume's intrusions under a continent and its root under the ocean, on plates that
+    /// hold still.
+    #[test]
+    fn a_plume_adds_the_load_of_its_melt() {
+        let mesh = SphereMesh::build(2_000, Key::from_seed("plume"), 0.5, 1);
+        for crust in [CrustType::Continental, CrustType::Oceanic] {
+            let gained = |g_rel: f64| {
+                let mut st = two_plate_ocean(&mesh, 0.0, 0.0);
+                st.crust.fill(crust as u8);
+                let thick = if is_cont(crust as u8) {
+                    45.0
+                } else {
+                    OCEAN_THICKNESS
+                };
+                st.thick.fill(thick);
+                let step = |mut st: SimState| {
+                    st.interact(&mesh, &params_at_gravity(g_rel), Key::from_seed("plume"));
+                    st.thick
+                };
+                let without = step(st.clone());
+                st.hotspots = vec![[0.0, 0.6, 0.8]];
+                step(st)
+                    .iter()
+                    .zip(without)
+                    .map(|(a, b)| a - b)
+                    .fold(0.0, f32::max)
+            };
+            let default = crate::config::WorldConfig::default().planet.g_rel();
+            let earth = gained(default);
+            assert!(earth > 0.01, "{crust:?}: no plume, {earth} km");
+            for g_rel in [0.3, 2.0] {
+                let expected = earth * (g_rel / default) as f32;
+                let got = gained(g_rel);
+                assert!(
+                    (got / expected - 1.0).abs() < 0.01,
+                    "{crust:?}: {got} of {expected} km at {g_rel} g"
+                );
+            }
+        }
     }
 
     /// The side of the equator (sign of y) where the two plates of `st` converge, and the
