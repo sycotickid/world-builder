@@ -15,13 +15,18 @@ Status: on master with R25 (engine 0.16.16), prepared as **engine 0.16.18**, SPE
 700 Myr, limit 600. That bridges three breaks under 100 Myr; the longest unbroken stretch is 350 Myr. `seafloor_age` passes. No test was changed (note §7).
 
 At 11 cm/yr on 32 new seeds (dolomite1–32), 3 Gyr: assemblies per Gyr 0.74 → 1.55, time assembled 15 → 31 %, mean first
-breakup 198 → 160 Myr, latest 260. All written criteria are met, at 10 as well as at 11. First breakup means the first
+breakup 198 → 160 Myr, latest 260. `continent_shape` was one of the written criteria, and it fails; the others are met, at 10 as
+well as at 11. First breakup means the first
 time the largest landmass holds under 65 % of the continents (raw); figures that bridge short breaks are in note §6.
 
 **The start** holds the slabs of a steady subduction at Earth's rate of floor renewal, because the first step it was
 sized from before does not represent the world: 0.71 of the later mean instead of 0.24–0.57. It has no measurable
 effect on first breakups. On the same 35 worlds, flow under the continents at 400 Myr falls from 2.66 to 2.25 cm/yr, and
 does not change clearly from 600 Myr on. It stays well above the later ≈ 0.7, which comes from the starting layout.
+
+**Starting supercontinents come back too soon.** On the second review's 32 seeds, worlds that start assembled are
+assembled again for 54 % of 600–900 Myr (9 % on master), and the median gap after the first breakup falls from 650 to
+290 Myr (Earth ≈ 430). Two of 64 worlds hold one supercontinent for 1420 and 1830 Myr.
 
 **What got worse:** the oldest seafloor (99th percentile +6.2 ± 1.6 Myr on 48 seeds, +1.7 ± 2.2 on 32 others, limit 245,
 now 240.5), roundness of dispersed continents (0.524 → 0.500), and 7 of 32 worlds are assembled for at least 45 % of the

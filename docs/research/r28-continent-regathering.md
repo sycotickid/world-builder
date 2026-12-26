@@ -22,7 +22,7 @@ supercontinent and fades after it. Any later assembly is a chance meeting of ran
 | Slab-driven flow | Plate motions and the geoid follow from the slab history of the last ≈ 100–200 Myr | Ricard, Richards, Lithgow-Bertelloni & Le Stunff 1993, *JGR* 98:21895, [doi:10.1029/93JB02216](https://doi.org/10.1029/93JB02216); Lithgow-Bertelloni & Richards 1998, *Rev. Geophys.* 36:27 |
 | Basal tractions | Mantle flow drags the plates at their base. Deep continental roots raise that traction ≈ 2–5 times over 100 km thick lithosphere; the model uses 2.5 | Conrad & Lithgow-Bertelloni 2006, *GRL* 33:L05312, [doi:10.1029/2005GL025621](https://doi.org/10.1029/2005GL025621) (abstract) |
 | Slab graveyards | The oldest slabs still seen in the mantle subducted ≈ 300 Myr ago. That limits how long slabs can be seen; it does not measure how their pull fades. **The 300 Myr e-folding time is a modeling choice** | van der Meer, Spakman, van Hinsbergen, Amaru & Torsvik 2010, *Nat. Geosci.* 3:36, [doi:10.1038/ngeo708](https://doi.org/10.1038/ngeo708); van der Meer, van Hinsbergen & Spakman 2018, *Tectonophysics* 723:309, [doi:10.1016/j.tecto.2017.10.004](https://doi.org/10.1016/j.tecto.2017.10.004) (abstract) |
-| Floor renewal | Ridges make, and trenches take back, ≈ 3.4 km² of ocean floor a year, about the same since 180 Ma. With an oldest floor of 180 Myr this gives ≈ 306 million km² of floor, all replaced every 90 Myr | Rowley 2002, *GSA Bull.* 114:927 (abstract; the 90 Myr is our own division). Cogné & Humler 2006 find 2.7 ± 0.2 km² |
+| Floor renewal | Ridges make, and trenches take back, ≈ 3.4 km² of ocean floor a year, about the same since 180 Ma. With an oldest floor of 180 Myr this gives ≈ 306 million km² of floor, all replaced every 90 Myr | Rowley 2002, *GSA Bull.* 114:927 (abstract; the 90 Myr is our own division). Cogné & Humler 2006 find 2.7 ± 0.2 km², and Becker et al. 2009 fit the seafloor ages as well with a rate that varies |
 | Introversion / extroversion | The next supercontinent forms by closing either the interior ocean (introversion: Pangaea) or the exterior ocean (extroversion: Pannotia) | Murphy & Nance 2003, *Geology* 31:873, [doi:10.1130/G19668.1](https://doi.org/10.1130/G19668.1); Murphy, Nance & Cawood 2009, *Gondwana Res.* 15:408 (abstract) |
 | Orthoversion | Successive supercontinents center ≈ 90° apart. The next one forms along the great circle of the previous one's subduction girdle | Mitchell, Kilian & Evans 2012, *Nature* 482:208, [doi:10.1038/nature10800](https://doi.org/10.1038/nature10800) |
 | Cadence | Assemblies ≈ 600–650 Myr apart; tenure ≈ 100–250 Myr; ≈ 25–40 % of the last 2 Gyr assembled | Nance, Murphy & Santosh 2014; Mitchell et al. 2021 (see R24 §6.1) |
@@ -66,6 +66,10 @@ under its continents is much slower: 0.8 cm/yr on average after 400 Myr. The fir
 flux. That step does not represent the world: plates are still slow, and on the review's 48 worlds the record held only
 0.24–0.57 of its later mean. It now holds 0.71 of the later mean (0.64–0.78 at 50 Myr, 32 worlds). It makes no measurable
 difference to first breakups (§6).
+
+**The strength of the flow does not depend on how much slab has sunk.** The pattern is divided by the total, so a little
+subduction pulls as hard as a lot, and the pull does not fade when subduction stops; only the pattern counts. On Earth
+the weight of the slabs drives the flow.
 
 **The early flow is weaker, but still strong.** Mean flow under the continents, cm/yr at a pull of 11, on the
 35 jasper worlds that start as one supercontinent, the same worlds with both starts:
@@ -210,6 +214,25 @@ figures use, bridges breaks shorter than 100 Myr. The two must not be compared w
 By the criterion's definition no run went over 600 Myr, with either start. By the merged one two of the 35 jasper
 worlds do at 11 with the first-step start and one with the steady start. The new start has no measurable effect on first breakups: paired, +5 ± 9 Myr raw and −32 ± 40 merged.
 
+### Second review: supercontinents come back too soon
+
+The second review ran 32 more seeds (kestrel1–32). The averages hold, but **starting supercontinents break up on time and
+then mostly come together again by about 600 Myr**.
+
+| 32 kestrel worlds, 3 Gyr | Master | 11 | Limit |
+|---|---|---|---|
+| Time assembled (%) | 16.3 | 33.0 | 20–40 |
+| Assembled at 600–900 Myr, worlds that start assembled (%) | 9 | 54 ± 7 | near the later share, 21–35 |
+| Worlds assembled at 600 Myr | 3 | 16 | |
+| Median gap, first breakup to next assembly (Myr) | 650 | 290 | Earth ≈ 430 |
+| Longest episodes (Myr) | 630, 540 | 1830, 1420 | |
+| Worlds assembled for more than half the time | 0 | 2 (76 % each) | ≤ a tenth |
+| 99th-percentile seafloor age (Myr) | 234.4 | 240.0 (+5.7 ± 1.8) | ≤ 245 |
+| Large continents, mean number | 4.39 | 3.50 (−0.89 ± 0.14) | |
+| Land in finished worlds at 400 Myr (% of globe) | | +1.2 ± 0.4 | |
+
+On these seeds and dolomite, 2 of 64 worlds hold one supercontinent for over 1000 Myr.
+
 ### Finished worlds (Standard, 11 cm/yr)
 
 At 400 Myr on 40 seeds (the eight test seeds and basalt1–32), paired:
@@ -231,7 +254,7 @@ At 400 Myr on 40 seeds (the eight test seeds and basalt1–32), paired:
 
 ### What got worse
 - **The oldest seafloor gets older.** The 99th-percentile age rises by 6.2 ± 1.6 Myr on the 48 jasper seeds
-  (first-step start) and by 1.7 ± 2.2 on dolomite, but not on basalt (−0.4 ± 1.8). At 240.5 Myr the margin to the
+  (first-step start), by 5.7 ± 1.8 on kestrel and by 1.7 ± 2.2 on dolomite, but not on basalt (−0.4 ± 1.8). At 240.5 Myr the margin to the
   limit of 245 is thin, and Earth's value is ≈ 180.
 - **Some worlds stay assembled for long.** 7 of the 32 dolomite worlds are assembled for at least 45 % of the time, against
   none before, and one of them for more than half.
