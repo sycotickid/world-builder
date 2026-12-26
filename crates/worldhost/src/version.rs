@@ -35,17 +35,24 @@ pub struct VersionCheck {
 
 /// Compares a project's recorded engine version with this engine's.
 pub fn check(file: &ProjectFile) -> VersionCheck {
-    let recorded = file.engine_version.trim();
+    let recorded = file.engine_version.as_str();
     VersionCheck {
         file_version: (!recorded.is_empty()).then(|| shown(recorded)),
         engine_version: worldcore::ENGINE_VERSION.into(),
-        relation: check_relation(file),
+        relation: relation(recorded, worldcore::ENGINE_VERSION),
         unmatched_chronicles: crate::chronicle_keys::unmatched(file),
     }
 }
 
-pub(crate) fn check_relation(file: &ProjectFile) -> VersionRelation {
-    relation(file.engine_version.trim(), worldcore::ENGINE_VERSION)
+/// Longest engine version kept from a file.
+const MAX_VERSION_CHARS: usize = 1_000;
+
+/// A version as a file records it, or `None` when it is damaged: empty, overlong, or with
+/// characters that could hide or reorder the text around it, which is shown to the user.
+pub(crate) fn readable(recorded: &str) -> Option<&str> {
+    let version = recorded.trim_matches(' ');
+    let printable = version.bytes().all(|b| (b' '..=b'~').contains(&b));
+    (printable && (1..=MAX_VERSION_CHARS).contains(&version.len())).then_some(version)
 }
 
 /// A version cut to a length that fits a sentence.
@@ -60,7 +67,7 @@ fn shown(version: &str) -> String {
 /// Explains a file this engine cannot read because a newer engine made it. `value` is the
 /// file as plain JSON, so this works when it does not parse as a [`ProjectFile`].
 pub(crate) fn newer_file_hint(value: &serde_json::Value) -> Option<String> {
-    let recorded = value.get("engineVersion")?.as_str()?.trim();
+    let recorded = readable(value.get("engineVersion")?.as_str()?)?;
     (relation(recorded, worldcore::ENGINE_VERSION) == VersionRelation::Newer).then(|| {
         let shown = shown(recorded);
         format!(
@@ -138,18 +145,32 @@ mod tests {
             17.into(),
             serde_json::json!({ "major": 0 }),
             "9".repeat(5_000).into(),
+            "0.16.\u{200b}4".into(),
+            "0.16.4\u{202e}".into(),
+            "0.16.4\n".into(),
+            "0.16.4-é".into(),
         ] {
             let mut file: serde_json::Value = serde_json::from_slice(&saved_with(None)).unwrap();
-            file["engineVersion"] = version;
+            file["engineVersion"] = version.clone();
             let json = serde_json::to_vec(&file).unwrap();
             let c = check(&crate::validate::parse_project(&json).unwrap());
-            assert_eq!((c.file_version, c.relation), (None, Unknown));
+            assert_eq!((c.file_version, c.relation), (None, Unknown), "{version}");
         }
     }
 
     #[test]
+    fn a_deeply_nested_version_opens_as_unknown() {
+        let nested = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
+        let json = String::from_utf8(saved_with(Some("nested")))
+            .unwrap()
+            .replace("\"nested\"", &nested);
+        let c = check(&crate::validate::parse_project(json.as_bytes()).unwrap());
+        assert_eq!((c.file_version, c.relation), (None, Unknown));
+    }
+
+    #[test]
     fn long_versions_are_shortened() {
-        let c = check_file(Some(&format!("0.1.0-{}", "é".repeat(200))));
+        let c = check_file(Some(&format!("0.1.0-{}", "x".repeat(200))));
         assert_eq!(c.relation, Older);
         assert_eq!(c.file_version.unwrap().chars().count(), 41);
     }
@@ -205,6 +226,8 @@ mod tests {
         let newer = with_new_quality("999.0.0");
         assert!(newer.contains("engine 999.0.0"), "{newer}");
         assert!(newer.contains("update the app"), "{newer}");
+        let disguised = with_new_quality("999.0.0\u{202e}");
+        assert!(!disguised.contains('\u{202e}'), "{disguised}");
         let older = with_new_quality("0.1.0");
         assert!(older.starts_with("not a Terracana project"), "{older}");
     }

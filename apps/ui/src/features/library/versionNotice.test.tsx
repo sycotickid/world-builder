@@ -70,7 +70,7 @@ beforeEach(() => {
   engine.pickOpenPath = async () => "/elsewhere/picked.terracana";
   engine.getTimeline = async () => ({ branchId: 0, metrics: [], markers: [], startMyr: 0, endMyr: 0 });
   setEngine(engine);
-  useStore.setState({ project: project("p1"), world: null, worldKind: null, job: null });
+  useStore.setState({ project: project("p1"), world: null, worldKind: null, job: null, toasts: [] });
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -195,6 +195,74 @@ describe("opening a project from another engine version", () => {
     expect(open.disabled).toBe(false);
     expect(container.querySelector('[role="status"]')?.textContent).toBe("");
     expect(useStore.getState().toasts.filter((toast) => toast.text.includes("Busy"))).toEqual([]);
+  });
+
+  /** Holds version checks back until the returned function answers them. */
+  function holdChecks(): (check: VersionCheck) => Promise<void> {
+    let answer = (_: VersionCheck) => {};
+    engine.projectVersion = (path) => {
+      calls.push(`check:${path}`);
+      return new Promise((resolve) => (answer = resolve));
+    };
+    return (check) =>
+      act(async () => {
+        answer(check);
+        await flush();
+      });
+  }
+
+  it.each(["same", "older"] as const)("drops the request when the panel is left during the check (%s version)", async (relation) => {
+    await show(older);
+    const answer = holdChecks();
+    await press("Open", libraryRow());
+    act(() => root.render(<p>Another tab</p>));
+    await answer({ ...older, relation });
+    act(() => root.render(<LibraryPanel />));
+    expect(dialog()).toBeNull();
+    expect(calls).toEqual([`check:${PATH}`]);
+    expect(useStore.getState().project?.id).toBe("p1");
+  });
+
+  it("says so when a file is picked while another project is read", async () => {
+    await show(older);
+    const answer = holdChecks();
+    let pick = (_: string) => {};
+    engine.pickOpenPath = () => new Promise((resolve) => (pick = resolve));
+    await press("Open file…");
+    await press("Open", libraryRow());
+    await act(async () => {
+      pick("/elsewhere/picked.terracana");
+      await flush();
+    });
+    expect(useStore.getState().toasts.map((toast) => toast.text)).toContainEqual(expect.stringContaining("The file was not opened"));
+    await answer({ ...older, relation: "same" });
+    expect(calls).toEqual([`check:${PATH}`, `open:${PATH}`]);
+  });
+
+  it("returns focus to the button after the check and after the notice", async () => {
+    await show(older);
+    const answer = holdChecks();
+    const button = libraryRow().querySelector("button")!;
+    button.focus();
+    await press("Open", libraryRow());
+    // Browsers take focus from a button that is disabled.
+    button.blur();
+    expect(document.activeElement).toBe(document.body);
+    await answer(older);
+    expect(dialog()!.contains(document.activeElement)).toBe(true);
+    await press("Cancel");
+    expect(document.activeElement).toBe(button);
+  });
+
+  it("says when a project of the same version has notes that cannot be shown", async () => {
+    const mentions = () => useStore.getState().toasts.filter((toast) => toast.text.includes("notes of one world cannot be shown"));
+    await show({ ...older, relation: "same" });
+    await press("Open", libraryRow());
+    expect(mentions()).toHaveLength(0);
+    await show({ ...older, relation: "same", unmatchedChronicles: 1 });
+    await press("Open", libraryRow());
+    expect(calls).toEqual([`open:${PATH}`, `open:${PATH}`]);
+    expect(mentions()).toHaveLength(1);
   });
 
   it("shows why a file cannot be read instead of opening it", async () => {

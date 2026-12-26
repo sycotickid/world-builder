@@ -11,6 +11,10 @@ export type ProjectSource =
   /** Settings and history steps only, without pins, labels or notes. */
   | { kind: "recipe" };
 
+/** Says that notes in the file belong to `worlds` that no opened project shows. */
+export const unmatchedNotes = (worlds: number) =>
+  `Chronicle names and notes of ${worlds === 1 ? "one world" : `${worlds} worlds`} cannot be shown, because they belong to no world this version can rebuild from the file. They stay in the project when you save.`;
+
 /** Asks before a project from another engine version is opened, because it is rebuilt differently. */
 export function VersionNotice({
   check,
@@ -71,10 +75,7 @@ export function VersionNotice({
         </p>
       )}
       {check.unmatchedChronicles > 0 && (
-        <p className="warn">
-          Chronicle names and notes of {check.unmatchedChronicles === 1 ? "one world" : `${check.unmatchedChronicles} worlds`} cannot be shown, because they belong to no world this version can
-          rebuild from the file. They stay in the project when you save.
-        </p>
+        <p className="warn">{unmatchedNotes(check.unmatchedChronicles)}</p>
       )}
       <p className="wrap-anywhere">
         {source.kind === "pickedFile" || source.kind === "recipe" ? (

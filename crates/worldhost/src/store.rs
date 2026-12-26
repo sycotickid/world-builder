@@ -63,16 +63,17 @@ pub struct ProjectFile {
         std::collections::BTreeMap<String, worldcore::population::chronicle::ChronicleEdits>,
 }
 
-/// Longest engine version kept from a file.
-const MAX_VERSION_CHARS: usize = 1_000;
-
-/// Anything but text of a sane length reads as no version, so that a damaged version gets the
-/// notice of an unknown one instead of making the project unreadable.
+/// Anything but a readable text is no version, so that a damaged version gets the notice of an
+/// unknown one instead of making the project unreadable. Taken as raw text first, which has no
+/// nesting limit.
 fn lenient_version<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
-    Ok(match serde_json::Value::deserialize(d)? {
-        serde_json::Value::String(v) if v.chars().count() <= MAX_VERSION_CHARS => v,
-        _ => String::new(),
-    })
+    let written = Box::<serde_json::value::RawValue>::deserialize(d)?;
+    let text: Option<String> = serde_json::from_str(written.get()).ok();
+    Ok(text
+        .as_deref()
+        .and_then(crate::version::readable)
+        .unwrap_or_default()
+        .into())
 }
 
 pub fn branch_ops(h: &History) -> Vec<BranchOp> {

@@ -143,6 +143,21 @@ describe("WasmEngine version check", () => {
     expect(called("load_project")).toEqual([file]);
   });
 
+  it("replaces a library project when it is saved again, but not a picked file's", async () => {
+    // Library ids hold the time, which must differ between saves.
+    let now = Date.now() + 1000;
+    vi.spyOn(Date, "now").mockImplementation(() => ++now);
+    const saved = (await engine.listProjects()).length;
+    await engine.openProject(path);
+    expect((await engine.saveProject("p2")).path).toBe(path);
+    expect(await engine.listProjects()).toHaveLength(saved);
+    (engine as unknown as { uploads: Map<string, string> }).uploads.set("upload:1:a.terracana", file);
+    FakeWorker.answer = (fn) => (fn === "load_project" ? '{"id":"p3"}' : file);
+    await engine.openProject("upload:1:a.terracana");
+    expect((await engine.saveProject("p3")).path).not.toBe(path);
+    expect(await engine.listProjects()).toHaveLength(saved + 1);
+  });
+
   it("can still open a picked file after checking it", async () => {
     (engine as unknown as { uploads: Map<string, string> }).uploads.set("upload:1:a.terracana", file);
     await engine.projectVersion("upload:1:a.terracana");

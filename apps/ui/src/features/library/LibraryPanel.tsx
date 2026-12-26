@@ -8,13 +8,14 @@ import { attempt, runJob } from "../../lib/jobs";
 import { useStore } from "../../store";
 import { adoptProject, openFinished } from "../timeline/actions";
 import { saveCurrentProject } from "./actions";
-import { type ProjectSource, VersionNotice } from "./VersionNotice";
+import { type ProjectSource, unmatchedNotes, VersionNotice } from "./VersionNotice";
 
 /** A project made with another engine version, waiting for the user to agree to rebuild it. */
 interface PendingOpen {
   check: VersionCheck;
   source: ProjectSource;
-  open: () => Promise<void>;
+  /** Resolves to whether the project was opened. */
+  open: () => Promise<boolean>;
   download: () => void;
 }
 
@@ -29,6 +30,7 @@ export function LibraryPanel() {
   const [pendingOpen, setPendingOpen] = useState<PendingOpen | null>(null);
   const [checking, setChecking] = useState(false);
   const checkRunning = useRef(false);
+  const shown = useRef(false);
   const busy = jobRunning || checking;
   const inBrowser = engine.downloadProject !== undefined;
 
@@ -40,25 +42,40 @@ export function LibraryPanel() {
     void refresh();
   }, [refresh]);
 
-  const adopt = async (opening: Promise<ProjectInfo | null>) => {
+  useEffect(() => {
+    shown.current = true;
+    return () => {
+      shown.current = false;
+    };
+  }, []);
+
+  const adopt = async (opening: Promise<ProjectInfo | null>): Promise<boolean> => {
     const p = await opening;
     if (p) await adoptProject(p);
+    return p !== null;
   };
 
-  /** Opens at once when the engine version matches, else asks first. */
+  /**
+   * Opens at once when the engine version matches, else asks first. Leaving the panel drops the
+   * request, whatever the version: a project that opens later would replace the one in use.
+   */
   const openChecked = async (label: string, readVersion: () => Promise<VersionCheck>, pending: Omit<PendingOpen, "check">) => {
-    if (checkRunning.current) return;
+    if (!shown.current || checkRunning.current) return;
     checkRunning.current = true;
     const opener = document.activeElement;
     setChecking(true);
     const check = await attempt(label, readVersion);
     checkRunning.current = false;
+    if (!shown.current) return;
     flushSync(() => setChecking(false));
     // A disabled button loses focus, and the notice returns focus to where it was.
     if (document.activeElement === document.body && opener instanceof HTMLElement) opener.focus();
     if (!check) return;
-    if (check.relation === "same") await pending.open();
-    else setPendingOpen({ check, ...pending });
+    if (check.relation !== "same") {
+      setPendingOpen({ check, ...pending });
+      return;
+    }
+    if ((await pending.open()) && check.unmatchedChronicles > 0) pushToast("info", unmatchedNotes(check.unmatchedChronicles));
   };
 
   const open = async (path: string, from: "library" | "dialog") => {
@@ -117,7 +134,10 @@ export function LibraryPanel() {
 
   const openFile = async () => {
     const path = await attempt("Open dialog", () => engine.pickOpenPath([{ name: "Terracana project", extensions: ["terracana", "terraforge"] }]));
-    if (path) await open(path, "dialog");
+    if (!path) return;
+    // The file chooser does not block the page, so another project may be opening by now.
+    if (checkRunning.current) pushToast("info", "The file was not opened, because another project is still being read. Open it again when that is done.");
+    else await open(path, "dialog");
   };
 
   return (

@@ -3,7 +3,9 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
-const read = (path: string) => readFileSync(resolve(__dirname, "../../../..", path), "utf8");
+/** Source text without its comments, as code that is commented out does nothing. */
+const withoutComments = (source: string) => source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|\s)\/\/.*$/gm, "$1");
+const read = (path: string) => withoutComments(readFileSync(resolve(__dirname, "../../../..", path), "utf8"));
 const camelCase = (name: string) => name.replace(/_(\w)/g, (_, letter: string) => letter.toUpperCase());
 
 /** Parameters of the `pub fn`s that follow `attribute`, by function name. */
@@ -17,6 +19,11 @@ function rustFunctions(path: string, attribute: string): Map<string, { name: str
   }
   return functions;
 }
+
+it("does not count code that is commented out", () => {
+  const source = ["commands::open,", "// commands::save,", "commands::close, // commands::list,", "/* commands::cancel,", "*/ commands::export,"].join("\n");
+  expect(withoutComments(source).match(/\w+(?=,)/g)).toEqual(["open", "close", "export"]);
+});
 
 describe("desktop commands", () => {
   const commands = rustFunctions("apps/desktop/src-tauri/src/commands.rs", "#\\[tauri::command\\]");
