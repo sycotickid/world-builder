@@ -64,8 +64,8 @@ fn main() {
                     }
                 }
                 print!(
-                    "dipole {:.2} flow {:.2} cm/yr | ",
-                    worldcore::math::len(state.slabs.dipole) / state.slabs.mass.max(1e-12),
+                    "slabs {:.1} flow {:.2} cm/yr | ",
+                    state.slabs.amount(),
                     MANTLE_FLOW_CM_PER_YR * params.mantle_heat * flow_sum / cont_area.max(1e-12)
                 );
                 println!(
