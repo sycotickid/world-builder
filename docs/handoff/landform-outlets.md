@@ -51,8 +51,10 @@ The table is from the first version of this PR, whose cut took longer on larger 
 pelican at Standard from the review.
 Deposits that rose out of the sea are included.
 
-- Largest river held back by a deposit: 424 m³/s. On Earth the Santa Cruz (about
-  300-1,200 m³/s) leaves Lago Argentino through moraines.
+- Largest river held back by a deposit: 424 m³/s. The threshold is right only to an order of
+  magnitude. Lago Argentino lies on the other side of it: moraines still hold the lake although the
+  Santa Cruz carries about 730 m³/s on average (23 km³/yr; from a search summary, source not opened),
+  and the model would cut through them. 300-1,200 m³/s is the river's seasonal range.
 - Largest lake behind a deposit on these worlds: 18,700 km². This is no limit: plover has one of
   56,700 km² behind 70 m of outwash, with 5 m³/s leaving it.
 - Rivers above 1,000 m³/s at twelve lakes still cross 20 m or more of deposit, but a rock sill
@@ -66,11 +68,18 @@ Deposits that rose out of the sea are included.
   308 km), and never over ground higher than the moraine it avoided. It moves at once and for good,
   and the moraine stays.
 
-## Left to do
+## Still open
 
+- Material that rivers cut from dams never reaches the sediment budget: 20-45 % of the glacial
+  deposits. The review measured 125,600 km³ on sextant and 302,272 km³ on hazel (Standard), against
+  13,514 and 25,388 km³ of river deposits. The volume is overstated, because `cut_dams` lowers the
+  whole cell although the valley is narrower. Fix it together with the fine drainage surface.
 - A lake dammed above another spill point sends its river there for good.
 - Hollows shallower than 5 m hold no lake and rivers cross them, as in hydrology.
-- The 20 km are one width for all dams; real moraines range from hundreds of meters to 30 km.
+- Not calibrated: the 20 km of deposit (one width for all dams, while real moraines range from
+  hundreds of meters to 30 km, and counted once per cell, so a long outwash train is cut like a single
+  ridge), `K_SOFT` for moraine, the 500 mm/yr of runoff that turn discharge into an area (`area_of`),
+  and the nine tenths above which an outwash plain is dropped.
 - Steep drops where river sediment ends (`rivers::sediment`). A drop is the difference between the
   water surfaces of a river cell and the next cell downstream, both on land. Counted are rivers of
   at least 1,000 m³/s with a drop of 30 m or more that is at least 30 m larger than between the same
@@ -82,3 +91,9 @@ Deposits that rose out of the sea are included.
   with 20 m or more of sediment on cells the stage did not raise that much, mostly because glaciers
   lowered them. Three of these are steeper than on master: gannet 3234, 59 m (0 m), 3,749 m³/s;
   umber Draft 6498, 61 m (28 m), 12,862 m³/s; isthmus 28900, 465 m (272 m), 1,315 m³/s.
+- The last two are glacial steps in rock, not routing or cutting faults. Isthmus 28900 stands at 562 m
+  on both (bed 530 m plus 32 m of sediment) above a trough the ice carved to 56 m. On master, 194 m of
+  moraine and outwash held a lake in the trough at 291 m; a river of 1,927 m³/s now cuts them, and the
+  lake stands at 97 m, the height of the rock below. Umber Draft 6498 is cut 40 m, down to its bed at
+  804 m. The lake below it falls from 813 to 743 m, because 70 m of outwash at its outlet are cut to
+  the rock.

@@ -881,3 +881,142 @@ fn lowered_ground_is_warmer_and_loses_more_water() {
     };
     assert!(land_runoff(&after) < land_runoff(hy));
 }
+
+#[test]
+fn water_may_climb_out_of_shallow_hollows_only() {
+    let mut w = base().clone();
+    let hy = w.hydro.as_ref().unwrap();
+    let s = Sculpt::new(base(), w.elevation.clone(), w.hydro.clone());
+    let (source, below) = (0..s.n())
+        .filter(|&c| w.is_land(c) && s.donors_of(c).is_empty())
+        .filter_map(|c| s.rcv(c).map(|r| (c, r)))
+        .find(|&(c, r)| {
+            let dry = hy.lake[c] == 0 && hy.lake[r] == 0 && w.is_land(r);
+            dry && s.donors_of(r).len() == 1
+        })
+        .expect("a source above a river of its own");
+    let mut climb = |meters: f32| {
+        w.elevation[below] = w.elevation[source] + meters;
+        validate_hydro(&w)
+    };
+    climb(5.0).unwrap();
+    let error = climb(5.1).unwrap_err();
+    assert!(error.starts_with("water climbs"), "{error}");
+}
+
+#[test]
+fn routing_the_finished_ground_keeps_the_sediment_layer() {
+    let sediment = |w: &World| w.hydro.as_ref().unwrap().sediment.clone();
+    let before = sediment(base());
+    assert!(before.iter().any(|&depth| depth > 0.0));
+    assert!(sediment(&applied().0) == before);
+}
+
+#[test]
+fn a_moraine_the_rivers_cut_stays_recorded() {
+    let w = base();
+    let land = Sculpt::new(w, w.elevation.clone(), w.hydro.clone());
+    let cells = (0..w.mesh.len())
+        .map(|site| land.rings(&[site], 1, |c| w.elevation[c] > 50.0))
+        .find(|around| around.len() == 7)
+        .expect("a site away from the coast");
+    // Moraines on ground that is now 10 m lower than before the ice.
+    let moraines = |cut: f32| {
+        let mut s = Sculpt::new(w, w.elevation.clone(), w.hydro.clone());
+        let mut t = Trace::new(s.n());
+        for &(c, _) in &cells {
+            s.e[c] -= 10.0;
+            t.moraine[c] = 150.0;
+            t.lgm_ice[c] = true;
+            t.cut_dam[c] = cut;
+        }
+        detect::run(&mut s, &t, &[]);
+        let moraine = |f: &&Landform| f.kind == LandformKind::TerminalMoraine;
+        s.features.iter().filter(moraine).count()
+    };
+    assert_eq!(moraines(150.0), 1);
+    assert_eq!(moraines(0.0), 0);
+}
+
+#[test]
+fn a_dam_above_a_lake_is_cut_to_the_water_not_to_the_lake_bed() {
+    let w = &deglaciated(f32::INFINITY);
+    let mut s = Sculpt::new(w, w.elevation.clone(), w.hydro.clone());
+    let mut t = Trace::new(s.n());
+    let mut into_lakes: Vec<(usize, usize)> = (0..s.n())
+        .filter(|&c| w.is_land(c) && s.lake(c) == 0)
+        .filter_map(|c| s.rcv(c).filter(|&r| s.lake(r) != 0).map(|r| (c, r)))
+        .filter(|&(_, r)| s.water_surface(r) - s.e[r] > 20.0)
+        .collect();
+    into_lakes.sort_by(|a, b| s.q(b.0).total_cmp(&s.q(a.0)));
+    let (river, lake) = into_lakes[0];
+    let level = s.water_surface(lake);
+    s.e[river] = s.e[lake];
+    let depth = level + 50.0 - s.e[lake];
+    lay_moraine(&mut s, &mut t, river, depth);
+    assert!(rivers::cut_dams(&mut s, &mut t));
+    assert_eq!(s.e[river], level);
+}
+
+/// Finger lakes, by their number of cells, found when a glacial trough of six cells holds a
+/// lake of this depth (m) and only one of its cells is a new basin.
+fn finger_lakes(depth_m: f32) -> Vec<usize> {
+    let w = base();
+    let mut s = Sculpt::new(w, w.elevation.clone(), w.hydro.clone());
+    let mut t = Trace::new(s.n());
+    let trough = rivers_by_size(w)
+        .into_iter()
+        .map(|c| s.path_down(c, 6))
+        .find(|path| {
+            let straight = s.dist_km(path[0], path[5]) > 4.0 * s.spacing_km;
+            straight && path.iter().all(|&c| s.lake(c) == 0)
+        })
+        .expect("a straight valley");
+    let hy = s.hy.as_mut().unwrap();
+    let mut lake = hy.lakes[0].clone();
+    lake.id = hy.lakes.len() as u32 + 1;
+    lake.depth_m = depth_m;
+    for &c in &trough {
+        hy.lake[c] = lake.id;
+        t.glacial_ero[c] = 300.0;
+        t.lgm_ice[c] = true;
+    }
+    hy.lakes.push(lake);
+    detect::run(&mut s, &t, &[vec![trough[0] as u32]]);
+    let finger_lake = |f: &&Landform| f.kind == LandformKind::FingerLake;
+    let found = s.features.iter().filter(finger_lake);
+    found.map(|f| f.cells.len()).collect()
+}
+
+#[test]
+fn finger_lakes_are_deep_and_cover_the_whole_lake() {
+    assert_eq!(finger_lakes(101.0), [6]);
+    assert!(finger_lakes(99.0).is_empty());
+}
+
+#[test]
+fn pits_hold_lakes_on_former_ice_beds_and_are_filled_elsewhere() {
+    let w = base();
+    let pit = rivers_by_size(w)
+        .into_iter()
+        .find(|&c| {
+            let mut near = w.mesh.neighbors(c).iter().map(|&j| j as usize);
+            let hy = w.hydro.as_ref().unwrap();
+            // Ground at most 30 m lower: a pit 60 m deep is closed.
+            let rim = |j: usize| hy.lake[j] == 0 && w.elevation[j] > w.elevation[c] - 30.0;
+            w.elevation[c] > 100.0 && hy.lake[c] == 0 && near.all(rim)
+        })
+        .unwrap();
+    let holds_lake = |iced: bool| {
+        let mut s = Sculpt::new(w, w.elevation.clone(), w.hydro.clone());
+        let mut t = Trace::new(s.n());
+        t.lgm_ice[pit] = iced;
+        s.e[pit] -= 60.0;
+        let depressions = route_finished_ground(&mut s, &mut t, &Ctx::silent()).unwrap();
+        let filled = depressions.fills.iter().any(|f| f.cell == pit as u32);
+        assert_eq!(filled, !iced);
+        s.lake(pit) != 0
+    };
+    assert!(holds_lake(true));
+    assert!(!holds_lake(false));
+}

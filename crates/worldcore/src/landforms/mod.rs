@@ -347,20 +347,7 @@ pub fn apply(world: &mut World, ctx: &Ctx) -> StageResult<Landforms> {
     ctx.report("landforms", 0.65);
     magma::calderas(&mut s);
     layered::karst(&mut s, &mut t);
-    // Dams that rivers cut leave no pits: fill only what is still closed afterwards.
-    let before = s.hy.clone();
-    rivers::settle(&mut s, &mut t, ctx)?;
-    let settled = std::mem::replace(&mut s.hy, before);
-    let depressions = basins::resolve(&mut s, |_, cells, depth| {
-        // Closed basins become lakes on former ice-sheet beds (overdeepenings, moraine
-        // dams); elsewhere small process pits are filled, as hydrology breaches them.
-        depth >= 15.0 && cells.iter().any(|&c| t.lgm_ice[c as usize])
-    });
-    ctx.check()?;
-    ctx.report("landforms", 0.8);
-    if let Some(steering) = settled {
-        s.hy = Some(crate::hydro::reroute(s.w, &s.e, steering, ctx)?);
-    }
+    let depressions = route_finished_ground(&mut s, &mut t, ctx)?;
     layered::sink_streams(&mut s, &mut t);
     detect::run(&mut s, &t, &depressions.lakes);
     let Sculpt {
@@ -387,6 +374,30 @@ pub fn apply(world: &mut World, ctx: &Ctx) -> StageResult<Landforms> {
         #[cfg(target_arch = "wasm32")]
         elapsed_ms: 0.0,
     })
+}
+
+/// Cuts the glacial dams that rivers had time for, fills or keeps the closed basins that
+/// are left, and routes the result.
+fn route_finished_ground(
+    s: &mut Sculpt<'_>,
+    t: &mut Trace,
+    ctx: &Ctx,
+) -> StageResult<basins::Depressions> {
+    // Dams that rivers cut leave no pits: fill only what is still closed afterwards.
+    let before = s.hy.clone();
+    rivers::settle(s, t, ctx)?;
+    let settled = std::mem::replace(&mut s.hy, before);
+    let depressions = basins::resolve(s, |_, cells, depth| {
+        // Closed basins become lakes on former ice-sheet beds (overdeepenings, moraine
+        // dams); elsewhere small process pits are filled, as hydrology breaches them.
+        depth >= 15.0 && cells.iter().any(|&c| t.lgm_ice[c as usize])
+    });
+    ctx.check()?;
+    ctx.report("landforms", 0.8);
+    if let Some(steering) = settled {
+        s.hy = Some(crate::hydro::reroute(s.w, &s.e, steering, ctx)?);
+    }
+    Ok(depressions)
 }
 
 /// Per-cell record of what each surface process did (input to detection).
