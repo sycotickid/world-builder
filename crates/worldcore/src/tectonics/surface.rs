@@ -1268,6 +1268,30 @@ mod tests {
         assert!(worn > 100, "{worn}");
     }
 
+    /// Bare ocean floor, already worn to its last crust, above a sea that has almost gone.
+    #[test]
+    fn rivers_and_waves_do_not_dig_up_the_mantle() {
+        let (mesh, mut start) = young_world();
+        start.sed.fill(0.0);
+        start.strata.fill(Column::default());
+        start.volc.fill(Volc::NONE);
+        start.water_volume *= 0.1;
+        let floor: Vec<usize> = (0..mesh.len())
+            .filter(|&c| !is_cont(start.crust[c]))
+            .collect();
+        for &c in &floor {
+            start.thick[c] = UNERODED_CRUST_KM;
+        }
+        for (g, st) in steps_by_gravity(&start, &mesh) {
+            let dry = floor.iter().filter(|&&c| st.surf[c] > st.sea_level + 500.0);
+            assert!(dry.count() > 1000);
+            for &c in &floor {
+                // Hillslopes still creep down the steep margins; rivers alone would take it all.
+                assert!(st.thick[c] > 0.7, "{} km of crust at {g} g", st.thick[c]);
+            }
+        }
+    }
+
     #[test]
     fn cutting_and_filling_to_a_level_take_the_same_metres_at_any_gravity() {
         for g in [0.3, 1.0, 2.0] {

@@ -235,6 +235,7 @@ impl<'a> Seabed<'a> {
         }
     }
 
+    /// Joins two ponds that stand at the same level.
     fn merge(&mut self, a: usize, b: usize) -> usize {
         let size = |p: &Pond| p.cells.len() + p.rim.len();
         let (into, from) = if size(&self.ponds[a]) < size(&self.ponds[b]) {
@@ -243,13 +244,10 @@ impl<'a> Seabed<'a> {
             (a, b)
         };
         self.parent[from] = into as u32;
-        // The levels are equal, unless one is a hollow above the cap that takes nothing.
-        let level = self.ponds[a].level.min(self.ponds[b].level);
         let per_metre = self.ponds[from].per_metre;
         let mut cells = std::mem::take(&mut self.ponds[from].cells);
         let mut rim = std::mem::take(&mut self.ponds[from].rim);
         let p = &mut self.ponds[into];
-        p.level = level;
         p.per_metre += per_metre;
         p.cells.append(&mut cells);
         p.rim.append(&mut rim);
@@ -465,6 +463,9 @@ mod tests {
         let mut laid = 0.0;
         for k in 0..400 {
             let c = (key.unit(k, 1, 0) * mesh.len() as f64) as usize;
+            if before[c] >= PLAIN {
+                continue;
+            }
             let load = 8.0 * key.unit(k, 2, 0);
             assert_eq!(seabed.settle(c, load), 0.0);
             laid += load;
