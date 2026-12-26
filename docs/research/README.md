@@ -494,12 +494,12 @@ fallback if R2, R3 and R6 do not stop shape drift. See crust-and-cratons.md F6.
 - **Status:** `feature/r25-subduction-initiation` (PR #21), engine 0.16.16.
 
 ### R28. Continents gather again after a breakup — P1 / S
-- **What:** while continents are dispersed, the mantle sinks on one side and drags them there; under a supercontinent
-  that flow dies down. Colliding continents converge for 70 Myr before their plates weld.
+- **What:** while continents are dispersed, an imposed one-sided mantle flow of tuned strength drags them together; the slabs
+  only choose its direction. Under a supercontinent it dies down. Replaces the gathering phase of R19. Colliding continents converge for 70 Myr before their plates weld.
 - **Basis:** Gurnis 1988; McNamara & Zhong 2005; Zhong et al. 2007; Copley et al. 2010; van Hinsbergen et al. 2012. See
   r28-continent-regathering.md.
-- **Improves:** *realism* of the supercontinent cycle. On 32 seeds used for nothing before, 29 worlds gather
-  again within 2 Gyr (0 before) and are gathered 14 % of the time. Continents are more compact and the oldest floor is younger.
+- **Improves:** *realism* of the supercontinent cycle. On 64 seeds used for nothing before, 61 worlds gather
+  again within 2 Gyr (none on master) and are gathered 14 % of the time. Continents are more compact and the oldest floor is younger.
 - **Costs:** plates move 16 % faster (3.69 cm/yr, Earth ≈ 4).
 - **Note:** earlier figures for assemblies in R24, R25 and R30 also counted continents strung together by narrow necks.
 - **Status:** `feature/r28-continent-regathering` (PR #24), version tag 0.16.18-r28.

@@ -114,7 +114,7 @@ pub struct SimState {
     pub rot: Vec<Mat3>,
     /// Reference cell each current cell was taken from (`u32::MAX` = newly formed crust).
     pub src: Vec<u32>,
-    pub since_resample: u32,
+    pub since_resample_myr: f64,
     /// Plate count the rifting process regulates toward (initial count).
     pub target_plates: u32,
     /// Continental crust area fraction the coastline regulariser maintains.
@@ -265,8 +265,12 @@ pub enum StepStage {
 
 pub const IDENTITY: Mat3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
-/// Resample the reference crust every this many steps (and after plate events).
-const RESAMPLE_EVERY: u32 = 5;
+/// Time (Myr) between resamplings of the reference crust (it is also resampled after plate events).
+/// Each one rounds the motion since the last to whole cells, so crust that moved under half a cell
+/// stands still: a plate at 1.5 cm/yr crosses more than a Draft cell in this time.
+const RESAMPLE_MYR: f64 = 10.0;
+/// Time (Myr) between checks for small continental pieces to drown.
+const SHARD_CHECK_MYR: f64 = 10.0;
 
 /// Relaxation time (Myr) of thickened crust by lower-crustal flow and gravitational
 /// spreading. Most thinning of ranges comes from erosion (`surface`); this was 85 Myr when
@@ -829,12 +833,7 @@ impl SimState {
         self.track_supercontinent(mesh, &girdle, dt);
         self.update_kinematics(mesh, params, k);
         let changed = self.plate_events(mesh, params, k, &girdle);
-        self.since_resample += 1;
-        if changed || self.since_resample >= RESAMPLE_EVERY {
-            self.separate_severed_plates(mesh);
-            self.smooth_plate_boundaries(mesh);
-            self.resample();
-        }
+        self.resample_when_due(mesh, dt, changed);
         self.book(mesh, 6, &mut volume);
         observe(StepStage::PlateEvents, self);
         self.step += 1;
@@ -1043,6 +1042,15 @@ impl SimState {
         }
     }
 
+    fn resample_when_due(&mut self, mesh: &SphereMesh, dt: f64, plates_changed: bool) {
+        self.since_resample_myr += dt;
+        if plates_changed || self.since_resample_myr >= RESAMPLE_MYR - 1e-6 {
+            self.separate_severed_plates(mesh);
+            self.smooth_plate_boundaries(mesh);
+            self.resample();
+        }
+    }
+
     /// Makes the current crust the new Lagrangian reference.
     pub fn resample(&mut self) {
         self.reference = CrustRef {
@@ -1061,7 +1069,7 @@ impl SimState {
         };
         self.rot = vec![IDENTITY; self.plates.len()];
         self.src = (0..self.plate.len() as u32).collect();
-        self.since_resample = 0;
+        self.since_resample_myr = 0.0;
     }
 
     /// Persists per-step crust changes (ageing, thickening) into the reference cells.
@@ -1865,8 +1873,9 @@ impl SimState {
                 _ => {}
             }
         }
-        // Shards: small continental pieces without an arc drown too (checked every 5 steps).
-        if self.step.is_multiple_of(5) {
+        // Shards: small continental pieces without an arc drown too.
+        let checks_by = |time_myr: f64| (time_myr / SHARD_CHECK_MYR + 1e-6).floor();
+        if checks_by(self.time_myr) > checks_by(self.time_myr - params.dt) {
             let (_, comps) = graph::components(mesh, |c| is_cont(self.crust[c]));
             for comp in comps {
                 if comp.len() < 10
@@ -3783,8 +3792,9 @@ const ROLLBACK_GAIN: f64 = 1.0;
 /// drive dispersal of the whole assembly (the cadence measure's breakup level).
 const SUPERCONTINENT_SHARE: f64 = 0.65;
 /// How closely the continents must be gathered (`shape::clustering`) for that. Tuned, between today's
-/// Earth (≈ 0.52) and Pangaea (0.73–0.81): a chain of continents strung around a trapped sea does
-/// not count.
+/// Earth (≈ 0.52) and Pangaea (0.73–0.81). Looser than `shape::GATHERED` on purpose: the mantle stays
+/// warm while a supercontinent assembles and breaks up. In plate reconstructions this limit and the
+/// one above hold for most of the time from ≈ 350 to ≈ 60 Ma, around Pangaea at 320–160 Ma.
 const SUPERCONTINENT_CLUSTERING: f64 = 0.55;
 /// Speed (cm/yr) of the dispersal flow 90° from the upwelling of a warmed supercontinent
 /// fully ringed by subduction: trenches retreat ≈ 1–4 cm/yr (Schellart et al. 2008), and
@@ -3907,28 +3917,30 @@ const TRENCH_RESISTANCE_KM: f64 = 400.0;
 /// raise basal tractions ≈ 2–5× (Conrad & Lithgow-Bertelloni 2006).
 const KEEL_DRAG: f64 = 1.5;
 /// Time (Myr) over which sunken slabs lose their say in which side of the mantle sinks; shorter
-/// in a hotter mantle. The oldest slabs still seen in the mantle sank ≈ 300 Myr ago (van der
-/// Meer et al. 2018).
+/// in a hotter mantle. A modeling choice: the oldest slabs still seen in the mantle sank ≈ 300 Myr
+/// ago (van der Meer et al. 2018).
 const SLAB_SINKING_MYR: f64 = 300.0;
-/// Speed (cm/yr) of the mantle's one-sided overturn 90° from its downwelling. Tuned (4 gathers the
-/// continents for too little of the time); Earth's plates move at a median of ≈ 4 (Zahirovic et
-/// al. 2015).
+/// Speed (cm/yr) of the mantle's one-sided overturn 90° from its downwelling. This flow is imposed
+/// and is what gathers the continents; the slabs only choose its direction. Tuned (4 gathers them
+/// for too little of the time); Earth's plates move at a median of ≈ 4 (Zahirovic et al. 2015).
 const OVERTURN_CM_PER_YR: f64 = 5.0;
-/// Time (Myr) over which the overturn grows and dies down. A slab sinks through the lower mantle at
+/// Time (Myr) over which the overturn grows and dies down. A modeling choice: a slab sinks through the lower mantle at
 /// 12 ± 3 mm/yr, in ≈ 180 Myr (van der Meer et al. 2010), so its flow builds up over about half that.
 const OVERTURN_GROWTH_MYR: f64 = 100.0;
 /// Weight of the last supercontinent's upwelling against the slabs in choosing where the mantle
 /// sinks next. A modeling choice: a fully warmed upwelling outweighs the slabs.
 const OVERTURN_REPULSION: f64 = 2.0;
-/// Push of a mature ridge (cm/yr), on Earth ≈ 3·10¹² N per meter of boundary (Parsons & Richter
-/// 1980).
+/// Push of a mature ridge (cm/yr), on Earth ≈ 2.5–3·10¹² N per meter of boundary (Copley et al.
+/// 2010; Parsons & Richter 1980).
 const K_RIDGE_CM_YR: f64 = 1.5;
-/// Resistance of a continental collision (cm/yr). Raising the Himalaya and Tibet holds India back
-/// with 5–6·10¹² N/m (Copley et al. 2010), 1.8 times the push of a mature ridge.
+/// Nominal resistance of a continental collision (cm/yr). Raising the Himalaya and Tibet holds India
+/// back with 5–6·10¹² N/m (Copley et al. 2010): 1.8 times a ridge push of 3·10¹², 2.2 times their
+/// 2.5·10¹². Only ≈ 70 % of the cells along a straight front count as convergent, so the resistance
+/// in effect is ≈ 1.3 ridge pushes.
 const K_COLLISION_CM_YR: f64 = 2.75;
-/// How long continents press on each other before their plates weld into one (Myr): collision
-/// belts take 50–85 Myr from first contact to collapse, and India still closes on Asia ≈ 50 Myr
-/// after they met.
+/// How long continents press on each other before their plates weld into one (Myr). A modeling
+/// choice: India still closes on Asia ≈ 50 Myr after they met, and collision belts are reported to
+/// collapse 50–85 Myr after first contact, which is later than the end of the closing.
 const COLLISION_MYR: f64 = 70.0;
 
 /// Age (Myr) by which oceanic lithosphere has cooled through its full plate thickness, so
@@ -4127,7 +4139,7 @@ mod tests {
             let (dt, steps) = (2.0, 20);
             for step in 0..steps {
                 st.advect(&mesh, dt);
-                if (step + 1) % RESAMPLE_EVERY == 0 {
+                if (step + 1) % 5 == 0 {
                     st.smooth_plate_boundaries(&mesh);
                     st.resample();
                 }
@@ -4641,6 +4653,36 @@ mod tests {
     }
 
     #[test]
+    fn slow_crust_moves_as_far_as_its_plate_at_any_step() {
+        let mesh = draft_mesh();
+        for dt in [0.5, 1.0, 2.0, 5.0, 10.0] {
+            let mut st = two_plate_ocean(&mesh, 0.0, 0.0);
+            let params = params_with_step(dt);
+            st.plate.fill(0);
+            for c in 0..mesh.len() {
+                if mesh.points[c][0] > 0.8 {
+                    st.crust[c] = CrustType::Craton as u8;
+                }
+            }
+            let speed = cm_per_yr_to_rad_per_myr(1.5, params.radius_km);
+            st.plates.truncate(1);
+            st.resample();
+            for _ in 0..(200.0 / dt) as u32 {
+                st.plates[0].w = [0.0, 0.0, speed];
+                st.advect(&mesh, dt);
+                st.resample_when_due(&mesh, dt, false);
+            }
+            let center = (0..mesh.len())
+                .filter(|&c| st.crust[c] == CrustType::Craton as u8)
+                .fold([0.0; 3], |sum, c| {
+                    math::add(sum, math::scale(mesh.points[c], mesh.area[c]))
+                });
+            let moved = math::atan2(center[1], center[0]) / (200.0 * speed);
+            assert!((moved - 1.0).abs() < 0.1, "{moved} at {dt} Myr steps");
+        }
+    }
+
+    #[test]
     fn the_quiet_clock_travels_with_the_crust_and_restarts_in_new_crust() {
         let mesh = draft_mesh();
         let mut st = drifting_continent(&mesh, 5.0);
@@ -4669,7 +4711,7 @@ mod tests {
                 }
             }
             st.write_back();
-            if step % RESAMPLE_EVERY as usize == RESAMPLE_EVERY as usize - 1 {
+            if step % 5 == 4 {
                 st.resample();
             }
         }
@@ -5007,6 +5049,19 @@ mod tests {
             st.upwelling = 1.0;
         });
         assert!(beside_upwelling[0] < -0.3 && beside_upwelling[2] < 0.0);
+
+        // Slabs and upwelling that nearly cancel turn the mantle over at part of its speed.
+        for (upwelling, speed) in [(0.1, 1.0), (0.45, 0.5), (0.55, -0.5), (0.9, -1.0)] {
+            let grown = after(2.0, 1.0, &|st| {
+                st.upwelling_center = [0.0, 0.0, 1.0];
+                st.upwelling = upwelling;
+            })[2];
+            let expected = speed * (1.0 - math::exp(-1.0));
+            assert!(
+                (grown - expected).abs() < 1e-3,
+                "{grown} over an upwelling of {upwelling}, expected {expected}"
+            );
+        }
     }
 
     #[test]
@@ -5026,6 +5081,21 @@ mod tests {
         };
         assert!(assembled(&|point| point[2] > 0.3));
         assert!(!assembled(&|point| point[2].abs() < 0.3));
+
+        // Continents over 30 % of the planet: a round one and a smaller one with `share` of the
+        // area, `apart` radians away.
+        let with_companion = |share: f64, apart: f64| {
+            let cos_radius = |share: f64| 1.0 - 2.0 * 0.3 * share;
+            let companion = [math::sin(apart), 0.0, math::cos(apart)];
+            assembled(&|point| {
+                point[2] > cos_radius(1.0 - share)
+                    || math::dot(point, companion) > cos_radius(share)
+            })
+        };
+        assert!(with_companion(0.20, math::PI), "clustering 0.60");
+        assert!(!with_companion(0.25, math::PI), "clustering 0.50");
+        assert!(with_companion(0.32, 1.7), "largest landmass 68 %");
+        assert!(!with_companion(0.38, 1.7), "largest landmass 62 %");
     }
 
     #[test]
@@ -5038,7 +5108,7 @@ mod tests {
         st.supercontinent_since_myr = None;
         st.slab_dipole = [0.0, 0.0, 50.0];
         st.overturn = [0.0, 0.0, 1.0];
-        let steps = 2 * RESAMPLE_EVERY;
+        let steps = 10;
         for _ in 0..steps {
             st.step(&mesh, &params, key);
         }
@@ -5183,29 +5253,34 @@ mod tests {
     }
 
     #[test]
-    fn a_collision_resists_with_under_twice_the_push_of_a_ridge() {
+    fn a_collision_resists_alike_in_a_hot_and_a_cool_mantle() {
         let mesh = draft_mesh();
-        let params = params_with_step(2.0);
-        let mut closing = colliding_continents(&mesh, 5.0);
-        closing.boundary = classify_boundaries(&mesh, &closing, params.radius_km).kind;
-        let mut free = closing.clone();
-        free.boundary.fill(Boundary::None as u8);
-        let key = Key::from_seed("resist");
-        for st in [&mut closing, &mut free] {
-            for step in 0..30 {
-                st.update_kinematics(&mesh, &params, key.child(step));
-            }
-        }
         // The front runs along half of a great circle. A unit force per length turns the plate by
         // ∫ sin θ dθ = 2 about its middle, of which the cells of a straight boundary count some 0.7.
         let hemisphere = 2.0 * math::PI * (1.0 + KEEL_DRAG);
         let expected = 0.7 * 2.75 * 2.0 / hemisphere;
-        let slowed = math::sub(free.plates[1].w, closing.plates[1].w);
-        let slowed_cm = rad_per_myr_to_cm_per_yr(math::len(slowed), params.radius_km);
-        assert!(
-            (slowed_cm / expected - 1.0).abs() < 0.1,
-            "slowed by {slowed_cm} cm/yr, expected {expected}"
-        );
+        for heat in [0.7, 1.0, 2.0] {
+            let params = SimParams {
+                mantle_heat: heat,
+                ..params_with_step(2.0)
+            };
+            let mut closing = colliding_continents(&mesh, 5.0);
+            closing.boundary = classify_boundaries(&mesh, &closing, params.radius_km).kind;
+            let mut free = closing.clone();
+            free.boundary.fill(Boundary::None as u8);
+            let key = Key::from_seed("resist");
+            for st in [&mut closing, &mut free] {
+                for step in 0..30 {
+                    st.update_kinematics(&mesh, &params, key.child(step));
+                }
+            }
+            let slowed = math::sub(free.plates[1].w, closing.plates[1].w);
+            let slowed_cm = rad_per_myr_to_cm_per_yr(math::len(slowed), params.radius_km);
+            assert!(
+                (slowed_cm / expected - 1.0).abs() < 0.1,
+                "slowed by {slowed_cm} cm/yr at heat {heat}, expected {expected}"
+            );
+        }
     }
 
     #[test]
@@ -5235,6 +5310,82 @@ mod tests {
                 assert!((pressed - 70.0).abs() < 1e-6, "{pressed} at {dt} Myr steps");
             }
         }
+    }
+
+    #[test]
+    fn plates_that_still_spread_along_more_of_their_boundary_do_not_weld() {
+        let mesh = draft_mesh();
+        let params = params_with_step(2.0);
+        let mut st = colliding_continents(&mesh, 5.0);
+        st.boundary = classify_boundaries(&mesh, &st, params.radius_km).kind;
+        for c in 0..mesh.len() {
+            if st.boundary[c] == Boundary::Convergent as u8 && mesh.points[c][0] > 0.5 {
+                st.boundary[c] = Boundary::Transform as u8;
+            }
+        }
+        let girdle = st.landmass_girdle(&mesh, params.radius_km);
+        let sutures_after = |st: &mut SimState, steps: u32| {
+            for _ in 0..steps {
+                st.plate_events(&mesh, &params, Key::from_seed("weld"), &girdle);
+            }
+            let sutures = st.events.iter().filter(|e| e.kind == EventKind::Suture);
+            sutures.count()
+        };
+        assert_eq!(sutures_after(&mut st, 50), 0);
+        assert!(st.contact[&(0, 1)].pressed_myr > COLLISION_MYR);
+
+        for kind in &mut st.boundary {
+            if *kind == Boundary::Divergent as u8 {
+                *kind = Boundary::Transform as u8;
+            }
+        }
+        assert_eq!(sutures_after(&mut st, 1), 1);
+    }
+
+    #[test]
+    fn the_mantle_warms_under_joined_continents_from_their_first_contact() {
+        let mesh = draft_mesh();
+        let params = params_with_step(2.0);
+        let mut st = colliding_continents(&mesh, 5.0);
+        st.boundary = classify_boundaries(&mesh, &st, params.radius_km).kind;
+        for kind in &mut st.boundary {
+            if *kind == Boundary::Divergent as u8 {
+                *kind = Boundary::Transform as u8;
+            }
+        }
+        st.time_myr = 100.0;
+        for plate in &mut st.plates {
+            plate.born_myr = -300.0;
+        }
+        let contact = Contact {
+            pressed_myr: COLLISION_MYR,
+            since_myr: 20.0,
+        };
+        st.contact.insert((0, 1), contact);
+        let girdle = st.landmass_girdle(&mesh, params.radius_km);
+        st.plate_events(&mesh, &params, Key::from_seed("weld"), &girdle);
+        let joined: Vec<f64> = st
+            .plates
+            .iter()
+            .filter(|plate| plate.alive)
+            .map(|plate| plate.born_myr)
+            .collect();
+        assert_eq!(joined, [20.0]);
+    }
+
+    #[test]
+    fn a_new_plate_does_not_inherit_the_collisions_of_the_one_whose_id_it_takes() {
+        let mesh = draft_mesh();
+        let mut st = two_plate_ocean(&mesh, 0.0, 0.0);
+        st.plate.fill(0);
+        st.plates[1].alive = false;
+        let contact = Contact {
+            pressed_myr: 60.0,
+            since_myr: 0.0,
+        };
+        st.contact = BTreeMap::from([((0, 1), contact), ((0, 2), contact), ((1, 2), contact)]);
+        assert_eq!(st.new_plate([0.0; 3], [0.0; 3], [0.0; 3]), 1);
+        assert_eq!(st.contact, BTreeMap::from([((0, 2), contact)]));
     }
 
     #[test]
@@ -6096,8 +6247,8 @@ mod tests {
         st.target_plates = 1;
         st.age.fill(50.0);
         st.resample();
-        for step in 0..RESAMPLE_EVERY {
-            assert_eq!(st.step, u64::from(step));
+        for step in 0..5 {
+            assert_eq!(st.step, step);
             st.step(&mesh, &params, Key::from_seed("severed"));
         }
         let plate_at = |z: f64| st.plate[mesh.nearest([0.0, 0.0, z], None) as usize];

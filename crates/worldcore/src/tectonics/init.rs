@@ -456,7 +456,7 @@ pub fn initial_state(config: &WorldConfig, mesh: &SphereMesh, key: Key) -> SimSt
         reference: Default::default(),
         rot: Vec::new(),
         src: Vec::new(),
-        since_resample: 0,
+        since_resample_myr: 0.0,
         target_plates: n_plates as u32,
         cont_target: cont_area / total_area,
         surf: Vec::new(),
