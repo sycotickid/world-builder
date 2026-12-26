@@ -16,9 +16,9 @@ re-blessed. That merge did not change the plate history. Design, criteria and nu
 On 32 unused seeds (travertine1–32), 3 Gyr: assemblies per Gyr 0.90 → 1.25, time assembled 14 → 26 %, mean first breakup
 182 → 187 Myr. `continent_shape` and `seafloor_age` pass, unchanged.
 
-**One test fails after the merge with the landform outlets:** `sediment_in_a_flood_channel_is_cut_down_to_the_scoured_ground`.
-Its test world (ridge-9, Draft) now has only four flood-cut cells, all at sea level, so the case it needs does not occur. Its check of
-each cell passes; only `cut_to_scoured_ground > 0` fails. The test is unchanged, and how to set the case up is still to be decided.
+**One landform test is changed:** `sediment_in_a_flood_channel_is_cut_down_to_the_scoured_ground`. With the new plate history its
+world (ridge-9, Draft) has only four flood-cut cells, all at sea level, so the case it needs no longer occurred. It now raises each cell
+and its old bed by 20 m. Its check of each cell, its limits and its seed are unchanged, and it still fails when the rule is broken.
 
 **One criterion is missed.** The median gap from the first breakup to the next assembly is 645 Myr, limit 300–600 (20 worlds, 95 % range
 465–860). The limit stays, and the strength was not chosen again.
