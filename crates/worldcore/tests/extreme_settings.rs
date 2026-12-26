@@ -1,0 +1,146 @@
+//! Settings at the ends of their allowed ranges (SPEC §5) give finite, planet-like worlds.
+
+use worldcore::config::{Quality, WorldConfig};
+use worldcore::history::History;
+use worldcore::landforms::validate_hydro;
+use worldcore::pipeline;
+use worldcore::progress::Ctx;
+use worldcore::sealevel;
+use worldcore::world::World;
+
+const MYR: f64 = 60.0;
+/// Highest and deepest (m) any planet here gets; Mars, at 0.38 g, has 21 km.
+const MAX_RELIEF_M: f32 = 25_000.0;
+/// Thickest sediment (m): it sinks under its own load, so filling a trench 15 to 20 km deep
+/// takes about twice that.
+const MAX_SEDIMENT_M: f32 = 40_000.0;
+
+fn config(seed: &str, change: impl Fn(&mut WorldConfig)) -> WorldConfig {
+    let mut config = WorldConfig {
+        seed: seed.into(),
+        quality: Quality::Draft,
+        ..Default::default()
+    };
+    change(&mut config);
+    config
+}
+
+fn history(config: &WorldConfig, myr: f64) -> History {
+    let mut history = History::new(config);
+    history.run(0, myr, &Ctx::silent()).unwrap();
+    history
+}
+
+fn assert_bounded_relief(name: &str, config: &WorldConfig) {
+    let history = history(config, MYR);
+    let state = &history.branches[0].head;
+    for (&surface, &sediment) in state.surf.iter().zip(&state.sed) {
+        let height = surface - state.sea_level;
+        assert!(height.abs() < MAX_RELIEF_M, "{name}: ground at {height} m");
+        assert!(
+            sediment < MAX_SEDIMENT_M,
+            "{name}: {sediment} m of sediment"
+        );
+    }
+}
+
+#[test]
+fn the_smallest_planet_keeps_its_relief_bounded() {
+    for seed in ["juniper", "hazel"] {
+        let small = config(seed, |c| c.planet.radius_earths = 0.3);
+        assert_bounded_relief(seed, &small);
+    }
+}
+
+#[test]
+fn the_smallest_planet_takes_the_longest_steps() {
+    let coarse = config("juniper", |c| {
+        c.planet.radius_earths = 0.3;
+        c.timeline.step_myr = 10.0;
+    });
+    assert_bounded_relief("10 Myr steps", &coarse);
+}
+
+fn finished(config: &WorldConfig, myr: f64) -> World {
+    let mut world = history(config, myr).finish_terrain(0, myr, config);
+    pipeline::finish(&mut world, &Ctx::silent()).unwrap();
+    validate_hydro(&world).unwrap();
+    world
+}
+
+/// Share of the planet under lakes, after checking that each lake is a real one and that
+/// all running water ends in the lakes.
+fn lake_share(name: &str, world: &World) -> f64 {
+    let hydro = world.hydro.as_ref().unwrap();
+    assert!(hydro.discharge.iter().all(|q| q.is_finite()));
+    let area = |c: usize| world.cell_area_km2(c);
+    for lake in &hydro.lakes {
+        assert!(
+            lake.area_km2 > 0.0 && lake.inflow_m3s > 0.0,
+            "{name}: {lake:?}"
+        );
+        assert!(lake.depth_m < 4_000.0, "{name}: {lake:?}");
+    }
+    let to_m3s = 1000.0 / 31_557_600.0;
+    let runoff: f64 = (0..world.mesh.len())
+        .map(|c| f64::from(hydro.runoff_mm[c]) * area(c) * to_m3s)
+        .sum();
+    let lost: f64 = hydro
+        .lakes
+        .iter()
+        .map(|lake| f64::from(lake.inflow_m3s) - f64::from(lake.outflow_m3s))
+        .sum();
+    assert!(
+        (lost - runoff).abs() <= 1e-3 * runoff.max(1.0),
+        "{name}: {runoff} m³/s run off, lakes evaporate {lost}"
+    );
+    let planet: f64 = (0..world.mesh.len()).map(area).sum();
+    hydro.lakes.iter().map(|lake| lake.area_km2).sum::<f64>() / planet
+}
+
+fn without_ocean(
+    ocean_fraction: f64,
+    myr: f64,
+    solar_constant: f64,
+    lake_evaporation: f64,
+) -> World {
+    let config = config("juniper", |c| {
+        c.planet.ocean_fraction = ocean_fraction;
+        c.planet.solar_constant = solar_constant;
+        c.hydrology.lake_evaporation_factor = lake_evaporation;
+    });
+    let world = finished(&config, myr);
+    assert_eq!(
+        sealevel::ocean_fraction(&world.elevation, &world.mesh.area),
+        0.0
+    );
+    world
+}
+
+/// All water is ice, which neither runs nor fills lakes. At the smallest ocean the setup
+/// panel offers, sediment has buried the sea after 200 Myr.
+#[test]
+fn a_frozen_planet_without_an_ocean_is_not_flooded() {
+    let default = WorldConfig::default().planet.solar_constant;
+    for (ocean_fraction, myr) in [(0.0, MYR), (0.05, 200.0)] {
+        let world = without_ocean(ocean_fraction, myr, default, 1.0);
+        let share = lake_share("frozen", &world);
+        assert!(share < 0.01, "ocean {ocean_fraction}: {share} under lakes");
+    }
+}
+
+#[test]
+fn a_warm_planet_without_an_ocean_has_many_small_lakes() {
+    for solar_constant in [1600.0, 2600.0] {
+        // With no evaporation from lakes, they still dry as fast as the soil around them.
+        for (lake_evaporation, most) in [(1.0, 0.05), (0.0, 0.2)] {
+            let name = format!("{solar_constant} W/m², evaporation × {lake_evaporation}");
+            let world = without_ocean(0.0, MYR, solar_constant, lake_evaporation);
+            let lakes = &world.hydro.as_ref().unwrap().lakes;
+            assert!(lakes.len() > 100, "{name}: {} lakes", lakes.len());
+            assert!(lakes.iter().any(|lake| lake.endorheic));
+            let share = lake_share(&name, &world);
+            assert!(share < most, "{name}: {share} under lakes");
+        }
+    }
+}

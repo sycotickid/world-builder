@@ -3,6 +3,7 @@ use std::sync::OnceLock;
 use super::*;
 use crate::config::{Quality, WorldConfig};
 use crate::history::History;
+use crate::hydro::NO_FLOW;
 
 fn cfg(seed: &str, quality: Quality) -> WorldConfig {
     WorldConfig {
@@ -53,6 +54,28 @@ fn deterministic() {
     assert_eq!(h1.discharge, h2.discharge);
     assert_eq!(h1.lake, h2.lake);
     assert_eq!(h1.order, h2.order);
+}
+
+/// Only a planet without an ocean may have a sink that holds no lake.
+#[test]
+fn a_dry_sink_without_a_lake_is_invalid_beside_an_ocean() {
+    let mut w = base().clone();
+    let n = w.mesh.len();
+    let hy = w.hydro.as_mut().unwrap();
+    let mut fed = vec![false; n];
+    for &to in hy.flow_to.iter().filter(|&&to| to != NO_FLOW) {
+        fed[to as usize] = true;
+    }
+    let spring = (0..n)
+        .find(|&c| w.elevation[c] >= 0.0 && hy.lake[c] == 0 && !fed[c])
+        .unwrap();
+    hy.flow_to[spring] = NO_FLOW;
+    hy.discharge[spring] = 0.0;
+    let error = validate_hydro(&w).unwrap_err();
+    assert!(
+        error.contains(&format!("land cell {spring} is a sink")),
+        "{error}"
+    );
 }
 
 #[test]
