@@ -1,7 +1,7 @@
 //! Elevation edits that keep `Hydrology` consistent: guarded lowering/raising, land ↔ sea
-//! conversion, receiver changes with discharge bookkeeping, new lakes, and the final
-//! repair pass (new land routed to the sea, uphill receivers re-routed or filled, Strahler
-//! order and basins recomputed).
+//! conversion, receiver changes with discharge bookkeeping, and new lakes. The working
+//! hydrology only steers the processes; the finished surface is routed again afterwards
+//! (`hydro::reroute`).
 
 use std::collections::{BTreeSet, VecDeque};
 
@@ -11,6 +11,10 @@ use crate::world::World;
 
 /// Minimum elevation (m) for cells that must stay land.
 pub const LAND_FLOOR: f32 = 0.5;
+
+/// Most that water may climb (m): out of hollows up to 5 m deep, which hold no lake, and
+/// 1 cm more to a lake on level ground.
+const MAX_CLIMB: f32 = 5.02;
 
 /// Donor lists (CSR) of a flow graph.
 pub fn donors(flow_to: &[u32]) -> (Vec<u32>, Vec<u32>) {
@@ -216,7 +220,7 @@ impl Sculpt<'_> {
         // Route exit first, then inner cells (each to its BFS parent).
         for &(c, p) in &parent {
             if !self.reroute(c, p) {
-                // A cycle through the lake: route directly and let finalize repair.
+                // A cycle through the lake: the re-routing after the stage resolves it.
                 let h = self.hy.as_mut().expect("checked");
                 h.flow_to[c] = p as u32;
             }
@@ -262,203 +266,6 @@ fn shift_q(h: &mut Hydrology, e: &[f32], from: u32, dq: f32) {
     }
 }
 
-/// Final consistency pass on the working state (see module docs).
-pub(super) fn finalize(s: &mut Sculpt<'_>) {
-    let Some(mut hy) = s.hy.take() else { return };
-    let h = &mut hy;
-    let n = s.n();
-    let mesh = s.mesh;
-    // Ocean cells never route.
-    for c in 0..n {
-        if s.e[c] < 0.0 {
-            h.flow_to[c] = NO_FLOW;
-            h.discharge[c] = 0.0;
-        }
-    }
-
-    // 1. New land (raised from the sea, or drowned and rebuilt): BFS from the sea.
-    let newl: Vec<bool> = (0..n)
-        .map(|c| {
-            let endo = h.lake[c] != 0 && h.lakes[h.lake[c] as usize - 1].endorheic;
-            s.e[c] >= 0.0 && (s.e0[c] < 0.0 || (h.flow_to[c] == NO_FLOW && !endo))
-        })
-        .collect();
-    let new_land: Vec<usize> = (0..n).filter(|&c| newl[c]).collect();
-    if !new_land.is_empty() {
-        let is_new = |c: usize| newl[c];
-        let mut visit = Vec::new();
-        let mut mark = vec![false; n];
-        let mut q = VecDeque::new();
-        for &c in &new_land {
-            let sea = mesh
-                .neighbors(c)
-                .iter()
-                .map(|&j| j as usize)
-                .filter(|&j| s.e[j] < 0.0)
-                .min_by(|&a, &b| s.e[a].total_cmp(&s.e[b]).then(a.cmp(&b)));
-            if let Some(j) = sea {
-                h.flow_to[c] = j as u32;
-                mark[c] = true;
-                visit.push(c);
-                q.push_back(c);
-            }
-        }
-        while let Some(c) = q.pop_front() {
-            for &j in mesh.neighbors(c) {
-                let j = j as usize;
-                if is_new(j) && !mark[j] {
-                    mark[j] = true;
-                    h.flow_to[j] = c as u32;
-                    visit.push(j);
-                    q.push_back(j);
-                }
-            }
-        }
-        for &c in &new_land {
-            if !mark[c] {
-                // Enclosed by old land: drain into the lowest neighbour that is not
-                // upstream of this cell.
-                let mut nb: Vec<usize> = mesh
-                    .neighbors(c)
-                    .iter()
-                    .map(|&j| j as usize)
-                    .filter(|&j| !is_new(j) || mark[j])
-                    .collect();
-                nb.sort_by(|&a, &b| s.e[a].total_cmp(&s.e[b]).then(a.cmp(&b)));
-                let downstream_of = |j: usize| {
-                    let mut cur = j as u32;
-                    for _ in 0..n {
-                        if cur == c as u32 {
-                            return false;
-                        }
-                        if cur == NO_FLOW || s.e[cur as usize] < 0.0 {
-                            return true;
-                        }
-                        cur = h.flow_to[cur as usize];
-                    }
-                    false
-                };
-                let j = nb.into_iter().find(|&j| downstream_of(j));
-                h.flow_to[c] = j.map_or(NO_FLOW, |j| j as u32);
-                visit.insert(0, c);
-            }
-            h.lake[c] = 0;
-            h.lake_level[c] = 0.0;
-            let (mut sum, mut k) = (0.0f32, 0u32);
-            for &j in mesh.neighbors(c) {
-                if s.e0[j as usize] >= 0.0 {
-                    sum += h.runoff_mm[j as usize];
-                    k += 1;
-                }
-            }
-            h.runoff_mm[c] = if k > 0 { sum / k as f32 } else { 0.0 };
-            h.discharge[c] = 0.0;
-        }
-        // Accumulate (farthest from the sea first), including old-land donors.
-        for &c in visit.iter().rev() {
-            let mut q =
-                (f64::from(h.runoff_mm[c]) * s.w.cell_area_km2(c) * 1000.0 / 31_557_600.0) as f32;
-            for &j in mesh.neighbors(c) {
-                if h.flow_to[j as usize] == c as u32 && s.e[j as usize] >= 0.0 {
-                    q += h.discharge[j as usize];
-                }
-            }
-            h.discharge[c] = q;
-        }
-        // Enclosed new-land cells pass their water on into old land.
-        for &c in &new_land {
-            if !mark[c] && h.flow_to[c] != NO_FLOW && s.e[h.flow_to[c] as usize] >= 0.0 {
-                let (q, r) = (h.discharge[c], h.flow_to[c]);
-                shift_q(h, &s.e, r, q);
-            }
-        }
-    }
-
-    // 2. Uphill receivers created by the sculpting: re-route to a lower neighbour, or
-    //    fill the cell just above its lowest neighbour.
-    s.hy = Some(hy);
-    let bad = |s: &Sculpt<'_>, c: usize| -> bool {
-        let Some(h) = &s.hy else { return false };
-        if s.e[c] < 0.0 || s.e0[c] < 0.0 || h.lake[c] != 0 {
-            return false;
-        }
-        let r = h.flow_to[c];
-        if r == NO_FLOW {
-            return false;
-        }
-        let r = r as usize;
-        s.e[r] >= 0.0
-            && h.lake[r] == 0
-            && s.e[r] > s.e[c] + 0.01
-            && (s.e0[r] <= s.e0[c] + 0.01 || s.e0[r] < 0.0)
-    };
-    let mut work: BTreeSet<usize> = (0..n).filter(|&c| bad(s, c)).collect();
-    let mut budget = 4 * n;
-    while let Some(c) = work.pop_first() {
-        if budget == 0 {
-            break;
-        }
-        budget -= 1;
-        if !bad(s, c) {
-            continue;
-        }
-        let mut cand: Vec<usize> = mesh.neighbors(c).iter().map(|&j| j as usize).collect();
-        cand.sort_by(|&a, &b| s.e[a].total_cmp(&s.e[b]).then(a.cmp(&b)));
-        let mut done = false;
-        for &j in &cand {
-            if s.e[j] >= s.e[c] {
-                break;
-            }
-            if s.reroute(c, j) {
-                done = true;
-                break;
-            }
-        }
-        if done {
-            continue;
-        }
-        // No lower outlet: breach the raised receiver back down to this cell (rivers cut
-        // through new ridges); fill only where a lake rim protects the receiver.
-        let r = s.hy.as_ref().expect("set").flow_to[c] as usize;
-        // Never cut the receiver below its own receiver: that would just move the uphill
-        // step downstream and let lower/raise ping-pong between neighbours.
-        let rr = s.hy.as_ref().expect("set").flow_to[r];
-        let mut target = s.e[c];
-        if rr != NO_FLOW && s.e[rr as usize] >= 0.0 {
-            target = target.max(s.e[rr as usize] + 0.01);
-        }
-        s.lower(r, target);
-        if s.e[r] <= s.e[c] + 0.01 {
-            work.insert(r);
-            continue;
-        }
-        let v = s.e[r] + 0.05;
-        s.raise(c, v);
-        let hh = s.hy.as_ref().expect("set");
-        for &d in mesh.neighbors(c) {
-            if hh.flow_to[d as usize] == c as u32 {
-                work.insert(d as usize);
-            }
-        }
-    }
-    let mut hy = s.hy.take().expect("set");
-    let h = &mut hy;
-
-    // 3. Order and basins on the final graph.
-    let up = upstream_order(&h.flow_to);
-    let is_ocean = |c: usize| s.e[c] < 0.0;
-    let threshold = s.w.config.hydrology.river_threshold_m3s as f32;
-    let mut order = strahler(&up, &h.flow_to, &h.discharge, threshold, &is_ocean);
-    for c in 0..n {
-        if h.lake[c] != 0 {
-            order[c] = 0;
-        }
-    }
-    h.order = order;
-    h.basin = basins(&up, &h.flow_to, &is_ocean);
-    s.hy = Some(hy);
-}
-
 /// Kahn topological order, donors first (mirrors `hydro::flow::upstream_order`).
 pub fn upstream_order(rcv: &[u32]) -> Vec<u32> {
     let n = rcv.len();
@@ -483,70 +290,57 @@ pub fn upstream_order(rcv: &[u32]) -> Vec<u32> {
     order
 }
 
-fn strahler(
-    up: &[u32],
-    rcv: &[u32],
-    q: &[f32],
-    threshold: f32,
-    is_ocean: &impl Fn(usize) -> bool,
-) -> Vec<u8> {
-    let n = rcv.len();
-    let mut order = vec![0u8; n];
-    let mut max_in = vec![0u8; n];
-    let mut cnt = vec![0u8; n];
-    for &c in up {
-        let c = c as usize;
-        if is_ocean(c) || q[c] < threshold {
-            continue;
-        }
-        let o = match (max_in[c], cnt[c]) {
-            (0, _) => 1,
-            (m, k) if k >= 2 => m.saturating_add(1),
-            (m, _) => m,
-        };
-        order[c] = o;
-        let r = rcv[c];
-        if r != NO_FLOW && r as usize != c {
-            let r = r as usize;
-            if o > max_in[r] {
-                max_in[r] = o;
-                cnt[r] = 1;
-            } else if o == max_in[r] {
-                cnt[r] = cnt[r].saturating_add(1);
-            }
-        }
-    }
-    order
-}
-
-fn basins(up: &[u32], rcv: &[u32], is_ocean: &impl Fn(usize) -> bool) -> Vec<u32> {
-    let mut basin: Vec<u32> = (0..rcv.len() as u32).collect();
-    for &c in up.iter().rev() {
-        let c = c as usize;
-        if is_ocean(c) {
-            continue;
-        }
-        let r = rcv[c];
-        basin[c] = if r == NO_FLOW || r as usize == c || is_ocean(r as usize) {
-            c as u32
-        } else {
-            basin[r as usize]
-        };
-    }
-    basin
+/// Whether `c` is a dry cell exactly at the level of `lake` that passes the water of one
+/// part of the lake on to another.
+fn joins_lake_parts(world: &World, hy: &Hydrology, c: usize, lake: &Lake) -> bool {
+    hy.lake[c] == 0
+        && world.elevation[c] == lake.level
+        && hy.lake.get(hy.flow_to[c] as usize) == Some(&lake.id)
 }
 
 /// Checks the invariants the hydrology stage guarantees: ocean cells do not route, the
 /// flow graph is acyclic with neighbour receivers, every land cell drains to the sea or
-/// an endorheic lake, lake cells lie below their level and lakes do not leak, and
-/// discharge does not drop downstream (land → land, outside lakes).
+/// an endorheic lake, lake cells lie below their level and lakes do not leak, water climbs
+/// at most out of hollows too shallow for a lake, the river below an open lake carries the
+/// lake's outflow, and discharge does not drop downstream (land → land, outside lakes).
 pub fn validate_hydro(world: &World) -> Result<(), String> {
     let Some(hy) = &world.hydro else {
         return Ok(());
     };
     let n = world.mesh.len();
-    if upstream_order(&hy.flow_to).len() != n {
+    let up = upstream_order(&hy.flow_to);
+    if up.len() != n {
         return Err("flow graph has a cycle".into());
+    }
+    let surface = |c: usize| match hy.lake[c] {
+        0 => world.elevation[c],
+        _ => hy.lake_level[c],
+    };
+    let mut lowest: Vec<f32> = (0..n).map(surface).collect();
+    for c in up {
+        let c = c as usize;
+        let r = hy.flow_to[c];
+        if r == NO_FLOW || !world.is_land(r as usize) {
+            continue;
+        }
+        let r = r as usize;
+        let climb = surface(r) - lowest[c];
+        if climb > MAX_CLIMB {
+            return Err(format!("water climbs {climb} m from {c} to {r}"));
+        }
+        lowest[r] = lowest[r].min(lowest[c]);
+        if let Some(lk) = hy.lakes.get((hy.lake[c] as usize).wrapping_sub(1))
+            && hy.lake[r] != lk.id
+            && !joins_lake_parts(world, hy, r, lk)
+        {
+            let (river, outflow) = (hy.discharge[c], lk.outflow_m3s);
+            if r != lk.outlet as usize || (river - outflow).abs() > 1e-3 * outflow.max(1.0) {
+                return Err(format!(
+                    "lake {} sends {outflow} m³/s to {}, but {river} m³/s flow to {r}",
+                    lk.id, lk.outlet
+                ));
+            }
+        }
     }
     for c in 0..n {
         let r = hy.flow_to[c];

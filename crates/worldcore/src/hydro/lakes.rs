@@ -67,6 +67,19 @@ pub(super) fn route_with(
     nd: &[f64],
     ctx: &Ctx,
 ) -> StageResult<Routed> {
+    route_in_channels(world, h, water, nd, None, ctx)
+}
+
+/// Routes the surface `h`. Rivers of an earlier flow graph (`channels`) stay in their
+/// channels wherever these still run downhill.
+pub(super) fn route_in_channels(
+    world: &World,
+    h: &[f64],
+    water: &Water,
+    nd: &[f64],
+    channels: Option<&[u32]>,
+    ctx: &Ctx,
+) -> StageResult<Routed> {
     let mesh = &*world.mesh;
     let n = mesh.len();
     let ocean = |c: usize| h[c] < 0.0;
@@ -130,6 +143,13 @@ pub(super) fn route_with(
     for (c, r) in rcv.iter_mut().enumerate() {
         if *r as usize == c {
             *r = NO_FLOW;
+        }
+        if let Some(channel) = channels.map(|flow_to| flow_to[c])
+            && channel != NO_FLOW
+            && !ocean(c)
+            && fe.filled[channel as usize] < fe.filled[c]
+        {
+            *r = channel;
         }
     }
     for (id, d) in deps.iter().enumerate() {

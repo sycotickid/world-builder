@@ -18,9 +18,12 @@
 //!    drops (alluvial fans at mountain fronts, aggrading floodplains on gentle reaches);
 //!    the load reaching the sea builds deltas where it outpaces wave reworking.
 
+use super::edit::LAND_FLOOR;
 use super::{Sculpt, Trace, geo};
-use crate::epoch::RecentEpoch;
+use crate::epoch::{EpochSample, RecentEpoch};
 use crate::math;
+use crate::progress::{Ctx, StageResult};
+use crate::world::World;
 
 /// Stream-power celerity coefficient (yr⁻¹ · m^(1−2m)) for erodibility 0.2 (basement);
 /// every +0.5 of erodibility is ten times faster (soft cover ~40× basement).
@@ -38,6 +41,11 @@ const T_HOL: f64 = 7_000.0;
 const DEP_MAX: f32 = 60.0;
 /// Delta front: sea cells shallower than this can be built up to land.
 const DELTA_DEPTH: f32 = 120.0;
+/// Width (m) of a moraine or outwash dam along its river, whatever the size of a cell.
+/// Moraine belts are wide: the Valparaiso Moraine measures 8 to 32 km.
+const DAM_WIDTH_M: f64 = 20_000.0;
+/// Shallowest cut through a glacial dam (m).
+pub(super) const MIN_CUT: f32 = 0.5;
 
 /// Celerity (m/yr) of an incision wave through rock of erodibility `e` at area `a` (m²).
 fn celerity(e: f32, a: f64) -> f64 {
@@ -210,6 +218,68 @@ pub(super) fn lowstand(s: &mut Sculpt<'_>, t: &mut Trace) {
             cur = up;
         }
     }
+}
+
+/// Years since the ice last left each cell; cells it never reached count from the last
+/// time the ice stood at its greatest extent. On the sea floor ice stands only while the
+/// sea is lower than that floor.
+fn ice_free_years<'a>(w: &'a World, ep: &'a RecentEpoch) -> impl Fn(usize) -> f64 + 'a {
+    let peak = ep
+        .series
+        .iter()
+        .map(|x| x.glacial_index)
+        .fold(0.0f32, f32::max);
+    move |c| {
+        let onset = ep.ice_onset[c].min(peak);
+        let floor = w.elevation[c];
+        let flooded = |x: &EpochSample| floor < 0.0 && x.sea_level_m > floor;
+        let since = ep.series.iter().rev();
+        let ice_free = since.take_while(|x| x.glacial_index < onset || flooded(x));
+        ice_free.count() as f64 * 1000.0
+    }
+}
+
+/// Routes the finished surface: dammed lakes rise to their spill points, and rivers cut
+/// the glacial dams they had time for, until nothing changes.
+pub(super) fn settle(s: &mut Sculpt<'_>, t: &mut Trace, ctx: &Ctx) -> StageResult<()> {
+    while let Some(steering) = s.hy.take() {
+        s.hy = Some(crate::hydro::reroute(s.w, &s.e, steering, ctx)?);
+        if !cut_dams(s, t) {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Postglacial cuts through glacial deposits. A river cuts back through a dam at the
+/// celerity of soft sediment and leaves the old bed behind it. Dams it did not get through
+/// since the ice left hold lakes. The valley is narrower than a cell: the moraine or plain
+/// on its sides stays in the record. Returns whether any river cut down.
+pub(super) fn cut_dams(s: &mut Sculpt<'_>, t: &mut Trace) -> bool {
+    let Some(ep) = s.w.epoch.as_ref().filter(|_| s.hy.is_some()) else {
+        return false;
+    };
+    let ice_free = ice_free_years(s.w, ep);
+    let mut any = false;
+    for c in downstream_order(s) {
+        let c = c as usize;
+        let Some(r) = s.rcv(c) else { continue };
+        if s.lake(c) != 0 || t.moraine[c] + t.outwash[c] <= 0.0 {
+            continue;
+        }
+        let glacial = t.moraine[c] + t.outwash[c] - t.cut_dam[c];
+        let old_bed = t.preglacial_bed[c].max(s.e[c] - glacial - t.fluvial_dep[c]);
+        let bed = old_bed.max(s.water_surface(r)).max(LAND_FLOOR);
+        let cut = s.e[c] - bed;
+        let years = DAM_WIDTH_M / (K_SOFT * math::sqrt(area_of(s.q(c))));
+        if cut < MIN_CUT || years > ice_free(c) {
+            continue;
+        }
+        s.e[c] = bed;
+        t.cut_dam[c] += cut;
+        any = true;
+    }
+    any
 }
 
 /// Wave power proxy at a sea cell (from the coastal model, or a default).

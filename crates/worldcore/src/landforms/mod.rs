@@ -39,10 +39,9 @@
 //! cover (`layered`). No landform is placed by rule any more.
 //!
 //! Hydrology stays consistent (`edit`, `basins`): incision lowers cells along the flow
-//! graph monotonically, closed basins left by the processes become registered lakes or
-//! are filled, cells whose receiver no longer runs downhill are re-routed along the
-//! filled surface, new land is routed to the sea, and discharge, Strahler order and
-//! basins are updated. Everything is a pure function of the world and the seed
+//! graph monotonically, small closed basins left by the processes are filled, and the
+//! finished surface is routed again (`hydro::reroute`), so a dammed lake rises to its new
+//! spill point and every river and lake follows the ground. Everything is a pure function of the world and the seed
 //! (`Key::derive("landforms")`).
 
 mod basins;
@@ -336,6 +335,8 @@ pub fn apply(world: &mut World, ctx: &Ctx) -> StageResult<Landforms> {
     ice::run(&mut s, &mut t);
     ctx.check()?;
     ctx.report("landforms", 0.4);
+    // Cut before rivers lay down sediment, so none settles behind a dam that will go.
+    rivers::cut_dams(&mut s, &mut t);
     rivers::lowstand(&mut s, &mut t);
     coast::waves(&s, &mut t);
     rivers::sediment(&mut s, &mut t);
@@ -346,14 +347,7 @@ pub fn apply(world: &mut World, ctx: &Ctx) -> StageResult<Landforms> {
     ctx.report("landforms", 0.65);
     magma::calderas(&mut s);
     layered::karst(&mut s, &mut t);
-    let depressions = basins::resolve(&mut s, |_, cells, depth| {
-        // Closed basins become lakes on former ice-sheet beds (overdeepenings, moraine
-        // dams); elsewhere small process pits are filled, as hydrology breaches them.
-        depth >= 15.0 && cells.iter().any(|&c| t.lgm_ice[c as usize])
-    });
-    ctx.check()?;
-    ctx.report("landforms", 0.8);
-    s.finish();
+    let depressions = route_finished_ground(&mut s, &mut t, ctx)?;
     layered::sink_streams(&mut s, &mut t);
     detect::run(&mut s, &t, &depressions.lakes);
     let Sculpt {
@@ -382,6 +376,30 @@ pub fn apply(world: &mut World, ctx: &Ctx) -> StageResult<Landforms> {
     })
 }
 
+/// Cuts the glacial dams that rivers had time for, fills or keeps the closed basins that
+/// are left, and routes the result.
+fn route_finished_ground(
+    s: &mut Sculpt<'_>,
+    t: &mut Trace,
+    ctx: &Ctx,
+) -> StageResult<basins::Depressions> {
+    // Dams that rivers cut leave no pits: fill only what is still closed afterwards.
+    let before = s.hy.clone();
+    rivers::settle(s, t, ctx)?;
+    let settled = std::mem::replace(&mut s.hy, before);
+    let depressions = basins::resolve(s, |_, cells, depth| {
+        // Closed basins become lakes on former ice-sheet beds (overdeepenings, moraine
+        // dams); elsewhere small process pits are filled, as hydrology breaches them.
+        depth >= 15.0 && cells.iter().any(|&c| t.lgm_ice[c as usize])
+    });
+    ctx.check()?;
+    ctx.report("landforms", 0.8);
+    if let Some(steering) = settled {
+        s.hy = Some(crate::hydro::reroute(s.w, &s.e, steering, ctx)?);
+    }
+    Ok(depressions)
+}
+
 /// Per-cell record of what each surface process did (input to detection).
 pub(crate) struct Trace {
     /// Glaciated at the last glacial maximum; reconstructed ice thickness (m).
@@ -390,8 +408,13 @@ pub(crate) struct Trace {
     pub u_b: Vec<f32>,
     /// Glacial erosion applied (m); moraine and outwash deposits (m).
     pub glacial_ero: Vec<f32>,
+    /// Glacial deposits (m) beside the rivers that cut through them.
     pub moraine: Vec<f32>,
     pub outwash: Vec<f32>,
+    /// Ground or sea floor (m) under the glacial deposits; the sky where there was no ice age.
+    pub preglacial_bed: Vec<f32>,
+    /// Depth (m) of the river cuts through glacial deposits and what lies on them.
+    pub cut_dam: Vec<f32>,
     /// Megaflood erosion (m) and flood paths.
     pub flood: Vec<f32>,
     pub flood_paths: Vec<Vec<u32>>,
@@ -433,6 +456,8 @@ impl Trace {
             glacial_ero: vec![0.0; n],
             moraine: vec![0.0; n],
             outwash: vec![0.0; n],
+            preglacial_bed: vec![f32::INFINITY; n],
+            cut_dam: vec![0.0; n],
             flood: vec![0.0; n],
             flood_paths: Vec::new(),
             esker: vec![false; n],
@@ -564,6 +589,14 @@ impl<'w> Sculpt<'w> {
 
     pub fn lake(&self, c: usize) -> u32 {
         self.hy.as_ref().map_or(0, |h| h.lake[c])
+    }
+
+    /// Lake surface or ground (m).
+    pub fn water_surface(&self, c: usize) -> f32 {
+        match (&self.hy, self.lake(c)) {
+            (Some(h), 1..) => h.lake_level[c],
+            _ => self.e[c],
+        }
     }
 
     pub fn rcv(&self, c: usize) -> Option<usize> {
@@ -783,10 +816,6 @@ impl<'w> Sculpt<'w> {
     /// Per-kind limit for this world's `per_kind_cap` setting.
     pub fn cap(&self, kind: LandformKind) -> usize {
         kind.cap_for(self.w.config.landforms.per_kind_cap)
-    }
-
-    fn finish(&mut self) {
-        edit::finalize(self);
     }
 }
 
