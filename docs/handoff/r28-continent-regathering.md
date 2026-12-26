@@ -12,15 +12,16 @@ Status: on master with R25 (engine 0.16.16), prepared as **engine 0.16.18**, SPE
 
 ## Result
 **Not ready to merge: `continent_shape` fails** on one check. Terraforge's supercontinent from 2000 to 2700 Myr lasts
-700 Myr, limit 600. `seafloor_age` passes. No test was changed (note §7).
+700 Myr, limit 600. That bridges three breaks under 100 Myr; the longest unbroken stretch is 350 Myr. `seafloor_age` passes. No test was changed (note §7).
 
 At 11 cm/yr on 32 new seeds (dolomite1–32), 3 Gyr: assemblies per Gyr 0.74 → 1.55, time assembled 15 → 31 %, mean first
-breakup 198 → 160 Myr, latest 260. All written criteria are met, at 10 as well as at 11, including "no first breakup
-over 600 Myr", which 11 failed on the review's seeds before the start was corrected (1040 and 800 Myr).
+breakup 198 → 160 Myr, latest 260. All written criteria are met, at 10 as well as at 11. First breakup means the first
+time the largest landmass holds under 65 % of the continents (raw); figures that bridge short breaks are in note §6.
 
-**The start** holds the slabs of a steady subduction at Earth's rate of floor renewal instead of the slow first step's
-flux: 0.71 of the later mean instead of 0.24–0.57. The flow under continents at 400 Myr is 1.7 cm/yr instead of 2.7,
-against 0.7 at 1000 Myr. What remains comes mostly from trenches ringing the one starting landmass.
+**The start** holds the slabs of a steady subduction at Earth's rate of floor renewal, because the first step it was
+sized from before does not represent the world: 0.71 of the later mean instead of 0.24–0.57. It has no measurable
+effect on first breakups. On the same 35 worlds, flow under the continents at 400 Myr falls from 2.66 to 2.25 cm/yr, and
+does not change clearly from 600 Myr on. It stays well above the later ≈ 0.7, which comes from the starting layout.
 
 **What got worse:** the oldest seafloor (99th percentile +6.2 ± 1.6 Myr on 48 seeds, +1.7 ± 2.2 on 32 others, limit 245,
 now 240.5), roundness of dispersed continents (0.524 → 0.500), and 7 of 32 worlds are assembled for at least 45 % of the
@@ -41,10 +42,13 @@ time (none before), one of them for more than half.
 - For R25: `a_start_beside_a_continent_is_recorded_as_a_margin_start`, and `start.kind` in
   `a_boundary_start_pushes_the_old_plate_once_and_splits_nothing`
 
-Each fails when its rule is broken: 19 deliberate changes tried earlier and 12 more after the review, all caught.
+Each fails when its rule is broken: 19 deliberate changes tried earlier and 15 more after the reviews, all caught.
 
 ## To reassess later
-- The worlds that stay assembled for long, and the strong flow of the first 600 Myr.
+- The worlds that stay assembled for long.
+- The strong flow of the first 600 Myr, whose mechanism is not known (note §3).
+- The start's scaling with planet radius and mantle heat: it is 0.5 to 2.6 times the later mean
+  over radius 0.3–2 and heat 0.5–4.
 - `continent_shape` rests on eight worlds, and some of its checks on terraforge alone, so passing is partly chance
   (note §7).
 - A slab still hanging from its plate counts in both the slab pull and the flow (about 5 % of the record).

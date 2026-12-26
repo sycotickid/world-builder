@@ -55,28 +55,45 @@ subduction-initiation work (now on master), which this change does not duplicate
 4. **Start of the timeline.** On the first step the record gets the slabs of a long steady subduction, spread
    evenly (`SlabRecord::well_mixed`), so the first trenches set neither the pattern nor the amount. The amount
    (`steady_slab_mass`) is the ocean floor's area × slab buoyancy, sinking once per 90 Myr (`FLOOR_RENEWAL_MYR`),
-   over one sinking time. It scales with mantle heat and with 1 / planet radius, as the plate speeds do.
+   over one sinking time. It is scaled with mantle heat and with 1 / planet radius, as if plate speeds in cm/yr grew in
+   proportion to the heat and were the same at every radius. The model's speeds do not follow that (see below).
 
 11 cm/yr is the speed 90° from a lone slab. The model's slabs lie all around the globe, so the flow
 under its continents is much slower: 0.8 cm/yr on average after 400 Myr. The first version of this note gave
 1–3 cm/yr for this, which was wrong.
 
-**The start was too light before.** Up to the first review the record started with one sinking time of the *first
-step's* flux. Plates are still slow then, so on the review's 48 worlds it held only 0.24–0.57 of its later mean, and
-the first trenches soon dominated the pattern. That made the early flow too strong and held some starting
-supercontinents together. It now holds 0.71 of the later mean (0.64–0.78 at 50 Myr, 32 worlds).
+**Why the start changed.** Up to the first review the record started with one sinking time of the *first step's*
+flux. That step does not represent the world: plates are still slow, and on the review's 48 worlds the record held only
+0.24–0.57 of its later mean. It now holds 0.71 of the later mean (0.64–0.78 at 50 Myr, 32 worlds). It makes no measurable
+difference to first breakups (§6).
 
-**Part of the strong early flow is left.** Mean flow under the continents, cm/yr at a pull of 11:
+**The early flow is weaker, but still strong.** Mean flow under the continents, cm/yr at a pull of 11, on the
+35 jasper worlds that start as one supercontinent, the same worlds with both starts:
 
-| Time (Myr) | 100 | 200 | 300 | 400 | 600 | 1000 | 2000 | 3000 |
-|---|---|---|---|---|---|---|---|---|
-| First-step start (review, 48 worlds) | 1.4 | 2.2 | 2.7 | 2.7 | | 0.86 | | |
-| Steady start (dolomite, 32 worlds) | 0.76 | 1.33 | 1.63 | 1.68 | 1.24 | 0.66 | 0.65 | 0.62 |
+| Time (Myr) | 100 | 200 | 300 | 400 | 600 | 800 | 1000 |
+|---|---|---|---|---|---|---|---|
+| First-step start | 1.39 | 2.24 | 2.71 | 2.66 | 1.57 | 0.96 | 0.86 |
+| Steady start | 0.84 | 1.62 | 2.15 | 2.25 | 1.49 | 1.04 | 0.77 |
+| Paired difference | −0.54 ± 0.04 | −0.62 ± 0.06 | −0.56 ± 0.08 | −0.42 ± 0.10 | −0.08 ± 0.10 | +0.08 ± 0.09 | −0.09 ± 0.07 |
 
-At 400 Myr, the length of a default world, the flow is still 2.5 times that at 1000 Myr. The lighter record explains
-a factor of about 1.1 of that (24.5 against 27.4). The rest is where the slabs lie: one landmass ringed by trenches
-leaves a clustered pattern, which scattered continents do not. That is the effect this change is meant to model, but
-default worlds feel the pull more strongly than the long-run average suggests.
+On the 32 dolomite worlds, a mix of starts, the steady start gives 1.68 at 400 Myr and 0.66 at 1000 Myr. So default
+worlds, 400 Myr long, feel a much stronger flow than the long-run average.
+
+**What is known about the cause.**
+- It comes from the starting layout. At 400 Myr the dolomite worlds that start as one landmass average 2.02 cm/yr, the
+  others 0.82. The slab pattern is there without the pull too: 1.68 and 0.71.
+- A supercontinent alone does not do it. After 1000 Myr the flow averages 0.76 while one landmass holds at least 75 % of the
+  continents and 0.64 while none holds 65 %.
+- The lighter record explains only a factor of about 1.1 (24.5 at 400 Myr against 27.4 at 1000).
+- There are fewer plates early on (14.7 at 100 Myr, 20.5 at 400, 22.1 at 1000), which may contribute. Not tested.
+
+**Known limit: worlds unlike Earth.** The model's plate speeds rise with planet radius, and less than in proportion to
+mantle heat, so the scaling of the start is wrong away from Earth's values. Starting mass over later mean, two worlds
+each over 1.2 Gyr:
+
+| | Earth-like | Radius 0.3 | Radius 0.5 | Radius 2 | Heat 0.5 | Heat 2 | Heat 4 |
+|---|---|---|---|---|---|---|---|
+| Start / later mean | 0.7–0.8 | 2.0 | 1.3 | 0.5 | 0.5 | 1.3 | 2.6 |
 
 Changed since the first version:
 - The flux now includes the step length. Without it, a fork with another step length would weigh old and
@@ -141,9 +158,9 @@ with the pull at 0, which gives the same history as master (checked on one seed 
    for a pull a little above 10 if R25 did not close the gap. `continent_shape` and
    `seafloor_age` passed at 11 with that start. But 11 also held one supercontinent together for 1350 Myr (onyx3), longer than the one
    that counted against 12.
-4. **The review ran 11 on 48 more seeds** (jasper1–48). One limit failed: first breakups of 1040 and 800 Myr
-   (and one of exactly 600) against "none over 600 Myr"; the latest without the pull was 500. One supercontinent
-   lasted 1860 Myr. Earlier versions of this note left the breakup limit out. This led to the steady start.
+4. **The review ran 11 on 48 more seeds** (jasper1–48). One supercontinent lasted 1860 Myr. The review also found that
+   this note left out the limit "no first breakup over 600 Myr", and that the start came from an unrepresentative
+   first step. The start was changed for that reason. §6 gives the first breakups with both starts.
 
 So basalt was no longer unseen when 11 was picked. Worlds also differ a lot: the share assembled has a standard
 deviation of 11–14 points between seeds, so 10 and 11 cannot be told apart reliably on this many.
@@ -164,9 +181,9 @@ on one seed over 3 Gyr).
 | Spacings under 200 Myr | 5 % | 8 % | 6 % | | ≤ 20 % | met / met | none known |
 | Mean tenure (Myr) | 155 | 159 | 174 | | 100–250 | met / met | 100–250 |
 | Episodes over 600 Myr | 1 of 91 | 3 of 167 | 2 of 169 (longest 680) | | ≤ 5 % | met / met | none |
-| First breakup, mean / median (Myr, 20 worlds) | 198 / 190 | 173 / 170 | 160 / 160 | | both 100–250 | met / met | |
-| First breakups over 250 Myr | 3 | 2 | 1 | | ≤ a third | met / met | |
-| **Latest first breakup (Myr)** | 310 | 270 | 260 | | none over 600 | met / met | |
+| First breakup, raw: mean / median (Myr, 20 worlds) | 198 / 190 | 173 / 170 | 160 / 160 | | both 100–250 | met / met | |
+| First breakups over 250 Myr, raw | 3 | 2 | 1 | | ≤ a third | met / met | |
+| **Latest first breakup, raw (Myr)** | 310 | 270 | 260 | | none over 600 | met / met | |
 | **Worlds assembled ≥ 50 % of the time** | 0 | 3 | 1 | | ≤ a tenth | met / met | |
 | Core share at 1 / 2 / 3 Gyr | 0.740 / 0.717 / 0.710 | 0.739 / 0.718 / 0.709 | 0.744 / 0.719 / 0.709 | +0.005 / +0.002 / −0.001 (± 0.006) | at most 0.015 lower, ≥ 0.70 | met / met | 0.74–0.76 |
 | Thin share at 1 / 2 / 3 Gyr | 0.035 / 0.039 / 0.039 | 0.035 / 0.037 / 0.039 | 0.034 / 0.038 / 0.039 | −0.001 / −0.001 / −0.000 (± 0.001) | at most 0.002 higher, < 0.042 | met / met | 0.04–0.05 |
@@ -179,9 +196,19 @@ on one seed over 3 Gyr).
 | Mean spacing (Myr) | 793 | 538 | 556 | | none set | | 600–650 |
 | Roundness of dispersed continents (fatness) | 0.524 | 0.498 | 0.500 | −0.024 ± 0.007 | none set | | |
 
-**On the seeds that failed.** The 35 jasper worlds that start as one supercontinent, run again at 11 with the
-steady start: mean first breakup 168 Myr, latest 270 (master 227 and 500; first-step start 226 and 1040). The three
-late ones now break up at 180–190 Myr. These seeds led to the change, so this is a check and not a test.
+**First breakup, two definitions.** The criterion and the table use the **raw** one: the first time the largest
+landmass holds less than 65 % of the continents. The **merged** one, which the engine's tenures and the review's first
+figures use, bridges breaks shorter than 100 Myr. The two must not be compared with each other. Mean / latest, Myr:
+
+| Worlds | Definition | Master | 11, first-step start | 11, steady start |
+|---|---|---|---|---|
+| 35 jasper | raw | 189 / 320 | 163 / 320 | 168 / 270 |
+| 35 jasper | merged | 227 / 500 | 226 / 1040 | 193 / 770 |
+| 20 dolomite | raw | 198 / 310 | | 160 / 260 |
+| 20 dolomite | merged | 246 / 480 | | 169 / 280 |
+
+By the criterion's definition no run went over 600 Myr, with either start. By the merged one two of the 35 jasper
+worlds do at 11 with the first-step start and one with the steady start. The new start has no measurable effect on first breakups: paired, +5 ± 9 Myr raw and −32 ± 40 merged.
 
 ### Finished worlds (Standard, 11 cm/yr)
 
@@ -216,6 +243,9 @@ At 400 Myr on 40 seeds (the eight test seeds and basalt1–32), paired:
 
 `seafloor_age` passes, unchanged. **`continent_shape` fails**: terraforge's supercontinent from 2000 to 2700 Myr lasts
 700 Myr, and the test allows 600 on that one world. The test, its limits and its seeds are unchanged.
+
+The 700 Myr are a merged episode. The largest landmass falls apart briefly at 2190, 2270–2290 and 2310–2340 Myr, and
+breaks under 100 Myr are bridged. The longest unbroken stretch is 350 Myr.
 
 The test's own eight worlds, judged by its limits (at 11 the test itself was run too, with the same result):
 
@@ -275,7 +305,10 @@ choices they led to.
 ## 9. Open
 
 - **`continent_shape` fails** at both strengths on one terraforge check each (§7).
-- **The early flow** under the continents is 1.7 cm/yr at 400 Myr against 0.7 later (§3).
+- **The early flow** under the continents is 1.7 cm/yr at 400 Myr against 0.7 later. It comes from the starting layout; the
+  mechanism is not known (§3).
+- **The start is wrong for worlds unlike Earth:** from half to about 2.6 times the later mean over radius 0.3–2
+  and heat 0.5–4 (§3).
 - **The start is still 29 % light**, probably because the model renews its floor faster than Earth does. It was not raised to fit.
 - **The oldest floor**, at 240.5 Myr, is close to the limit of 245.
 - **Slabs are too evenly spread.** The slab pattern is weak because trenches ring most dispersed

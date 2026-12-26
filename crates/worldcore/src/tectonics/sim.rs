@@ -2137,13 +2137,15 @@ impl SimState {
     }
 
     /// Flux held by the slab record of a world like this one after a long steady subduction:
-    /// its whole ocean floor sinks once per `FLOOR_RENEWAL_MYR`, faster where plates are.
+    /// its whole ocean floor sinks once per `FLOOR_RENEWAL_MYR`, on Earth's size and heat. Assumes
+    /// plate speeds (cm/yr) in proportion to the heat and the same at every radius.
     fn steady_slab_mass(&self, mesh: &SphereMesh, params: &SimParams) -> f64 {
         let floor: f64 = (0..mesh.len())
             .filter(|&c| !is_cont(self.crust[c]))
             .map(|c| slab_weight(self.age[c]) * mesh.area[c])
             .sum();
-        let renewal = FLOOR_RENEWAL_MYR * params.radius_km / (EARTH_RADIUS_KM * params.mantle_heat);
+        let renewal = FLOOR_RENEWAL_MYR * params.radius_km
+            / (crate::config::EARTH_RADIUS_KM * params.mantle_heat);
         floor * SLAB_SINKING_MYR / renewal
     }
 
@@ -3925,8 +3927,6 @@ const SLAB_SINKING_MYR: f64 = 300.0;
 /// Time (Myr) in which Earth's plates replace the whole ocean floor: ≈ 3.4 km² a year
 /// (Rowley 2002) of ≈ 306 million km². Sizes the slab record a timeline starts with.
 const FLOOR_RENEWAL_MYR: f64 = 90.0;
-/// Mean radius (km) of the Earth.
-const EARTH_RADIUS_KM: f64 = 6371.0;
 /// Surface speed (cm/yr) of the large-scale mantle flow 90° from a lone slab. The model's slabs
 /// lie all around the globe, which leaves ≈ 0.8 cm/yr on average under its continents. Chosen
 /// so that supercontinents form as often, and last as large a share of the time, as on Earth.
@@ -4838,20 +4838,43 @@ mod tests {
     #[test]
     fn a_timeline_starts_with_the_slabs_of_a_steady_earth() {
         let mesh = draft_mesh();
-        let mass = |params: &SimParams, land: f64| {
+        let world = |age_myr: f32, land: f64| {
             let mut st = two_plate_ocean(&mesh, 0.0, 5.0);
             for c in 0..mesh.len() {
-                st.age[c] = 80.0;
+                st.age[c] = age_myr;
                 if mesh.points[c][2] > 1.0 - 2.0 * land {
                     st.crust[c] = CrustType::Continental as u8;
                 }
             }
-            st.steady_slab_mass(&mesh, params)
+            st
         };
+        let mass =
+            |params: &SimParams, land: f64| world(80.0, land).steady_slab_mass(&mesh, params);
         let earth = params_with_step(2.0);
         let expected = 4.0 * math::PI * SLAB_SINKING_MYR / FLOOR_RENEWAL_MYR;
         assert!((mass(&earth, 0.0) / expected - 1.0).abs() < 1e-3);
         assert!((mass(&earth, 0.4) / expected - 0.6).abs() < 0.01);
+        // Earth's 306 million km² of ocean floor sink at 3.4 km² a year (Rowley 2002).
+        let floor_share = 306.0e6 / (4.0 * math::PI * earth.radius_km * earth.radius_km);
+        let sunk_km2_per_yr =
+            mass(&earth, 1.0 - floor_share) / SLAB_SINKING_MYR * earth.radius_km * earth.radius_km
+                / 1e6;
+        assert!(
+            (sunk_km2_per_yr / 3.4 - 1.0).abs() < 0.03,
+            "{sunk_km2_per_yr} km² a year"
+        );
+        let young = world(20.0, 0.0).steady_slab_mass(&mesh, &earth);
+        assert!((young / expected - 0.5).abs() < 1e-3);
+        for dt in [1.0, 2.0, 5.0] {
+            let mut st = world(80.0, 0.0);
+            st.boundary.fill(Boundary::None as u8);
+            st.update_kinematics(&mesh, &params_with_step(dt), Key::from_seed("first step"));
+            let held = st.slabs.mass / math::exp(-dt / SLAB_SINKING_MYR);
+            assert!(
+                (held / expected - 1.0).abs() < 1e-3,
+                "{held} at a step of {dt} Myr"
+            );
+        }
         let hot = SimParams {
             mantle_heat: 1.5,
             ..earth.clone()
