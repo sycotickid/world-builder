@@ -205,7 +205,18 @@ Judged on eight other worlds (jade11–18), means after 400 Myr (after 300 Myr f
 | 0.5 Earth radii | 3.9 → 5.6 (+1.8 ± 0.6) | 1100 → 1261 (+161 ± 57) | 25.4 → 26.0 (+0.6 ± 0.7) | 34.9 → 34.7 (−0.2 ± 0.1) |
 
 The goal set before the runs, at heat 1.4 and 1.5 at most 25 % more high ground and mean height than master, is met (+18 and +12 %).
-At 0.5 Earth radii high ground stays 46 % above master (+15 % in mean height); its cause was not traced.
+At 0.5 Earth radii high ground stays 46 % above master (+15 % in mean height).
+
+**Other planet sizes, measured by the second reviewer** (8 other worlds each, 1.2 Gyr, means after 400 Myr):
+
+| Master → now | Land above 2 km (% of globe) | Mean land height (m) | Median plate speed (cm/yr) |
+|---|---|---|---|
+| 0.5 Earth radii | 2.8 → 5.5 (+2.6 ± 0.8) | 1003 → 1268 | 2.4 → 2.8 |
+| 1.5 Earth radii | 1.9 → 2.8 (+1.0 ± 0.2) | 654 → 782 | 3.1 → 4.5 |
+| 2 Earth radii | 1.0 → 1.8 (+0.9 ± 0.2) | 515 → 692 | 3.0 → 4.9 |
+
+- **At 0.5 radii the gathering causes it:** with the overturn off high land covers 3.2 %. Probably 5 cm/yr is too much there, because it crosses a small planet twice as fast in angle; this was not tested.
+- **At 2 radii the cause is open.** It is mainly neither the collision time (1.6 % with a plain 70 Myr) nor the overturn (1.9 % without it). Both larger planets stay below Earth's 3.1 %.
 
 Gathering over 2 Gyr (engine 0.16.19 with these changes; jade11–16, four worlds in the rows without a master):
 
@@ -238,7 +249,8 @@ everything was measured again, with criteria, seeds and settings fixed before th
 | Plates | 24.1 | 20.9 | −3.2 ± 0.4 | | | |
 | Speed of continents (cm/yr) | 1.30 | 2.06 | +0.76 ± 0.03 | | | |
 
-A second reviewer measured dd9e2cb, before the clock was capped at 70 Myr, on 32 other worlds with their own tool: 31 of 32 gather again, 17.7 % of the time, 1.52 per Gyr.
+A second reviewer measured this model on 32 other worlds with their own tool: 31 of 32 gather again (3 on master), 18.8 ± 1.4 % of the time, 1.50 ± 0.10 per Gyr, with plates 19 % faster (3.14 → 3.75 cm/yr, limit 20 %). Before the cap on the clock it was
+31 of 32, 17.7 % and 1.52. Building a world to 400 Myr takes as long as on master (5 worlds).
 
 **The gatherings are short, and some are one that closes again.** Half last 100 Myr or less, and 13 of 64 at most 50 Myr (18 of 91 on the reviewer's worlds). Joined over gaps under 200 Myr instead of 50, there are 1.4 per Gyr (1.3 on the reviewer's worlds).
 
@@ -289,7 +301,7 @@ On the smallest planet (0.3 Earth radii, 10 Myr steps, 12 worlds, 200 Myr) the t
 | Highest ground, history (km) | 9.1 → 9.2 | 8.9 → 8.7 |
 
 Single worlds differ by up to 25 °C either way, so the criterion of 5 °C for each world, set for the first four, was missed on two of them. The means of ten
-do not differ. One of the ten worlds at 0.2 (basalt3) freezes over completely (−55 °C, 31 % sea); none does on master. The second reviewer found no cause in R28: its land happens to have gathered around 51° latitude. The sea at 0.3 is slightly larger.
+do not differ. With the cap, the reviewer's 12 other worlds at each ocean share were warmer than on master, by 8.2 ± 2.6 °C at 0.2 and 3.7 ± 2.6 °C at 0.3, and none froze over. One of the ten worlds at 0.2 (basalt3) freezes over completely (−55 °C, 31 % sea); none does on master. The second reviewer found no cause in R28: its land happens to have gathered around 51° latitude. The sea at 0.3 is slightly larger.
 
 ### Against the first model of this branch (32 worlds, ochre101–132)
 
@@ -376,6 +388,16 @@ same offsets away.
 | Mean seafloor age (Myr) | +1.3 ± 1.5 | **+9.8 ± 1.2** | **+7.1 ± 1.1** | **+21.9 ± 1.0** |
 | 99th-percentile seafloor age (Myr) | +2 ± 5 | **+16 ± 5** | **+10 ± 2** | **+51 ± 5** |
 
+With the cap, the second reviewer compared 8 other worlds at 10 Myr steps with the same worlds at 2 Myr steps (1.2 Gyr, means after 400 Myr):
+
+| 2 → 10 Myr steps | Now | Master |
+|---|---|---|
+| Land above 2 km (% of globe) | **+0.6 ± 0.2** | +0.2 ± 0.2 |
+| Mean land height (m) | +117 ± 35 | +147 ± 23 |
+| Mean seafloor age (Myr) | +8.7 ± 1.8 | +18.0 ± 0.9 |
+
+So 10 Myr steps raise the land on both, but clearly more high ground appears only with R28. At 5 Myr steps none of the three differs (+0.1 ± 0.2, +16 ± 36, +1.5 ± 2.3).
+
 Gathering does not depend on the step within the errors. **The seafloor still gets older with 10 Myr steps**, less than on master. Two continents weld after exactly 70 Myr at steps of 1, 2, 5 and 10 Myr (unit test).
 
 ### Finished worlds (Standard, engine before 0.16.19)
@@ -443,7 +465,8 @@ So the last two are faults of the landforms stage that master has too, on worlds
 - **Trenches still ring half of every coast.** On Earth it is 14–19 %. This belongs to the R25 follow-up.
 - **The flow is imposed and its speed is tuned** (§5.1), and one convection field is still written as separate terms (upwelling, dispersal flow, overturn).
 - **Gatherings away from Earth's settings** (§5.4). Large planets gather rarely (2 Earth radii: 1 of 4 worlds, 2 % of the time). Hot mantles and small planets gather more often than Earth: 1.9 per Gyr at heat 2, 2.6 at 0.5 Earth radii.
-- **High ground at 0.5 Earth radii** is 46 % above master (5.6 against 3.9 % of the globe).
+- **High ground away from Earth's size** (§5.4). At 0.5 Earth radii it covers 5.6 % of the globe against 3.9 on master (5.5 against 2.8 on the reviewer's worlds), at 1.5 radii 2.8 against 1.9 and at 2 radii 1.8 against 1.0.
+- **High ground at 10 Myr steps** covers 0.6 points more than at 2 Myr steps (§6).
 - **Shelf seas are smaller than Earth's** (3.0 against 4.7 % of the globe in finished worlds at 2 Gyr, §6).
 - **Resampling still rounds motion.** Plate events force a resampling too, on average one every 6.6 Myr altogether (engine before 0.16.19), and about a sixth of the time falls in intervals under 5 Myr, in which plates under about 1 cm/yr
   stand still. Carrying each plate's rounding error into the next interval would end this. It changes every default world, so it needs its own change.

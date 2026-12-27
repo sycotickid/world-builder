@@ -4277,10 +4277,13 @@ mod tests {
     }
 
     #[test]
-    fn an_island_arc_grows_by_the_load_of_its_magma() {
+    fn an_island_arc_grows_by_the_load_of_its_magma_and_with_mantle_heat() {
         let mesh = SphereMesh::build(2_000, Key::from_seed("arc"), 0.5, 1);
-        let gained = |g_rel: f64| {
-            let params = params_at_gravity(g_rel);
+        let gained = |g_rel: f64, mantle_heat: f64| {
+            let params = SimParams {
+                mantle_heat,
+                ..params_at_gravity(g_rel)
+            };
             let mut st = ocean_ocean_subduction(&mesh, 6.0);
             let (side, _) = convergence(&mesh, &st, &params);
             let arc = band(&mesh, &st, side, 0, 1.5..3.5);
@@ -4292,12 +4295,14 @@ mod tests {
                 .sum::<f64>()
         };
         let default = crate::config::WorldConfig::default().planet.g_rel();
-        let earth = gained(default);
+        let earth = gained(default, 1.0);
         assert!(earth > 0.1, "no arc: {earth} km");
         for g_rel in [0.3, 2.0] {
-            let ratio = gained(g_rel) / earth / (g_rel / default);
+            let ratio = gained(g_rel, 1.0) / earth / (g_rel / default);
             assert!((ratio - 1.0).abs() < 0.01, "{ratio} at {g_rel} g");
         }
+        let ratio = gained(default, 2.0) / earth;
+        assert!((ratio - 2.0).abs() < 0.02, "{ratio} at mantle heat 2");
     }
 
     /// A plume's intrusions under a continent and its root under the ocean, on plates that

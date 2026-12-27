@@ -17,7 +17,7 @@ numbers: `docs/research/r28-continent-regathering.md`.
 ## Result
 Against master 0.16.19 on 24 worlds used for nothing before (ochre181–204), 2 Gyr: 21 have a gathering that follows an earlier one (1 on master), 17 % of the time gathered, 1.55 new gatherings per Gyr,
 core share 0.731 → 0.798, 99th-percentile floor age 237 → 220 Myr, median plate speed 3.19 → 3.72 cm/yr (+17 %, limit 20 %). Land after 400 Myr 24.5 → 26.6 % of the globe.
-Shelf sea in finished worlds at 2 Gyr 4.5 → 3.0 % (Earth 4.7). The second cold review found 31 of 32 on other seeds.
+Shelf sea in finished worlds at 2 Gyr 4.5 → 3.0 % (Earth 4.7). On 32 other seeds the second reviewer found 31, 18.8 ± 1.4 % of the time, 1.50 ± 0.10 per Gyr, speed +19 %; building to 400 Myr takes as long as on master.
 
 Before the merge: 27 of 32 (ochre101–132) and 30 of 32 (ochre133–164, first cold review), 14 % of the time. Trapped seas did not get fewer (1.1 → 1.5 million km²).
 Unused seeds for the next review: ochre205 and up, jade21 and up.
@@ -40,7 +40,9 @@ narrow necks (note §1).
 - The simulation's supercontinent state holds 48 % of the time, the measure 17 % (note §5.2). A clustering limit of 0.70 instead of 0.55 gathered
   them for 37 % of the time (16 worlds, engine before 0.16.19) and nearer to Earth in clustering, but twice as often. 0.55 stays, because the owner wants supercontinents not too often. The cost: time gathered and clustering are below Earth's.
 - Large planets gather rarely (2 Earth radii: 1 of 4 worlds, 2 % of the time), hot mantles and small planets more often than Earth (1.9 per Gyr at heat 2, 2.6 at 0.5 Earth radii). A cool mantle (0.5) gathers in 5 of 6.
-- At 0.5 Earth radii land above 2 km covers 5.6 % of the globe against 3.9 on master; the cause was not traced.
+- At 0.5 Earth radii land above 2 km covers 5.6 % of the globe against 3.9 on master (5.5 against 2.8 on the reviewer's worlds). The gathering causes it: 3.2 with the overturn off. At 1.5 and 2 radii it is 2.8 against 1.9 and 1.8 against 1.0
+  (Earth 3.1), and plates at 2 radii move at 4.9 instead of 3.0 cm/yr; the cause is open (note §5.4).
+- At 10 Myr steps land above 2 km covers 0.6 ± 0.2 points more than at 2 Myr steps (master 0.2 ± 0.2), and land stands 117 ± 35 m higher (master 147 ± 23).
 - Every resampling rounds motion to whole cells, also the ones forced by plate events. Plates under about 1 cm/yr still lose motion (note §8).
 - Results at 1 Myr steps match the default step within the errors, with a slight lean toward more gathering (note §6, engine before 0.16.19). At 5 and 10 Myr steps gathering matches too, but the mean floor
   age is 1.3 and 9.8 Myr higher; on master it is 7 and 22 Myr higher.
