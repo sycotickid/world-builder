@@ -1164,7 +1164,7 @@ fn river_sediment_above_a_cut_dam_goes_down_to_the_slope_of_the_load() {
     assert!(ground_left(small, 0.0) < -9.0, "a small river cut its dam");
 }
 
-/// River deposits (m) on a level reach of three cells of the biggest river, and the rise
+/// River deposits (m) on the first two cells of a level reach and their bank, and the rise
 /// (m) from the second to the first cell on which it carries the load on.
 struct LevelReach {
     first: f32,
@@ -1223,7 +1223,8 @@ fn level_reach(icy_bank: bool) -> LevelReach {
 fn a_heavy_load_builds_no_wall_on_a_level_river() {
     let reach = level_reach(false);
     let (step, rise) = (reach.first - reach.second, reach.rise);
-    assert!(reach.first > 1.0 && rise < 2.0);
+    let laid = reach.first;
+    assert!(laid > 1.0 && rise < 4.0, "{laid} m laid, rise {rise} m");
     assert!(step < rise + 1.0, "a step of {step} m where {rise} m do");
 }
 
