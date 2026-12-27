@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rayon::prelude::*;
 
+use crate::config::EARTH_RADIUS_KM;
 use crate::graph;
 use crate::math::{self, Vec3};
 use crate::mesh::SphereMesh;
@@ -36,7 +37,8 @@ use super::{
 /// Continental collision between two plates.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Contact {
-    /// How long the two continents have been pressed together (Myr); runs back while they part.
+    /// How long the two continents have been pressed together (Myr, on the clock of
+    /// `collision_time`); runs back while they part and stops at `COLLISION_MYR`.
     pub pressed_myr: f64,
     /// When the two plates' continents first met in this collision (Myr).
     pub since_myr: f64,
@@ -1543,9 +1545,11 @@ impl SimState {
             if far && !ct.is_continental() {
                 continue;
             }
-            let scale = r * mh * dt as f32;
+            let scale = r * dt as f32;
             // Growth (km) by ledger flux: index and amount of up to three parts. Shortening
-            // thickens the crust in proportion to itself; arc magma adds a true thickness.
+            // thickens the crust in proportion to itself, and a hot mantle speeds it up only
+            // through the convergence rate; arc magma adds a true thickness, more of it in a hot
+            // mantle.
             let parts: [(usize, f32); 3] = if collide[c] && hop[c] > 3 {
                 let g = [0.30, 0.27, 0.24, 0.20, 0.16][hop[c] as usize - 4] * weak();
                 [(super::ledger::FAR_FIELD, g), (0, 0.0), (0, 0.0)]
@@ -1579,14 +1583,14 @@ impl SimState {
                 [
                     (
                         super::ledger::ARC,
-                        units.load(arc * mature[c] * (1.0 - 0.7 * flat[c])),
+                        units.load(arc * mh * mature[c] * (1.0 - 0.7 * flat[c])),
                     ),
                     (super::ledger::FLAT_SLAB, fs * flat[c]),
                     (super::ledger::RETROARC, ra * retro[c]),
                 ]
             } else if hop[c] <= 3 {
                 // Intra-oceanic arc: grows slowly, so island arcs need long-lived subduction.
-                let g = units.load([0.0, 0.10, 0.12, 0.03][hop[c] as usize] * mature[c]);
+                let g = units.load([0.0, 0.10, 0.12, 0.03][hop[c] as usize] * mh * mature[c]);
                 [(super::ledger::ARC, g), (0, 0.0), (0, 0.0)]
             } else {
                 [(0, 0.0); 3]
@@ -2006,7 +2010,7 @@ impl SimState {
         let (k_slab, k_ridge, k_coll, k_suct) = (
             cm(K_SLAB_CM_YR) * mh,
             cm(K_RIDGE_CM_YR) * mh,
-            cm(K_COLLISION_CM_YR),
+            cm(K_COLLISION_CM_YR) * mh,
             cm(1.0) * mh,
         );
         let dispersal = self.dispersal_flow(mesh, cm(DISPERSAL_CM_PER_YR) * mh);
@@ -2694,10 +2698,10 @@ impl SimState {
         }
     }
 
-    /// Advances the clock of every continental collision by `dt` Myr: forward while continents
-    /// press on each other across the boundary of two plates, back while they do not. Returns
-    /// the area of the cells along each such front.
-    fn track_collisions(&mut self, mesh: &SphereMesh, dt: f64) -> BTreeMap<(u16, u16), f64> {
+    /// Advances the clock of every continental collision by `passed` Myr ([`collision_time`]):
+    /// forward, up to [`COLLISION_MYR`], while continents press on each other across the boundary
+    /// of two plates, back while they do not. Returns the area of the cells along each such front.
+    fn track_collisions(&mut self, mesh: &SphereMesh, passed: f64) -> BTreeMap<(u16, u16), f64> {
         let mut fronts: BTreeMap<(u16, u16), f64> = BTreeMap::new();
         if self.boundary.len() != mesh.len() {
             return fronts;
@@ -2723,12 +2727,12 @@ impl SimState {
         }
         for (pair, contact) in &mut self.contact {
             let direction = if fronts.contains_key(pair) { 1.0 } else { -1.0 };
-            contact.pressed_myr += direction * dt;
+            contact.pressed_myr = (contact.pressed_myr + direction * passed).min(COLLISION_MYR);
         }
         self.contact.retain(|_, contact| contact.pressed_myr > 1e-9);
         for &pair in fronts.keys() {
             self.contact.entry(pair).or_insert(Contact {
-                pressed_myr: dt,
+                pressed_myr: passed.min(COLLISION_MYR),
                 since_myr: self.time_myr,
             });
         }
@@ -2785,7 +2789,7 @@ impl SimState {
         }
 
         // Suturing: a collision that has run its course merges the smaller plate into the larger.
-        let fronts = self.track_collisions(mesh, dt);
+        let fronts = self.track_collisions(mesh, collision_time(params));
         let ready: Vec<(u16, u16)> = fronts
             .keys()
             .copied()
@@ -3946,7 +3950,8 @@ const OVERTURN_REPULSION: f64 = 2.0;
 /// Push of a mature ridge (cm/yr), on Earth ≈ 2.5–3·10¹² N per meter of boundary (Copley et al.
 /// 2010; Parsons & Richter 1980).
 const K_RIDGE_CM_YR: f64 = 1.5;
-/// Nominal resistance of a continental collision (cm/yr). Raising the Himalaya and Tibet holds India
+/// Nominal resistance of a continental collision (cm/yr at mantle heat 1). It is a force against the
+/// drag of the mantle like the pushes and pulls on a plate, so it scales with heat as they do. Raising the Himalaya and Tibet holds India
 /// back with 5–6·10¹² N/m (Copley et al. 2010): 1.8 times a ridge push of 3·10¹², 2.2 times their
 /// 2.5·10¹². Only ≈ 70 % of the cells along a straight front count as convergent, so the resistance
 /// in effect is ≈ 1.3 ridge pushes.
@@ -3955,6 +3960,13 @@ const K_COLLISION_CM_YR: f64 = 2.75;
 /// choice: India still closes on Asia ≈ 50 Myr after they met, and collision belts are reported to
 /// collapse 50–85 Myr after first contact, which is later than the end of the closing.
 const COLLISION_MYR: f64 = 70.0;
+
+/// Time (Myr) by which one step advances the clock of a collision. The clock stands for the
+/// shortening that two continents of Earth's size take up before they weld: a hotter mantle drives
+/// them through it faster, and on a smaller planet they are narrower and have less to give.
+fn collision_time(params: &SimParams) -> f64 {
+    params.dt * params.mantle_heat * EARTH_RADIUS_KM / params.radius_km
+}
 
 /// Age (Myr) by which oceanic lithosphere has cooled through its full plate thickness, so
 /// its ridge push stops growing (the plate model flattens at ≈ 80 Myr).
@@ -5342,12 +5354,12 @@ mod tests {
     }
 
     #[test]
-    fn a_collision_resists_alike_in_a_hot_and_a_cool_mantle() {
+    fn a_collision_resists_in_proportion_to_mantle_heat() {
         let mesh = draft_mesh();
         // The front runs along half of a great circle. A unit force per length turns the plate by
         // ∫ sin θ dθ = 2 about its middle, of which the cells of a straight boundary count some 0.7.
         let hemisphere = 2.0 * math::PI * (1.0 + KEEL_DRAG);
-        let expected = 0.7 * 2.75 * 2.0 / hemisphere;
+        let expected_at_heat_1 = 0.7 * 2.75 * 2.0 / hemisphere;
         for heat in [0.7, 1.0, 2.0] {
             let params = SimParams {
                 mantle_heat: heat,
@@ -5363,6 +5375,7 @@ mod tests {
                     st.update_kinematics(&mesh, &params, key.child(step));
                 }
             }
+            let expected = expected_at_heat_1 * heat;
             let slowed = math::sub(free.plates[1].w, closing.plates[1].w);
             let slowed_cm = rad_per_myr_to_cm_per_yr(math::len(slowed), params.radius_km);
             assert!(
@@ -5372,32 +5385,174 @@ mod tests {
         }
     }
 
+    /// Myr until two continents that close at `speed_cm_yr` weld, their boundary free of ridges.
+    fn time_to_weld(mesh: &SphereMesh, speed_cm_yr: f64, params: &SimParams) -> f64 {
+        let mut st = colliding_continents(mesh, speed_cm_yr);
+        st.boundary = classify_boundaries(mesh, &st, params.radius_km).kind;
+        for kind in &mut st.boundary {
+            if *kind == Boundary::Divergent as u8 {
+                *kind = Boundary::Transform as u8;
+            }
+        }
+        let girdle = st.landmass_girdle(mesh, params.radius_km);
+        let mut pressed = 0.0;
+        while !st
+            .events
+            .iter()
+            .any(|event| event.kind == EventKind::Suture)
+        {
+            assert!(pressed < 200.0, "never welds with {params:?}");
+            st.plate_events(mesh, params, Key::from_seed("weld"), &girdle);
+            pressed += params.dt;
+        }
+        pressed
+    }
+
     #[test]
     fn a_collision_welds_after_the_same_time_at_any_step() {
         let mesh = draft_mesh();
         for dt in [1.0, 2.0, 5.0, 10.0] {
             for speed_cm_yr in [1.0, 5.0] {
-                let mut st = colliding_continents(&mesh, speed_cm_yr);
-                let params = params_with_step(dt);
-                st.boundary = classify_boundaries(&mesh, &st, params.radius_km).kind;
-                for kind in &mut st.boundary {
-                    if *kind == Boundary::Divergent as u8 {
-                        *kind = Boundary::Transform as u8;
-                    }
-                }
-                let girdle = st.landmass_girdle(&mesh, params.radius_km);
-                let mut pressed = 0.0;
-                while !st
-                    .events
-                    .iter()
-                    .any(|event| event.kind == EventKind::Suture)
-                {
-                    assert!(pressed < 100.0, "never welds at {dt} Myr steps");
-                    st.plate_events(&mesh, &params, Key::from_seed("weld"), &girdle);
-                    pressed += dt;
-                }
+                let pressed = time_to_weld(&mesh, speed_cm_yr, &params_with_step(dt));
                 assert!((pressed - 70.0).abs() < 1e-6, "{pressed} at {dt} Myr steps");
             }
+        }
+    }
+
+    #[test]
+    fn a_collision_is_shorter_in_a_hotter_mantle_and_on_a_smaller_planet() {
+        let mesh = draft_mesh();
+        for (mantle_heat, radius, expected) in [
+            (2.0, 1.0, 35.0),
+            (0.5, 1.0, 140.0),
+            (1.0, 0.5, 35.0),
+            (1.0, 1.5, 105.0),
+            (2.0, 0.5, 18.0),
+        ] {
+            let params = SimParams {
+                mantle_heat,
+                radius_km: radius * EARTH_RADIUS_KM,
+                ..params_with_step(1.0)
+            };
+            let pressed = time_to_weld(&mesh, 5.0, &params);
+            assert!(
+                (pressed - expected).abs() < 1e-6,
+                "{pressed} Myr at mantle heat {mantle_heat} and {radius} Earth radii"
+            );
+        }
+    }
+
+    #[test]
+    fn continents_that_meet_again_after_a_long_collision_part_first() {
+        let mesh = draft_mesh();
+        let mut st = colliding_continents(&mesh, 5.0);
+        st.boundary = classify_boundaries(&mesh, &st, EARTH_RADIUS_KM).kind;
+        let pressing = st.boundary.clone();
+        for _ in 0..100 {
+            st.track_collisions(&mesh, 2.0);
+        }
+        assert_eq!(st.contact[&(0, 1)].pressed_myr, COLLISION_MYR);
+        st.boundary.fill(Boundary::None as u8);
+        for _ in 0..20 {
+            st.track_collisions(&mesh, 2.0);
+        }
+        st.boundary = pressing;
+        st.track_collisions(&mesh, 2.0);
+        assert_eq!(st.contact[&(0, 1)].pressed_myr, COLLISION_MYR - 38.0);
+    }
+
+    #[test]
+    fn ocean_floor_sinking_under_a_continent_is_no_collision() {
+        let mesh = draft_mesh();
+        for ocean_plate in [0, 1] {
+            let mut st = colliding_continents(&mesh, 5.0);
+            for c in 0..mesh.len() {
+                if st.plate[c] == ocean_plate {
+                    st.crust[c] = CrustType::Oceanic as u8;
+                }
+            }
+            st.boundary = classify_boundaries(&mesh, &st, EARTH_RADIUS_KM).kind;
+            for kind in &mut st.boundary {
+                if *kind != Boundary::None as u8 {
+                    *kind = Boundary::Convergent as u8;
+                }
+            }
+            assert!(st.track_collisions(&mesh, 2.0).is_empty());
+            assert!(st.contact.is_empty());
+        }
+    }
+
+    #[test]
+    fn mantle_heat_adds_magma_but_no_shortening_when_the_plates_close_alike() {
+        use super::super::ledger;
+        let mesh = draft_mesh();
+        let grown = |kind: Shortening, mantle_heat: f64| {
+            let params = SimParams {
+                mantle_heat,
+                ..params_with_step(2.0)
+            };
+            let mut st = shortened_continent(&mesh, kind, 35.0);
+            st.interact(&mesh, &params, Key::from_seed("shorten"));
+            st.ledger.flux
+        };
+        for (kind, parts) in [
+            (
+                Shortening::FarField,
+                &[ledger::SUTURE, ledger::FAR_FIELD][..],
+            ),
+            (Shortening::FlatSlab, &[ledger::FLAT_SLAB]),
+            (Shortening::Retroarc, &[ledger::RETROARC]),
+        ] {
+            let (mild, hot) = (grown(kind, 1.0), grown(kind, 2.0));
+            for &part in parts {
+                assert!(mild[part] > 0.0, "{kind:?}: {mild:?}");
+                let ratio = hot[part] / mild[part];
+                assert!((ratio - 1.0).abs() < 1e-4, "{kind:?} grew {ratio} times");
+            }
+            if matches!(kind, Shortening::Retroarc) {
+                let ratio = hot[ledger::ARC] / mild[ledger::ARC];
+                assert!((ratio - 2.0).abs() < 0.01, "arc magma grew {ratio} times");
+            }
+        }
+    }
+
+    #[test]
+    fn plate_events_make_the_moved_crust_the_new_reference_at_once() {
+        let mesh = draft_mesh();
+        let moved = |plates_changed: bool| {
+            let mut st = drifting_continent(&mesh, 5.0);
+            st.resample();
+            st.advect(&mesh, 4.0);
+            st.resample_when_due(&mesh, 4.0, plates_changed);
+            (
+                st.since_resample_myr,
+                st.rot.iter().all(|turn| *turn == IDENTITY),
+            )
+        };
+        assert_eq!(moved(false), (4.0, false));
+        assert_eq!(moved(true), (0.0, true));
+    }
+
+    #[test]
+    fn the_upwelling_follows_the_supercontinent_that_stands() {
+        let mesh = draft_mesh();
+        let mut st = two_plate_ocean(&mesh, 0.0, 0.0);
+        let mut gather_around = |center: Vec3| {
+            for c in 0..mesh.len() {
+                let is_land = math::dot(mesh.points[c], center) > 0.4;
+                st.crust[c] = if is_land {
+                    CrustType::Continental as u8
+                } else {
+                    CrustType::Oceanic as u8
+                };
+            }
+            let girdle = st.landmass_girdle(&mesh, EARTH_RADIUS_KM);
+            st.track_supercontinent(&mesh, &girdle, 50.0);
+            assert!(st.upwelling > 0.05);
+            math::dot(st.upwelling_center, center)
+        };
+        for center in [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0]] {
+            assert!(gather_around(center) > 0.99);
         }
     }
 
@@ -5421,7 +5576,7 @@ mod tests {
             sutures.count()
         };
         assert_eq!(sutures_after(&mut st, 50), 0);
-        assert!(st.contact[&(0, 1)].pressed_myr > COLLISION_MYR);
+        assert_eq!(st.contact[&(0, 1)].pressed_myr, COLLISION_MYR);
 
         for kind in &mut st.boundary {
             if *kind == Boundary::Divergent as u8 {

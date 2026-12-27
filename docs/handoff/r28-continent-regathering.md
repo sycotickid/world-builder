@@ -8,26 +8,27 @@ numbers: `docs/research/r28-continent-regathering.md`.
   supercontinent). **It is what gathers the continents.** `slab_dipole` (on which side more floor sank) only chooses its direction; a random direction works
   as well (note §5.1). They replace the flow toward the slab pattern.
 - `track_supercontinent`: a supercontinent must also be closely gathered (`SUPERCONTINENT_CLUSTERING` 0.55).
-- `track_collisions`: plates weld after 70 Myr of contact (`COLLISION_MYR`) at any step length. `Contact` now holds that time, no area. The
-  resistance is nominally 2.75 cm/yr (`K_COLLISION_CM_YR`), from India and Tibet; it was 20.
+- `track_collisions`: plates weld after 70 Myr of contact (`COLLISION_MYR`) at any step length, sooner in a hotter mantle and on a smaller planet (`collision_time`). `Contact` holds that time, at most 70 Myr, and no area. The
+  resistance is nominally 2.75 cm/yr (`K_COLLISION_CM_YR`) × mantle heat, from India and Tibet; it was 20.
+- `interact`: shortening thickens crust with the convergence rate, no longer also with mantle heat (note §5.4). Arc magma keeps the factor.
 - Resampling and the check for small shards run every 10 Myr, or at the first step after that (`RESAMPLE_MYR`, `SHARD_CHECK_MYR`) instead of every 5 steps. The same thing at the default step.
 - `tectonics/shape.rs`: `gathering` (body share and clustering), `enclosed_sea` and `GatheringCycle`, printed by `examples/supercontinent_cycle.rs`.
 
 ## Result
-Against master 0.16.19 on 24 worlds used for nothing before (ochre181–204), 2 Gyr: 23 have a gathering that follows an earlier one (1 on master), 17 % of the time gathered, 1.6 new gatherings per Gyr,
-core share 0.731 → 0.799, 99th-percentile floor age 237 → 221 Myr, median plate speed 3.19 → 3.71 cm/yr (+17 %, limit 20 %). Land at 2 Gyr 24.7 → 27.4 % of the globe,
-sea shallower than 200 m 6.9 → 4.1 %. #38 does not change the gathering: the branch before the merge gives the same on the same worlds.
+Against master 0.16.19 on 24 worlds used for nothing before (ochre181–204), 2 Gyr: 21 have a gathering that follows an earlier one (1 on master), 17 % of the time gathered, 1.55 new gatherings per Gyr,
+core share 0.731 → 0.798, 99th-percentile floor age 237 → 220 Myr, median plate speed 3.19 → 3.72 cm/yr (+17 %, limit 20 %). Land after 400 Myr 24.5 → 26.6 % of the globe.
+Shelf sea in finished worlds at 2 Gyr 4.5 → 3.0 % (Earth 4.7). The second cold review found 31 of 32 on other seeds.
 
 Before the merge: 27 of 32 (ochre101–132) and 30 of 32 (ochre133–164, first cold review), 14 % of the time. Trapped seas did not get fewer (1.1 → 1.5 million km²).
-Unused seeds for the next review: ochre205 and up.
+Unused seeds for the next review: ochre205 and up, jade21 and up.
 
 **Five tests fail, and none was changed:**
-- `continent_shape`: the largest landmass comes to hold 75 % of the crust 2.33 times per Gyr, limit 2.19 (and for 47.2 % of the time on terraforge, limit 45 %). With the new measure it is 1.25 and 16 %. Moving the
+- `continent_shape`: the largest landmass comes to hold 75 % of the crust 2.42 times per Gyr, limit 2.19 (and for 48.5 % of the time on terraforge, limit 45 %). With the new measure it is 1.21 and 15 %. Moving the
   test's cadence to `GatheringCycle`, with every limit kept, makes it pass (note §7). The owner decides.
 - Four `landforms` tests, whose fixed worlds changed: two need a megaflood and ridge-9 has none now; quartz has a filled pit 3.7 m above its way out (limit 1 m), thistle a river drop of 68.6 m (limit 65 m).
-  Master breaks the same limits about as often on other worlds (note §7).
+  Master breaks the same limits about as often on other worlds (note §7). A separate change to master handles them.
 
-`extreme_settings` passes. `seafloor_age` passes (99th percentile 229.0 Myr, limit 245).
+`extreme_settings` passes. `seafloor_age` passes (99th percentile 232.8 Myr, limit 245).
 
 **The earlier supercontinent figures were measured wrongly**, here and in R24, R25 and R30: they counted continents strung together by
 narrow necks (note §1).
@@ -35,12 +36,15 @@ narrow necks (note §1).
 ## Weak points
 - The flow is imposed, not a result of the simulated slabs. Its speed and the clustering limit are tuned; repulsion weight 2, growth 100 Myr, fading 300 Myr and
   welding after 70 Myr are modeling choices.
-- The simulation's supercontinent state holds 51 % of the time, the measure 14 % (note §5.2). A clustering limit of 0.70 instead of 0.55 gathers
-  them for 37 % of the time and nearer to Earth in clustering, but twice as often. 0.55 stays, because the owner wants supercontinents not too often. The cost: time gathered and clustering are below Earth's.
-- Few gatherings in a cool mantle (heat 0.5: 1 of 4 worlds, 0.3 % of the time) and on a large planet (1.5 Earth radii: 1 of 4, 1.9 %).
+- The simulation's supercontinent state holds 48 % of the time, the measure 17 % (note §5.2). A clustering limit of 0.70 instead of 0.55 gathered
+  them for 37 % of the time (16 worlds, engine before 0.16.19) and nearer to Earth in clustering, but twice as often. 0.55 stays, because the owner wants supercontinents not too often. The cost: time gathered and clustering are below Earth's.
+- Large planets gather rarely (2 Earth radii: 1 of 4 worlds, 2 % of the time), hot mantles and small planets more often than Earth (1.9 per Gyr at heat 2, 2.6 at 0.5 Earth radii). A cool mantle (0.5) gathers in 5 of 6.
+- At 0.5 Earth radii land above 2 km covers 5.6 % of the globe against 3.9 on master; the cause was not traced.
 - Every resampling rounds motion to whole cells, also the ones forced by plate events. Plates under about 1 cm/yr still lose motion (note §8).
 - Results at 1 Myr steps match the default step within the errors, with a slight lean toward more gathering (note §6, engine before 0.16.19). At 5 and 10 Myr steps gathering matches too, but the mean floor
   age is 1.3 and 9.8 Myr higher; on master it is 7 and 22 Myr higher.
+- Shelf seas are smaller than Earth's (3.0 against 4.7 % of the globe in finished worlds at 2 Gyr), and gatherings are short: half last 100 Myr or less.
+- That a collision is shorter on a smaller planet is a scaling argument, not an observation (note §5.4).
 - New gatherings per Gyr depend on the set of seeds: 1.0 to 1.6. The highest is as often as the published figure for Earth.
 - One of ten worlds at ocean 0.2 froze over completely (basalt3, −55 °C); none of the ten did on master.
 - Trenches still ring half of every coast (R25 follow-up).
@@ -53,11 +57,13 @@ narrow necks (note §1).
   `the_slab_record_does_not_depend_on_the_step_or_a_change_of_step`
 - `only_closely_gathered_continents_turn_the_mantle_over`
 - `a_collision_welds_after_the_same_time_at_any_step`, `a_collision_that_stops_runs_its_clock_back`,
-  `a_collision_goes_on_when_one_of_its_plates_joins_a_third`, `a_collision_resists_alike_in_a_hot_and_a_cool_mantle`,
+  `a_collision_goes_on_when_one_of_its_plates_joins_a_third`, `a_collision_resists_in_proportion_to_mantle_heat`,
+  `a_collision_is_shorter_in_a_hotter_mantle_and_on_a_smaller_planet`, `mantle_heat_adds_magma_but_no_shortening_when_the_plates_close_alike`,
+  `continents_that_meet_again_after_a_long_collision_part_first`, `ocean_floor_sinking_under_a_continent_is_no_collision`,
   `plates_that_still_spread_along_more_of_their_boundary_do_not_weld`, `the_mantle_warms_under_joined_continents_from_their_first_contact`,
   `a_new_plate_does_not_inherit_the_collisions_of_the_one_whose_id_it_takes`
 - `slow_crust_moves_as_far_as_its_plate_at_any_step`, `small_continental_pieces_drown_every_ten_myr_at_any_step`
-- `only_ocean_floor_pushes_away_from_a_ridge`
+- `only_ocean_floor_pushes_away_from_a_ridge`, `plate_events_make_the_moved_crust_the_new_reference_at_once`, `the_upwelling_follows_the_supercontinent_that_stands`
 - In `shape.rs`: `one_round_continent_is_fully_gathered_and_two_opposite_ones_are_not`, `a_narrow_neck_joins_a_landmass_but_not_a_body`,
   `gatherings_need_both_measures_and_join_across_short_gaps`, `a_gathering_starts_at_three_quarters_and_ends_under_two_thirds`,
   `a_broad_ring_counts_as_gathered_but_shows_the_sea_it_encloses`

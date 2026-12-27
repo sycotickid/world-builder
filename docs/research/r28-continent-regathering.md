@@ -30,8 +30,8 @@ A gathering starts at a body share of 0.75 and a clustering of 0.70, and ends wh
 joined. A world **gathers again** if one of its gatherings follows an earlier one.
 
 A broad ring around a sea up to about 70° across passes as well (tested on drawn shapes). `enclosed_sea` therefore gives the sea that the continents cut off,
-with straits under about 500 km counted as closed. In the model it is 4.3 million km² on average while gathered (median 2.4, a tenth of the time
-over 10.9, at most 29), against 4.0 at other times. The five reconstructions of Pangaea enclose 7–17 on average. So the model's
+with straits under about 500 km counted as closed. In the model it is 4.8 million km² on average while gathered (median 2.8, a tenth of the time
+over 13.5, at most 29; ochre181–204), against 4.2 at other times. The five reconstructions of Pangaea enclose 7–17 on average. So the model's
 supercontinents are not rings more often than Pangaea was.
 
 The limits were fixed before any model world was judged, from five published plate reconstructions put on the same mesh
@@ -74,6 +74,8 @@ Tested one change at a time on worlds not used before.
 
 ## 5. Change (`tectonics/sim.rs`)
 
+The figures in this section come from engines before 0.16.19 unless it says otherwise.
+
 1. **Slab record** (`slab_dipole`). Each trench adds the floor that sinks there (convergence × length × √age) at its place in the mantle. The sum
    of positions fades over 300 Myr / mantle heat. Only its direction is used: the side on which more floor sank.
 2. **Overturn** (`overturn`, `update_overturn`). A one-sided flow, `sin θ` at angle θ from its downwelling. Without a
@@ -81,8 +83,10 @@ Tested one change at a time on worlds not used before.
    At full strength it runs at 5 cm/yr × mantle heat and drags plates at their base, continents 2.5 times harder.
 3. **What counts as a supercontinent** in the simulation. The largest landmass must still hold 65 % of the continental crust, and the clustering must now reach 0.55 (§5.2).
 4. **Collisions** (`track_collisions`). Two continents press on each other for 70 Myr before their plates weld. The clock runs back while they
-   do not, and goes on when one of the plates joins a third. The resistance is nominally 2.75 cm/yr in the model's units; it was 20.
-5. **Unchanged:** the push on rift halves, the dispersal flow, slab pull, breakup.
+   do not, stops at 70 Myr and goes on when one of the plates joins a third. The resistance is nominally 2.75 cm/yr in the model's units; it was 20.
+   Both follow mantle heat, and the clock follows the size of the planet (§5.4).
+5. **Shortening** thickens the crust with the convergence rate only, not with mantle heat a second time (§5.4).
+6. **Unchanged:** the push on rift halves, the dispersal flow, slab pull, breakup.
 
 | Number | Value | Where it comes from |
 |---|---|---|
@@ -117,7 +121,7 @@ Longer collisions are needed as well: with welding at first touch and the old re
 
 ### 5.2 The simulation's own supercontinent state
 
-The simulation treats the continents as a supercontinent for 51 % of the time (ochre133–164), the measure of §2 for 14 %. In that state three things happen:
+On engine 0.16.19 the simulation treats the continents as a supercontinent for 48 % of the time and the measure of §2 for 17 % (ochre181–204). Before it, on ochre133–164, it was 51 and 14 %. In that state three things happen:
 the overturn dies down, the upwelling under the landmass and with it the dispersal flow grow (both over 100 Myr), and the rifting clock runs. A spell lasts 139 Myr on average, and 43 % of the spells reach
 the measure's limits. The state therefore covers assembly and breakup, not only the gathered time.
 
@@ -125,14 +129,14 @@ The same limits applied to the plate reconstructions:
 
 | | Simulation's state (% of time) | Gathered (§2) |
 |---|---|---|
-| Model | 51 | 14 |
+| Model | 48 | 17 |
 | Earth, 0–410 Ma, five reconstructions | 64–86 | about 50; Scotese 68 |
 | Earth, 0–1000 Ma, Merdith / Scotese | 47–53 / 81–82 | 20 / about 60 |
 
 On Earth the state holds for most of the time from about 350 to 60 Ma, before, during and well after Pangaea (320–160 Ma). By that comparison the limit of 0.55 is
 not too loose.
 
-The outcome speaks partly for a stricter limit. A trial at the measure's 0.70 (16 worlds, ochre101–116, 2 Gyr; not adopted):
+The outcome speaks partly for a stricter limit. A trial at the measure's 0.70 (16 worlds, ochre101–116, 2 Gyr, engine before 0.16.19; not adopted):
 
 | | 0.55 (used) | 0.70 | Earth |
 |---|---|---|---|
@@ -147,7 +151,7 @@ The outcome speaks partly for a stricter limit. A trial at the measure's 0.70 (1
 At 0.70 the flow lasts until the continents have closed up, so they gather more tightly, for longer and more often. Earth's 1.6 per Gyr comes from published spacings of
 600–650 Myr, not from this measure. By these seeds 0.55 and 0.70 are equally far from it; a second reviewer found 1.3 and 2.6 per Gyr on other seeds.
 
-**0.55 stays, because the owner wants supercontinents not too often.** The cost is plain: the continents are gathered for 14 % of the time and clustered at 0.59, both below Earth.
+**0.55 stays, because the owner wants supercontinents not too often.** The cost is plain: the continents are gathered for 17 % of the time and clustered at 0.60, both below Earth.
 
 ### 5.3 Relation to the R19 design
 
@@ -157,8 +161,61 @@ At 0.70 the flow lasts until the continents have closed up, so they gather more 
 |---|---|---|
 | Mantle term of 1–3 cm/yr, slab pull stays the main driver | 5 cm/yr at full strength; 2.3 on average, because the overturn stands at 0.47 of full strength over time | at 3 cm/yr 4 of 8 worlds gather again, for 6 % of the time, 4 gathers them for 9 %. While it is strong, the flow drives continents as much as slab pull does. That is a departure from Forsyth & Uyeda 1975 |
 | Two-sided flow after assembly, one upwelling under the supercontinent and one opposite | one upwelling, under the supercontinent, whose flow runs away from it toward the far side | that dispersal flow existed before and is unchanged. The second upwelling is not modeled, so nothing pushes fragments off the far side |
-| Next supercontinent about 90° from the last (Mitchell et al. 2012) | median 120°, middle half 92–151°, 30 % within 60–120° (56 pairs, ochre101–132) | the overturn grows away from the old upwelling and the dispersal flow converges opposite it. This misses R19's target of 90 ± 30° |
+| Next supercontinent about 90° from the last (Mitchell et al. 2012) | median 113°, middle half 77–150°, 40 % within 60–120° (55 pairs, ochre181–204, engine 0.16.19) | the overturn grows away from the old upwelling and the dispersal flow converges opposite it. This misses R19's target of 90 ± 30° |
 | Plumes and dynamic topography follow the mantle phase | not built | outside R28 |
+
+### 5.4 Other mantle heats and planet sizes
+
+The second cold review found that R28 built far too much high ground in a hot mantle and that small planets lost land. Three causes, all exactly neutral at mantle heat 1 and one Earth radius:
+
+- **The collision clock and resistance ignored mantle heat.** Plate speeds in the model are forces divided by the drag of the mantle, and a hotter mantle is weaker, so every push and pull scales with heat.
+  The resistance of a collision is such a force and now scales too. The 70 Myr stand for an amount of convergence, which faster plates reach sooner, so the clock runs in proportion to heat.
+- **Shortening counted heat twice.** Crust thickened with the convergence rate times mantle heat, but the rate already holds the faster plates. The extra factor is gone for collisions, their far field, flat slabs and the retroarc. Arc magma keeps it:
+  a hotter mantle melts more. Master has the same fault. It shows less there, because its continents weld at first touch.
+- **The clock ignored the size of the planet.** Continents cover the same share of any planet, so at 0.3 Earth radii they are 0.3 times as wide. The same 70 Myr of convergence consumed them, and the thin crust that grew back along the coasts lay below the sea.
+  The clock now runs faster in proportion, which makes collisions alike in the share of a continent they take up. **This is a scaling argument, not a measurement:** nothing observed tells how long collisions last on other planets.
+
+Which cause matters, by switching one at a time (jade1–8; difference from master):
+
+| Heat 2, 1.2 Gyr | Land above 2 km | Mean land height |
+|---|---|---|
+| R28 as reviewed | +130 % | +75 % |
+| and clock and resistance with heat | +63 % | +37 % |
+| and heat out of collision shortening only | +45 % | +27 % |
+| and heat out of all shortening (used) | +11 ± 6 % | +5 ± 3 % |
+
+| 0.3 Earth radii, 600 Myr | Land (% of globe; master 25.7) |
+|---|---|
+| R28 as reviewed | 17.7 |
+| No drowning of small pieces | 20.2 |
+| Overturn off | 20.4 |
+| Resistance 20 instead of 2.75 | 21.8 |
+| Welding at first touch | 25.6 |
+| Clock with the radius (used) | 25.2 |
+
+Judged on eight other worlds (jade11–18), means after 400 Myr (after 300 Myr for the small planets):
+
+| Master → now | Land above 2 km (% of globe) | Mean land height (m) | Land (% of globe) | Continental crust (% of globe) |
+|---|---|---|---|---|
+| Heat 1.4 | 3.8 → 4.5 (+0.7 ± 0.2) | 1013 → 1133 (+120 ± 38) | 25.0 → 27.7 (+2.7 ± 0.5) | 35.0 → 34.9 (−0.1 ± 0.0) |
+| Heat 1.5 | 3.8 → 4.5 (+0.7 ± 0.2) | 1011 → 1134 (+123 ± 35) | 24.9 → 27.3 (+2.4 ± 0.5) | 35.0 → 34.9 (−0.1 ± 0.0) |
+| Heat 2 | 4.7 → 5.7 (+1.0 ± 0.3) | 1162 → 1279 (+117 ± 50) | 24.9 → 27.9 (+3.0 ± 0.4) | 35.0 → 35.0 (−0.1 ± 0.0) |
+| Heat 2.5 | 7.1 → 6.8 (−0.3 ± 0.3) | 1472 → 1391 (−81 ± 45) | 26.1 → 27.6 (+1.5 ± 0.4) | 35.1 → 35.2 (+0.1 ± 0.1) |
+| 0.3 Earth radii | 8.4 → 9.7 (+1.3 ± 1.3) | 1599 → 1713 (+114 ± 136) | 26.0 → 25.9 (−0.1 ± 0.6) | 35.0 → 34.7 (−0.3 ± 0.1) |
+| 0.5 Earth radii | 3.9 → 5.6 (+1.8 ± 0.6) | 1100 → 1261 (+161 ± 57) | 25.4 → 26.0 (+0.6 ± 0.7) | 34.9 → 34.7 (−0.2 ± 0.1) |
+
+The goal set before the runs, at heat 1.4 and 1.5 at most 25 % more high ground and mean height than master, is met (+18 and +12 %).
+At 0.5 Earth radii high ground stays 46 % above master (+15 % in mean height); its cause was not traced.
+
+Gathering over 2 Gyr (engine 0.16.19 with these changes; jade11–16, four worlds in the rows without a master):
+
+| | Gather again, master | Now | Time gathered (%) | New gatherings per Gyr |
+|---|---|---|---|---|
+| Heat 0.5 | 0 of 6 | 5 of 6 | 16 | 0.7 |
+| Heat 2 | | 4 of 4 | 16 | 1.9 |
+| 0.5 Earth radii | | 4 of 4 | 27 | 2.6 |
+| 1.5 Earth radii | 1 of 6 | 4 of 6 | 7 | 0.6 |
+| 2 Earth radii (4 worlds) | 0 of 4 | 1 of 4 | 2 | 0.1 |
 
 ## 6. Results
 
@@ -169,35 +226,50 @@ everything was measured again, with criteria, seeds and settings fixed before th
 
 | | Master | Now | Difference | Limit | Met | Earth |
 |---|---|---|---|---|---|---|
-| Worlds that gather again after a breakup | 1 of 24 | 23 of 24 | | at least half | yes | |
-| Time gathered (%) | 0.0 | 17.2 | +17.2 ± 1.8 | 10–50 | yes | 20–68 |
-| New gatherings per Gyr | 0.0 | 1.6 ± 0.15 | | below 1.6 | **at the limit** (1.597) | ≈ 1.6 |
-| Core share | 0.731 | 0.799 | +0.068 ± 0.004 | at most 0.02 lower | yes | 0.74–0.76 |
-| 99th-percentile seafloor age (Myr) | 237.5 | 220.6 | −16.9 ± 2.1 | at most 5 higher | yes | ≈ 180 |
-| Median plate speed (cm/yr) | 3.19 | 3.71 | +0.53 ± 0.06 (+17 %) | within 20 % | yes | ≈ 4 |
-| Clustering | 0.275 | 0.599 | +0.324 ± 0.014 | | | 0.66–0.69 |
-| Body share | 0.380 | 0.576 | +0.196 ± 0.013 | | | |
-| Mean seafloor age (Myr) | 54.7 | 59.7 | +4.9 ± 0.7 | | | 64 |
-| Plates | 24.1 | 20.8 | −3.3 ± 0.4 | | | |
-| Speed of continents (cm/yr) | 1.30 | 2.05 | +0.76 ± 0.03 | | | |
+| Worlds that gather again after a breakup | 1 of 24 | 21 of 24 | | at least half | yes | |
+| Time gathered (%) | 0.0 | 16.9 | +16.9 ± 1.4 | 10–50 | yes | 20–68 |
+| New gatherings per Gyr | 0.0 | 1.55 ± 0.15 | | at most 1.6 | yes, barely | ≈ 1.6 |
+| Core share | 0.731 | 0.798 | +0.067 ± 0.004 | at most 0.02 lower | yes | 0.74–0.76 |
+| 99th-percentile seafloor age (Myr) | 237.5 | 220.2 | −17.3 ± 2.2 | at most 5 higher | yes | ≈ 180 |
+| Median plate speed (cm/yr) | 3.19 | 3.72 | +0.53 ± 0.06 (+17 %) | within 20 % | yes | ≈ 4 |
+| Clustering | 0.275 | 0.595 | +0.320 ± 0.013 | | | 0.66–0.69 |
+| Body share | 0.380 | 0.582 | +0.202 ± 0.011 | | | |
+| Mean seafloor age (Myr) | 54.7 | 59.7 | +5.0 ± 0.8 | | | 64 |
+| Plates | 24.1 | 20.9 | −3.2 ± 0.4 | | | |
+| Speed of continents (cm/yr) | 1.30 | 2.06 | +0.76 ± 0.03 | | | |
 
-**Master 0.16.19 does not change the gathering.** This branch before the merge, on the same 24 worlds: 24 gather again, 18.0 % of the time gathered (now −0.8 ± 2.4),
-1.55 new gatherings per Gyr, clustering 0.588 (now +0.011 ± 0.009). So the tables below, all measured on earlier engines, still describe the gathering, and
-the spread from 1.0 to 1.6 new gatherings per Gyr is one between sets of seeds.
+A second reviewer measured dd9e2cb, before the clock was capped at 70 Myr, on 32 other worlds with their own tool: 31 of 32 gather again, 17.7 % of the time, 1.52 per Gyr.
 
-**Land at 2 Gyr**, on the same worlds:
+**The gatherings are short, and some are one that closes again.** Half last 100 Myr or less, and 13 of 64 at most 50 Myr (18 of 91 on the reviewer's worlds). Joined over gaps under 200 Myr instead of 50, there are 1.4 per Gyr (1.3 on the reviewer's worlds).
 
-| | Master | Now | Difference |
-|---|---|---|---|
-| Land (% of globe) | 24.7 | 27.4 (22–32) | +2.8 ± 0.4 |
-| Mean height of the land (m) | 858 | 963 | +105 ± 33 |
-| Land above 2 km (% of globe) | 2.7 | 3.0 | +0.3 ± 0.2 |
-| Sea shallower than 200 m (% of globe) | 6.9 | 4.1 | −2.7 ± 0.3 |
-| Continental crust below the sea (% of globe) | 10.4 | 7.5 | −3.0 ± 0.4 |
+**The cap on the clock changes little.** Without it, pairs that had pressed on each other for up to 272 Myr welded at once when they met again (14 of 368 welds within 10 Myr of it). On the same 24 worlds it changes the time gathered by −0.3 ± 2.1 points, clustering by −0.004 ± 0.007,
+speed by 0.00 ± 0.03 cm/yr and land after 400 Myr by −0.09 ± 0.09 points; 21 instead of 23 worlds gather again.
 
-Compact continents have less coast, so less of their crust lies under shelf seas. With ochre165–172 as well the difference in land is the same (23.9 → 26.6 %, +2.7 ± 0.3 on 32 worlds).
+**Master 0.16.19 does not change the gathering.** Without the cap, this branch before and after that merge gave the same on these worlds: 24 and 23 gather again, 18.0 and 17.2 % of the time, 1.55 and 1.60 new gatherings per Gyr, clustering 0.588 and 0.599.
+So measurements on earlier engines still describe the gathering. New gatherings per Gyr range from 1.0 to 1.6 between sets of seeds.
 
-**Towers are gone, at every step.** Largest values over 2 Gyr, medians over worlds and the worst world:
+**Land**, on the same worlds:
+
+| | Master, 400–2000 Myr | Now | Difference | Difference at 2 Gyr |
+|---|---|---|---|---|
+| Land (% of globe) | 24.5 | 26.6 (21–30) | +2.0 ± 0.2 | +1.9 ± 0.5 |
+| Mean height of the land (m) | 819 | 921 | +102 ± 15 | +67 ± 31 |
+| Land above 2 km (% of globe) | 2.4 | 2.7 | +0.3 ± 0.1 | 0.0 ± 0.2 |
+| Sea shallower than 200 m (% of globe) | 6.6 | 4.5 | −2.1 ± 0.1 | −2.2 ± 0.3 |
+
+**Finished worlds**, measured by the second reviewer at dd9e2cb (12 worlds; the climate only at 2 Gyr):
+
+| | Master | R28 | Difference | Earth (ETOPO1) |
+|---|---|---|---|---|
+| Shelf sea at 2 Gyr (% of globe) | 4.5 | 3.0 | −1.5 ± 0.3 | 4.7 |
+| Land above 2 km at 400 Myr (% of globe) | 1.4 | 2.1 | +0.7 ± 0.3 | 3.1 |
+| Rain at 2 Gyr (mm/yr) | 1057 | 993 | −64 ± 23 (−6 %) | |
+| Volcanic arcs, history (% of globe, 32 worlds) | 0.74 | 0.54 | −0.21 ± 0.02 | |
+| Coast length, history (thousand km, 32 worlds) | 222 | 167 | −25 % | |
+
+**Shelf sea moves away from Earth's value, high land toward it.** The shorter coast explains most of the lost shelf: compact continents have less of it, and less of their crust lies under shelf seas.
+
+**Towers are gone, at every step** (measured before the cap on the clock; with it the 24 worlds reach 7.9 km and 18.7 km of sediment at 2 Myr steps). Largest values over 2 Gyr, medians over worlds and the worst world:
 
 | Step (Myr) | Worlds | Tallest cell, master (km) | Now | Thickest sediment, master (km) | Now |
 |---|---|---|---|---|---|
@@ -208,7 +280,7 @@ Compact continents have less coast, so less of their crust lies under shelf seas
 
 On the smallest planet (0.3 Earth radii, 10 Myr steps, 12 worlds, 200 Myr) the tallest cell is 14.5 km (test limit 25) and the thickest sediment 27.1 km (limit 40).
 
-**Little ocean** (ocean 0.2 and 0.3, 10 worlds each, 400 Myr, finished at Draft quality; differences from master):
+**Little ocean** (before the cap; ocean 0.2 and 0.3, 10 worlds each, 400 Myr, finished at Draft quality; differences from master):
 
 | | 0.2 | 0.3 |
 |---|---|---|
@@ -217,9 +289,11 @@ On the smallest planet (0.3 Earth radii, 10 Myr steps, 12 worlds, 200 Myr) the t
 | Highest ground, history (km) | 9.1 → 9.2 | 8.9 → 8.7 |
 
 Single worlds differ by up to 25 °C either way, so the criterion of 5 °C for each world, set for the first four, was missed on two of them. The means of ten
-do not differ. One of the ten worlds at 0.2 (basalt3) freezes over completely (−55 °C, 31 % sea); none does on master. The sea at 0.3 is slightly larger.
+do not differ. One of the ten worlds at 0.2 (basalt3) freezes over completely (−55 °C, 31 % sea); none does on master. The second reviewer found no cause in R28: its land happens to have gathered around 51° latitude. The sea at 0.3 is slightly larger.
 
-### Against the first model of this branch (32 worlds, ochre101–132, engine before 0.16.19)
+### Against the first model of this branch (32 worlds, ochre101–132)
+
+The tables from here to the end of §6 were measured on engines before 0.16.19, except the one marked otherwise.
 
 Criteria, seeds and settings were fixed before the runs. **All criteria are met.** ochre133–164 were left untouched. Before is this branch
 with the slab-pattern flow (ffa8b3f). Means after 400 Myr, ± the standard error of the paired difference.
@@ -292,7 +366,7 @@ offsets were real and are gone, except 0.007 in core share. A slight lean toward
 other worlds. The 2 Myr runs of ochre133–164 are the reviewer's, measured with their own tool. On ochre101–116, run all three ways, the fix takes the
 same offsets away.
 
-**Longer steps**, on engine 0.16.19 (ochre165–172, difference from the same worlds at 2 Myr steps):
+**Longer steps**, on engine 0.16.19 before the cap on the clock (ochre165–172, difference from the same worlds at 2 Myr steps):
 
 | | 5 Myr | 10 Myr | Master, 5 Myr | Master, 10 Myr |
 |---|---|---|---|---|
@@ -319,26 +393,26 @@ model, 0.887 before R28). The land share now varies more: kepler has 19–20 % o
 
 ## 7. Tests that fail
 
-All on engine 0.16.19 with this branch. `seafloor_age` passes (mean 61.2 Myr, 99th percentile 229.0, limit 245), and so does `extreme_settings`.
+All on engine 0.16.19 with this branch. `seafloor_age` passes (mean 61.5 Myr, 99th percentile 232.8, limit 245), and so does `extreme_settings`.
 
-**`continent_shape` fails, and neither the test nor a limit was changed.** The largest landmass comes to hold 75 % of the crust 2.33 times per Gyr, limit 2.19. The test stops
-there; on terraforge the share of time would fail as well (47.2 %, limit 45 %). That is the old measure (§1), which joins continents over narrow necks.
+**`continent_shape` fails, and neither the test nor a limit was changed.** The largest landmass comes to hold 75 % of the crust 2.42 times per Gyr, limit 2.19. The test stops
+there; on terraforge the share of time would fail as well (48.5 %, limit 45 %). That is the old measure (§1), which joins continents over narrow necks.
 
 | Eight test worlds, 3 Gyr | Old measure | New measure (§2) | Limit |
 |---|---|---|---|
-| Assemblies per Gyr | **2.33** | 1.25 | 0.59–2.19 |
-| Spacings under 200 Myr | 1 of 53 | 3 of 26 | ≤ 20 % |
-| Time assembled, terraforge | **0.472** | 0.157 | < 0.45 |
-| Time assembled, all eight | 0.41–0.65 | 0.10–0.21 | (terraforge only) |
-| Longest, terraforge / all (Myr) | 290 / 800 | 180 / 220 | ≤ 600 (terraforge only) |
-| Lowest / mean fatness while dispersed, terraforge | 0.39 / 0.60 | same | > 0.30 / > 0.45 |
+| Assemblies per Gyr | **2.42** | 1.21 | 0.59–2.19 |
+| Spacings under 200 Myr | 2 of 55 | 3 of 25 | ≤ 20 % |
+| Time assembled, terraforge | **0.485** | 0.153 | < 0.45 |
+| Time assembled, all eight | 0.40–0.65 | 0.10–0.20 | (terraforge only) |
+| Longest, terraforge / all (Myr) | 360 / 610 | 170 / 220 | ≤ 600 (terraforge only) |
+| Lowest / mean fatness while dispersed, terraforge | 0.39 / 0.59 | same | > 0.30 / > 0.45 |
 
-Core share is 0.80 / 0.81 / 0.77 at 1 / 2 / 3 Gyr (limit 0.70).
+Core share is 0.80 / 0.81 / 0.78 at 1 / 2 / 3 Gyr (limit 0.70).
 
 Proposed, for the owner to decide: take the assemblies, spacings, tenures and share of time from `GatheringCycle`, and keep every limit, the seeds and the other
 checks. With that change the test passes.
 
-**Four `landforms` tests fail as well**, because their fixed worlds now have another plate history. They were not changed. 26 Draft worlds on each engine:
+**Four `landforms` tests fail as well**, because their fixed worlds now have another plate history. They were not changed; the faults are handled in a separate change to master. 26 Draft worlds on each engine (R28 before the cap on the clock):
 
 | Test | What it finds | Worlds that would fail, master | Now |
 |---|---|---|---|
@@ -353,10 +427,10 @@ So the last two are faults of the landforms stage that master has too, on worlds
 - **Continents are still less clustered than Earth's** over the last 540 Myr (0.60 against 0.66–0.69).
 - **Trenches still ring half of every coast.** On Earth it is 14–19 %. This belongs to the R25 follow-up.
 - **The flow is imposed and its speed is tuned** (§5.1), and one convection field is still written as separate terms (upwelling, dispersal flow, overturn).
-- **Few gatherings away from Earth's settings.** Four worlds each, 2 Gyr: at mantle heat 0.5, 1 of 4 gathers again, for 0.3 % of the time; at 1.5 Earth radii 1 of 4, for
-  1.9 %. Plates then turn half or two thirds as fast through the same angle, which would lengthen the cycle; this explanation was not tested. Heat 2 and 0.5 Earth radii gather
-  in 4 of 4, for 20 and 22 %.
-- **Resampling still rounds motion.** Plate events force a resampling too, on average one every 6.6 Myr altogether, and about a sixth of the time falls in intervals under 5 Myr, in which plates under about 1 cm/yr
+- **Gatherings away from Earth's settings** (§5.4). Large planets gather rarely (2 Earth radii: 1 of 4 worlds, 2 % of the time). Hot mantles and small planets gather more often than Earth: 1.9 per Gyr at heat 2, 2.6 at 0.5 Earth radii.
+- **High ground at 0.5 Earth radii** is 46 % above master (5.6 against 3.9 % of the globe).
+- **Shelf seas are smaller than Earth's** (3.0 against 4.7 % of the globe in finished worlds at 2 Gyr, §6).
+- **Resampling still rounds motion.** Plate events force a resampling too, on average one every 6.6 Myr altogether (engine before 0.16.19), and about a sixth of the time falls in intervals under 5 Myr, in which plates under about 1 cm/yr
   stand still. Carrying each plate's rounding error into the next interval would end this. It changes every default world, so it needs its own change.
 - **A plate that splits during a collision** starts a new clock on the half that gets the new number.
 - **Trench length in the slab record** is the square root of the cell's area. No test tells that from the mean cell spacing.
