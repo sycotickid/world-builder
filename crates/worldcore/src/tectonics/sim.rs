@@ -265,7 +265,8 @@ pub enum StepStage {
 
 pub const IDENTITY: Mat3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
-/// Time (Myr) between resamplings of the reference crust (it is also resampled after plate events).
+/// Least time (Myr) between resamplings of the reference crust (it is also resampled after plate
+/// events); a step that does not divide it makes the time longer.
 /// Each one rounds the motion since the last to whole cells, so crust that moved under half a cell
 /// stands still: a plate at 1.5 cm/yr crosses more than a Draft cell in this time.
 const RESAMPLE_MYR: f64 = 10.0;
@@ -4650,6 +4651,40 @@ mod tests {
         }
         st.resample();
         st
+    }
+
+    #[test]
+    fn small_continental_pieces_drown_every_ten_myr_at_any_step() {
+        let mesh = draft_mesh();
+        let middle = mesh.nearest([0.0, 0.0, 1.0], None);
+        let piece: Vec<usize> = std::iter::once(middle)
+            .chain(mesh.neighbors(middle as usize).iter().copied())
+            .map(|c| c as usize)
+            .collect();
+        for dt in [0.5, 1.0, 2.0, 3.0, 5.0, 10.0] {
+            let mut st = two_plate_ocean(&mesh, 1.0, 0.0);
+            st.plate.fill(0);
+            let area: f64 = piece.iter().map(|&c| mesh.area[c]).sum();
+            st.cont_target = area / mesh.area.iter().sum::<f64>();
+            let params = params_with_step(dt);
+            let mut drowned_at = Vec::new();
+            for step in 1..=(24.0 / dt) as u64 {
+                for &c in &piece {
+                    st.crust[c] = CrustType::Continental as u8;
+                }
+                st.time_myr = step as f64 * dt;
+                st.regularize(&mesh, &params, Key::from_seed("shard").child(step));
+                if piece.iter().all(|&c| !is_cont(st.crust[c])) {
+                    drowned_at.push(st.time_myr);
+                }
+            }
+            let first_step_from = |myr: f64| (myr / dt).ceil() * dt;
+            assert_eq!(
+                drowned_at,
+                [first_step_from(10.0), first_step_from(20.0)],
+                "at {dt} Myr steps"
+            );
+        }
     }
 
     #[test]

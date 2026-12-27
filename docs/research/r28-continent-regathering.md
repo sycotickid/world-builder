@@ -27,7 +27,7 @@ Two numbers, taken on the 112 km mesh:
   same area. 1 is a single disk, 0 is evenly spread.
 
 A gathering starts at a body share of 0.75 and a clustering of 0.70, and ends when either falls below 0.65. Gaps under 50 Myr are
-joined.
+joined. A world **gathers again** if one of its gatherings follows an earlier one.
 
 A broad ring around a sea up to about 70° across passes as well (tested on drawn shapes). `enclosed_sea` therefore gives the sea that the continents cut off,
 with straits under about 500 km counted as closed. In the model it is 4.3 million km² on average while gathered (median 2.4, a tenth of the time
@@ -102,10 +102,10 @@ The slabs do not. A reviewer replaced the direction or the strength of the flow 
 
 | Flow | Gather again | Time gathered (%) | Clustering |
 |---|---|---|---|
-| This model | 16 of 16 | 16.5 | 0.60 |
+| This model | 15 of 16 | 16.5 | 0.60 |
 | Toward a fixed random point | 16 of 16 | 20.7 (+4.2 ± 3.5) | 0.64 |
-| Toward the side opposite the slabs | 16 of 16 | 20.1 (+3.6 ± 3.6) | 0.65 |
-| Without the push away from the last supercontinent | 16 of 16 | 16.8 (+0.3 ± 2.8) | 0.63 |
+| Toward the side opposite the slabs | 15 of 16 | 20.1 (+3.6 ± 3.6) | 0.65 |
+| Without the push away from the last supercontinent | 15 of 16 | 16.8 (+0.3 ± 2.8) | 0.63 |
 | No flow | 3 of 16 | 0.2 (−16.4 ± 2.3) | 0.32 |
 | Strength in proportion to how one-sided the slabs are | 3 of 8 | 0.8 | 0.43 |
 
@@ -144,8 +144,10 @@ The outcome speaks partly for a stricter limit. A trial at the measure's 0.70 (1
 | 99th-percentile seafloor age (Myr) | 223 | 227 ± 3 | ≈ 180 |
 | Median plate speed (cm/yr) | 3.73 | 3.78 ± 0.05 | ≈ 4 |
 
-At 0.70 the flow lasts until the continents have closed up, so they gather more tightly, for longer and more often. The first three move to Earth's values, the number of gatherings
-goes past it. A limit in between may fit best. Changing it means a new choice and a new confirmation, so it is left for the owner to decide.
+At 0.70 the flow lasts until the continents have closed up, so they gather more tightly, for longer and more often. Earth's 1.6 per Gyr comes from published spacings of
+600–650 Myr, not from this measure. By these seeds 0.55 and 0.70 are equally far from it; a second reviewer found 1.3 and 2.6 per Gyr on other seeds.
+
+**0.55 stays, because the owner wants supercontinents not too often.** The cost is plain: the continents are gathered for 14 % of the time and clustered at 0.59, both below Earth.
 
 ### 5.3 Relation to the R19 design
 
@@ -153,7 +155,7 @@ goes past it. A limit in between may fit best. Changing it means a new choice an
 
 | R19 | R28 | Why |
 |---|---|---|
-| Mantle term of 1–3 cm/yr, slab pull stays the main driver | 5 cm/yr at full strength; 2.3 on average, because the overturn stands at 0.47 of full strength over time | 3 cm/yr gathers 5 of 8 worlds for 6 % of the time, 4 gathers them for 9 %. While it is strong, the flow drives continents as much as slab pull does. That is a departure from Forsyth & Uyeda 1975 |
+| Mantle term of 1–3 cm/yr, slab pull stays the main driver | 5 cm/yr at full strength; 2.3 on average, because the overturn stands at 0.47 of full strength over time | at 3 cm/yr 4 of 8 worlds gather again, for 6 % of the time, 4 gathers them for 9 %. While it is strong, the flow drives continents as much as slab pull does. That is a departure from Forsyth & Uyeda 1975 |
 | Two-sided flow after assembly, one upwelling under the supercontinent and one opposite | one upwelling, under the supercontinent, whose flow runs away from it toward the far side | that dispersal flow existed before and is unchanged. The second upwelling is not modeled, so nothing pushes fragments off the far side |
 | Next supercontinent about 90° from the last (Mitchell et al. 2012) | median 120°, middle half 92–151°, 30 % within 60–120° (56 pairs, ochre101–132) | the overturn grows away from the old upwelling and the dispersal flow converges opposite it. This misses R19's target of 90 ± 30° |
 | Plumes and dynamic topography follow the mantle phase | not built | outside R28 |
@@ -165,7 +167,7 @@ with the slab-pattern flow (ffa8b3f). Means after 400 Myr, ± the standard error
 
 | | Before | Now | Limit | Met | Earth |
 |---|---|---|---|---|---|
-| Worlds that gather again after a breakup | 0 of 32 | 29 of 32 | at least half | yes | |
+| Worlds that gather again after a breakup | 0 of 32 | 27 of 32 | at least half | yes | |
 | Time gathered (%) | 0 | 14.1 ± 1.8 | 10–50 | yes | 20–68 |
 | Core share | 0.737 | 0.802 ± 0.003 | at most 0.02 lower | yes | 0.74–0.76 |
 | 99th-percentile seafloor age (Myr) | 239.1 | 222.9 ± 2.0 | at most 5 higher | yes | ≈ 180 |
@@ -183,7 +185,7 @@ with the slab-pattern flow (ffa8b3f). Means after 400 Myr, ± the standard error
 
 | | Master | Now | Difference |
 |---|---|---|---|
-| Worlds that gather again after a breakup | 0 of 32 (one gathers for the first time, at 160 Myr) | 32 of 32 | |
+| Worlds that gather again after a breakup | 0 of 32 | 30 of 32 | |
 | Time gathered (%) | 0.0 | 14.4 | +14.4 ± 1.5 |
 | Clustering | 0.247 | 0.591 | +0.343 ± 0.011 |
 | Core share | 0.733 | 0.797 | +0.065 ± 0.002 |
@@ -212,14 +214,14 @@ motion, over 200 Myr on the Draft mesh:
 | 5 Myr (1 Myr steps before) | 0 | 0.63 | 1.22 | 1.01 |
 | 10 Myr (2 Myr steps; now every step up to 10 Myr) | 1.21 | 1.01 | 1.00 | 1.08 |
 
-Resampling, and the check for small shards, now run every 10 Myr. At the default step that is the same thing: a 2 Gyr world is identical byte for byte. Nothing was tuned.
+Resampling, and the check for small shards, now run every 10 Myr, or at the first step after that when the step does not divide 10. At the default step that is the same thing: a 2 Gyr world is identical byte for byte. Nothing was tuned.
 
 Whole worlds at 1 Myr steps, difference from the same seeds at 2 Myr steps:
 
 | | Before the fix (ochre101–132) | After the fix (ochre133–164) |
 |---|---|---|
 | Time gathered (%) | +0.7 ± 2.4 | +2.7 ± 2.5 |
-| Worlds that gather again | 29 of 32 (29 at 2 Myr) | 30 of 32 (32 at 2 Myr) |
+| Worlds that gather again | 27 of 32 (27 at 2 Myr) | 29 of 32 (30 at 2 Myr) |
 | Clustering | **−0.027 ± 0.006** | −0.004 ± 0.008 |
 | Body share | **+0.031 ± 0.008** | +0.013 ± 0.007 |
 | Core share | **−0.012 ± 0.002** | +0.007 ± 0.002 |
@@ -227,11 +229,14 @@ Whole worlds at 1 Myr steps, difference from the same seeds at 2 Myr steps:
 | Welds per world | **54.0 against 47.5** | 48.5 against 49.6 |
 
 An earlier check on four worlds found half as much gathering at 1 Myr steps. That was chance: 32 worlds show no difference in the time gathered. The smaller
-offsets were real and are gone, except 0.007 in core share. The 2 Myr runs of ochre133–164 are the reviewer's, measured with their own tool. On ochre101–116, run all three ways, the fix takes the
+offsets were real and are gone, except 0.007 in core share. A slight lean toward more gathering at 1 Myr steps remains possible: a second reviewer found +6.3 ± 2.7 points on 16
+other worlds. The 2 Myr runs of ochre133–164 are the reviewer's, measured with their own tool. On ochre101–116, run all three ways, the fix takes the
 same offsets away.
 
 Longer steps after the fix (ochre101–116): clustering +0.012 ± 0.012 at 5 Myr and +0.018 ± 0.013 at 10 Myr, time gathered +2.9 ± 3.2 and +1.7 ± 3.4 %. **The seafloor still gets older with the
-step:** mean age +3.0 ± 0.6 and +9.9 ± 1.0 Myr, 99th percentile +2 ± 3 and +22 ± 3 Myr. Two continents weld after exactly 70 Myr at steps of 1, 2, 5 and 10 Myr (unit test).
+step:** mean age +3.0 ± 0.6 and +9.9 ± 1.0 Myr, 99th percentile +2 ± 3 and +22 ± 3 Myr. This is older than R28 and stronger on master: a reviewer found +7.8 and +22.2 Myr of mean age there,
+against +3.5 and +9.3 here (other seeds). **Long steps also build towers on default planets, taller with R28:** the tallest cell has a median of 41 km at 10 Myr steps (24 on master) and 14.1 km at
+5 Myr (9.8 on master). Two continents weld after exactly 70 Myr at steps of 1, 2, 5 and 10 Myr (unit test).
 
 ### Finished worlds (Standard)
 
