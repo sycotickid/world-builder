@@ -69,8 +69,7 @@ fn finished(config: &WorldConfig, myr: f64) -> World {
     world
 }
 
-/// Share of the planet under lakes, after checking that each lake is a real one and that
-/// all running water ends in the lakes.
+/// Share of the planet under lakes, after checking that each lake is a real one.
 fn lake_share(name: &str, world: &World) -> f64 {
     let hydro = world.hydro.as_ref().unwrap();
     assert!(hydro.discharge.iter().all(|q| q.is_finite()));
@@ -82,9 +81,16 @@ fn lake_share(name: &str, world: &World) -> f64 {
         );
         assert!(lake.depth_m < 4_000.0, "{name}: {lake:?}");
     }
+    let planet: f64 = (0..world.mesh.len()).map(area).sum();
+    hydro.lakes.iter().map(|lake| lake.area_km2).sum::<f64>() / planet
+}
+
+/// [`lake_share`] of a planet without a sea, where all running water must end in the lakes.
+fn lake_share_without_ocean(name: &str, world: &World) -> f64 {
+    let hydro = world.hydro.as_ref().unwrap();
     let to_m3s = 1000.0 / 31_557_600.0;
     let runoff: f64 = (0..world.mesh.len())
-        .map(|c| f64::from(hydro.runoff_mm[c]) * area(c) * to_m3s)
+        .map(|c| f64::from(hydro.runoff_mm[c]) * world.cell_area_km2(c) * to_m3s)
         .sum();
     let lost: f64 = hydro
         .lakes
@@ -95,8 +101,7 @@ fn lake_share(name: &str, world: &World) -> f64 {
         (lost - runoff).abs() <= 1e-3 * runoff.max(1.0),
         "{name}: {runoff} m³/s run off, lakes evaporate {lost}"
     );
-    let planet: f64 = (0..world.mesh.len()).map(area).sum();
-    hydro.lakes.iter().map(|lake| lake.area_km2).sum::<f64>() / planet
+    lake_share(name, world)
 }
 
 fn without_ocean(
@@ -118,16 +123,28 @@ fn without_ocean(
     world
 }
 
-/// All water is ice, which neither runs nor fills lakes. At the smallest ocean the setup
-/// panel offers, sediment has buried the sea after 200 Myr.
+/// All water is ice, which neither runs nor fills lakes, on young and on worn land.
 #[test]
 fn a_frozen_planet_without_an_ocean_is_not_flooded() {
     let default = WorldConfig::default().planet.solar_constant;
-    for (ocean_fraction, myr) in [(0.0, MYR), (0.05, 200.0)] {
-        let world = without_ocean(ocean_fraction, myr, default, 1.0);
-        let share = lake_share("frozen", &world);
-        assert!(share < 0.01, "ocean {ocean_fraction}: {share} under lakes");
+    for myr in [MYR, 200.0] {
+        let world = without_ocean(0.0, myr, default, 1.0);
+        let share = lake_share_without_ocean("frozen", &world);
+        assert!(share < 0.01, "{share} under lakes after {myr} Myr");
     }
+}
+
+/// The smallest ocean the setup panel offers spreads thinly over its sediment.
+#[test]
+fn the_smallest_ocean_stays_a_sea_and_does_not_flood_the_land() {
+    let world = finished(
+        &config("juniper", |c| c.planet.ocean_fraction = 0.05),
+        200.0,
+    );
+    let sea = sealevel::ocean_fraction(&world.elevation, &world.mesh.area);
+    assert!(sea > 0.0, "no sea");
+    let share = lake_share("smallest ocean", &world);
+    assert!(share < 0.01, "{share} under lakes");
 }
 
 #[test]
@@ -140,7 +157,7 @@ fn a_warm_planet_without_an_ocean_has_many_small_lakes() {
             let lakes = &world.hydro.as_ref().unwrap().lakes;
             assert!(lakes.len() > 100, "{name}: {} lakes", lakes.len());
             assert!(lakes.iter().any(|lake| lake.endorheic));
-            let share = lake_share(&name, &world);
+            let share = lake_share_without_ocean(&name, &world);
             assert!(share < most, "{name}: {share} under lakes");
         }
     }
