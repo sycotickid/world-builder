@@ -348,6 +348,7 @@ fn breaks_up(crust: u8, rifted: bool, thick: f32, above_sea: bool) -> bool {
     };
     thick < limit && (rifted || !above_sea)
 }
+
 /// Crust thicker than this (km) spreads under its own weight even while convergence goes
 /// on: the hot, weak lower crust of a doubled orogen flows out sideways (gravitational
 /// collapse, channel flow), so plateaus such as Tibet stall near 70 km.

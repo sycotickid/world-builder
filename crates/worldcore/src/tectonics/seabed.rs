@@ -360,7 +360,7 @@ mod tests {
 
     /// Continental and oceanic crust in turn: sediment lifts the surface differently on each.
     fn mixed_crust(cell: usize) -> u8 {
-        if cell % 2 == 0 {
+        if cell.is_multiple_of(2) {
             CrustType::Continental as u8
         } else {
             CrustType::Oceanic as u8
