@@ -1388,6 +1388,51 @@ mod tests {
         }
     }
 
+    /// Thick floor drains onto floor worn to its last crust, which rivers cannot lower.
+    #[test]
+    fn rivers_do_not_cut_below_worn_out_ground() {
+        let config = cfg();
+        let (mesh, mut start) = grown_with(&config);
+        start.sed.fill(0.0);
+        start.strata.fill(Column::default());
+        start.volc.fill(Volc::NONE);
+        start.water_volume *= 0.1;
+        for c in (0..mesh.len()).filter(|&c| !is_cont(start.crust[c])) {
+            let fresh = if c.is_multiple_of(4) { 12.0 } else { 0.0 };
+            start.thick[c] = UNERODED_CRUST_KM + fresh;
+        }
+        let params = SimParams {
+            dt: 50.0,
+            ..SimParams::from_config(&config)
+        };
+        let mut st = start.clone();
+        step(&mut st, &mesh, &params);
+
+        update_blanket(&mut start, &mesh, params.dt);
+        let time = start.time_myr + params.dt;
+        let height = equilibrium(&start, &mesh, params.g_rel as f32, time);
+        let sea_level = solve_sea_level(&height, &mesh.area, start.water_volume, start.sea_level);
+        let (receiver, _, _) = route(&mesh, &height, sea_level);
+        let stock: Vec<f32> = (0..mesh.len())
+            .map(|c| erodible(&start, c, params.units()))
+            .collect();
+        let k = diffusion_k(mesh.spacing, params.radius_km) * params.dt as f32;
+        let creep = hillslope(&mesh, &height, sea_level, k, &stock);
+        let dry = |c: usize| height[c] >= sea_level;
+        let (mut seen, mut deepest) = (0, f32::MIN);
+        for c in (0..mesh.len()).filter(|&c| !is_cont(start.crust[c]) && stock[c] > 0.0) {
+            let r = receiver[c] as usize;
+            let inland = dry(c) && mesh.neighbors(c).iter().all(|&j| dry(j as usize));
+            if inland && r != c && stock[r] <= 0.0 {
+                let cut = st.exhum[c] - start.exhum[c] - (-creep[c]).max(0.0);
+                deepest = deepest.max(cut - (height[c] - height[r]).max(0.0));
+                seen += 1;
+            }
+        }
+        assert!(seen > 100, "only {seen} cells");
+        assert!(deepest < 0.1, "cut {deepest} m below the worn ground");
+    }
+
     /// Waves cut and rivers fill to a level, which takes the same metres at any gravity.
     #[test]
     fn cutting_and_filling_to_a_level_take_the_same_metres_at_any_gravity() {

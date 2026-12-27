@@ -142,7 +142,7 @@ fn the_smallest_ocean_stays_a_sea_and_does_not_flood_the_land() {
         200.0,
     );
     let sea = sealevel::ocean_fraction(&world.elevation, &world.mesh.area);
-    assert!(sea > 0.0, "no sea");
+    assert!(sea > 0.1, "{sea} of the planet is sea");
     let share = lake_share("smallest ocean", &world);
     assert!(share < 0.01, "{share} under lakes");
 }
