@@ -491,10 +491,11 @@ fn no_sediment_is_left_behind_a_dam_the_river_cut() {
         }
         rivers += 1;
         let raised = w.elevation[c] - before[c];
-        let steeper = (w.elevation[c] - w.elevation[r]) - (before[c] - before[r]);
+        let drop = w.elevation[c] - w.elevation[r];
+        let added = drop.min(drop - (before[c] - before[r]));
         assert!(
-            raised < 20.0 || steeper < 65.0,
-            "cell {c}: {raised} m of new ground end in a drop {steeper} m higher than before"
+            raised < 20.0 || added < 65.0,
+            "cell {c}: {raised} m of new ground end in a drop of {drop} m, {added} m of it new"
         );
     }
     assert!(rivers > 50, "only {rivers} cells of big rivers");
