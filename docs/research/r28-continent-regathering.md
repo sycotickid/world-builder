@@ -391,28 +391,43 @@ At 400 Myr on 16 worlds (terraforge, alpha, kepler, beta, ochre101–112), terra
 **R7** on terraforge, alpha, kepler and beta, no hard failures: 0.871 at 400 Myr (earlier model 0.866) and 0.924 at 2000 Myr (0.827 with the earlier
 model, 0.887 before R28). The land share now varies more: kepler has 19–20 % of land.
 
-## 7. Tests that fail
+## 7. Tests: one changed, four that fail
 
 All on engine 0.16.19 with this branch. `seafloor_age` passes (mean 61.5 Myr, 99th percentile 232.8, limit 245), and so does `extreme_settings`.
 
-**`continent_shape` fails, and neither the test nor a limit was changed.** The largest landmass comes to hold 75 % of the crust 2.42 times per Gyr, limit 2.19. The test stops
-there; on terraforge the share of time would fail as well (48.5 %, limit 45 %). That is the old measure (§1), which joins continents over narrow necks.
+**`continent_shape` passes with a change the owner approved.** Its supercontinent part now uses the measure of §2 (`GatheringCycle`), and terraforge may be
+assembled for at most 30 % of the time instead of 45 %. All other limits, the seeds and the other checks are as before.
 
-| Eight test worlds, 3 Gyr | Old measure | New measure (§2) | Limit |
+- **The old measure** counts a supercontinent while the largest connected landmass holds 75 % of the continental crust, until it falls below 65 %. A neck one cell
+  wide is enough to connect, so loosely joined continents counted as assembled, and the test read high for worlds whose continents were spread out.
+- **The new measure** also asks that the parts are joined over at least about 500 km and that the crust is closely gathered.
+
+| Eight test worlds, 3 Gyr | Old measure | New measure | Limit |
 |---|---|---|---|
 | Assemblies per Gyr | **2.42** | 1.21 | 0.59–2.19 |
+| Completed spacings | 55 | 25 | ≥ 4 |
 | Spacings under 200 Myr | 2 of 55 | 3 of 25 | ≤ 20 % |
-| Time assembled, terraforge | **0.485** | 0.153 | < 0.45 |
+| Time assembled, terraforge | **0.485** | 0.153 | < 0.30 (was 0.45) |
 | Time assembled, all eight | 0.40–0.65 | 0.10–0.20 | (terraforge only) |
 | Longest, terraforge / all (Myr) | 360 / 610 | 170 / 220 | ≤ 600 (terraforge only) |
-| Lowest / mean fatness while dispersed, terraforge | 0.39 / 0.59 | same | > 0.30 / > 0.45 |
 
-Core share is 0.80 / 0.81 / 0.78 at 1 / 2 / 3 Gyr (limit 0.70).
+The checks that do not depend on the measure:
 
-Proposed, for the owner to decide: take the assemblies, spacings, tenures and share of time from `GatheringCycle`, and keep every limit, the seeds and the other
-checks. With that change the test passes.
+| | 1 Gyr | 2 Gyr | 3 Gyr | Limit |
+|---|---|---|---|---|
+| Core share, mean / lowest world | 0.802 / 0.759 | 0.814 / 0.757 | 0.784 / 0.722 | > 0.70 / ≥ 0.65 |
+| Thin strips, mean / highest world | 0.025 / 0.033 | 0.024 / 0.032 | 0.029 / 0.040 | < 0.042 / < 0.05 |
+| Largest change in continental area (of the globe) | 0.007 | 0.003 | 0.007 | < 0.02 |
 
-**Four `landforms` tests fail as well**, because their fixed worlds now have another plate history. They were not changed; the faults are handled in a separate change to master. 26 Draft worlds on each engine (R28 before the cap on the clock):
+Fatness while dispersed on terraforge is 0.39 at the lowest and 0.59 on average (limits 0.30 and 0.45). When continents count as dispersed is still decided by the old
+measure (`SupercontinentCycle`), so that this check stays as it was.
+
+**The changed test still catches worlds that do not gather.** With the overturn switched off, the eight worlds assemble 0.04 times per Gyr (one assembly after the start in 24 Gyr),
+and the test fails at the lower limit of 0.59. No spacing is completed either, where the test asks for four.
+
+Earth's own share by this measure is uncertain: 20 % of the last 1000 Myr in Merdith's reconstruction, about 60 % in Scotese's (§2). The limit of 30 % suits the first, not the second.
+
+**Four `landforms` tests fail**, because their fixed worlds now have another plate history. They were not changed; the faults are handled in a separate change to master. 26 Draft worlds on each engine (R28 before the cap on the clock):
 
 | Test | What it finds | Worlds that would fail, master | Now |
 |---|---|---|---|

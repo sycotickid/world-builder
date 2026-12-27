@@ -8,7 +8,9 @@
 //! (≈ 0.32 Ga), assembled ≈ 600–650 Myr apart and stayed whole for ≈ 100–250 Myr (Nance,
 //! Murphy & Santosh 2014; Mitchell et al. 2021); counting Nuna's long tenure, the continents
 //! spent roughly a quarter to two fifths of the last 2 Gyr assembled. A supercontinent holds
-//! about three quarters of the continental crust (Meert 2012).
+//! about three quarters of the continental crust (Meert 2012). Here it counts as assembled while
+//! that much is one body and closely gathered (`shape::GatheringCycle`), so continents strung
+//! together by narrow necks do not count.
 //!
 //! Compactness is the mean core and strip shares over eight seeds at each checked time, because
 //! one seed's late history is a single chaotic realization that small surface changes push either
@@ -21,7 +23,9 @@ use std::thread;
 
 use worldcore::config::WorldConfig;
 use worldcore::history::History;
-use worldcore::tectonics::shape::{self, CycleSummary, ShapeMetrics, SupercontinentCycle};
+use worldcore::tectonics::shape::{
+    self, CycleSummary, GatheringCycle, ShapeMetrics, SupercontinentCycle,
+};
 use worldcore::tectonics::sim::SimParams;
 
 #[test]
@@ -161,6 +165,7 @@ fn run_seed(seed: &'static str) -> SeedRun {
     let initial = shape::shape_metrics(&history.mesh, &state.crust);
     let mut checked = Vec::new();
     let mut cycle = SupercontinentCycle::default();
+    let mut gatherings = GatheringCycle::default();
     let mut time = 0.0;
     while time <= DURATION_MYR + 1e-9 {
         while state.time_myr + 1e-9 < time {
@@ -171,16 +176,38 @@ fn run_seed(seed: &'static str) -> SeedRun {
             .any(|&checked_time| (time - checked_time).abs() < 1e-9);
         let metrics = shape::shape_metrics(&history.mesh, &state.crust);
         cycle.record(state.time_myr, SAMPLE_MYR, &metrics);
+        gatherings.record(
+            state.time_myr,
+            SAMPLE_MYR,
+            &shape::gathering(&history.mesh, &state.crust),
+        );
         if is_checked {
             checked.push(metrics);
         }
         time += SAMPLE_MYR;
     }
+    let episodes = gatherings.episodes();
+    let starts: Vec<f64> = episodes.iter().map(|episode| episode.0).collect();
+    let tenures: Vec<f64> = episodes
+        .iter()
+        .map(|episode| episode.1 - episode.0)
+        .collect();
+    let min_spacing = starts
+        .windows(2)
+        .map(|pair| pair[1] - pair[0])
+        .fold(f64::INFINITY, f64::min);
     SeedRun {
         seed,
         initial,
         checked,
-        cycle: cycle.summary(),
+        cycle: CycleSummary {
+            assemblies: episodes.len(),
+            assembled_share: tenures.iter().sum::<f64>() / DURATION_MYR,
+            starts,
+            tenures,
+            min_spacing,
+            ..cycle.summary()
+        },
     }
 }
 
@@ -208,8 +235,9 @@ const THIN_MAX: f64 = 0.042;
 // ETOPO1 on the same Draft mesh scores 0.04–0.05 for contours from −200 to −2000 m; no single
 // world may be stringier than the top of Earth's range.
 const THIN_WORLD_MAX: f64 = 0.05;
-// Earth: ≈ 0.25–0.4 of the last 2 Gyr; one seed's 3 Gyr may run longer, but not most of it.
-const ASSEMBLED_SHARE_MAX: f64 = 0.45;
+// Earth by the same measure: 0.2 of the last 1 Gyr in the plate reconstruction of Merdith et al.
+// (2021), about 0.6 in Scotese's (2016).
+const ASSEMBLED_SHARE_MAX: f64 = 0.30;
 // Earth since 3.0 Ga: Nuna (≈ 1.75 Ga), Rodinia (≈ 1.0 Ga) and Pangaea (≈ 0.33 Ga) are agreed;
 // Kenorland/Superia (≈ 2.7–2.5 Ga) and Pannotia (≈ 0.6 Ga) are contested: 3–5 assemblies per
 // 3 Gyr, 1.0–1.67 per Gyr. Assemblies after the start (the initial continent is not one) are

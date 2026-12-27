@@ -22,11 +22,12 @@ Shelf sea in finished worlds at 2 Gyr 4.5 → 3.0 % (Earth 4.7). The second cold
 Before the merge: 27 of 32 (ochre101–132) and 30 of 32 (ochre133–164, first cold review), 14 % of the time. Trapped seas did not get fewer (1.1 → 1.5 million km²).
 Unused seeds for the next review: ochre205 and up, jade21 and up.
 
-**Five tests fail, and none was changed:**
-- `continent_shape`: the largest landmass comes to hold 75 % of the crust 2.42 times per Gyr, limit 2.19 (and for 48.5 % of the time on terraforge, limit 45 %). With the new measure it is 1.21 and 15 %. Moving the
-  test's cadence to `GatheringCycle`, with every limit kept, makes it pass (note §7). The owner decides.
-- Four `landforms` tests, whose fixed worlds changed: two need a megaflood and ridge-9 has none now; quartz has a filled pit 3.7 m above its way out (limit 1 m), thistle a river drop of 68.6 m (limit 65 m).
-  Master breaks the same limits about as often on other worlds (note §7). A separate change to master handles them.
+**`continent_shape` passes with a change the owner approved.** Its supercontinent part uses `GatheringCycle`, and the limit on terraforge's share of time assembled went from 45 to 30 %. Every other
+limit and the seeds stayed. The old measure counted loosely joined continents as assembled: 2.42 assemblies per Gyr (limit 2.19) and 48.5 % of the time. The new one gives 1.21 and 15.3 %.
+With the overturn off the test fails, at 0.04 assemblies per Gyr (limit 0.59). `SupercontinentCycle` stays: the test's fatness check and `examples/supercontinent_cycle.rs` use it.
+
+**Four `landforms` tests fail and were not changed.** Their fixed worlds changed: two need a megaflood and ridge-9 has none now; quartz has a filled pit 3.7 m above its way out (limit 1 m), thistle a river drop
+of 68.6 m (limit 65 m). Master breaks the same limits about as often on other worlds (note §7). A separate change to master handles them.
 
 `extreme_settings` passes. `seafloor_age` passes (99th percentile 232.8 Myr, limit 245).
 
