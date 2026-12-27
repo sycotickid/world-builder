@@ -331,8 +331,25 @@ fn tectonothermal_event(
         || erupted
 }
 
-/// Continental crust thinner than this (km) is over-thinned rift floor and becomes ocean.
+/// Continental crust thinner than this (km) breaks up into ocean floor ([`breaks_up`]).
 const OVER_THINNED_KM: f32 = 18.0;
+
+/// Whether continental crust `thick` km thick gives way to ocean floor: rifted crust by
+/// stretching, wherever it stands (Afar, volcanic margins), other crust once it has also
+/// sunk below the sea. Land that erosion has thinned has not been stretched and stays
+/// continental. Island-arc crust goes only below `ISLAND_ARC_KM`, so arcs keep maturing.
+/// `rifted` is whether the crust was a rift before it relaxed in this step, which includes
+/// crust that a back-arc has just stretched.
+#[inline]
+fn breaks_up(crust: u8, rifted: bool, thick: f32, above_sea: bool) -> bool {
+    let limit = if crust == CrustType::VolcanicArc as u8 {
+        ISLAND_ARC_KM
+    } else {
+        OVER_THINNED_KM
+    };
+    thick < limit && (rifted || !above_sea)
+}
+
 /// Crust thicker than this (km) spreads under its own weight even while convergence goes
 /// on: the hot, weak lower crust of a doubled orogen flows out sideways (gravitational
 /// collapse, channel flow), so plateaus such as Tibet stall near 70 km.
@@ -1707,14 +1724,9 @@ impl SimState {
                 {
                     self.crust[c] = CrustType::Continental as u8;
                 }
-                let drowns_below = if self.crust[c] == CrustType::VolcanicArc as u8 {
-                    ISLAND_ARC_KM
-                } else {
-                    OVER_THINNED_KM
-                };
-                if self.thick[c] < drowns_below {
-                    // Over-thinned rift floor becomes ocean; island-arc crust only once it
-                    // thins below `ISLAND_ARC_KM`, so arcs keep maturing.
+                let above_sea = self.surf[c] >= self.sea_level;
+                let rifted = ct == CrustType::Rift;
+                if breaks_up(self.crust[c], rifted, self.thick[c], above_sea) {
                     self.crust[c] = CrustType::Oceanic as u8;
                     self.age[c] = 0.0;
                 }
@@ -3561,7 +3573,7 @@ pub fn isostasy(crust: u8, thick: f32, age: f32, g_rel: f32) -> f32 {
     if is_cont(crust) {
         400.0 + (thick - CONT_THICKNESS) * lift
     } else {
-        -ocean_depth_gdh1(age) + (thick - OCEAN_THICKNESS).max(0.0) * lift
+        -ocean_depth_gdh1(age) + (thick - OCEAN_THICKNESS) * lift
     }
 }
 
@@ -4501,6 +4513,48 @@ mod tests {
         }
         st.resample();
         st
+    }
+
+    #[test]
+    fn thinned_ocean_crust_lies_deeper() {
+        let height =
+            |thick: f32, g_rel: f32| isostasy(CrustType::Oceanic as u8, thick, 80.0, g_rel);
+        for g_rel in [0.5, 1.0, 2.0] {
+            let drop = height(OCEAN_THICKNESS, g_rel) - height(1.0, g_rel);
+            let expected = (OCEAN_THICKNESS - 1.0) * 150.0 / g_rel;
+            assert!((drop - expected).abs() < 0.1, "{drop} m at {g_rel} g");
+        }
+    }
+
+    #[test]
+    fn only_rifted_or_drowned_crust_breaks_up_into_ocean_floor() {
+        let mesh = draft_mesh();
+        let params = params_with_step(2.0);
+        let cases = [
+            (CrustType::Continental, 2000.0, false),
+            (CrustType::Craton, 2000.0, false),
+            (CrustType::Orogen, 2000.0, false),
+            (CrustType::Continental, -500.0, true),
+            (CrustType::Rift, 2000.0, true),
+            (CrustType::Rift, -500.0, true),
+        ];
+        for (crust, height, breaks_up) in cases {
+            let mut st = drifting_continent(&mesh, 0.0);
+            st.plate.fill(0);
+            let inland: Vec<usize> = (0..mesh.len())
+                .filter(|&c| mesh.points[c][0] > 0.5)
+                .collect();
+            for &c in &inland {
+                st.crust[c] = crust as u8;
+                st.thick[c] = 10.0;
+                st.surf[c] = st.sea_level + height;
+            }
+            st.resample();
+            interact_for(&mesh, &mut st, &params, 2.0, |_| {});
+            let gone = inland.iter().filter(|&&c| !is_cont(st.crust[c])).count();
+            let expected = if breaks_up { inland.len() } else { 0 };
+            assert_eq!(gone, expected, "{crust:?} at {height} m");
+        }
     }
 
     #[test]

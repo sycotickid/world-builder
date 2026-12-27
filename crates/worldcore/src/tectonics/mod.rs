@@ -10,6 +10,7 @@
 pub mod carbon;
 pub mod init;
 pub mod ledger;
+mod seabed;
 pub mod secular;
 pub mod shape;
 pub mod sim;

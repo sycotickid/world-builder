@@ -35,6 +35,7 @@ mod tests;
 pub use rivers::{RiverLine, river_polylines};
 
 use crate::progress::{Ctx, StageResult};
+use crate::tectonics::surface::{level_for_volume, water_volume};
 use crate::world::World;
 
 pub const NO_FLOW: u32 = u32::MAX;
@@ -103,6 +104,17 @@ pub fn route(world: &mut World, ctx: &Ctx) -> StageResult<()> {
     run(world, ctx, false)
 }
 
+/// Moves the zero of `elevation` to the sea level that holds the water of the surface
+/// `before` erosion: sediment has taken room in the sea, and glaciers have made some.
+fn settle_sea(elevation: &mut [f32], before: &[f32], area: &[f64]) {
+    let water = water_volume(before, area, 0.0);
+    if water <= 0.0 || water_volume(elevation, area, 0.0) == water {
+        return;
+    }
+    let level = level_for_volume(elevation, area, water);
+    elevation.iter_mut().for_each(|e| *e -= level);
+}
+
 fn run(world: &mut World, ctx: &Ctx, erode: bool) -> StageResult<()> {
     ctx.report("hydrology", 0.0);
     let mesh = world.mesh.clone();
@@ -120,6 +132,7 @@ fn run(world: &mut World, ctx: &Ctx, erode: bool) -> StageResult<()> {
         let sediment = erosion::run(world, &mut h, &water0, &nd, ctx)?;
         ctx.check()?;
         world.elevation = h.iter().map(|&e| e as f32).collect();
+        settle_sea(&mut world.elevation, &ref_elev, &mesh.area);
         world.elevation_changed();
         sediment.iter().map(|&s| s as f32).collect()
     } else {
