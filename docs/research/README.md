@@ -499,7 +499,7 @@ fallback if R2, R3 and R6 do not stop shape drift. See crust-and-cratons.md F6.
 - **Basis:** Gurnis 1988; McNamara & Zhong 2005; Zhong et al. 2007; Copley et al. 2010; van Hinsbergen et al. 2012. See
   r28-continent-regathering.md.
 - **Improves:** *realism* of the supercontinent cycle. On 64 seeds used for nothing before, 61 worlds gather
-  again within 2 Gyr (none on master) and are gathered 14 % of the time. Continents are more compact and the oldest floor is younger.
+  again within 2 Gyr (none of 32 on master) and are gathered 14 % of the time. Continents are more compact and the oldest floor is younger.
 - **Costs:** plates move 16 % faster (3.69 cm/yr, Earth ≈ 4).
 - **Note:** earlier figures for assemblies in R24, R25 and R30 also counted continents strung together by narrow necks.
 - **Status:** `feature/r28-continent-regathering` (PR #24), version tag 0.16.18-r28.

@@ -21,11 +21,12 @@ before the runs is met.
 The first cold review ran ochre133–164 against master: 32 of 32 gather again (0 on master), 14.4 % of the time gathered, core share 0.733 → 0.797, floor age 235 → 222 Myr,
 speed 3.19 → 3.67 cm/yr. Trapped seas do not get fewer (1.1 → 1.5 million km²). Unused seeds for the next review: ochre165 and up.
 
-**Two tests fail, and neither was changed:**
+**One test fails, and it was not changed:**
 - `continent_shape`: on terraforge the largest landmass holds 75 % of the crust for 47.5 % of the time, limit 45 %. With the new measure it is 14 %. Moving the
   test's cadence to `GatheringCycle`, with every limit kept, makes it pass (note §7). The owner decides.
-- `extreme_settings::the_smallest_planet_takes_the_longest_steps`: 48 km of sediment on one cell, limit 40 km. This is the known sediment-heap fault: master
-  breaks the limit on 12 of 12 seeds within 200 Myr. The change to `tectonics/surface.rs` is meant to fix it.
+
+`extreme_settings::the_smallest_planet_takes_the_longest_steps` failed before the crust was resampled every 10 Myr (48 km of sediment on one cell, limit 40 km) and passes now.
+The sediment-heap fault behind it remains and has its own change to `tectonics/surface.rs`.
 
 `seafloor_age` passes (99th percentile 220.5 Myr, limit 245).
 
@@ -35,10 +36,11 @@ narrow necks (note §1).
 ## Weak points
 - The flow is imposed, not a result of the simulated slabs. Its speed and the clustering limit are tuned; repulsion weight 2, growth 100 Myr, fading 300 Myr and
   welding after 70 Myr are modeling choices.
-- The simulation's supercontinent state holds 51 % of the time, the measure 14 % (note §5.2 for why that fits Earth).
+- The simulation's supercontinent state holds 51 % of the time, the measure 14 % (note §5.2). A clustering limit of 0.70 instead of 0.55 gathers
+  them for 37 % of the time and nearer to Earth in clustering, but twice as often. Not adopted; for the owner to decide.
 - Few gatherings in a cool mantle (heat 0.5: 1 of 4 worlds, 0.3 % of the time) and on a large planet (1.5 Earth radii: 1 of 4, 1.9 %).
 - Every resampling rounds motion to whole cells, also the ones forced by plate events. Plates under about 1 cm/yr still lose motion (note §8).
-- At 1 Myr steps the clustering is a little lower (0.030 ± 0.013 over 16 worlds; the eight test worlds alone missed the limit set before).
+- Results at 1 Myr steps now match the default step (32 worlds, note §6). At 5 and 10 Myr steps gathering matches too, but the mean floor age is 3 and 10 Myr higher.
 - Trenches still ring half of every coast (R25 follow-up).
 - Land share varies more between finished worlds: 19–30 % against 22–29 %, same mean (note §6).
 
@@ -58,8 +60,7 @@ narrow necks (note §1).
   `gatherings_need_both_measures_and_join_across_short_gaps`, `a_gathering_starts_at_three_quarters_and_ends_under_two_thirds`,
   `a_broad_ring_counts_as_gathered_but_shows_the_sea_it_encloses`
 
-18 deliberate changes to the code were tried. 15 were caught at once, the other three (collision resistance, ridge push on continents, width of the stripped rim)
-after adding or sharpening a test.
+Of the author's 18 deliberate changes to the code, three passed at first; of the reviewer's ten, seven. Tests now catch all of them.
 
 ## Order
 R28, then the points "To resolve after R28" in the R25 handoff, then R9.

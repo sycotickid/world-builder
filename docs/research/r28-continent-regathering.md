@@ -129,9 +129,23 @@ The same limits applied to the plate reconstructions:
 | Earth, 0–410 Ma, five reconstructions | 64–86 | about 50; Scotese 68 |
 | Earth, 0–1000 Ma, Merdith / Scotese | 47–53 / 81–82 | 20 / about 60 |
 
-On Earth the state holds for most of the time from about 350 to 60 Ma, before, during and well after Pangaea (320–160 Ma). A limit at the
-measure's own 0.70 would switch the overturn off only once the continents are fully gathered and back on as soon as they loosen, which leaves the mantle no memory
-of a supercontinent that is breaking up. So the loose limit is the more realistic one, and it stays.
+On Earth the state holds for most of the time from about 350 to 60 Ma, before, during and well after Pangaea (320–160 Ma). By that comparison the limit of 0.55 is
+not too loose.
+
+The outcome speaks partly for a stricter limit. A trial at the measure's 0.70 (16 worlds, ochre101–116, 2 Gyr; not adopted):
+
+| | 0.55 (used) | 0.70 | Earth |
+|---|---|---|---|
+| Simulation's state (% of time) | 49 | 43 | 47–86 |
+| Time gathered (%) | 12.4 | 37.0 ± 2.3 | 20–68 |
+| Clustering | 0.581 | 0.664 ± 0.008 | 0.66–0.69 |
+| Mean length of a gathering (Myr) | 120 | 160 | 100–250 |
+| New gatherings per Gyr | 1.0 | 2.2 | ≈ 1.6 |
+| 99th-percentile seafloor age (Myr) | 223 | 227 ± 3 | ≈ 180 |
+| Median plate speed (cm/yr) | 3.73 | 3.78 ± 0.05 | ≈ 4 |
+
+At 0.70 the flow lasts until the continents have closed up, so they gather more tightly, for longer and more often. The first three move to Earth's values, the number of gatherings
+goes past it. A limit in between may fit best. Changing it means a new choice and a new confirmation, so it is left for the owner to decide.
 
 ### 5.3 Relation to the R19 design
 
@@ -188,18 +202,36 @@ Cycle on ochre101–132:
 
 ### Step length
 
-Two continents weld after exactly 70 Myr at steps of 1, 2, 5 and 10 Myr (unit test). Whole worlds, ochre1–8:
+**Slow crust stood still at short steps. This is fixed.** The crust was resampled onto the mesh every 5 steps, and each resampling rounds the motion since the last one to
+whole cells of 112 km. A plate that moved less than half a cell did not move its crust at all. Distance covered by the crust against the plate's own
+motion, over 200 Myr on the Draft mesh:
 
-| Step (Myr) | Clustering | Time gathered (%) | Gather again | Welds per world | p99 floor age (Myr) |
-|---|---|---|---|---|---|
-| 1 | **0.554 ± 0.010** | 11.6 ± 3.0 | 7 of 8 | 52.5 | 222 |
-| 2 (default) | 0.594 | 16.4 | 8 of 8 | 46.3 | 222 |
-| 5 | 0.604 ± 0.008 | 14.5 ± 2.4 | 7 of 8 | 45.4 | 225 |
-| 10 | 0.587 ± 0.009 | 15.3 ± 3.2 | 8 of 8 | 42.4 | 242 |
+| Time between resamplings | 1 cm/yr | 1.5 | 2 | 3 |
+|---|---|---|---|---|
+| 2.5 Myr (0.5 Myr steps before) | 0 | 0 | 0 | 0.46 |
+| 5 Myr (1 Myr steps before) | 0 | 0.63 | 1.22 | 1.01 |
+| 10 Myr (2 Myr steps; now every step up to 10 Myr) | 1.21 | 1.01 | 1.00 | 1.08 |
 
-**One miss:** every difference had to stay within 3 standard errors, and clustering at 1 Myr steps is 4 below. With eight more worlds it is 0.030 ± 0.013
-lower, with 13 % more welds. The earlier model had a similar offset at 1 Myr, so the new welding rule is probably not the cause. Mean floor age
-rises with the step (55 to 73 Myr).
+Resampling, and the check for small shards, now run every 10 Myr. At the default step that is the same thing: a 2 Gyr world is identical byte for byte. Nothing was tuned.
+
+Whole worlds at 1 Myr steps, difference from the same seeds at 2 Myr steps:
+
+| | Before the fix (ochre101–132) | After the fix (ochre133–164) |
+|---|---|---|
+| Time gathered (%) | +0.7 ± 2.4 | +2.7 ± 2.5 |
+| Worlds that gather again | 29 of 32 (29 at 2 Myr) | 30 of 32 (32 at 2 Myr) |
+| Clustering | **−0.027 ± 0.006** | −0.004 ± 0.008 |
+| Body share | **+0.031 ± 0.008** | +0.013 ± 0.007 |
+| Core share | **−0.012 ± 0.002** | +0.007 ± 0.002 |
+| Mean seafloor age (Myr) | **−4.7 ± 0.6** | −0.5 ± 0.6 |
+| Welds per world | **54.0 against 47.5** | 48.5 against 49.6 |
+
+An earlier check on four worlds found half as much gathering at 1 Myr steps. That was chance: 32 worlds show no difference in the time gathered. The smaller
+offsets were real and are gone, except 0.007 in core share. The 2 Myr runs of ochre133–164 are the reviewer's, measured with their own tool. On ochre101–116, run all three ways, the fix takes the
+same offsets away.
+
+Longer steps after the fix (ochre101–116): clustering +0.012 ± 0.012 at 5 Myr and +0.018 ± 0.013 at 10 Myr, time gathered +2.9 ± 3.2 and +1.7 ± 3.4 %. **The seafloor still gets older with the
+step:** mean age +3.0 ± 0.6 and +9.9 ± 1.0 Myr, 99th percentile +2 ± 3 and +22 ± 3 Myr. Two continents weld after exactly 70 Myr at steps of 1, 2, 5 and 10 Myr (unit test).
 
 ### Finished worlds (Standard)
 
@@ -235,16 +267,20 @@ Core share is 0.81 / 0.78 / 0.78 at 1 / 2 / 3 Gyr (limit 0.70).
 Proposed, for the owner to decide: take the assemblies, spacings, tenures and share of time from `GatheringCycle`, and keep every limit, the seeds and the other
 checks. With that change the test passes.
 
-**`extreme_settings` fails one check too:** `the_smallest_planet_takes_the_longest_steps` (0.3 Earth radii, 10 Myr steps, 60 Myr) finds 48 km of sediment on one cell, limit 40 km. This
-is the known fault that drops leftover sediment on one cell, which has its own change. Master breaks the same limit on all 12 seeds tried
-within 200 Myr, and passes the test because it stops at 60 Myr. R28 makes these piles about twice as thick there (median of the 12 worst 98 → 195 km). At default settings
-the thickest sediment is the same (13–15 km before, 13–18 km now, 10 worlds).
+**`extreme_settings` passes again.** `the_smallest_planet_takes_the_longest_steps` (0.3 Earth radii, 10 Myr steps, 60 Myr) had found 48 km of sediment on one cell, limit 40 km. Since
+the crust is resampled every 10 Myr (§6), it stays below the limit. The fault behind it, leftover sediment dropped on one cell, is still there and has its own change:
+master breaks the limit on all 12 seeds tried within 200 Myr, and passes the test because it stops at 60 Myr. Whether R28 still makes these piles thicker was not measured again after the fix.
 
 ## 8. Open
 
 - **Continents are still less clustered than Earth's** over the last 540 Myr (0.59 against 0.66–0.69).
 - **Trenches still ring half of every coast.** On Earth it is 14–19 %. This belongs to the R25 follow-up.
-- **The overturn's speed is tuned**, and one convection field is still written as separate terms (upwelling, dispersal flow, overturn).
+- **The flow is imposed and its speed is tuned** (§5.1), and one convection field is still written as separate terms (upwelling, dispersal flow, overturn).
+- **Few gatherings away from Earth's settings.** Four worlds each, 2 Gyr: at mantle heat 0.5, 1 of 4 gathers again, for 0.3 % of the time; at 1.5 Earth radii 1 of 4, for
+  1.9 %. Plates then turn half or two thirds as fast through the same angle, which would lengthen the cycle; this explanation was not tested. Heat 2 and 0.5 Earth radii gather
+  in 4 of 4, for 20 and 22 %.
+- **Resampling still rounds motion.** Plate events force a resampling too, on average one every 6.6 Myr altogether, and about a sixth of the time falls in intervals under 5 Myr, in which plates under about 1 cm/yr
+  stand still. Carrying each plate's rounding error into the next interval would end this. It changes every default world, so it needs its own change.
 - **A plate that splits during a collision** starts a new clock on the half that gets the new number.
 - **Trench length in the slab record** is the square root of the cell's area. No test tells that from the mean cell spacing.
 
