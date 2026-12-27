@@ -439,9 +439,8 @@ fn finished_rivers_and_lakes_agree_with_the_ground() {
     }
 }
 
-#[test]
-fn rivers_cut_moraines_that_rose_out_of_the_sea() {
-    let w = base();
+/// Checks every big river that crosses a moraine on former sea floor; returns how many.
+fn check_rivers_cut_risen_moraines(seed: &str, w: &World) -> usize {
     let mut s = Sculpt::new(w, w.elevation.clone(), w.hydro.clone());
     let mut t = Trace::new(s.n());
     ice::run(&mut s, &mut t);
@@ -456,10 +455,24 @@ fn rivers_cut_moraines_that_rose_out_of_the_sea() {
         };
         if s.q(c) >= 1000.0 {
             let water = s.water_surface(r).max(edit::LAND_FLOOR);
-            assert!(s.e[c] >= edit::LAND_FLOOR, "cell {c} became sea");
-            assert!(s.e[c] - water < rivers::MIN_CUT, "cell {c} still dammed");
+            assert!(s.e[c] >= edit::LAND_FLOOR, "{seed}: cell {c} became sea");
+            assert!(
+                s.e[c] - water < rivers::MIN_CUT,
+                "{seed}: cell {c} still dammed"
+            );
             mouths += 1;
         }
+    }
+    mouths
+}
+
+/// Not every world has such a river, and which ones do changes with the plate history.
+#[test]
+fn rivers_cut_moraines_that_rose_out_of_the_sea() {
+    let mut mouths = check_rivers_cut_risen_moraines("ridge-9", base());
+    for seed in ["dr-26", "thistle"] {
+        let w = to_epoch(&cfg(seed, Quality::Draft));
+        mouths += check_rivers_cut_risen_moraines(seed, &w);
     }
     assert!(mouths > 0, "no big river crosses a moraine from the sea");
 }
