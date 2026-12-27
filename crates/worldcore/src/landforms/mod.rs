@@ -413,7 +413,7 @@ pub(crate) struct Trace {
     pub outwash: Vec<f32>,
     /// Ground or sea floor (m) under the glacial deposits; the sky where there was no ice age.
     pub preglacial_bed: Vec<f32>,
-    /// Depth (m) of the river cuts through glacial deposits and what lies on them.
+    /// Depth (m) of the river cuts through glacial deposits and river sediment.
     pub cut_dam: Vec<f32>,
     /// Megaflood erosion (m) and flood paths.
     pub flood: Vec<f32>,
@@ -426,6 +426,8 @@ pub(crate) struct Trace {
     /// Fluvial deposits on land (m) and delta deposits in the sea (m).
     pub fluvial_dep: Vec<f32>,
     pub delta_dep: Vec<f32>,
+    /// Slope on which each river cell carries its whole load on.
+    pub graded_slope: Vec<f32>,
     /// River load handed to the littoral drift at a coastal sea cell (m³/yr).
     pub river_to_coast: Vec<f32>,
     /// Coastal sea cells: significant wave height (m), direction (unit), onshore power.
@@ -466,6 +468,7 @@ impl Trace {
             lowstand: vec![0.0; n],
             fluvial_dep: vec![0.0; n],
             delta_dep: vec![0.0; n],
+            graded_slope: vec![0.0; n],
             river_to_coast: vec![0.0; n],
             wave: vec![0.0; n],
             wave_dir: vec![[0.0; 3]; n],

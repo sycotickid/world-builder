@@ -37,6 +37,8 @@ const K_C: f64 = 1.0e8;
 /// Late-Quaternary deposition window (yr) and Holocene delta-building window (yr).
 const T_DEP: f64 = 15_000.0;
 const T_HOL: f64 = 7_000.0;
+/// Time steps (of 1,000 years) of the deposition window.
+const DEP_STEPS: u32 = 15;
 /// Deposit caps (m).
 const DEP_MAX: f32 = 60.0;
 /// Delta front: sea cells shallower than this can be built up to land.
@@ -251,10 +253,17 @@ pub(super) fn settle(s: &mut Sculpt<'_>, t: &mut Trace, ctx: &Ctx) -> StageResul
     Ok(())
 }
 
+/// Rise (m) from `r` to `c` on which the river carries its whole load on.
+fn graded_rise(s: &Sculpt<'_>, t: &Trace, c: usize, r: usize) -> f32 {
+    t.graded_slope[c] * (s.dist_km(c, r) * 1000.0) as f32
+}
+
 /// Postglacial cuts through glacial deposits. A river cuts back through a dam at the
 /// celerity of soft sediment and leaves the old bed behind it. Dams it did not get through
-/// since the ice left hold lakes. The valley is narrower than a cell: the moraine or plain
-/// on its sides stays in the record. Returns whether any river cut down.
+/// since the ice left hold lakes. River sediment above such a cut, or on a river that has found
+/// a lower way since, is cut down to the slope on which the river carries its load on. The valley
+/// is narrower than a cell: the moraine or plain on its sides stays in the record. Returns
+/// whether any river cut down.
 pub(super) fn cut_dams(s: &mut Sculpt<'_>, t: &mut Trace) -> bool {
     let Some(ep) = s.w.epoch.as_ref().filter(|_| s.hy.is_some()) else {
         return false;
@@ -264,12 +273,17 @@ pub(super) fn cut_dams(s: &mut Sculpt<'_>, t: &mut Trace) -> bool {
     for c in downstream_order(s) {
         let c = c as usize;
         let Some(r) = s.rcv(c) else { continue };
-        if s.lake(c) != 0 || t.moraine[c] + t.outwash[c] <= 0.0 {
+        let laid = t.moraine[c] + t.outwash[c];
+        if s.lake(c) != 0 || laid + t.fluvial_dep[c] <= 0.0 {
             continue;
         }
-        let glacial = t.moraine[c] + t.outwash[c] - t.cut_dam[c];
-        let old_bed = t.preglacial_bed[c].max(s.e[c] - glacial - t.fluvial_dep[c]);
-        let bed = old_bed.max(s.water_surface(r)).max(LAND_FLOOR);
+        let under_deposits = s.e[c] - (laid - t.cut_dam[c]) - t.fluvial_dep[c];
+        let below = s.water_surface(r).max(LAND_FLOOR);
+        let bed = if laid > 0.0 {
+            t.preglacial_bed[c].max(under_deposits).max(below)
+        } else {
+            under_deposits.max(below + graded_rise(s, t, c, r))
+        };
         let cut = s.e[c] - bed;
         let years = DAM_WIDTH_M / (K_SOFT * math::sqrt(area_of(s.q(c))));
         if cut < MIN_CUT || years > ice_free(c) {
@@ -287,6 +301,86 @@ fn wave_at(t: &Trace, c: usize) -> f32 {
     t.wave.get(c).copied().unwrap_or(0.0)
 }
 
+/// One time step of the sediment budget: routes the supply `qs` (m³/yr) downstream and raises
+/// river beds (`dep`, m) where the load exceeds what the river can carry. Adds what reaches
+/// the sea to `sea_load` at the river mouths.
+fn lay_down(
+    s: &mut Sculpt<'_>,
+    t: &mut Trace,
+    order: &[u32],
+    mut qs: Vec<f64>,
+    dep: &mut [f32],
+    sea_load: &mut [f64],
+) {
+    let step = T_DEP / f64::from(DEP_STEPS);
+    let least = 0.05 / DEP_STEPS as f32;
+    for &c in order {
+        let c = c as usize;
+        if s.e[c] < 0.0 || s.lake(c) != 0 {
+            continue;
+        }
+        let Some(r) = s.rcv(c) else { continue };
+        if s.e[r] < 0.0 {
+            sea_load[c] += qs[c];
+            continue;
+        }
+        if s.lake(r) != 0 {
+            continue; // trapped in the lake
+        }
+        let dx = s.dist_km(c, r) * 1000.0;
+        let slope = f64::from((s.e[c] - s.e[r]).max(0.0)) / dx;
+        let cap = K_C * f64::from(s.q(c)) * slope;
+        let mut load = qs[c];
+        t.graded_slope[c] = (load / (K_C * f64::from(s.q(c).max(0.01)))) as f32;
+        // Under an ice sheet the river lays nothing down.
+        if load > cap && s.order(c) >= 1 && !ice_now(s, c) {
+            let area = s.w.cell_area_km2(c) * 1e6;
+            // Deposit no higher than the lowest donor (no damming).
+            let donor_min = s
+                .donors_of(c)
+                .iter()
+                .map(|&d| d as usize)
+                .filter(|&d| s.e[d] >= 0.0)
+                .map(|d| s.e[d])
+                .fold(f32::INFINITY, f32::min);
+            let room = (donor_min - 0.5 - s.e[c]).min(DEP_MAX - dep[c]).max(0.0);
+            let th = ((0.5 * (load - cap) * step / area) as f32).min(room);
+            if th > least {
+                let v = s.e[c] + th;
+                s.raise(c, v);
+                let got = s.e[c] - (v - th);
+                dep[c] += got;
+                load -= f64::from(got) * area / step;
+                // Overbank: low lateral cells of big rivers share the aggradation.
+                if s.q(c) >= 300.0 {
+                    for &j in s.mesh.neighbors(c) {
+                        let j = j as usize;
+                        let taken = s.order(j) > 0 || s.lake(j) != 0 || ice_now(s, j);
+                        if j == r || taken || s.e[j] < 0.0 {
+                            continue;
+                        }
+                        if s.e[j] > s.e[c] + 30.0 || s.rcv(j) != Some(c) {
+                            continue;
+                        }
+                        let dm = s
+                            .donors_of(j)
+                            .iter()
+                            .map(|&d| s.e[d as usize])
+                            .fold(f32::INFINITY, f32::min);
+                        let add = (0.5 * got).min((dm - s.e[j] - 0.5).max(0.0));
+                        if add > least {
+                            let v = s.e[j] + add;
+                            s.raise(j, v);
+                            dep[j] += add;
+                        }
+                    }
+                }
+            }
+        }
+        qs[r] += load.max(0.0);
+    }
+}
+
 /// Sediment budget: fans, floodplains and deltas (step 3).
 pub(super) fn sediment(s: &mut Sculpt<'_>, t: &mut Trace) {
     if s.hy.is_none() {
@@ -297,6 +391,7 @@ pub(super) fn sediment(s: &mut Sculpt<'_>, t: &mut Trace) {
     let mut order = downstream_order(s);
     order.reverse(); // upstream first
     let runoff = |c: usize| s.hy.as_ref().map_or(300.0, |h| h.runoff_mm[c]);
+    // Sediment supply (m³/yr) of each cell.
     let mut qs = vec![0.0f64; n];
     for c in 0..n {
         if s.e[c] < 0.0 || s.lake(c) != 0 {
@@ -313,73 +408,20 @@ pub(super) fn sediment(s: &mut Sculpt<'_>, t: &mut Trace) {
             + f64::from(t.incision[c]) * area / T_KNICK
             + f64::from(t.glacial_ero[c]) * area / 2.0e6;
     }
+    // Ground rises in small steps, so that reaches fill up together and no cell overshoots.
     let mut dep = vec![0.0f32; n];
-    let mut to_sea: Vec<(usize, usize, f64)> = Vec::new();
-    for &c in &order {
-        let c = c as usize;
-        if s.e[c] < 0.0 || s.lake(c) != 0 {
-            continue;
-        }
-        let Some(r) = s.rcv(c) else { continue };
-        if s.e[r] < 0.0 {
-            to_sea.push((c, r, qs[c]));
-            continue;
-        }
-        if s.lake(r) != 0 {
-            continue; // trapped in the lake
-        }
-        let dx = s.dist_km(c, r) * 1000.0;
-        let slope = f64::from((s.e[c] - s.e[r]).max(0.0)) / dx;
-        let cap = K_C * f64::from(s.q(c)) * slope;
-        let mut load = qs[c];
-        if load > cap && s.order(c) >= 1 {
-            let area = s.w.cell_area_km2(c) * 1e6;
-            // Deposit no higher than the lowest donor (no damming).
-            let donor_min = s
-                .donors_of(c)
-                .iter()
-                .map(|&d| d as usize)
-                .filter(|&d| s.e[d] >= 0.0)
-                .map(|d| s.e[d])
-                .fold(f32::INFINITY, f32::min);
-            let room = (donor_min - s.e[c] - 0.5).clamp(0.0, DEP_MAX - dep[c]);
-            let th = ((0.5 * (load - cap) * T_DEP / area) as f32).min(room);
-            if th > 0.05 {
-                let v = s.e[c] + th;
-                s.raise(c, v);
-                let got = s.e[c] - (v - th);
-                dep[c] += got;
-                load -= f64::from(got) * area / T_DEP;
-                // Overbank: low lateral cells of big rivers share the aggradation.
-                if s.q(c) >= 300.0 {
-                    for &j in s.mesh.neighbors(c) {
-                        let j = j as usize;
-                        if j == r || s.order(j) > 0 || s.e[j] < 0.0 || s.lake(j) != 0 {
-                            continue;
-                        }
-                        if s.e[j] > s.e[c] + 30.0 || s.rcv(j) != Some(c) {
-                            continue;
-                        }
-                        let dm = s
-                            .donors_of(j)
-                            .iter()
-                            .map(|&d| s.e[d as usize])
-                            .fold(f32::INFINITY, f32::min);
-                        let add = (0.5 * got).min((dm - s.e[j] - 0.5).max(0.0));
-                        if add > 0.05 {
-                            let v = s.e[j] + add;
-                            s.raise(j, v);
-                            dep[j] += add;
-                        }
-                    }
-                }
-            }
-        }
-        qs[r] += load.max(0.0);
+    let mut sea_load = vec![0.0f64; n];
+    for _ in 0..DEP_STEPS {
+        lay_down(s, t, &order, qs.clone(), &mut dep, &mut sea_load);
     }
     for c in 0..n {
         t.fluvial_dep[c] += dep[c];
     }
+    let mut to_sea: Vec<(usize, usize, f64)> = (0..n)
+        .filter(|&c| s.e[c] >= 0.0 && s.lake(c) == 0)
+        .filter_map(|c| s.rcv(c).filter(|&r| s.e[r] < 0.0).map(|r| (c, r)))
+        .map(|(c, r)| (c, r, sea_load[c] / f64::from(DEP_STEPS)))
+        .collect();
     // Deltas: the Holocene load builds land into shallow water where it outpaces waves.
     to_sea.sort_by(|a, b| b.2.total_cmp(&a.2).then(a.0.cmp(&b.0)));
     for (m, sea, load) in to_sea {

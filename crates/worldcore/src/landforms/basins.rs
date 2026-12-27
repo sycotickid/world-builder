@@ -179,6 +179,8 @@ pub fn priority_flood(
 
 /// Minimum depth (m) of a closed basin kept as a lake; shallower basins are filled.
 const MIN_LAKE_DEPTH: f32 = 12.0;
+/// Rise (m) from cell to cell that lets filled ground drain.
+const SPILL_STEP: f32 = 1e-3;
 /// Fill tolerance (m): basins shallower than this are flats, not depressions.
 const FLAT: f32 = 0.5;
 
@@ -197,7 +199,8 @@ pub struct Depressions {
 
 /// Resolves the closed depressions the processes made on old land. Basins where
 /// `keep(cells, depth)` holds, and basins that back up into an existing lake, stay open
-/// for the lakes the re-routing puts there; the rest are filled to the spill surface.
+/// for the lakes the re-routing puts there; the rest are filled until they drain over ground
+/// the processes left alone.
 pub fn resolve(s: &mut Sculpt<'_>, keep: impl Fn(&Sculpt<'_>, &[u32], f32) -> bool) -> Depressions {
     let Some(h) = s.hy.as_ref() else {
         return Depressions {
@@ -230,7 +233,7 @@ pub fn resolve(s: &mut Sculpt<'_>, keep: impl Fn(&Sculpt<'_>, &[u32], f32) -> bo
                 mesh,
                 &surf,
                 |c| (e[c] < 0.0 || endo(c) || !old[c]).then_some(surf[c]),
-                1e-3,
+                SPILL_STEP,
             )
         },
         || {
@@ -238,7 +241,7 @@ pub fn resolve(s: &mut Sculpt<'_>, keep: impl Fn(&Sculpt<'_>, &[u32], f32) -> bo
                 mesh,
                 &surf0,
                 |c| (e0[c] < 0.0 || endo(c) || !old[c]).then_some(surf0[c]),
-                1e-3,
+                SPILL_STEP,
             )
             .filled
         },
@@ -280,7 +283,7 @@ pub fn resolve(s: &mut Sculpt<'_>, keep: impl Fn(&Sculpt<'_>, &[u32], f32) -> bo
         }
     }
 
-    // Fill the other depressions to the spill surface. Each cell takes the spill outlet of
+    // Fill the other depressions until they drain. Each cell takes the spill outlet of
     // its flood parent (popped earlier), ending at the first cell outside.
     let mut spill_outlet = vec![NO_FLOW; n];
     let mut fills = Vec::new();
@@ -295,8 +298,14 @@ pub fn resolve(s: &mut Sculpt<'_>, keep: impl Fn(&Sculpt<'_>, &[u32], f32) -> bo
         } else {
             parent
         };
-        if !open[c] && fl.filled[c] > s.e[c] {
-            s.raise(c, fl.filled[c]);
+        if open[c] {
+            continue;
+        }
+        // The way out may lie in a hollow older than the stage, which stays below its spill.
+        let way_out = parent as usize;
+        let level = s.e[way_out].max(surf[way_out]) + SPILL_STEP;
+        if level > s.e[c] {
+            s.raise(c, level);
             fills.push(BasinFill {
                 cell: c as u32,
                 spill_outlet: spill_outlet[c],
