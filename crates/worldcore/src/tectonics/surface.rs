@@ -82,7 +82,7 @@ const BURIAL_MYR: f64 = 150.0;
 /// Mass of buried, compacted sediment per unit volume relative to crustal rock
 /// (≈ 2500 / 2800 kg/m³): a metre of it becomes this many metres of crust.
 const BURIED_ROCK: f32 = 0.893;
-/// Crust (km of load) that rivers and waves leave: they cannot dig up the mantle.
+/// Crust (km of load) that erosion leaves: it cannot dig up the mantle.
 const UNERODED_CRUST_KM: f32 = 1.0;
 /// Graded slope of an alluvial plain (m/m): rivers aggrade no higher above their outlet.
 const GRADE: f64 = 0.0002;
@@ -581,6 +581,11 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
         }
     }
 
+    // Hillslope diffusion between land parcels (symmetric, mass-conserving).
+    let kd = diffusion_k(mesh.spacing, p.radius_km) * dt as f32;
+    let stock: Vec<f32> = (0..n).map(|c| erodible(st, c, units)).collect();
+    let diff = hillslope(mesh, &h, sl, kd, |c| stock[c] <= 0.0);
+
     // Implicit stream power, receivers first.
     let in_dep = |c: usize| fill[c] > h[c] + 0.5;
     let mut hn = h.clone();
@@ -606,12 +611,8 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
         let d = f64::from(h[c] - base);
         let dn = (math::sqrt(1.0 + 4.0 * gq * d) - 1.0) / (2.0 * gq);
         hn[c] = base + dn as f32;
-        erosion[c] = (h[c] - hn[c]).min(erodible(st, c, units));
+        erosion[c] = (h[c] - hn[c]).min((stock[c] + diff[c].min(0.0)).max(0.0));
     }
-
-    // Hillslope diffusion between land parcels (symmetric, mass-conserving).
-    let kd = diffusion_k(mesh.spacing, p.radius_km) * dt as f32;
-    let diff = hillslope(mesh, &h, sl, kd);
 
     // True metres of the column removed and deposited per parcel.
     let mut removed = vec![0.0f32; n];
@@ -646,7 +647,7 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
         let lower = ((WAVE * k * dt).min(0.5) * f64::from(h[c] - sl)) as f32;
         let sed_left = (st.sed[c] - removed[c]).max(0.0);
         let pile = st.volc.get(c).map_or(0.0, |v| v.pile);
-        let left = (erodible(st, c, units) - removed[c]).max(0.0);
+        let left = (stock[c] - removed[c]).max(0.0);
         let cut = cut_to_lower(lower, sed_left, pile, st.crust[c], units).min(left);
         if cut > 0.0 {
             removed[c] += cut;
@@ -822,7 +823,7 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
     st.sea_level = sl;
 }
 
-/// Metres of the column that rivers and waves can still remove.
+/// Metres of the column that erosion can still remove.
 fn erodible(st: &SimState, c: usize, units: Units) -> f32 {
     let pile = st.volc.get(c).map_or(0.0, |v| v.pile);
     let rock = (st.thick[c] - UNERODED_CRUST_KM).max(0.0) * 1000.0 / units.load(1.0);
@@ -885,8 +886,15 @@ pub fn diffusion_k(spacing: f64, radius_km: f64) -> f32 {
 /// share of each neighbour difference that moves. Water cells take no part. One pass moves
 /// at most the whole difference to the neighbours' mean only while `k` times the neighbour
 /// count stays below 1. Where the cells are small (small planets) or the steps long, more
-/// passes keep it so: a single pass would overshoot and grow into a sawtooth.
-fn hillslope(mesh: &SphereMesh, h: &[f32], sl: f32, k: f32) -> Vec<f32> {
+/// passes keep it so: a single pass would overshoot and grow into a sawtooth. Nothing
+/// creeps down from a cell worn `bare`.
+fn hillslope(
+    mesh: &SphereMesh,
+    h: &[f32],
+    sl: f32,
+    k: f32,
+    bare: impl Fn(usize) -> bool + Sync,
+) -> Vec<f32> {
     let n = mesh.len();
     let most = (0..n).map(|c| mesh.neighbors(c).len()).max().unwrap_or(0);
     let passes = (k * most as f32).ceil().max(1.0);
@@ -902,8 +910,10 @@ fn hillslope(mesh: &SphereMesh, h: &[f32], sl: f32, k: f32) -> Vec<f32> {
                 let mut d = 0.0;
                 for &j in mesh.neighbors(c) {
                     let j = j as usize;
-                    if h[j] >= sl {
-                        d += (h[j] + total[j]) - (h[c] + total[c]);
+                    let step = (h[j] + total[j]) - (h[c] + total[c]);
+                    let from = if step > 0.0 { j } else { c };
+                    if h[j] >= sl && !bare(from) {
+                        d += step;
                     }
                 }
                 k * d
@@ -1293,7 +1303,7 @@ mod tests {
 
     /// Bare ocean floor, already worn to its last crust, above a sea that has almost gone.
     #[test]
-    fn rivers_and_waves_do_not_dig_up_the_mantle() {
+    fn erosion_does_not_dig_up_the_mantle() {
         let (mesh, mut start) = young_world();
         start.sed.fill(0.0);
         start.strata.fill(Column::default());
@@ -1309,8 +1319,8 @@ mod tests {
             let dry = floor.iter().filter(|&&c| st.surf[c] > st.sea_level + 500.0);
             assert!(dry.count() > 1000);
             for &c in &floor {
-                // Hillslopes still creep down the steep margins; rivers alone would take it all.
-                assert!(st.thick[c] > 0.7, "{} km of crust at {g} g", st.thick[c]);
+                let left = st.thick[c];
+                assert!(left >= UNERODED_CRUST_KM, "{left} km of crust at {g} g");
             }
         }
     }
@@ -1362,7 +1372,7 @@ mod tests {
             .map(|c| if c % 3 == 0 { 900.0 } else { 100.0 })
             .collect();
         for k in [0.01, 0.13, 0.7, 4.0] {
-            let change = hillslope(&mesh, &h, 0.0, k);
+            let change = hillslope(&mesh, &h, 0.0, k, |_| false);
             let moved: f64 = change.iter().map(|&d| f64::from(d)).sum();
             assert!(moved.abs() < 1.0, "{moved} m made at k = {k}");
             for (c, (&height, &d)) in h.iter().zip(&change).enumerate() {
@@ -1379,7 +1389,7 @@ mod tests {
     fn hillslopes_leave_the_sea_floor_alone() {
         let mesh = SphereMesh::build(2_000, Key::from_seed("hillslope"), 0.5, 1);
         let h: Vec<f32> = (0..mesh.len()).map(|c| (c % 7) as f32 * 100.0).collect();
-        let change = hillslope(&mesh, &h, 250.0, 2.0);
+        let change = hillslope(&mesh, &h, 250.0, 2.0, |_| false);
         assert!((0..mesh.len()).all(|c| h[c] >= 250.0 || change[c] == 0.0));
     }
 

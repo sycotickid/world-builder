@@ -6,6 +6,7 @@ use worldcore::landforms::validate_hydro;
 use worldcore::pipeline;
 use worldcore::progress::Ctx;
 use worldcore::sealevel;
+use worldcore::tectonics::is_cont;
 use worldcore::world::World;
 
 const MYR: f64 = 60.0;
@@ -164,5 +165,26 @@ fn small_oceans_and_high_gravity_grow_no_sediment_heaps() {
             assert!(thickest < 20_000.0, "{name}: {thickest} m of sediment");
             assert!(highest < 15_000.0, "{name}: ground at {highest} m");
         }
+    }
+}
+
+/// Land high above a small sea wears thin under strong gravity. It stays land.
+#[test]
+fn continents_keep_their_area_when_erosion_thins_them() {
+    for gravity in [20.0, 30.0] {
+        let config = config("juniper", |c| {
+            c.planet.ocean_fraction = 0.3;
+            c.planet.gravity_override = Some(gravity);
+        });
+        let mut history = History::new(&config);
+        history.run(0, 100.0, &Ctx::silent()).unwrap();
+        let state = &history.branches[0].head;
+        let area = &history.mesh.area;
+        let continental: f64 = (0..area.len())
+            .filter(|&c| is_cont(state.crust[c]))
+            .map(|c| area[c])
+            .sum();
+        let share = continental / area.iter().sum::<f64>();
+        assert!(share > 0.3, "{share} of the planet at {gravity} m/s²");
     }
 }
