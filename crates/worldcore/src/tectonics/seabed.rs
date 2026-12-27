@@ -1,8 +1,8 @@
 //! Marine deposition: where the load of the rivers and waves comes to rest in the sea.
 //!
 //! It fills the inner shelf to wave base, then builds the shelf seaward at the depth of the
-//! shelf break. What finds no room on this path keeps moving to the lowest ground, as turbidity currents carry it down the slope
-//! to fans and abyssal plains (which are flat, under 1:1000, because it ponds there). It
+//! shelf break. What finds no room on this path keeps moving to the lowest ground, as
+//! turbidity currents carry it down the slope to fans and abyssal plains (which are flat, under 1:1000, because it ponds there). It
 //! fills each hollow of the sea floor to one level, spills over the lowest sill into the
 //! next, and joins hollows whose levels meet: Fill–Spill–Merge (Barnes et al. 2021, Earth
 //! Surf. Dynam. 9:105) for sediment instead of water. A sea too small for its load silts up
@@ -109,9 +109,21 @@ pub fn deposit(
         // No ground below the plain is left: the rest levels the lowest ground.
         let weight: Vec<f64> = (0..mesh.len()).map(per_metre).collect();
         let level = level_for_volume(&raised, &weight, rest);
-        let share = rest / water_volume(&raised, &weight, level);
+        let filled = water_volume(&raised, &weight, level);
+        // A rest too thin to lift the level in f32 lies evenly on the cells at the level.
+        let lowest = |h: f32| h <= level;
+        let lowest_weight: f64 = (0..mesh.len())
+            .filter(|&c| lowest(raised[c]))
+            .map(|c| weight[c])
+            .sum();
         for (c, h) in raised.iter_mut().enumerate() {
-            let up = f64::from((level - *h).max(0.0)) * share;
+            let up = if filled > 0.0 {
+                f64::from((level - *h).max(0.0)) * rest / filled
+            } else if lowest(*h) {
+                rest / lowest_weight
+            } else {
+                0.0
+            };
             raise(c, up);
             *h += up as f32;
         }
@@ -346,9 +358,18 @@ mod tests {
             .unwrap()
     }
 
+    /// Continental and oceanic crust in turn: sediment lifts the surface differently on each.
+    fn mixed_crust(cell: usize) -> u8 {
+        if cell % 2 == 0 {
+            CrustType::Continental as u8
+        } else {
+            CrustType::Oceanic as u8
+        }
+    }
+
     /// The surface and deposit after `load` (m·sr) enters the sea at `mouth`.
     fn lay(mesh: &SphereMesh, before: &[f32], mouth: usize, load: f64) -> (Vec<f32>, Vec<f32>) {
-        let crust = vec![CrustType::Continental as u8; mesh.len()];
+        let crust: Vec<u8> = (0..mesh.len()).map(mixed_crust).collect();
         let mut inflow = vec![0.0; mesh.len()];
         inflow[mouth] = load;
         let mut laid = vec![0.0; mesh.len()];
@@ -372,10 +393,10 @@ mod tests {
 
     /// Volume that raises the seas by `metres`.
     fn volume(mesh: &SphereMesh, before: &[f32], cells: impl Fn(usize) -> bool, up: f32) -> f64 {
-        let lift = Units::new(1.0).sediment_lift(CrustType::Continental as u8);
+        let units = Units::new(1.0);
         (0..mesh.len())
             .filter(|&c| before[c] < SEA_LEVEL && cells(c))
-            .map(|c| mesh.area[c] * f64::from(up / lift))
+            .map(|c| mesh.area[c] * f64::from(up / units.sediment_lift(mixed_crust(c))))
             .sum()
     }
 
@@ -447,6 +468,83 @@ mod tests {
             let expected = if before[c] < SEA_LEVEL { 200.0 } else { 1000.0 };
             assert!((after[c] - expected).abs() < 0.1, "{} m", after[c]);
         }
+    }
+
+    #[test]
+    fn a_rest_too_thin_to_lift_the_level_is_laid_all_the_same() {
+        let mesh = mesh();
+        for sea_level in [0.0, -500.0, -3000.0] {
+            let before: Vec<f32> = two_seas(&mesh, 10.0)
+                .iter()
+                .map(|h| h + sea_level)
+                .collect();
+            let crust: Vec<u8> = (0..mesh.len()).map(mixed_crust).collect();
+            let units = Units::new(1.0);
+            let sea = |c: usize| before[c] < sea_level;
+            let per_metre = |c: usize| mesh.area[c] / f64::from(units.sediment_lift(crust[c]));
+            let seas: f64 = (0..mesh.len()).filter(|&c| sea(c)).map(per_metre).sum();
+            let full = seas * f64::from(10.0 + PLAIN);
+            for extra in [0.0, 1e-9, 1e-7, 1e-6, 1e-5, 1e-4, 1e-3, 1e-2] {
+                let mut inflow = vec![0.0; mesh.len()];
+                inflow[pole(&mesh, 1.0)] = full + extra;
+                let mut laid = vec![0.0; mesh.len()];
+                let plain = sea_level + PLAIN;
+                let after = deposit(
+                    &mesh, &before, sea_level, plain, &inflow, &crust, units, &mut laid,
+                );
+                let total: f64 = (0..mesh.len())
+                    .map(|c| f64::from(laid[c]) * mesh.area[c])
+                    .sum();
+                let missing = total / (full + extra) - 1.0;
+                assert!(missing.abs() < 1e-6, "{extra} extra: {missing} off");
+                for c in 0..mesh.len() {
+                    let expected = if sea(c) { plain } else { before[c] };
+                    assert!((after[c] - expected).abs() < 0.1, "{} m", after[c]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_river_fills_its_mouth_to_wave_base() {
+        let mesh = mesh();
+        let before = vec![-100.0; mesh.len()];
+        let mouth = pole(&mesh, 1.0);
+        let lift = Units::new(1.0).sediment_lift(mixed_crust(mouth));
+        let load = mesh.area[mouth] * f64::from((100.0 - WAVE_BASE) / lift);
+        let (after, _) = lay(&mesh, &before, mouth, load);
+        assert!(
+            (after[mouth] + WAVE_BASE).abs() < 0.01,
+            "{} m",
+            after[mouth]
+        );
+    }
+
+    /// A hollow whose sill leads down to two pits, the deeper one partly filled since.
+    #[test]
+    fn a_full_hollow_spills_into_the_lower_of_two_pits() {
+        let mesh = mesh();
+        let sill = (0..mesh.len())
+            .find(|&c| mesh.neighbors(c).len() == 6)
+            .unwrap();
+        let around: Vec<usize> = mesh.neighbors(sill).iter().map(|&j| j as usize).collect();
+        let apart = |a: usize, b: usize| a != b && !mesh.neighbors(a).contains(&(b as u32));
+        let hollow = around[0];
+        let pits: Vec<usize> = around.into_iter().filter(|&c| apart(c, hollow)).collect();
+        let deep = pits[0];
+        let shallow = *pits.iter().find(|&&c| apart(c, deep)).unwrap();
+        let mut before = vec![1000.0; mesh.len()];
+        before[hollow] = -500.0;
+        before[sill] = -400.0;
+        before[deep] = -3000.0;
+        before[shallow] = -2000.0;
+        let per_metre = |_: usize| 1.0;
+        let mut seabed = Seabed::new(&mesh, &before, PLAIN, &per_metre);
+        for load in [100.0 + 2000.0, 500.0] {
+            assert_eq!(seabed.settle(hollow, load), 0.0);
+        }
+        assert_eq!(seabed.surface(deep), -1000.0);
+        assert_eq!(seabed.surface(shallow), -1500.0);
     }
 
     /// Many loads on rough ground: no pond stands above the plain or above lower ground it

@@ -717,7 +717,8 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
         .map(|(c, (((((sed, volc), thick), exhum), hc), col))| {
             let land = *hc >= sl;
             let lift = units.sediment_lift(crust[c]);
-            let (clay, ooze) = if land || is_cont(crust[c]) {
+            let under_water = hm[c] < sl;
+            let (clay, ooze) = if !under_water || is_cont(crust[c]) {
                 (0.0, 0.0)
             } else {
                 pelagic(sl - hm[c], dt)
@@ -1266,6 +1267,28 @@ mod tests {
             }
         }
         assert!(worn > 100, "{worn}");
+    }
+
+    #[test]
+    fn a_small_sea_silts_up_to_a_coastal_plain_and_no_higher() {
+        let config = cfg();
+        let params = SimParams::from_config(&config);
+        let (mesh, mut start) = grown_with(&config);
+        start.water_volume *= 0.1;
+        let mut st = start.clone();
+        step(&mut st, &mesh, &params);
+        update_blanket(&mut start, &mesh, params.dt);
+        let time = start.time_myr + params.dt;
+        let before = equilibrium(&start, &mesh, params.g_rel as f32, time);
+        let highest = (0..mesh.len())
+            .filter(|&c| before[c] < st.sea_level)
+            .map(|c| st.surf[c] - st.sea_level)
+            .fold(f32::MIN, f32::max);
+        let plain = (GRADE * mesh.spacing * params.radius_km * 1000.0) as f32;
+        assert!(
+            (highest - plain).abs() < 0.5,
+            "{highest} m, plain {plain} m"
+        );
     }
 
     /// Bare ocean floor, already worn to its last crust, above a sea that has almost gone.

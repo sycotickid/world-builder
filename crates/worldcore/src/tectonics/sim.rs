@@ -4504,6 +4504,17 @@ mod tests {
     }
 
     #[test]
+    fn thinned_ocean_crust_lies_deeper() {
+        let height =
+            |thick: f32, g_rel: f32| isostasy(CrustType::Oceanic as u8, thick, 80.0, g_rel);
+        for g_rel in [0.5, 1.0, 2.0] {
+            let drop = height(OCEAN_THICKNESS, g_rel) - height(1.0, g_rel);
+            let expected = (OCEAN_THICKNESS - 1.0) * 150.0 / g_rel;
+            assert!((drop - expected).abs() < 0.1, "{drop} m at {g_rel} g");
+        }
+    }
+
+    #[test]
     fn the_quiet_clock_travels_with_the_crust_and_restarts_in_new_crust() {
         let mesh = draft_mesh();
         let mut st = drifting_continent(&mesh, 5.0);
