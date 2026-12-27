@@ -1,6 +1,6 @@
 # Handoff: R28 continents that gather again (`feature/r28-continent-regathering`, PR #24)
 
-Status: on master with the extreme settings (engine 0.16.18), version tag **0.16.18-r28**, goldens re-blessed. Design, sources, criteria and
+Status: on master with the sediment change (#38, engine 0.16.19), version tag **0.16.19-r28**, goldens re-blessed. Design, sources, criteria and
 numbers: `docs/research/r28-continent-regathering.md`.
 
 ## What
@@ -14,21 +14,20 @@ numbers: `docs/research/r28-continent-regathering.md`.
 - `tectonics/shape.rs`: `gathering` (body share and clustering), `enclosed_sea` and `GatheringCycle`, printed by `examples/supercontinent_cycle.rs`.
 
 ## Result
-32 worlds used for nothing before (ochre101–132), 2 Gyr, against the first model of this branch: 27 have a gathering that follows an earlier one (0 before), 14 % of the time gathered,
-core share 0.737 → 0.802, 99th-percentile floor age 239 → 223 Myr, median plate speed 3.18 → 3.69 cm/yr (+16 %, limit 20 %). Every criterion set
-before the runs is met.
+Against master 0.16.19 on 24 worlds used for nothing before (ochre181–204), 2 Gyr: 23 have a gathering that follows an earlier one (1 on master), 17 % of the time gathered, 1.6 new gatherings per Gyr,
+core share 0.731 → 0.799, 99th-percentile floor age 237 → 221 Myr, median plate speed 3.19 → 3.71 cm/yr (+17 %, limit 20 %). Land at 2 Gyr 24.7 → 27.4 % of the globe,
+sea shallower than 200 m 6.9 → 4.1 %. #38 does not change the gathering: the branch before the merge gives the same on the same worlds.
 
-The first cold review ran ochre133–164 against master: 30 of 32 have a gathering that follows an earlier one (0 on master), 14.4 % of the time gathered, core share 0.733 → 0.797, floor age 235 → 222 Myr,
-speed 3.19 → 3.67 cm/yr. Trapped seas do not get fewer (1.1 → 1.5 million km²). Unused seeds for the next review: ochre165 and up.
+Before the merge: 27 of 32 (ochre101–132) and 30 of 32 (ochre133–164, first cold review), 14 % of the time. Trapped seas did not get fewer (1.1 → 1.5 million km²).
+Unused seeds for the next review: ochre205 and up.
 
-**One test fails, and it was not changed:**
-- `continent_shape`: on terraforge the largest landmass holds 75 % of the crust for 47.5 % of the time, limit 45 %. With the new measure it is 14 %. Moving the
+**Five tests fail, and none was changed:**
+- `continent_shape`: the largest landmass comes to hold 75 % of the crust 2.33 times per Gyr, limit 2.19 (and for 47.2 % of the time on terraforge, limit 45 %). With the new measure it is 1.25 and 16 %. Moving the
   test's cadence to `GatheringCycle`, with every limit kept, makes it pass (note §7). The owner decides.
+- Four `landforms` tests, whose fixed worlds changed: two need a megaflood and ridge-9 has none now; quartz has a filled pit 3.7 m above its way out (limit 1 m), thistle a river drop of 68.6 m (limit 65 m).
+  Master breaks the same limits about as often on other worlds (note §7).
 
-`extreme_settings::the_smallest_planet_takes_the_longest_steps` failed before the crust was resampled every 10 Myr (48 km of sediment on one cell, limit 40 km) and passes now.
-The sediment-heap fault behind it remains and has its own change to `tectonics/surface.rs`.
-
-`seafloor_age` passes (99th percentile 220.5 Myr, limit 245).
+`extreme_settings` passes. `seafloor_age` passes (99th percentile 229.0 Myr, limit 245).
 
 **The earlier supercontinent figures were measured wrongly**, here and in R24, R25 and R30: they counted continents strung together by
 narrow necks (note §1).
@@ -40,9 +39,10 @@ narrow necks (note §1).
   them for 37 % of the time and nearer to Earth in clustering, but twice as often. 0.55 stays, because the owner wants supercontinents not too often. The cost: time gathered and clustering are below Earth's.
 - Few gatherings in a cool mantle (heat 0.5: 1 of 4 worlds, 0.3 % of the time) and on a large planet (1.5 Earth radii: 1 of 4, 1.9 %).
 - Every resampling rounds motion to whole cells, also the ones forced by plate events. Plates under about 1 cm/yr still lose motion (note §8).
-- Results at 1 Myr steps match the default step within the errors, with a slight lean toward more gathering (note §6). At 5 and 10 Myr steps gathering matches too, but the mean floor
-  age is 3.5 and 9 Myr higher; on master it is 8 and 22 Myr higher.
-- Long steps build towers on default planets, taller with R28: tallest cell at 10 Myr steps 41 km against 24 on master (medians), at 5 Myr 14.1 against 9.8.
+- Results at 1 Myr steps match the default step within the errors, with a slight lean toward more gathering (note §6, engine before 0.16.19). At 5 and 10 Myr steps gathering matches too, but the mean floor
+  age is 1.3 and 9.8 Myr higher; on master it is 7 and 22 Myr higher.
+- New gatherings per Gyr depend on the set of seeds: 1.0 to 1.6. The highest is as often as the published figure for Earth.
+- One of ten worlds at ocean 0.2 froze over completely (basalt3, −55 °C); none of the ten did on master.
 - Trenches still ring half of every coast (R25 follow-up).
 - Land share varies more between finished worlds: 19–30 % against 22–29 %, same mean (note §6).
 

@@ -498,11 +498,11 @@ fallback if R2, R3 and R6 do not stop shape drift. See crust-and-cratons.md F6.
   only choose its direction. Under a supercontinent it dies down. Replaces the gathering phase of R19. Colliding continents converge for 70 Myr before their plates weld.
 - **Basis:** Gurnis 1988; McNamara & Zhong 2005; Zhong et al. 2007; Copley et al. 2010; van Hinsbergen et al. 2012. See
   r28-continent-regathering.md.
-- **Improves:** *realism* of the supercontinent cycle. On 64 seeds used for nothing before, 57 worlds have
-  a gathering that follows an earlier one within 2 Gyr (none of 32 on master) and are gathered 14 % of the time. Continents are more compact and the oldest floor is younger.
-- **Costs:** plates move 16 % faster (3.69 cm/yr, Earth ≈ 4).
+- **Improves:** *realism* of the supercontinent cycle. On 24 seeds used for nothing before, 23 worlds have
+  a gathering that follows an earlier one within 2 Gyr (1 on master) and are gathered 17 % of the time. Continents are more compact and the oldest floor is younger.
+- **Costs:** plates move 17 % faster (3.71 cm/yr, Earth ≈ 4), and shelf seas shrink from 6.9 to 4.1 % of the globe.
 - **Note:** earlier figures for assemblies in R24, R25 and R30 also counted continents strung together by narrow necks.
-- **Status:** `feature/r28-continent-regathering` (PR #24), version tag 0.16.18-r28.
+- **Status:** `feature/r28-continent-regathering` (PR #24), version tag 0.16.19-r28.
 
 ---
 
