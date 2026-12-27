@@ -22,6 +22,14 @@ fn simulated() -> &'static World {
 }
 
 #[test]
+fn erosion_keeps_the_water_of_the_sea() {
+    let (before, after) = (base(), simulated());
+    let water = |w: &World| water_volume(&w.elevation, &w.mesh.area, 0.0);
+    let held = water(after) / water(&before);
+    assert!((held - 1.0).abs() < 1e-4, "{held} of the water");
+}
+
+#[test]
 fn every_land_cell_drains_without_cycles() {
     let w = simulated();
     let hy = w.hydro.as_ref().unwrap();
