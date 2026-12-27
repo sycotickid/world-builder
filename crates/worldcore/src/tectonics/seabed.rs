@@ -2,12 +2,13 @@
 //!
 //! It fills the inner shelf to wave base, then builds the shelf seaward at the depth of the
 //! shelf break. What finds no room on this path keeps moving to the lowest ground, as
-//! turbidity currents carry it down the slope to fans and abyssal plains (which are flat, under 1:1000, because it ponds there). It
-//! fills each hollow of the sea floor to one level, spills over the lowest sill into the
-//! next, and joins hollows whose levels meet: Fill–Spill–Merge (Barnes et al. 2021, Earth
-//! Surf. Dynam. 9:105) for sediment instead of water. A sea too small for its load silts up
-//! to a coastal plain a little above sea level (`cap`); rivers then cross the plain, and the
-//! rest goes over the lowest ground around it to the next sea.
+//! turbidity currents carry it down the slope to fans and abyssal plains (which are flat,
+//! under 1:1000, because it ponds there). It fills each hollow of the sea floor to one
+//! level, spills over the lowest sill into the next, and joins hollows whose levels meet:
+//! Fill–Spill–Merge (Barnes et al. 2021, Earth Surf. Dynam. 9:105) for sediment instead of
+//! water. A sea too small for its load silts up to a coastal plain a little above sea level
+//! (`cap`); rivers then cross the plain, and the rest goes over the lowest ground around it
+//! to the next sea.
 //!
 //! Hollows last for one step, so load arriving at a hollow already filled continues from
 //! its rim: a step costs O(n log n) at most, however many rivers reach the sea.

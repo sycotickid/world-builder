@@ -338,7 +338,8 @@ const OVER_THINNED_KM: f32 = 18.0;
 /// stretching, wherever it stands (Afar, volcanic margins), other crust once it has also
 /// sunk below the sea. Land that erosion has thinned has not been stretched and stays
 /// continental. Island-arc crust goes only below `ISLAND_ARC_KM`, so arcs keep maturing.
-/// `rifted` is whether the crust was a rift when the step began.
+/// `rifted` is whether the crust was a rift before it relaxed in this step, which includes
+/// crust that a back-arc has just stretched.
 #[inline]
 fn breaks_up(crust: u8, rifted: bool, thick: f32, above_sea: bool) -> bool {
     let limit = if crust == CrustType::VolcanicArc as u8 {

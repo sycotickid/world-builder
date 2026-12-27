@@ -357,7 +357,8 @@ pub fn init(st: &mut SimState, mesh: &SphereMesh, g_rel: f64, ocean_fraction: f6
     st.water_volume = water_volume(&st.surf, &mesh.area, sl);
 }
 
-pub(super) fn water_volume(h: &[f32], area: &[f64], sl: f32) -> f64 {
+/// Water (m times the unit of `area`) below the level `sl`.
+pub(crate) fn water_volume(h: &[f32], area: &[f64], sl: f32) -> f64 {
     h.iter()
         .zip(area)
         .map(|(&e, &a)| f64::from((sl - e).max(0.0)) * a)
@@ -437,7 +438,7 @@ fn solve_sea_level(h: &[f32], area: &[f64], volume: f64, prev: f32) -> f32 {
 }
 
 /// Level holding water volume `volume` anywhere on the surface (bisection).
-pub(super) fn level_for_volume(h: &[f32], area: &[f64], volume: f64) -> f32 {
+pub(crate) fn level_for_volume(h: &[f32], area: &[f64], volume: f64) -> f32 {
     let (mut low, mut high) = h
         .iter()
         .fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), &e| {
@@ -584,7 +585,7 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
     // Hillslope diffusion between land parcels (symmetric, mass-conserving).
     let kd = diffusion_k(mesh.spacing, p.radius_km) * dt as f32;
     let stock: Vec<f32> = (0..n).map(|c| erodible(st, c, units)).collect();
-    let diff = hillslope(mesh, &h, sl, kd, |c| stock[c] <= 0.0);
+    let diff = hillslope(mesh, &h, sl, kd, &stock);
 
     // Implicit stream power, receivers first.
     let in_dep = |c: usize| fill[c] > h[c] + 0.5;
@@ -611,7 +612,12 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
         let d = f64::from(h[c] - base);
         let dn = (math::sqrt(1.0 + 4.0 * gq * d) - 1.0) / (2.0 * gq);
         hn[c] = base + dn as f32;
-        erosion[c] = (h[c] - hn[c]).min((stock[c] + diff[c].min(0.0)).max(0.0));
+        erosion[c] = h[c] - hn[c];
+        let left = (stock[c] + diff[c].min(0.0)).max(0.0);
+        if erosion[c] > left {
+            erosion[c] = left;
+            hn[c] = h[c] - left;
+        }
     }
 
     // True metres of the column removed and deposited per parcel.
@@ -820,7 +826,12 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams) {
         );
     }
     st.surf = h;
-    st.sea_level = sl;
+    // Sediment has taken room in the sea since `sl` was solved, and the water rises over it.
+    st.sea_level = if st.water_volume > 0.0 {
+        solve_sea_level(&st.surf, &mesh.area, st.water_volume, sl)
+    } else {
+        sl
+    };
 }
 
 /// Metres of the column that erosion can still remove.
@@ -886,21 +897,38 @@ pub fn diffusion_k(spacing: f64, radius_km: f64) -> f32 {
 /// share of each neighbour difference that moves. Water cells take no part. One pass moves
 /// at most the whole difference to the neighbours' mean only while `k` times the neighbour
 /// count stays below 1. Where the cells are small (small planets) or the steps long, more
-/// passes keep it so: a single pass would overshoot and grow into a sawtooth. Nothing
-/// creeps down from a cell worn `bare`.
-fn hillslope(
-    mesh: &SphereMesh,
-    h: &[f32],
-    sl: f32,
-    k: f32,
-    bare: impl Fn(usize) -> bool + Sync,
-) -> Vec<f32> {
+/// passes keep it so: a single pass would overshoot and grow into a sawtooth. A cell
+/// loses no more than its `stock` (m).
+fn hillslope(mesh: &SphereMesh, h: &[f32], sl: f32, k: f32, stock: &[f32]) -> Vec<f32> {
     let n = mesh.len();
     let most = (0..n).map(|c| mesh.neighbors(c).len()).max().unwrap_or(0);
     let passes = (k * most as f32).ceil().max(1.0);
     let k = k / passes;
     let mut total = vec![0.0f32; n];
     for pass in 0..passes as usize {
+        let step = |c: usize, j: usize| (h[j] + total[j]) - (h[c] + total[c]);
+        // Share of its creep that each cell still has the stock for.
+        let share: Vec<f32> = (0..n)
+            .into_par_iter()
+            .map(|c| {
+                if h[c] < sl {
+                    return 0.0;
+                }
+                let creep: f32 = mesh
+                    .neighbors(c)
+                    .iter()
+                    .map(|&j| j as usize)
+                    .filter(|&j| h[j] >= sl)
+                    .map(|j| -step(c, j).min(0.0))
+                    .sum();
+                let left = (stock[c] + total[c]).max(0.0);
+                if k * creep > left {
+                    left / (k * creep)
+                } else {
+                    1.0
+                }
+            })
+            .collect();
         let change: Vec<f32> = (0..n)
             .into_par_iter()
             .map(|c| {
@@ -910,10 +938,9 @@ fn hillslope(
                 let mut d = 0.0;
                 for &j in mesh.neighbors(c) {
                     let j = j as usize;
-                    let step = (h[j] + total[j]) - (h[c] + total[c]);
-                    let from = if step > 0.0 { j } else { c };
-                    if h[j] >= sl && !bare(from) {
-                        d += step;
+                    if h[j] >= sl {
+                        let step = step(c, j);
+                        d += step * share[if step > 0.0 { j } else { c }];
                     }
                 }
                 k * d
@@ -1253,7 +1280,6 @@ mod tests {
         }
     }
 
-    /// Waves cut and rivers fill to a level, which takes the same metres at any gravity.
     /// Ocean floor above the sea wears down for good: the rock the rivers carry off is gone
     /// from the crust, down to a thin rest, so no floor feeds the sea without end.
     #[test]
@@ -1290,15 +1316,43 @@ mod tests {
         update_blanket(&mut start, &mesh, params.dt);
         let time = start.time_myr + params.dt;
         let before = equilibrium(&start, &mesh, params.g_rel as f32, time);
+        let sea_level = solve_sea_level(&before, &mesh.area, start.water_volume, start.sea_level);
         let highest = (0..mesh.len())
-            .filter(|&c| before[c] < st.sea_level)
-            .map(|c| st.surf[c] - st.sea_level)
+            .filter(|&c| before[c] < sea_level)
+            .map(|c| st.surf[c] - sea_level)
             .fold(f32::MIN, f32::max);
         let plain = (GRADE * mesh.spacing * params.radius_km * 1000.0) as f32;
         assert!(
             (highest - plain).abs() < 0.5,
             "{highest} m, plain {plain} m"
         );
+    }
+
+    #[test]
+    fn the_sea_level_holds_the_water_over_new_sediment() {
+        let mut config = cfg();
+        config.planet.ocean_fraction = 0.2;
+        config.timeline.step_myr = 10.0;
+        let (mesh, st) = grown_with(&config);
+        let held = water_volume(&st.surf, &mesh.area, st.sea_level) / st.water_volume;
+        assert!((held - 1.0).abs() < 1e-3, "{held} of the water");
+    }
+
+    #[test]
+    fn hillslopes_lose_no_more_than_their_stock() {
+        let mesh = SphereMesh::build(2_000, Key::from_seed("hillslope"), 0.5, 1);
+        let h: Vec<f32> = (0..mesh.len())
+            .map(|c| if c % 3 == 0 { 900.0 } else { 100.0 })
+            .collect();
+        let stock: Vec<f32> = (0..mesh.len()).map(|c| (c % 5) as f32 * 10.0).collect();
+        for k in [0.01, 0.13, 0.7, 4.0] {
+            let change = hillslope(&mesh, &h, 0.0, k, &stock);
+            let moved: f64 = change.iter().map(|&d| f64::from(d)).sum();
+            assert!(moved.abs() < 1.0, "{moved} m made at k = {k}");
+            for (c, (&d, &left)) in change.iter().zip(&stock).enumerate() {
+                assert!(d >= -left - 1e-3, "cell {c}: {d} m of {left} m, k = {k}");
+            }
+        }
     }
 
     /// Bare ocean floor, already worn to its last crust, above a sea that has almost gone.
@@ -1323,8 +1377,18 @@ mod tests {
                 assert!(left >= UNERODED_CRUST_KM, "{left} km of crust at {g} g");
             }
         }
+        // With a little more crust, just that much goes, whatever it weighs.
+        for &c in &floor {
+            start.thick[c] = UNERODED_CRUST_KM + 0.05;
+        }
+        for (g, st) in steps_by_gravity(&start, &mesh) {
+            let thinnest = floor.iter().map(|&c| st.thick[c]).fold(f32::MAX, f32::min);
+            let excess = thinnest - UNERODED_CRUST_KM;
+            assert!(excess.abs() < 1e-4, "{thinnest} km of crust at {g} g");
+        }
     }
 
+    /// Waves cut and rivers fill to a level, which takes the same metres at any gravity.
     #[test]
     fn cutting_and_filling_to_a_level_take_the_same_metres_at_any_gravity() {
         for g in [0.3, 1.0, 2.0] {
@@ -1372,7 +1436,7 @@ mod tests {
             .map(|c| if c % 3 == 0 { 900.0 } else { 100.0 })
             .collect();
         for k in [0.01, 0.13, 0.7, 4.0] {
-            let change = hillslope(&mesh, &h, 0.0, k, |_| false);
+            let change = hillslope(&mesh, &h, 0.0, k, &vec![f32::INFINITY; h.len()]);
             let moved: f64 = change.iter().map(|&d| f64::from(d)).sum();
             assert!(moved.abs() < 1.0, "{moved} m made at k = {k}");
             for (c, (&height, &d)) in h.iter().zip(&change).enumerate() {
@@ -1389,7 +1453,7 @@ mod tests {
     fn hillslopes_leave_the_sea_floor_alone() {
         let mesh = SphereMesh::build(2_000, Key::from_seed("hillslope"), 0.5, 1);
         let h: Vec<f32> = (0..mesh.len()).map(|c| (c % 7) as f32 * 100.0).collect();
-        let change = hillslope(&mesh, &h, 250.0, 2.0, |_| false);
+        let change = hillslope(&mesh, &h, 250.0, 2.0, &vec![f32::INFINITY; h.len()]);
         assert!((0..mesh.len()).all(|c| h[c] >= 250.0 || change[c] == 0.0));
     }
 
