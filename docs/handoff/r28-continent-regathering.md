@@ -1,6 +1,6 @@
 # Handoff: R28 continents that gather again (`feature/r28-continent-regathering`, PR #24)
 
-Status: on master with the sediment change (#38, engine 0.16.19), version tag **0.16.19-r28**, goldens re-blessed. Design, sources, criteria and
+Status: engine **0.16.21**, SPEC v0.4.33, on master with the landforms change (#39, engine 0.16.20), goldens blessed. All tests pass. Design, sources, criteria and
 numbers: `docs/research/r28-continent-regathering.md`.
 
 ## What
@@ -17,7 +17,7 @@ numbers: `docs/research/r28-continent-regathering.md`.
 ## Result
 Against master 0.16.19 on 24 worlds used for nothing before (ochre181–204), 2 Gyr: 21 have a gathering that follows an earlier one (1 on master), 17 % of the time gathered, 1.55 new gatherings per Gyr,
 core share 0.731 → 0.798, 99th-percentile floor age 237 → 220 Myr, median plate speed 3.19 → 3.72 cm/yr (+17 %, limit 20 %). Land after 400 Myr 24.5 → 26.6 % of the globe.
-Shelf sea in finished worlds at 2 Gyr 4.5 → 3.0 % (Earth 4.7). On 32 other seeds the second reviewer found 31, 18.8 ± 1.4 % of the time, 1.50 ± 0.10 per Gyr, speed +19 %; building to 400 Myr takes as long as on master.
+Shelf sea in finished worlds at 2 Gyr 4.5 → 3.3 % (Earth 4.7). On 32 other seeds the second reviewer found 31, 18.8 ± 1.4 % of the time, 1.50 ± 0.10 per Gyr, speed +19 %; building to 400 Myr takes as long as on master.
 
 Before the merge: 27 of 32 (ochre101–132) and 30 of 32 (ochre133–164, first cold review), 14 % of the time. Trapped seas did not get fewer (1.1 → 1.5 million km²).
 Unused seeds for the next review: ochre205 and up, jade21 and up.
@@ -26,8 +26,7 @@ Unused seeds for the next review: ochre205 and up, jade21 and up.
 limit and the seeds stayed. The old measure counted loosely joined continents as assembled: 2.42 assemblies per Gyr (limit 2.19) and 48.5 % of the time. The new one gives 1.21 and 15.3 %.
 With the overturn off the test fails, at 0.04 assemblies per Gyr (limit 0.59). `SupercontinentCycle` stays: the test's fatness check and `examples/supercontinent_cycle.rs` use it.
 
-**Four `landforms` tests fail and were not changed.** Their fixed worlds changed: two need a megaflood and ridge-9 has none now; quartz has a filled pit 3.7 m above its way out (limit 1 m), thistle a river drop
-of 68.6 m (limit 65 m). Master breaks the same limits about as often on other worlds (note §7). A separate change to master handles them.
+Four `landforms` tests failed on engine 0.16.19. Engine 0.16.20 fixed the two faults behind them and gave two tests another world; all pass now.
 
 `extreme_settings` passes. `seafloor_age` passes (99th percentile 232.8 Myr, limit 245).
 
@@ -46,7 +45,7 @@ narrow necks (note §1).
 - Every resampling rounds motion to whole cells, also the ones forced by plate events. Plates under about 1 cm/yr still lose motion (note §8).
 - Results at 1 Myr steps match the default step within the errors, with a slight lean toward more gathering (note §6, engine before 0.16.19). At 5 and 10 Myr steps gathering matches too, but the mean floor
   age is 1.3 and 9.8 Myr higher; on master it is 7 and 22 Myr higher.
-- Shelf seas are smaller than Earth's (3.0 against 4.7 % of the globe in finished worlds at 2 Gyr), and gatherings are short: half last 100 Myr or less.
+- Shelf seas are smaller than Earth's (3.3 against 4.7 % of the globe in finished worlds at 2 Gyr), and gatherings are short: half last 100 Myr or less.
 - That a collision is shorter on a smaller planet is a scaling argument, not an observation (note §5.4).
 - New gatherings per Gyr depend on the set of seeds: 1.0 to 1.6. The highest is as often as the published figure for Earth.
 - One of ten worlds at ocean 0.2 froze over completely (basalt3, −55 °C); none of the ten did on master.

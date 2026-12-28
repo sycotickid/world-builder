@@ -72,7 +72,7 @@ Deposits that rose out of the sea are included.
 
 - Material that rivers cut from dams never reaches the sediment budget: 20-45 % of the glacial
   deposits. The review measured 125,600 km³ on sextant and 302,272 km³ on hazel (Standard), against
-  13,514 and 25,388 km³ of river deposits. The volume is overstated, because `cut_dams` lowers the
+  13,514 and 25,388 km³ of river deposits (engine 0.16.17; SPEC §6.8b has newer figures). The volume is overstated, because `cut_dams` lowers the
   whole cell although the valley is narrower. Fix it together with the fine drainage surface.
 - A lake dammed above another spill point sends its river there for good.
 - Hollows shallower than 5 m hold no lake and rivers cross them, as in hydrology.
