@@ -471,9 +471,7 @@ Fresh worlds quartzite1–8, 2 Gyr, after 400 Myr, logged when the start is deci
   Tonga–Kermadec) and calls itself incomplete. The sources themselves were blocked by the network.
 
 ### 8.8 Open
-- **One existing test fails**, `a_warm_planet_without_an_ocean_has_many_small_lakes`. It meets a fault that is older than this change: an open lake drains to its outlet across
-  a dry cell exactly at its level, which `validate_hydro` allows only between two parts of a lake. At 1600 W/m² without an ocean it hits 3 of 30 worlds here and 1 of 24 on engine 0.16.21. A
-  separate change fixes it.
+- **Small lakes on a warm planet without an ocean:** `a_warm_planet_without_an_ocean_has_many_small_lakes` met an older fault in lake outlets. Engine 0.16.22 fixes it (PR #41).
 - **Reversals** need the jam as their trigger (§8.7).
 - **High ground** fell again (−1.7 points of land). Both plates used to be eaten and shortened. Planned next: shortening that follows the
   trench's own rate, continents that jam a trench and then flip it, and arcs without the double fade below 5 cm/yr.
