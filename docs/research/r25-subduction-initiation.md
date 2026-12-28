@@ -300,7 +300,7 @@ Relief gate (400 Myr) and R7 aggregate, before → after:
 | mean | 239 → 184 | 8.5 → 4.9 | 7.77 → 6.65 | 0.867 → 0.863 | 0.870 → 0.887 |
 
 ## 7. Open
-See §8.7 and `docs/handoff/r25-subduction-initiation.md`.
+See §8.8 and `docs/handoff/r25-subduction-initiation.md`.
 
 ## 8. Follow-up after R28: trench direction (`feature/r25-trench-direction`)
 
@@ -421,16 +421,60 @@ Other planets and mantles, 4 held-back worlds each, 2 Gyr, R28 → now:
 The limits were set for Earth's settings only. At 2 Earth radii and at heat 0.5 the plate count sits at or near `MAX_PLATES` (40), as it did before; at the cap no
 trench starts, so the higher rate cannot help there and the oldest floor rises.
 
-Scorecard at 400 Myr (terraforge, juniper, marl1, marl2), engine 0.16.21 → now:
+**Climate on fresh worlds.** A first scorecard of four worlds showed smaller deserts and a lower aggregate, and the eight worlds above less rain at 2 Gyr. None of it holds on
+seeds never used before (quartzite1–24 at 400 Myr, 1–12 at 2 Gyr), engine 0.16.21 → now:
 
-- **Aggregate** 0.907 → 0.942, 0.833 → 0.840, 0.932 → 0.812 and 0.886 → 0.834 (mean 0.890 → 0.857); measures past the fail edge 1 → 6, all climate zones, none of them hard.
-- **Deserts shrink in all four:** 13.1 → 9.9, 7.4 → 3.2, 10.1 → 5.5 and 20.8 → 12.0 % of land (Earth 17). juniper is now past the fail edge. The cause was not examined.
-- **Continental area trend** of marl2 leaves the good band (2.3 → 8.4 % per Gyr, band up to 5); the other three stay inside.
+| | 400 Myr, 24 worlds | 2 Gyr, 12 worlds | Earth |
+|---|---|---|---|
+| Scorecard aggregate | 0.877 → 0.862 (−0.015 ± 0.015) | 0.892 → 0.903 (+0.011 ± 0.027) | |
+| Desert (% of land) | 12.3 → 12.3 (+0.0 ± 0.7) | 10.2 → 12.9 (+2.7 ± 1.1) | 17 |
+| Rain on land (mm/yr) | 890 → 856 (−35 ± 32) | 902 → 889 (−14 ± 41) | |
+| Mean temperature (°C) | 14.7 → 14.7 (−0.1 ± 0.2) | 14.5 → 14.7 (+0.2 ± 0.2) | |
+| Continental climates, Köppen D (% of land) | 16.0 → 19.2 (+3.1 ± 2.3) | 22.9 → 17.2 (−5.7 ± 1.6) | 22.3 |
+| Share of land at 15–35° (%) | 33.0 → 32.9 (−0.1 ± 1.1) | 29.5 → 31.3 (+1.9 ± 1.5) | |
+| Largest landmass (share of land) | 0.57 → 0.63 (+0.06 ± 0.05) | 0.61 → 0.57 (−0.04 ± 0.07) | 0.54 |
+| Landmasses | 26 → 24 (−2 ± 2) | 23 → 32 (+9 ± 2) | |
+| Mean height of land (m) | 807 → 775 (−31 ± 28) | 880 → 750 (−130 ± 50) | |
+| Land above 2 km (% of land) | 7.8 → 6.0 (−1.7 ± 0.6) | 9.9 → 7.3 (−2.6 ± 1.1) | |
 
-### 8.7 Open
-- **Four existing tests fail** on the new histories. Three need a world with a feature that their seed no longer has (`cedar` a megaflood, `ridge-9` a lake
-  cell with a suitable shore). The fourth, `a_warm_planet_without_an_ocean_has_many_small_lakes`, meets a fault that is older than this change: an open lake drains to its outlet across
-  a dry cell exactly at its level, which `validate_hydro` allows only between two parts of a lake. At 1600 W/m² without an ocean it hits 3 of 30 worlds here and 1 of 24 on engine 0.16.21.
+The land itself changes: less high ground at both ages, and more separate landmasses at 2 Gyr.
+
+**Relief gate** (terraforge, kepler, alpha, beta, quartzite1–4, 400 Myr): coast 0–100 km 214 → 205 m on average, with one world of eight inside the
+250–350 m band before and one now; land above 2 km 7.8 → 7.9 %. The coast was too low before this change.
+
+### 8.7 Why trenches reverse more often
+Fresh worlds quartzite1–8, 2 Gyr, after 400 Myr, logged when the start is decided:
+
+| | 0.16.21 | Now |
+|---|---|---|
+| Reversals per Gyr | 22 | 114 |
+| Trenches at a time (pairs of plates, over 336 km) | 36 | 37 |
+| Trench length (1000 km), and of that beneath ocean floor | 93, 46 | 87, 48 |
+| Length turned (% of all trench length per Myr) | 0.16 | 0.64 |
+| Length turned (% of trench length beneath ocean floor per Myr) | 0.33 | 1.17 |
+| Age of the floor that founders, median (Myr) | 236 | 230 |
+| Age of the floor beneath which it founders, median (Myr) | 21 | 30 |
+| Difference, median (10th percentile) (Myr) | 196 (84) | 184 (74) |
+| Younger floor more than 0.64 of the older one's age (%) | 8.9 | 10.5 |
+| The same, with no arc or continent beside it (%) | 5.7 | 6.4 |
+| Continent, arc within 3 cells on the plate that now sinks (%) | 34, 6 | 46, 21 |
+| Arc or continent within 2 cells on the plate that sank before (%) | 5 | 7 |
+
+- **Trigger:** old floor on the overriding plate founders beneath much younger floor. The direction rule takes no part: once a trench has a direction, it holds whatever the ages.
+  0.64 of the age means plates that differ by less than 20 % in thickness under half-space cooling. The limit set before the runs was half of all reversals.
+- **Why five times as many** (ember1–16, reversals per Gyr): 23 before, 52 with the direction corrected, 69 with the weakest neighbor, 73 with several starts per step, 126 with the rate × 4,
+  115 in the final version. The first step fits the fault: old floor on the overriding plate used to be eaten by the wrong trench and now stays until it founders.
+- **Physical basis:** sinking of old, dense floor at a weak boundary is a proposed cause of subduction (Stern 2004). On Earth, reversals are usually explained differently, by an arc, plateau or
+  continent that jams the trench. That is beside only 7 % of the reversals here.
+- **One site turns the whole boundary.** In 16 % of reversals (9 % before) the plate that now sinks is on average the younger one along the boundary.
+- **Earth:** no count or rate of Cenozoic reversals was found. The subduction initiation database names at least four in its search summary (Aleutian, New Hebrides–New Britain, Philippine,
+  Tonga–Kermadec) and calls itself incomplete. The sources themselves were blocked by the network.
+
+### 8.8 Open
+- **One existing test fails**, `a_warm_planet_without_an_ocean_has_many_small_lakes`. It meets a fault that is older than this change: an open lake drains to its outlet across
+  a dry cell exactly at its level, which `validate_hydro` allows only between two parts of a lake. At 1600 W/m² without an ocean it hits 3 of 30 worlds here and 1 of 24 on engine 0.16.21. A
+  separate change fixes it.
+- **Reversals** need the jam as their trigger (§8.7).
 - **High ground** fell again (−1.7 points of land). Both plates used to be eaten and shortened. Planned next: shortening that follows the
   trench's own rate, continents that jam a trench and then flip it, and arcs without the double fade below 5 cm/yr.
 - **Coasts** still have twice Earth's share of trenches. The jam should take about half of the rest of the gap.

@@ -70,8 +70,8 @@ after it (3 seeds rerun over 3 Gyr); the relief gate and R7 of finished worlds m
 | Which rate a site gets | the weakest neighbor, whatever the mesh order | | resolved |
 | Plate cap | highest count 35 of 40 at Earth's settings; reached at 2 Earth radii and in a cold mantle | | resolved for Earth only |
 | Arc growth at slow margins | fades out below 5 cm/yr as before | 30–90 km³/km/Myr | open, next |
-| Reversals | 25 → 119 per Gyr; a trench that has just reversed keeps its direction for 10 Myr, and 2.9 % of reversals still follow another one of the same two plates within that time | no figure found | kept |
-| Existing tests | four fail on the new histories: three need another test world, one meets an older hydrology fault (§8.7 of the note) | | open, to settle before merging |
+| Reversals | 25 → 119 per Gyr; a trench that has just reversed keeps its direction for 10 Myr, and 2.9 % of reversals still follow another one of the same two plates within that time | no figure found | kept: old floor founders beneath floor 184 Myr younger (median). On Earth a jammed trench is the usual cause; next |
+| Existing tests | one fails on an older hydrology fault that a separate change fixes (§8.8 of the note); three now build the megaflood and the lake they need | | open until that fix is in |
 | Untested behavior | each of the nine rules now has a test that fails without it | | resolved |
 
 Tuned, not sourced: `INITIATION_RATE` 0.072, `MIN_OLD_FLOOR_AREA` 0.4 % of the globe, `OLD_FLOOR_MYR` 150. The 10 Myr before a trench can turn
