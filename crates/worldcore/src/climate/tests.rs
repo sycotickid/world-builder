@@ -236,6 +236,29 @@ fn co2_quadrupling_warms() {
     assert!((4.0..=9.0).contains(&dq), "quick ΔT {dq}");
 }
 
+/// Land 1.5 km higher above the same sea: the ground's mean temperature hardly changes,
+/// because the air stands on it.
+#[test]
+fn raised_continents_stay_about_as_warm() {
+    let (w, base) = earth();
+    let raised: Vec<f32> = w
+        .elevation
+        .iter()
+        .map(|&z| if z >= 0.0 { z + 1500.0 } else { z })
+        .collect();
+    let quick = |z: &[f32]| quick_annual(&draft(), &w.mesh, z, 280.0).global_mean_c;
+    let high = World::new(draft(), w.mesh.clone(), raised.clone());
+    let full = simulate(&high, &Ctx::silent()).unwrap().global_mean_c;
+    let (quick_low, quick_high) = (quick(&w.elevation), quick(&raised));
+    eprintln!(
+        "raised by 1.5 km: full {:.2} -> {full:.2}, quick {quick_low:.2} -> {quick_high:.2}",
+        base.global_mean_c
+    );
+    assert!((full - base.global_mean_c).abs() < 3.0, "full {full}");
+    assert!((quick_high - quick_low).abs() < 3.0, "quick {quick_high}");
+    assert!((quick_high - full).abs() < 3.0);
+}
+
 #[test]
 fn quick_annual_matches_and_is_fast() {
     let (w, cl) = earth();

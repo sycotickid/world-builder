@@ -2,7 +2,7 @@
 //! Budyko–Sellers EBM (shared radiative parameters and albedo with the full model) plus a
 //! belt-profile precipitation with continentality, windward enhancement and rain shadows.
 
-use super::atmosphere::{Radiative, sat_vapour_hpa};
+use super::atmosphere::{Radiative, column_foot, sat_vapour_hpa};
 use super::circulation::{self, belt_x};
 use super::ebm::{diffusivity_factor, overturning_factor, planetary_albedo, surface_albedo};
 use super::solar::InsolationTable;
@@ -134,7 +134,10 @@ pub fn quick_annual(
     elevation: &[f32],
     co2_ppm: f64,
 ) -> QuickClimate {
-    let rad = Radiative::with_co2(cfg, co2_ppm);
+    let atmosphere = Radiative::with_co2(cfg, co2_ppm);
+    let heights: Vec<f64> = elevation.iter().map(|&z| f64::from(z.max(0.0))).collect();
+    let (gravity, lapse) = (cfg.planet.gravity(), atmosphere.lapse_rate);
+    let rad = atmosphere.standing_at(column_foot(&heights, &mesh.area, gravity, lapse));
     let table = InsolationTable::new(&cfg.planet);
     let n = mesh.len();
     let lat: Vec<f64> = mesh

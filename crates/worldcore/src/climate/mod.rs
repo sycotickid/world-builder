@@ -29,7 +29,7 @@ use crate::math::smoothstep;
 use crate::progress::{Ctx, StageResult};
 use crate::rng::Key;
 use crate::world::World;
-use atmosphere::Radiative;
+use atmosphere::{Radiative, column_foot};
 use circulation::ITCZ_BINS;
 use geom::{Geo, Grid};
 
@@ -267,9 +267,10 @@ pub fn simulate_with(world: &World, ctx: &Ctx, opts: &Options) -> StageResult<Cl
     ctx.report(stage, 0.0);
     ctx.check()?;
     let orbit = solar::Orbit::new(&cfg.planet);
-    let s = Setup {
+    let atmosphere = Radiative::with_co2(cfg, world.co2_ppm());
+    let mut s = Setup {
         world,
-        rad: Radiative::with_co2(cfg, world.co2_ppm()),
+        rad: atmosphere,
         radius_m: cfg.planet.radius_km() * 1000.0,
         omega: cfg.planet.omega(),
         decl: std::array::from_fn(|m| {
@@ -304,6 +305,11 @@ pub fn simulate_with(world: &World, ctx: &Ctx, opts: &Options) -> StageResult<Cl
         .iter()
         .map(|&z| f64::from(z.max(0.0)))
         .collect();
+    let standing_on = |heights: &[f64]| {
+        let foot = column_foot(heights, &fine.area, cfg.planet.gravity(), lapse);
+        atmosphere.standing_at(foot)
+    };
+    s.rad = standing_on(&zpos_f);
     let land_c = grid.to_coarse(fine, &land_f);
     let zl_c = {
         let lz: Vec<f64> = (0..nf).map(|c| land_f[c] * zpos_f[c]).collect();
@@ -485,7 +491,7 @@ pub fn simulate_with(world: &World, ctx: &Ctx, opts: &Options) -> StageResult<Cl
             ocean: &ocean_c,
             wind,
             t_annual,
-            air_density: s.rad.air_density,
+            air_density: atmosphere.air_density,
             omega: s.omega,
             radius_m: s.radius_m,
         })
@@ -633,6 +639,8 @@ pub fn simulate_with(world: &World, ctx: &Ctx, opts: &Options) -> StageResult<Cl
             })
             .collect();
     }
+    // The ice sheets are ground to the air as well.
+    s.rad = standing_on(&zsurf_f);
     ctx.report(stage, 0.45);
     ctx.check()?;
 

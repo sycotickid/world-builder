@@ -14,6 +14,13 @@ pub const OLR_A: f64 = 228.5;
 pub const OLR_B: f64 = 1.85;
 /// Meridional diffusivity (W m⁻² K⁻¹ with ∇² on the unit sphere) for Earth.
 pub const D_EARTH: f64 = 0.5;
+/// Height above the sea at which Earth's air column stands (m), see [`column_foot`]: Earth's
+/// value on the validation relief (tests/earth_climate.rs), for which `OLR_A` holds.
+pub const EARTH_COLUMN_FOOT_M: f64 = 213.6;
+/// Temperature at the sea (K) of the standard atmosphere that [`column_foot`] weighs.
+const STANDARD_SEA_K: f64 = 288.0;
+/// Gas constant of dry air (J kg⁻¹ K⁻¹).
+const GAS_CONSTANT: f64 = 287.0;
 /// Forcing per e-fold of surface pressure (pressure broadening).
 const PRESSURE_FORCING: f64 = 7.0;
 
@@ -89,11 +96,36 @@ impl Radiative {
         }
     }
 
+    /// The same atmosphere over a surface whose air column stands `foot` meters above the
+    /// sea. Air keeps its mass, so the level that radiates to space lies a fixed height above
+    /// the column's foot. Over high ground around a low sea it is higher above the sea than on
+    /// Earth, and the same radiation leaves from warmer air at sea level.
+    pub fn standing_at(self, foot: f64) -> Self {
+        let raised = foot - EARTH_COLUMN_FOOT_M;
+        Self {
+            forcing: self.forcing + self.b * self.lapse_rate * raised,
+            ..self
+        }
+    }
+
     /// OLR at temperature `t` (°C).
     #[inline]
     pub fn olr(&self, t: f64) -> f64 {
         self.a - self.forcing + self.b * t
     }
+}
+
+/// Height above the sea (m) where the pressure of a standard atmosphere equals its mean
+/// pressure over the ground, given surface heights (m above the sea, 0 on water) and cell
+/// areas: the foot of an air column of the planet's mean mass. A little below the mean
+/// height, since pressure falls ever more slowly with height.
+pub fn column_foot(heights: &[f64], area: &[f64], gravity: f64, lapse_rate: f64) -> f64 {
+    let power = gravity / (GAS_CONSTANT * lapse_rate);
+    let pressure = |z: f64| math::pow((1.0 - lapse_rate * z / STANDARD_SEA_K).max(0.05), power);
+    let total: f64 = area.iter().sum();
+    let cells = heights.iter().zip(area);
+    let mean = cells.map(|(&z, &a)| pressure(z.max(0.0)) * a).sum::<f64>() / total;
+    STANDARD_SEA_K / lapse_rate * (1.0 - math::pow(mean, 1.0 / power))
 }
 
 /// Saturation vapour pressure (hPa) over water, Magnus formula.
@@ -126,5 +158,28 @@ mod tests {
             ..Default::default()
         });
         assert!(thick.forcing > 5.0 && thick.diffusivity > 1.5 * r.diffusivity);
+    }
+
+    #[test]
+    fn air_column_stands_on_the_ground() {
+        let lapse = 0.0065;
+        let area = [3.0, 1.0];
+        let foot = |heights: [f64; 2]| column_foot(&heights, &area, 9.81, lapse);
+        assert!(foot([0.0, 0.0]).abs() < 1e-6);
+        assert!((foot([1500.0, 1500.0]) - 1500.0).abs() < 1e-6);
+        assert!((foot([-4000.0, 1500.0]) - foot([0.0, 1500.0])).abs() < 1e-9);
+        let uneven = foot([0.0, 4000.0]);
+        assert!((850.0..950.0).contains(&uneven), "{uneven} m, mean 1000 m");
+        assert!(column_foot(&[0.0, 9000.0], &area, 50.0, 0.033).is_finite());
+    }
+
+    #[test]
+    fn high_ground_warms_the_air_at_the_sea_by_its_lapse() {
+        let r = Radiative::new(&WorldConfig::default());
+        let earth = r.standing_at(EARTH_COLUMN_FOOT_M);
+        assert!((earth.forcing - r.forcing).abs() < 1e-12);
+        let high = r.standing_at(EARTH_COLUMN_FOOT_M + 1000.0);
+        let warmer = r.lapse_rate * 1000.0;
+        assert!((high.olr(20.0 + warmer) - r.olr(20.0)).abs() < 1e-9);
     }
 }
