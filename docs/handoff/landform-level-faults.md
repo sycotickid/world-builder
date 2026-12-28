@@ -2,18 +2,26 @@
 
 ## Status
 
-PR against `master` 10f7769, tag `0.16.19-levels` (SPEC changelog, §6.8b). Also tried on a local merge
-with R28 (3bc82ae; 8b36f44 after it changes only a test and docs), which is not pushed.
+PR against `master` 10f7769, engine 0.16.20, SPEC v0.4.32 (§6.8b). Also tried on a local merge with R28
+(3bc82ae; 8b36f44 after it changes only a test and docs), which is not pushed.
 
 - **Fills.** `basins::resolve` leaves hollows alone that are older than the stage, but filled a cell
   beside one to the hollow's spill level. The cell then stood up to 3.8 m above its way out. Each
   cell is now raised just above the cell it drains into.
-- **Walls of sediment.** `rivers::sediment` put 15,000 years of load down in one step. It now takes
-  `DEP_STEPS` = 15. In a trial before the last change, 60 steps gave at most 2 % more sediment.
-- **No sediment under today's ice sheets.** With deposits there, 5 steps of 38-73 m stay on 34 Draft
-  and 5 Standard worlds: the river cannot cut them, because its ice-free time is zero.
+- **No sediment under today's ice sheets**, because the river cannot cut it there: its ice-free time is
+  zero. Without this rule 5 steps of 38-73 m stay on 34 Draft and 5 Standard worlds.
 - **Sediment is cut like a dam** (`cut_dams`), but only to the slope that carries the load
-  (`Trace::graded_slope`).
+  (`Trace::graded_slope`). These two rules remove the steps in the table below. With them, a single
+  step of deposition leaves none either (24 Draft worlds of the review).
+- **15 steps of 1,000 years** (`DEP_STEPS`) stop the overshoot. The single step piled up to 60 m on one
+  cell. With it, rivers would have to cut 7 (master) to 13 times (R28) as much sediment again, and cut
+  sediment leaves the model.
+- **Time step.** 60 steps lay 0.3-2.6 % less than 15 on Draft and up to 6 % less on Standard; on High 240
+  steps lay 5 % less (review's worlds). An earlier version of this note said "at most 2 % more". That trial
+  also capped each step at the graded slope. With the cap, 15 steps lay too little, so finer steps add
+  sediment; without it they lay too much, so finer steps take some away. The cap was dropped.
+- **Fans and meander belts** are found from the sediment that still lies there. `cut_dams` takes river
+  sediment off `Trace::fluvial_dep` first; `Trace::cut_dam` holds only the cut in glacial deposits.
 
 ## Measured, before and after
 
@@ -28,14 +36,28 @@ now and compared with the same two cells before the stage.
 | R28, the same 12 seeds | 2 (1.1 and 2.3 m) -> 0 | 3 -> 0 |
 | master, 5 Standard | 2 (3.0 and 1.5 m) -> 0 | 7 -> 0 |
 
+## Sediment, fans and meander belts, before and after
+
+"Before, new count" is master with the fans and belts found from the sediment that still lies there.
+
+| Worlds | Laid by rivers (km³) | Fans: before / before, new count / now | Belts |
+|---|---|---|---|
+| master, 5 Standard | 113,996 -> 72,879 (-36 %) | 141 / 111 / 64 | 27 / 22 / 14 |
+| master, 34 Draft | 472,159 -> 332,172 (-30 %) | 251 / 165 / 89 | 205 / 172 / 126 |
+| master, 3 Standard of the review | 42,463 -> 19,329 (-54 %) | 48 / 36 / 13 | 16 / 15 / 6 |
+| R28, the same 3 | 40,760 -> 27,131 (-33 %) | 39 / 24 / 14 | 20 / 20 / 16 |
+
+The drop therefore varies a lot between worlds. So does the share of it that lay under today's ice
+sheets: 38 % on the 5 Standard worlds, 13 to 60 % on the review's sets of worlds.
+
 ## Still open
 
-- Rivers hold 36 % less sediment on land at Standard, so there are fewer alluvial fans (141 -> 82 on
-  5 worlds) and meander belts. `K_C` and the thresholds in `detect.rs` were not adjusted. Earth has 415
+- Alluvial fans are too few. `K_C` and the thresholds in `detect.rs` were not adjusted. Earth has 415
   fan-like river systems longer than 30 km (Hartley et al. 2010, figure from a search summary, source not
-  opened). A world now records about 16 fans, before 28, so it had too few before and has fewer now.
-- Sediment cut from river beds leaves the model, as the cut dams do: 1,880 km³ on 5 Standard worlds,
-  0.3 % of the load.
+  opened). A Standard world records about 13.
+- River sediment on a cut dam goes down with the dam to the water below, not to the graded slope, as
+  before. All sediment that rivers cut leaves the model: 20,148 km³ on the 5 Standard worlds, 3.7 % of the
+  load (31,597 before). 1,880 km³ of it lay on cells without glacial deposits.
 - Overbank deposits are not taken from the load of the river: 513 km³ from nothing on these worlds
   (1,711 before), 0.1 % of the load.
 
@@ -51,7 +73,6 @@ now and compared with the same two cells before the stage.
 
 The last four add up to the supply, within rounding. Lakes, basins and the sea floor do not get
 shallower by what arrives, before or after. Only deltas and the littoral drift use the sea share.
-38 % of the drop in deposits lay under today's ice sheets.
 
 ## The test that was measured wrongly
 

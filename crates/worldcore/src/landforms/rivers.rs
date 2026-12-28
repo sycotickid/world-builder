@@ -290,7 +290,10 @@ pub(super) fn cut_dams(s: &mut Sculpt<'_>, t: &mut Trace) -> bool {
             continue;
         }
         s.e[c] = bed;
-        t.cut_dam[c] += cut;
+        // River sediment lies on top, so it goes first.
+        let sediment = cut.min(t.fluvial_dep[c]);
+        t.fluvial_dep[c] -= sediment;
+        t.cut_dam[c] += cut - sediment;
         any = true;
     }
     any
@@ -301,17 +304,34 @@ fn wave_at(t: &Trace, c: usize) -> f32 {
     t.wave.get(c).copied().unwrap_or(0.0)
 }
 
+/// Result of the sediment budget over the deposition window.
+pub(super) struct Laid {
+    /// Depth (m) laid on each cell.
+    pub dep: Vec<f32>,
+    /// Mean load (m³/yr) that ends in the sea, a lake or a basin without an outlet, at the
+    /// last river cell before it.
+    pub left: Vec<f64>,
+}
+
+/// Lays the supply `qs` (m³/yr) down along the rivers. Ground rises in small steps, so that
+/// reaches fill up together and no cell overshoots.
+pub(super) fn lay_sediment(s: &mut Sculpt<'_>, t: &mut Trace, qs: &[f64]) -> Laid {
+    let mut order = downstream_order(s);
+    order.reverse(); // upstream first
+    let mut laid = Laid {
+        dep: vec![0.0; s.n()],
+        left: vec![0.0; s.n()],
+    };
+    for _ in 0..DEP_STEPS {
+        lay_down(s, t, &order, qs.to_vec(), &mut laid);
+    }
+    laid
+}
+
 /// One time step of the sediment budget: routes the supply `qs` (m³/yr) downstream and raises
-/// river beds (`dep`, m) where the load exceeds what the river can carry. Adds what reaches
-/// the sea to `sea_load` at the river mouths.
-fn lay_down(
-    s: &mut Sculpt<'_>,
-    t: &mut Trace,
-    order: &[u32],
-    mut qs: Vec<f64>,
-    dep: &mut [f32],
-    sea_load: &mut [f64],
-) {
+/// river beds where the load exceeds what the river can carry.
+fn lay_down(s: &mut Sculpt<'_>, t: &mut Trace, order: &[u32], mut qs: Vec<f64>, laid: &mut Laid) {
+    let Laid { dep, left } = laid;
     let step = T_DEP / f64::from(DEP_STEPS);
     let least = 0.05 / DEP_STEPS as f32;
     for &c in order {
@@ -319,14 +339,10 @@ fn lay_down(
         if s.e[c] < 0.0 || s.lake(c) != 0 {
             continue;
         }
-        let Some(r) = s.rcv(c) else { continue };
-        if s.e[r] < 0.0 {
-            sea_load[c] += qs[c];
+        let Some(r) = s.rcv(c).filter(|&r| s.e[r] >= 0.0 && s.lake(r) == 0) else {
+            left[c] += qs[c] / f64::from(DEP_STEPS);
             continue;
-        }
-        if s.lake(r) != 0 {
-            continue; // trapped in the lake
-        }
+        };
         let dx = s.dist_km(c, r) * 1000.0;
         let slope = f64::from((s.e[c] - s.e[r]).max(0.0)) / dx;
         let cap = K_C * f64::from(s.q(c)) * slope;
@@ -381,17 +397,11 @@ fn lay_down(
     }
 }
 
-/// Sediment budget: fans, floodplains and deltas (step 3).
-pub(super) fn sediment(s: &mut Sculpt<'_>, t: &mut Trace) {
-    if s.hy.is_none() {
-        return;
-    }
+/// Sediment supply (m³/yr) of each cell.
+pub(super) fn supply(s: &Sculpt<'_>, t: &Trace) -> Vec<f64> {
     let n = s.n();
     let ep: Option<&RecentEpoch> = s.w.epoch.as_ref();
-    let mut order = downstream_order(s);
-    order.reverse(); // upstream first
     let runoff = |c: usize| s.hy.as_ref().map_or(300.0, |h| h.runoff_mm[c]);
-    // Sediment supply (m³/yr) of each cell.
     let mut qs = vec![0.0f64; n];
     for c in 0..n {
         if s.e[c] < 0.0 || s.lake(c) != 0 {
@@ -408,19 +418,23 @@ pub(super) fn sediment(s: &mut Sculpt<'_>, t: &mut Trace) {
             + f64::from(t.incision[c]) * area / T_KNICK
             + f64::from(t.glacial_ero[c]) * area / 2.0e6;
     }
-    // Ground rises in small steps, so that reaches fill up together and no cell overshoots.
-    let mut dep = vec![0.0f32; n];
-    let mut sea_load = vec![0.0f64; n];
-    for _ in 0..DEP_STEPS {
-        lay_down(s, t, &order, qs.clone(), &mut dep, &mut sea_load);
+    qs
+}
+
+/// Sediment budget: fans, floodplains and deltas (step 3).
+pub(super) fn sediment(s: &mut Sculpt<'_>, t: &mut Trace) {
+    if s.hy.is_none() {
+        return;
     }
-    for c in 0..n {
-        t.fluvial_dep[c] += dep[c];
+    let qs = supply(s, t);
+    let laid = lay_sediment(s, t, &qs);
+    for (total, dep) in t.fluvial_dep.iter_mut().zip(&laid.dep) {
+        *total += dep;
     }
-    let mut to_sea: Vec<(usize, usize, f64)> = (0..n)
+    let mut to_sea: Vec<(usize, usize, f64)> = (0..s.n())
         .filter(|&c| s.e[c] >= 0.0 && s.lake(c) == 0)
         .filter_map(|c| s.rcv(c).filter(|&r| s.e[r] < 0.0).map(|r| (c, r)))
-        .map(|(c, r)| (c, r, sea_load[c] / f64::from(DEP_STEPS)))
+        .map(|(c, r)| (c, r, laid.left[c]))
         .collect();
     // Deltas: the Holocene load builds land into shallow water where it outpaces waves.
     to_sea.sort_by(|a, b| b.2.total_cmp(&a.2).then(a.0.cmp(&b.0)));

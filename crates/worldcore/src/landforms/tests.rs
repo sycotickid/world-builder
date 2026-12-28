@@ -1149,7 +1149,10 @@ fn river_sediment_above_a_cut_dam_goes_down_to_the_slope_of_the_load() {
         t.fluvial_dep[river] = 50.0;
         t.graded_slope[river] = rise / (s.dist_km(river, below) * 1000.0) as f32;
         s.e[river] += 50.0;
+        let ground = s.e[river] - t.fluvial_dep[river];
         rivers::cut_dams(&mut s, &mut t);
+        assert!((s.e[river] - t.fluvial_dep[river] - ground).abs() < 0.01);
+        assert_eq!(t.cut_dam[river], 0.0);
         s.e[river] - s.e[below]
     };
     let rivers = rivers_by_size(w);
@@ -1174,9 +1177,9 @@ struct LevelReach {
     rise: f32,
 }
 
-/// Lays sediment on a level reach of a river of 20,000 m³/s that carries nothing but the
-/// rock worn from its first cell. The bank beside that cell may lie under ice.
-fn level_reach(icy_bank: bool) -> LevelReach {
+/// Lays sediment on a level reach of a river of 20,000 m³/s that carries nothing but `worn` m
+/// of rock from its first cell. The bank stands `bank_height` m above it, maybe under ice.
+fn level_reach(worn: f32, bank_height: f32, icy_bank: bool) -> LevelReach {
     let mut w = base().clone();
     let land = Sculpt::new(base(), w.elevation.clone(), w.hydro.clone());
     let bank_of = |c: usize| {
@@ -1208,9 +1211,9 @@ fn level_reach(icy_bank: bool) -> LevelReach {
     for &c in &path {
         s.e[c] = 500.0;
     }
-    s.e[bank] = 529.0;
+    s.e[bank] = 500.0 + bank_height;
     s.relief0.fill(0.0);
-    t.incision[first] = 11_000.0;
+    t.incision[first] = worn;
     rivers::sediment(&mut s, &mut t);
     LevelReach {
         first: t.fluvial_dep[path[0]],
@@ -1222,7 +1225,7 @@ fn level_reach(icy_bank: bool) -> LevelReach {
 
 #[test]
 fn a_heavy_load_builds_no_wall_on_a_level_river() {
-    let reach = level_reach(false);
+    let reach = level_reach(11_000.0, 29.0, false);
     let (step, rise) = (reach.first - reach.second, reach.rise);
     let laid = reach.first;
     assert!(laid > 1.0 && rise < 4.0, "{laid} m laid, rise {rise} m");
@@ -1231,6 +1234,67 @@ fn a_heavy_load_builds_no_wall_on_a_level_river() {
 
 #[test]
 fn rivers_lay_sediment_on_their_banks_but_not_on_ice() {
-    assert!(level_reach(false).bank > 0.5);
-    assert_eq!(level_reach(true).bank, 0.0);
+    assert!(level_reach(11_000.0, 29.0, false).bank > 0.5);
+    assert_eq!(level_reach(11_000.0, 29.0, true).bank, 0.0);
+}
+
+#[test]
+fn river_deposits_stop_at_their_greatest_depth_and_thin_ones_add_up() {
+    let thick = level_reach(1.0e6, 400.0, false).first;
+    assert!(
+        (thick - 60.0).abs() < 0.01,
+        "{thick} m where the cap is 60 m"
+    );
+    let thin = level_reach(300.0, 29.0, false).first;
+    assert!(thin > 0.02, "{thin} m from a light load");
+}
+
+#[test]
+fn river_sediment_that_does_not_stay_on_land_reaches_its_end() {
+    let w = base();
+    let mut s = Sculpt::new(w, w.elevation.clone(), w.hydro.clone());
+    let mut t = Trace::new(s.n());
+    let supply = rivers::supply(&s, &t);
+    let laid = rivers::lay_sediment(&mut s, &mut t, &supply);
+    // Banks are left out: what they get is not taken from the load.
+    let rivers = (0..s.n()).filter(|&c| s.order(c) > 0);
+    let on_land: f64 = rivers
+        .map(|c| f64::from(laid.dep[c]) * w.cell_area_km2(c) * 1e6 / 15_000.0)
+        .sum();
+    let supply: f64 = supply.iter().sum();
+    let left: f64 = laid.left.iter().sum();
+    assert!(on_land > 0.01 * supply && left > 0.01 * supply);
+    let missing = (supply - on_land - left) / supply;
+    assert!(missing.abs() < 1e-4, "{missing} of the supply is missing");
+
+    let sea_load = |c: usize| s.rcv(c).is_some_and(|r| s.e[r] < 0.0) && s.lake(c) == 0;
+    let to_sea: f64 = (0..s.n())
+        .filter(|&c| s.e[c] >= 0.0 && sea_load(c))
+        .map(|c| laid.left[c])
+        .sum();
+    let (s, t) = after_sediment();
+    let in_deltas: f64 = (0..s.n())
+        .map(|c| f64::from(t.delta_dep[c]) * w.cell_area_km2(c) * 1e6 / 7_000.0)
+        .sum();
+    let along_coast: f64 = t.river_to_coast.iter().map(|&q| f64::from(q)).sum();
+    assert!(in_deltas > 0.0 && along_coast > 0.0);
+    assert!(
+        in_deltas + along_coast <= to_sea * 1.0001,
+        "{in_deltas} m³/yr in deltas and {along_coast} along the coast from {to_sea}"
+    );
+}
+
+#[test]
+fn rivers_cut_their_sediment_but_not_the_rock_below() {
+    let w = &deglaciated(f32::INFINITY);
+    let river = rivers_by_size(w)[0];
+    let mut s = Sculpt::new(w, w.elevation.clone(), w.hydro.clone());
+    let mut t = Trace::new(s.n());
+    let below = s.rcv(river).unwrap();
+    let rock = s.water_surface(below).max(0.0) + 100.0;
+    s.e[river] = rock + 20.0;
+    t.fluvial_dep[river] = 20.0;
+    assert!(rivers::cut_dams(&mut s, &mut t));
+    assert!((s.e[river] - rock).abs() < 0.01, "cut to {}", s.e[river]);
+    assert_eq!(t.fluvial_dep[river], 0.0);
 }

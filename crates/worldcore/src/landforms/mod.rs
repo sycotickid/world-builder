@@ -413,7 +413,7 @@ pub(crate) struct Trace {
     pub outwash: Vec<f32>,
     /// Ground or sea floor (m) under the glacial deposits; the sky where there was no ice age.
     pub preglacial_bed: Vec<f32>,
-    /// Depth (m) of the river cuts through glacial deposits and river sediment.
+    /// Depth (m) of the river cuts through glacial deposits.
     pub cut_dam: Vec<f32>,
     /// Megaflood erosion (m) and flood paths.
     pub flood: Vec<f32>,
@@ -423,7 +423,7 @@ pub(crate) struct Trace {
     /// Knickpoint incision (m) and lowstand incision (m).
     pub incision: Vec<f32>,
     pub lowstand: Vec<f32>,
-    /// Fluvial deposits on land (m) and delta deposits in the sea (m).
+    /// River sediment that lies on land (m) and delta deposits in the sea (m).
     pub fluvial_dep: Vec<f32>,
     pub delta_dep: Vec<f32>,
     /// Slope on which each river cell carries its whole load on.
