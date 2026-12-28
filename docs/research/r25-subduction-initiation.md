@@ -423,6 +423,7 @@ trench starts, so the higher rate cannot help there and the oldest floor rises.
 
 Scorecard at 400 Myr (terraforge, juniper, marl1, marl2), engine 0.16.21 → now:
 
+- **Aggregate** 0.907 → 0.942, 0.833 → 0.840, 0.932 → 0.812 and 0.886 → 0.834 (mean 0.890 → 0.857); measures past the fail edge 1 → 6, all climate zones, none of them hard.
 - **Deserts shrink in all four:** 13.1 → 9.9, 7.4 → 3.2, 10.1 → 5.5 and 20.8 → 12.0 % of land (Earth 17). juniper is now past the fail edge. The cause was not examined.
 - **Continental area trend** of marl2 leaves the good band (2.3 → 8.4 % per Gyr, band up to 5); the other three stay inside.
 
