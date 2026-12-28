@@ -343,6 +343,7 @@ fn breaching_is_idempotent() {
 /// one and a deep eastern one, `SILL` m high between them and `RIM` m around them.
 mod two_lows {
     use super::*;
+    use crate::landforms::validate_hydro;
     use crate::math;
     use crate::mesh::SphereMesh;
     use std::sync::Arc;
@@ -352,6 +353,8 @@ mod two_lows {
     const WEST_BED: f64 = 300.0;
     const EAST_BED: f64 = 100.0;
     const EVAPORATION: f64 = 1500.0;
+    /// Bed of a channel through the ridge between two deep lows (m).
+    const CHANNEL: f64 = 300.0;
 
     struct Basin {
         world: World,
@@ -547,6 +550,106 @@ mod two_lows {
             h[sill]
         );
         assert!((0..h.len()).all(|c| h[c] == b.h[c] || h[c] >= level));
+    }
+
+    /// Two deep lows with a ridge between them, and every pair of neighboring ridge cells
+    /// that leads from one to the other: the first touches only the western low, the
+    /// second only the eastern one.
+    fn lows_behind_a_ridge() -> (Basin, Vec<[usize; 2]>) {
+        let mut b = basin_with(EAST_BED);
+        let mesh = b.world.mesh.clone();
+        let longitude = |c: usize| math::to_lat_lon(mesh.points[c]).1;
+        let on_ridge = |c: usize| longitude(c).abs() < 1.5;
+        for c in (0..mesh.len()).filter(|&c| on_ridge(c)) {
+            b.h[c] = b.h[c].max(SILL + 150.0);
+        }
+        let low_beside = |low: &[usize], c: usize| {
+            let mut around = mesh.neighbors(c).iter().map(|&j| j as usize);
+            around.any(|j| !on_ridge(j) && low.contains(&j) && b.h[j] < CHANNEL)
+        };
+        let mut pairs = Vec::new();
+        for first in (0..mesh.len()).filter(|&c| on_ridge(c)) {
+            for second in mesh.neighbors(first).iter().map(|&j| j as usize) {
+                if on_ridge(second)
+                    && low_beside(&b.west, first)
+                    && !low_beside(&b.east, first)
+                    && low_beside(&b.east, second)
+                    && !low_beside(&b.west, second)
+                {
+                    pairs.push([first, second]);
+                }
+            }
+        }
+        (b, pairs)
+    }
+
+    /// Where the way to the outlet is level with the lake for two cells, the lake used to
+    /// end at the first and its water left the second.
+    #[test]
+    fn a_full_low_covers_the_level_ground_before_its_outlet() {
+        let (ridge, pairs) = lows_behind_a_ridge();
+        let nd = flow::neighbor_dists(&ridge.world.mesh, ridge.world.radius_km() * 1000.0);
+        let (mut long, mut short) = (0, 0);
+        for channel in pairs {
+            let mut water = water_of(&ridge, 800.0, 20.0);
+            let mut before = ridge.h.clone();
+            for c in channel {
+                before[c] = CHANNEL;
+                water.runoff_mm[c] = 10_000.0;
+            }
+            let settled = |h: &[f64]| lakes::route(&ridge.world, h, &water, &nd);
+            let checked = |h: &[f64]| {
+                let routed = settled(h);
+                let west = lake_of(&ridge, &routed, &ridge.west).clone();
+                assert_eq!(f64::from(west.level), CHANNEL);
+                let mut world = ridge.world.clone();
+                world.elevation = h.iter().map(|&v| v as f32).collect();
+                let sediment = vec![0.0; h.len()];
+                world.hydro = Some(finish(&ridge.world, h, water.clone(), routed, sediment));
+                (west, validate_hydro(&world))
+            };
+            let mut worn = before.clone();
+            let lowered = wear_level_sills(&mut worn, &settled(&before));
+            let (west, found) = checked(&before);
+            if lowered == 0 {
+                short += 1;
+                assert_eq!(west.outlet as usize, channel[0]);
+                found.unwrap();
+                continue;
+            }
+            long += 1;
+            assert_eq!(west.outlet as usize, channel[1]);
+            found.unwrap_err();
+            for c in (0..worn.len()).filter(|&c| worn[c] != before[c]) {
+                assert_eq!(c, channel[0]);
+                assert!((0.005..0.015).contains(&(before[c] - worn[c])));
+            }
+            let routed = settled(&worn);
+            assert_eq!(routed.lake[channel[0]], routed.lake[west.center as usize]);
+            assert_eq!(routed.flow_to[channel[0]] as usize, channel[1]);
+            assert_eq!(wear_level_sills(&mut worn.clone(), &routed), 0);
+            let (covered, found) = checked(&worn);
+            assert_eq!(covered.outlet as usize, channel[1]);
+            found.unwrap();
+        }
+        assert!(long > 0 && short > 0, "{long} long and {short} short ways");
+    }
+
+    /// Level ground between two parts of a lake does not lead to the outlet and stays.
+    #[test]
+    fn level_ground_between_parts_of_a_lake_is_not_worn() {
+        let mut b = basin();
+        let mut r = route(&b, 1000.0, 20.0);
+        let west = lake_of(&b, &r, &b.west).clone();
+        let next = |c: usize| r.flow_to[c] as usize;
+        let between = (0..b.h.len())
+            .filter(|&c| r.lake[c] == west.id && r.lake[next(c)] == west.id)
+            .map(next)
+            .find(|&c| r.lake[next(c)] == west.id)
+            .expect("three cells of the lake in a row");
+        r.lake[between] = 0;
+        b.h[between] = f64::from(west.level);
+        assert_eq!(wear_level_sills(&mut b.h, &r), 0);
     }
 
     /// A pit of one cell on the slope of the eastern low, too dry to overflow.
