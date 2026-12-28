@@ -163,6 +163,17 @@ fn a_warm_planet_without_an_ocean_has_many_small_lakes() {
     }
 }
 
+/// The river below a lake of this world runs level with it for two cells, where it cut
+/// through a moraine.
+#[test]
+fn a_lake_covers_a_level_way_to_its_outlet() {
+    let config = config("hd2", |c| {
+        c.planet.ocean_fraction = 0.0;
+        c.planet.solar_constant = 1600.0;
+    });
+    lake_share_without_ocean("hd2", &finished(&config, MYR));
+}
+
 /// A small sea fills with sediment without growing heaps: sediment used to stand up to
 /// 127 km high where the sea had no room for it.
 #[test]
