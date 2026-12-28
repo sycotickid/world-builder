@@ -100,7 +100,7 @@ export const PRESETS: Preset[] = [
   {
     id: "arid",
     name: "Arid",
-    description: "Little ocean, high CO₂ and strong evaporation: deserts dominate.",
+    description: "Little ocean and high CO₂: half of the planet is land, mostly forest and grassland, with little desert.",
     patch: () => ({
       planet: { oceanFraction: 0.42 },
       atmosphere: { co2Ppm: 700, aerosolOpticalDepth: 0.1 },
