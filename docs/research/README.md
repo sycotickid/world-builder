@@ -500,9 +500,9 @@ fallback if R2, R3 and R6 do not stop shape drift. See crust-and-cratons.md F6.
   r28-continent-regathering.md.
 - **Improves:** *realism* of the supercontinent cycle. On 24 seeds used for nothing before, 21 worlds have
   a gathering that follows an earlier one within 2 Gyr (1 on master) and are gathered 17 % of the time. Continents are more compact and the oldest floor is younger.
-- **Costs:** plates move 17 % faster (3.72 cm/yr, Earth ≈ 4), and shelf seas in finished worlds at 2 Gyr shrink from 4.5 to 3.0 % of the globe (Earth 4.7).
+- **Costs:** plates move 17 % faster (3.72 cm/yr, Earth ≈ 4), and shelf seas in finished worlds at 2 Gyr shrink from 4.5 to 3.3 % of the globe (Earth 4.7).
 - **Note:** earlier figures for assemblies in R24, R25 and R30 also counted continents strung together by narrow necks.
-- **Status:** `feature/r28-continent-regathering` (PR #24), version tag 0.16.19-r28.
+- **Status:** `feature/r28-continent-regathering` (PR #24), engine 0.16.21.
 
 ---
 

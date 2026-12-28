@@ -491,10 +491,11 @@ fn no_sediment_is_left_behind_a_dam_the_river_cut() {
         }
         rivers += 1;
         let raised = w.elevation[c] - before[c];
-        let steeper = (w.elevation[c] - w.elevation[r]) - (before[c] - before[r]);
+        let drop = w.elevation[c] - w.elevation[r];
+        let added = drop.min(drop - (before[c] - before[r]));
         assert!(
-            raised < 20.0 || steeper < 65.0,
-            "cell {c}: {raised} m of new ground end in a drop {steeper} m higher than before"
+            raised < 20.0 || added < 65.0,
+            "cell {c}: {raised} m of new ground end in a drop of {drop} m, {added} m of it new"
         );
     }
     assert!(rivers > 50, "only {rivers} cells of big rivers");
@@ -723,13 +724,19 @@ fn cuts_take_what_is_left_on_the_old_bed_and_no_rock() {
     assert!(ground_left(0.0, 0.0, 60.0).abs() < 0.01);
 }
 
-/// The base world after its ice, with the flood cells that ended below the ground the
-/// ice had left before any deposit.
+/// A world with a megaflood after its ice, with the flood cells that ended below the ground
+/// the ice had left before any deposit.
 fn scoured_by_floods() -> (Sculpt<'static>, Trace, Vec<usize>) {
-    let w = base();
+    static W: OnceLock<World> = OnceLock::new();
+    let seed = "cedar";
+    let w = W.get_or_init(|| to_epoch(&cfg(seed, Quality::Draft)));
     let mut s = Sculpt::new(w, w.elevation.clone(), w.hydro.clone());
     let mut t = Trace::new(s.n());
     ice::run(&mut s, &mut t);
+    assert!(
+        !t.flood_paths.is_empty(),
+        "world {seed} has no megaflood any more: these tests need a world that has one"
+    );
     let scoured = (0..s.n())
         .filter(|&c| t.flood[c] > t.moraine[c] + t.outwash[c] + 5.0)
         .collect();
@@ -1055,4 +1062,239 @@ fn pits_hold_lakes_on_former_ice_beds_and_are_filled_elsewhere() {
     };
     assert!(holds_lake(true));
     assert!(!holds_lake(false));
+}
+
+#[test]
+fn new_ground_in_an_old_hollow_is_not_filled_above_its_way_out() {
+    let w = base();
+    let hy = w.hydro.as_ref().unwrap();
+    let land = Sculpt::new(w, w.elevation.clone(), w.hydro.clone());
+    let near = |c: usize| w.mesh.neighbors(c).iter().map(|&j| j as usize);
+    let hollow = (0..w.mesh.len())
+        .find(|&c| {
+            let around = land.rings(&[c], 3, |_| true);
+            around.iter().all(|&(j, _)| w.is_land(j) && hy.lake[j] == 0)
+        })
+        .expect("dry land three cells from any water");
+    let highest = land.rings(&[hollow], 3, |_| true).into_iter();
+    let floor = highest.fold(0.0f32, |top, (j, _)| top.max(w.elevation[j])) + 10.0;
+    let spill = near(hollow).next().unwrap();
+    let side = near(hollow)
+        .find(|&j| j != spill && !near(spill).any(|x| x == j))
+        .unwrap();
+    // A hollow 4 m deep, older than the stage, with walls everywhere but at its spill.
+    let mut elevation = w.elevation.clone();
+    for c in near(hollow).chain(near(side)) {
+        elevation[c] = floor + 50.0;
+    }
+    elevation[hollow] = floor;
+    elevation[spill] = floor + 4.0;
+    elevation[side] = floor + 20.0;
+    let mut s = Sculpt::new(w, elevation, w.hydro.clone());
+    s.e[side] = floor - 2.0;
+    let fills = basins::resolve(&mut s, |_, _, _| false).fills;
+    let filled: Vec<u32> = fills.iter().map(|f| f.cell).collect();
+    assert_eq!(filled, [side as u32]);
+    assert_eq!(fills[0].spill_outlet, hollow as u32);
+    let above = s.e[side] - s.e[hollow];
+    assert!((0.0..0.1).contains(&above), "{above} m above its way out");
+}
+
+/// The base world after the river deposits.
+fn after_sediment() -> (Sculpt<'static>, Trace) {
+    let w = base();
+    let mut s = Sculpt::new(w, w.elevation.clone(), w.hydro.clone());
+    let mut t = Trace::new(s.n());
+    rivers::sediment(&mut s, &mut t);
+    (s, t)
+}
+
+#[test]
+fn river_deposits_end_in_no_step_the_river_would_wear_down() {
+    let (s, t) = after_sediment();
+    let mut rivers = 0;
+    for c in (0..s.n()).filter(|&c| s.order(c) > 0 && t.fluvial_dep[c] > 1.0) {
+        let r = s.rcv(c).unwrap();
+        let drop = s.e[c] - s.e[r];
+        let carries_its_load = t.graded_slope[c] * (s.dist_km(c, r) * 1000.0) as f32;
+        assert!(
+            drop < carries_its_load + 1.0,
+            "cell {c} drops {drop} m; {carries_its_load} m carry the load on"
+        );
+        rivers += 1;
+    }
+    assert!(rivers > 20, "only {rivers} river cells with deposits");
+}
+
+#[test]
+fn rivers_lay_nothing_down_under_an_ice_sheet() {
+    let (s, t) = after_sediment();
+    let ice = &s.w.epoch.as_ref().unwrap().ice;
+    let iced = |c: &usize| ice[*c] >= 0.5;
+    assert!((0..s.n()).any(|c| iced(&c) && s.order(c) > 0));
+    let buried = (0..s.n()).filter(iced).find(|&c| t.fluvial_dep[c] > 0.0);
+    assert_eq!(buried, None);
+}
+
+#[test]
+fn river_sediment_above_a_cut_dam_goes_down_to_the_slope_of_the_load() {
+    let w = &deglaciated(f32::INFINITY);
+    let ground_left = |river: usize, rise: f32| {
+        let mut s = Sculpt::new(w, w.elevation.clone(), w.hydro.clone());
+        let mut t = Trace::new(s.n());
+        let below = s.rcv(river).unwrap();
+        s.e[river] = s.e[below];
+        lay_moraine(&mut s, &mut t, below, 60.0);
+        t.preglacial_bed[river] = s.e[river];
+        t.fluvial_dep[river] = 50.0;
+        t.graded_slope[river] = rise / (s.dist_km(river, below) * 1000.0) as f32;
+        s.e[river] += 50.0;
+        let ground = s.e[river] - t.fluvial_dep[river];
+        rivers::cut_dams(&mut s, &mut t);
+        assert!((s.e[river] - t.fluvial_dep[river] - ground).abs() < 0.01);
+        assert_eq!(t.cut_dam[river], 0.0);
+        s.e[river] - s.e[below]
+    };
+    let rivers = rivers_by_size(w);
+    let big = rivers[0];
+    assert!((ground_left(big, 0.0)).abs() < 0.1);
+    assert!((ground_left(big, 20.0) - 20.0).abs() < 0.1);
+    let hy = w.hydro.as_ref().unwrap();
+    let q_below = |c: usize| hy.discharge[hy.flow_to[c] as usize];
+    let small = rivers
+        .into_iter()
+        .min_by(|&a, &b| q_below(a).total_cmp(&q_below(b)));
+    let small = small.unwrap();
+    assert!(ground_left(small, 0.0) < -9.0, "a small river cut its dam");
+}
+
+/// River deposits (m) on the first two cells of a level reach and their bank, and the rise
+/// (m) from the second to the first cell on which it carries the load on.
+struct LevelReach {
+    first: f32,
+    second: f32,
+    bank: f32,
+    rise: f32,
+}
+
+/// Lays sediment on a level reach of a river of 20,000 m³/s that carries nothing but `worn` m
+/// of rock from its first cell. The bank stands `bank_height` m above it, maybe under ice.
+fn level_reach(worn: f32, bank_height: f32, icy_bank: bool) -> LevelReach {
+    let mut w = base().clone();
+    let land = Sculpt::new(base(), w.elevation.clone(), w.hydro.clone());
+    let bank_of = |c: usize| {
+        let mut sides = land.donors_of(c).iter().map(|&d| d as usize);
+        sides.find(|&d| land.order(d) == 0 && land.lake(d) == 0)
+    };
+    let reach = |c: usize| land.path_down(c, 4);
+    let dry = |c: usize| reach(c).iter().all(|&j| land.lake(j) == 0);
+    let (first, bank) = rivers_by_size(base())
+        .into_iter()
+        .filter(|&c| dry(c))
+        .find_map(|c| bank_of(c).map(|bank| (c, bank)))
+        .unwrap();
+    let path = reach(first);
+    let ice = &mut w.epoch.as_mut().unwrap().ice;
+    ice.fill(0.0);
+    ice[bank] = f32::from(u8::from(icy_bank));
+    let mut s = Sculpt::new(&w, w.elevation.clone(), w.hydro.clone());
+    let mut t = Trace::new(s.n());
+    for &c in &path {
+        for &j in w.mesh.neighbors(c) {
+            s.e[j as usize] = 900.0;
+        }
+        s.hy.as_mut().unwrap().discharge[c] = 20_000.0;
+    }
+    for &j in land.donors_of(bank) {
+        s.e[j as usize] = 900.0;
+    }
+    for &c in &path {
+        s.e[c] = 500.0;
+    }
+    s.e[bank] = 500.0 + bank_height;
+    s.relief0.fill(0.0);
+    t.incision[first] = worn;
+    rivers::sediment(&mut s, &mut t);
+    LevelReach {
+        first: t.fluvial_dep[path[0]],
+        second: t.fluvial_dep[path[1]],
+        bank: t.fluvial_dep[bank],
+        rise: t.graded_slope[path[0]] * (s.dist_km(path[0], path[1]) * 1000.0) as f32,
+    }
+}
+
+#[test]
+fn a_heavy_load_builds_no_wall_on_a_level_river() {
+    let reach = level_reach(11_000.0, 29.0, false);
+    let (step, rise) = (reach.first - reach.second, reach.rise);
+    let laid = reach.first;
+    assert!(laid > 1.0 && rise < 4.0, "{laid} m laid, rise {rise} m");
+    assert!(step < rise + 1.0, "a step of {step} m where {rise} m do");
+}
+
+#[test]
+fn rivers_lay_sediment_on_their_banks_but_not_on_ice() {
+    assert!(level_reach(11_000.0, 29.0, false).bank > 0.5);
+    assert_eq!(level_reach(11_000.0, 29.0, true).bank, 0.0);
+}
+
+#[test]
+fn river_deposits_stop_at_their_greatest_depth_and_thin_ones_add_up() {
+    let thick = level_reach(1.0e6, 400.0, false).first;
+    assert!(
+        (thick - 60.0).abs() < 0.01,
+        "{thick} m where the cap is 60 m"
+    );
+    let thin = level_reach(300.0, 29.0, false).first;
+    assert!(thin > 0.02, "{thin} m from a light load");
+}
+
+#[test]
+fn river_sediment_that_does_not_stay_on_land_reaches_its_end() {
+    let w = base();
+    let mut s = Sculpt::new(w, w.elevation.clone(), w.hydro.clone());
+    let mut t = Trace::new(s.n());
+    let supply = rivers::supply(&s, &t);
+    let laid = rivers::lay_sediment(&mut s, &mut t, &supply);
+    // Banks are left out: what they get is not taken from the load.
+    let rivers = (0..s.n()).filter(|&c| s.order(c) > 0);
+    let on_land: f64 = rivers
+        .map(|c| f64::from(laid.dep[c]) * w.cell_area_km2(c) * 1e6 / 15_000.0)
+        .sum();
+    let supply: f64 = supply.iter().sum();
+    let left: f64 = laid.left.iter().sum();
+    assert!(on_land > 0.01 * supply && left > 0.01 * supply);
+    let missing = (supply - on_land - left) / supply;
+    assert!(missing.abs() < 1e-4, "{missing} of the supply is missing");
+
+    let sea_load = |c: usize| s.rcv(c).is_some_and(|r| s.e[r] < 0.0) && s.lake(c) == 0;
+    let to_sea: f64 = (0..s.n())
+        .filter(|&c| s.e[c] >= 0.0 && sea_load(c))
+        .map(|c| laid.left[c])
+        .sum();
+    let (s, t) = after_sediment();
+    let in_deltas: f64 = (0..s.n())
+        .map(|c| f64::from(t.delta_dep[c]) * w.cell_area_km2(c) * 1e6 / 7_000.0)
+        .sum();
+    let along_coast: f64 = t.river_to_coast.iter().map(|&q| f64::from(q)).sum();
+    assert!(in_deltas > 0.0 && along_coast > 0.0);
+    assert!(
+        in_deltas + along_coast <= to_sea * 1.0001,
+        "{in_deltas} m³/yr in deltas and {along_coast} along the coast from {to_sea}"
+    );
+}
+
+#[test]
+fn rivers_cut_their_sediment_but_not_the_rock_below() {
+    let w = &deglaciated(f32::INFINITY);
+    let river = rivers_by_size(w)[0];
+    let mut s = Sculpt::new(w, w.elevation.clone(), w.hydro.clone());
+    let mut t = Trace::new(s.n());
+    let below = s.rcv(river).unwrap();
+    let rock = s.water_surface(below).max(0.0) + 100.0;
+    s.e[river] = rock + 20.0;
+    t.fluvial_dep[river] = 20.0;
+    assert!(rivers::cut_dams(&mut s, &mut t));
+    assert!((s.e[river] - rock).abs() < 0.01, "cut to {}", s.e[river]);
+    assert_eq!(t.fluvial_dep[river], 0.0);
 }

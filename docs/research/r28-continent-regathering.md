@@ -1,7 +1,7 @@
 # R28: continents that gather again (`feature/r28-continent-regathering`)
 
-Owner-approved follow-up 3 of 4 to R24 (§6, §10 and §11 of `r24-ridge-production.md`). Built on engine 0.16.19, version tag
-`0.16.19-r28`. The first model of this branch, a flow toward the pattern of sunken slabs, did not gather continents
+Owner-approved follow-up 3 of 4 to R24 (§6, §10 and §11 of `r24-ridge-production.md`). Released as engine 0.16.21 (SPEC v0.4.33).
+Most figures were measured on engine 0.16.19 with this change; 0.16.20 changed only the landforms stage, so the plates move the same. The first model of this branch, a flow toward the pattern of sunken slabs, did not gather continents
 and is gone (§3, §9).
 
 **In short:** the continents gather because the model imposes a one-sided mantle flow of tuned strength. Where the slabs sank only
@@ -269,15 +269,28 @@ So measurements on earlier engines still describe the gathering. New gatherings 
 | Land above 2 km (% of globe) | 2.4 | 2.7 | +0.3 ± 0.1 | 0.0 ± 0.2 |
 | Sea shallower than 200 m (% of globe) | 6.6 | 4.5 | −2.1 ± 0.1 | −2.2 ± 0.3 |
 
-**Finished worlds**, measured by the second reviewer at dd9e2cb (12 worlds; the climate only at 2 Gyr):
+**Finished worlds**, measured by the second reviewer with the cap on the clock (12 worlds; before the landforms change of 0.16.20):
 
 | | Master | R28 | Difference | Earth (ETOPO1) |
 |---|---|---|---|---|
-| Shelf sea at 2 Gyr (% of globe) | 4.5 | 3.0 | −1.5 ± 0.3 | 4.7 |
-| Land above 2 km at 400 Myr (% of globe) | 1.4 | 2.1 | +0.7 ± 0.3 | 3.1 |
-| Rain at 2 Gyr (mm/yr) | 1057 | 993 | −64 ± 23 (−6 %) | |
-| Volcanic arcs, history (% of globe, 32 worlds) | 0.74 | 0.54 | −0.21 ± 0.02 | |
+| Shelf sea at 2 Gyr (% of globe) | 4.5 | 3.3 | −1.2 ± 0.3 | 4.7 |
+| Land above 2 km at 400 Myr (% of globe) | 1.4 | 2.2 | +0.7 ± 0.3 | 3.1 |
+| Rain at 2 Gyr (mm/yr) | 1057 | 999 | −58 ± 24 (−5 %) | |
+| Volcanic arcs, history (% of globe, 32 worlds) | 0.74 | 0.55 | −0.19 ± 0.02 | |
 | Coast length, history (thousand km, 32 worlds) | 222 | 167 | −25 % | |
+
+**On the released engine** (fennel, otter and zinnia, against engine 0.16.20):
+
+| 3 Standard worlds, 0.16.20 → 0.16.21 | 400 Myr | 2 Gyr | Earth |
+|---|---|---|---|
+| Alluvial fans, total | 13 → 14 | 18 → 20 | |
+| Meander belts, total | 6 → 16 | 5 → 18 | |
+| Sea (% of globe) | 77.3 → 76.1 | 77.7 → 74.0 | 71 |
+| Sea shallower than 200 m (% of globe) | 3.7 → 3.3 | 4.9 → 3.6 | 4.7 |
+| Land above 2 km (% of globe) | 0.7 → 2.3 | 1.4 → 2.1 | 3.1 |
+| Sea level against the model's zero (m) | 394 → 346 | 501 → 412 | |
+
+Three worlds are few: single worlds differ either way. Fans stay as rare as before R28; Earth has far more.
 
 **Shelf sea moves away from Earth's value, high land toward it.** The shorter coast explains most of the lost shelf: compact continents have less of it, and less of their crust lies under shelf seas.
 
@@ -413,9 +426,9 @@ At 400 Myr on 16 worlds (terraforge, alpha, kepler, beta, ochre101–112), terra
 **R7** on terraforge, alpha, kepler and beta, no hard failures: 0.871 at 400 Myr (earlier model 0.866) and 0.924 at 2000 Myr (0.827 with the earlier
 model, 0.887 before R28). The land share now varies more: kepler has 19–20 % of land.
 
-## 7. Tests: one changed, four that fail
+## 7. Tests
 
-All on engine 0.16.19 with this branch. `seafloor_age` passes (mean 61.5 Myr, 99th percentile 232.8, limit 245), and so does `extreme_settings`.
+All tests pass on engine 0.16.21. `seafloor_age` passes (mean 61.5 Myr, 99th percentile 232.8, limit 245), and so does `extreme_settings`.
 
 **`continent_shape` passes with a change the owner approved.** Its supercontinent part now uses the measure of §2 (`GatheringCycle`), and terraforge may be
 assembled for at most 30 % of the time instead of 45 %. All other limits, the seeds and the other checks are as before.
@@ -449,15 +462,8 @@ and the test fails at the lower limit of 0.59. No spacing is completed either, w
 
 Earth's own share by this measure is uncertain: 20 % of the last 1000 Myr in Merdith's reconstruction, about 60 % in Scotese's (§2). The limit of 30 % suits the first, not the second.
 
-**Four `landforms` tests fail**, because their fixed worlds now have another plate history. They were not changed; the faults are handled in a separate change to master. 26 Draft worlds on each engine (R28 before the cap on the clock):
-
-| Test | What it finds | Worlds that would fail, master | Now |
-|---|---|---|---|
-| `a_megaflood_lowers_the_bed_that_dams_are_cut_to`, `sediment_in_a_flood_channel_is_cut_down_to_the_scoured_ground` | ridge-9 has no megaflood any more, so there is nothing to test | 7 (no flood) | 10 (no flood) |
-| `finished_rivers_and_lakes_agree_with_the_ground` | quartz: a filled pit stands 3.7 m above its way out, limit 1 m | 1 (2.4 m) | 2 (3.7 and 1.5 m) |
-| `no_sediment_is_left_behind_a_dam_the_river_cut` | thistle: a river drops 68.6 m more than before, limit 65 m | 1 (66.2 m) | 1 (68.6 m) |
-
-So the last two are faults of the landforms stage that master has too, on worlds its tests do not look at. cedar, dr-26 and thistle have megafloods on both engines.
+**Four `landforms` tests failed on engine 0.16.19**, because their fixed worlds have another plate history. Two needed a megaflood, which ridge-9 no longer has. The other two showed faults of the
+landforms stage that master had too: a filled pit 3.7 m above its way out on quartz and a river drop of 68.6 m on thistle. Engine 0.16.20 fixed both and moved the first two to the world cedar (`docs/handoff/landform-level-faults.md`).
 
 ## 8. Open
 
@@ -467,7 +473,7 @@ So the last two are faults of the landforms stage that master has too, on worlds
 - **Gatherings away from Earth's settings** (§5.4). Large planets gather rarely (2 Earth radii: 1 of 4 worlds, 2 % of the time). Hot mantles and small planets gather more often than Earth: 1.9 per Gyr at heat 2, 2.6 at 0.5 Earth radii.
 - **High ground away from Earth's size** (§5.4). At 0.5 Earth radii it covers 5.6 % of the globe against 3.9 on master (5.5 against 2.8 on the reviewer's worlds), at 1.5 radii 2.8 against 1.9 and at 2 radii 1.8 against 1.0.
 - **High ground at 10 Myr steps** covers 0.6 points more than at 2 Myr steps (§6).
-- **Shelf seas are smaller than Earth's** (3.0 against 4.7 % of the globe in finished worlds at 2 Gyr, §6).
+- **Shelf seas are smaller than Earth's** (3.3 against 4.7 % of the globe in finished worlds at 2 Gyr, §6).
 - **Resampling still rounds motion.** Plate events force a resampling too, on average one every 6.6 Myr altogether (engine before 0.16.19), and about a sixth of the time falls in intervals under 5 Myr, in which plates under about 1 cm/yr
   stand still. Carrying each plate's rounding error into the next interval would end this. It changes every default world, so it needs its own change.
 - **A plate that splits during a collision** starts a new clock on the half that gets the new number.
