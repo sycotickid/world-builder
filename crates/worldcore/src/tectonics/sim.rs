@@ -789,15 +789,15 @@ impl SimState {
     /// other's ocean floor, so a trench keeps one direction along its length, or the older floor
     /// where neither plate has started to sink.
     fn sinks_under(&self, c: usize, nb: usize) -> bool {
-        let (mine, theirs) = (self.plate[c], self.plate[nb]);
-        match (
-            self.sinks_beneath_ocean(theirs, mine),
-            self.sinks_beneath_ocean(mine, theirs),
-        ) {
-            (true, false) => true,
-            (false, true) => false,
-            _ => self.age[c] > self.age[nb],
-        }
+        self.ocean_trench_side(self.plate[nb], self.plate[c])
+            .unwrap_or(self.age[c] > self.age[nb])
+    }
+
+    /// Whether plate `a` overrides plate `b` where their ocean floors meet, or `None` where no
+    /// trench between them has a direction yet.
+    fn ocean_trench_side(&self, a: u16, b: u16) -> Option<bool> {
+        let overrides = self.sinks_beneath_ocean(a, b);
+        (overrides != self.sinks_beneath_ocean(b, a)).then_some(overrides)
     }
 
     fn sinks_beneath_ocean(&self, over: u16, sub: u16) -> bool {
@@ -1301,7 +1301,8 @@ impl SimState {
                     }
                     1 => copy(found[0].0, found[0].1 as usize),
                     _ => {
-                        // Overlap: most buoyant crust stays on top.
+                        // Overlap: the most buoyant crust stays on top, and between two ocean floors
+                        // the one that overrides at their trench.
                         let score = |s: usize| -> f64 {
                             if is_cont(rf.crust[s]) {
                                 1.0e6 + f64::from(rf.thick[s])
@@ -1309,10 +1310,16 @@ impl SimState {
                                 -f64::from(rf.age[s])
                             }
                         };
+                        let overrides = |upper: (u16, u32), lower: (u16, u32)| {
+                            let (top, bottom) = (upper.1 as usize, lower.1 as usize);
+                            let trench = (!is_cont(rf.crust[top]) && !is_cont(rf.crust[bottom]))
+                                .then(|| st.ocean_trench_side(upper.0, lower.0))
+                                .flatten();
+                            trench.unwrap_or(score(top) > score(bottom))
+                        };
                         let mut wi = 0;
                         for i in 1..nf {
-                            let (si, sw) = (found[i].1 as usize, found[wi].1 as usize);
-                            if score(si) > score(sw) {
+                            if overrides(found[i], found[wi]) {
                                 wi = i;
                             }
                         }
@@ -6496,6 +6503,38 @@ mod tests {
         };
         assert_eq!(slab_after_pause(9.0), Some(500.0));
         assert_eq!(slab_after_pause(11.0), None);
+    }
+
+    #[test]
+    fn a_trench_consumes_only_the_plate_that_sinks_whatever_the_floor_ages() {
+        let mesh = draft_mesh();
+        for (sinking, older) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            let mut st = two_plate_ocean(&mesh, 0.0, 5.0);
+            for c in 0..mesh.len() {
+                st.age[c] = if st.plate[c] == older { 90.0 } else { 40.0 };
+            }
+            st.subduction_zones.clear();
+            st.start_trench(1 - sinking, sinking);
+            st.resample();
+            let (side, _) = convergence(&mesh, &st, &params_with_step(2.0));
+            let advanced_km = 5.0 * KM_PER_MYR_PER_CM_PER_YR * 20.0;
+            for _ in 0..20 {
+                st.advect(&mesh, 1.0);
+            }
+            let reach = advanced_km / params_with_step(2.0).radius_km;
+            let overrun: Vec<bool> = (0..mesh.len())
+                .filter(|&c| mesh.points[c][1] * side > 0.9)
+                .filter(|&c| (-reach + mesh.spacing..-mesh.spacing).contains(&mesh.points[c][2]))
+                .map(|c| st.plate[c] == 1)
+                .collect();
+            let share =
+                overrun.iter().filter(|&&taken| taken).count() as f64 / overrun.len() as f64;
+            let expected = f64::from(u8::from(sinking == 0));
+            assert!(
+                (share - expected).abs() < 0.05,
+                "plate {sinking} sinks, plate {older} is older: plate 1 covers {share} of its path"
+            );
+        }
     }
 
     /// The slab of a trench that sinks beneath ocean floor and was last active at the start.
