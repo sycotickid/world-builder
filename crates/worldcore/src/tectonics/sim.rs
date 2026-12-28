@@ -6482,6 +6482,216 @@ mod tests {
     }
 
     #[test]
+    fn a_trench_keeps_its_slab_through_a_pause_shorter_than_its_memory() {
+        let mesh = draft_mesh();
+        let params = params_with_step(2.0);
+        let slab_after_pause = |pause_myr: f64| {
+            let mut st = ocean_ocean_subduction(&mesh, 0.0);
+            st.step = 1;
+            st.subduction_zones.clear();
+            st.subduction_zones.insert((0, 1), slab(500.0));
+            st.time_myr = pause_myr;
+            st.interact(&mesh, &params, Key::from_seed("pause"));
+            st.subduction_zones.get(&(0, 1)).map(|zone| zone.slab_km)
+        };
+        assert_eq!(slab_after_pause(9.0), Some(500.0));
+        assert_eq!(slab_after_pause(11.0), None);
+    }
+
+    /// The slab of a trench that sinks beneath ocean floor and was last active at the start.
+    fn slab(slab_km: f64) -> SubductionZone {
+        SubductionZone {
+            slab_km,
+            seen_myr: 0.0,
+            beneath_ocean: true,
+        }
+    }
+
+    /// `st` after one step of `interact` alone, with `slab_km` of slab down the trench where
+    /// plate 1 sinks beneath plate 0.
+    fn after_a_step_above_slab(mesh: &SphereMesh, mut st: SimState, slab_km: f64) -> SimState {
+        st.step = 1;
+        st.volc = vec![Volc::NONE; mesh.len()];
+        st.subduction_zones.clear();
+        st.subduction_zones.insert((0, 1), slab(slab_km));
+        st.interact(mesh, &params_with_step(2.0), Key::from_seed("above-slab"));
+        st
+    }
+
+    /// Slab lengths under a new, a half-mature and a mature arc, one step of convergence short.
+    const SLABS_KM: [f64; 3] = [0.0, 215.0, 1000.0];
+
+    fn assert_grows_with_maturity(amounts: [f64; 3]) {
+        let [new, half, mature] = amounts;
+        assert_eq!(new, 0.0, "a new arc is already active");
+        assert!(
+            (0.2..0.8).contains(&(half / mature)),
+            "half-mature {half} against mature {mature}"
+        );
+    }
+
+    #[test]
+    fn arc_eruptions_grow_with_the_maturity_of_the_arc() {
+        let mesh = draft_mesh();
+        for on_land in [true, false] {
+            assert_grows_with_maturity(SLABS_KM.map(|slab_km| {
+                let st = if on_land {
+                    continental_margin(&mesh, 38.0, 6.0, 0.0, |st, c| st.age[c] = 80.0)
+                } else {
+                    ocean_ocean_subduction(&mesh, 6.0)
+                };
+                after_a_step_above_slab(&mesh, st, slab_km)
+                    .volc
+                    .iter()
+                    .filter(|volc| volc.source == volcanism::Source::Arc as u8)
+                    .map(|volc| f64::from(volc.flux))
+                    .sum()
+            }));
+        }
+    }
+
+    #[test]
+    fn island_arcs_thicken_with_their_maturity() {
+        let mesh = draft_mesh();
+        let thickness_at = |closing_cm: f64, slab_km: f64| {
+            after_a_step_above_slab(&mesh, ocean_ocean_subduction(&mesh, closing_cm), slab_km).thick
+        };
+        let at_rest = thickness_at(0.0, 0.0);
+        assert_grows_with_maturity(
+            SLABS_KM.map(|slab_km| band_growth(&mesh, &thickness_at(6.0, slab_km), &at_rest)),
+        );
+    }
+
+    /// Volume by which `after` is thicker than `before` south of the equator, within 8° of it.
+    fn band_growth(mesh: &SphereMesh, after: &[f32], before: &[f32]) -> f64 {
+        (0..mesh.len())
+            .filter(|&c| (-0.14..0.0).contains(&mesh.points[c][2]))
+            .map(|c| f64::from(after[c] - before[c]) * mesh.area[c])
+            .sum()
+    }
+
+    /// Splits `st` with a trench that starts on the equator and returns the plate that sinks.
+    fn split_at_the_equator(mesh: &SphereMesh, st: &mut SimState) -> Option<PlateState> {
+        let radius_km = params_with_step(2.0).radius_km;
+        let (seed, toward, _) = *st
+            .initiation_sites(mesh, radius_km)
+            .iter()
+            .max_by(|a, b| mesh.points[a.0][0].total_cmp(&mesh.points[b.0][0]))
+            .expect("no weak zone on the equator");
+        st.initiate_subduction(mesh, &params_with_step(2.0), seed, toward)
+            .then(|| st.plates[st.plate[seed] as usize].clone())
+    }
+
+    #[test]
+    fn a_plate_that_starts_to_sink_drops_the_rift_push_of_its_parent() {
+        let mesh = draft_mesh();
+        let mut st = fractured_basin(&mesh, 200.0);
+        let radius_km = params_with_step(2.0).radius_km;
+        st.plates[0].boost = [0.0, 0.0, cm_per_yr_to_rad_per_myr(4.0, radius_km)];
+        let sinking = split_at_the_equator(&mesh, &mut st).unwrap();
+        let push_cm = rad_per_myr_to_cm_per_yr(math::len(sinking.boost), radius_km);
+        assert!((push_cm - 1.5).abs() < 0.01, "pushed at {push_cm} cm/yr");
+    }
+
+    #[test]
+    fn a_sinking_plate_without_a_continent_starts_its_rifting_clock_anew() {
+        let mesh = draft_mesh();
+        let mut st = fractured_basin(&mesh, 200.0);
+        st.time_myr = 300.0;
+        st.plates[0].born_myr = 100.0;
+        st.plates[0].rift_prior_myr = Some(40.0);
+        let sinking = split_at_the_equator(&mesh, &mut st).unwrap();
+        assert_eq!((sinking.born_myr, sinking.rift_prior_myr), (300.0, None));
+    }
+
+    #[test]
+    fn no_trench_starts_that_would_leave_a_sliver_of_a_plate() {
+        let mesh = draft_mesh();
+        for (share_of_globe, splits) in [(0.005, false), (0.008, true)] {
+            let mut st = fractured_basin(&mesh, 200.0);
+            for c in 0..mesh.len() {
+                if mesh.points[c][0] < 1.0 - 2.0 * share_of_globe {
+                    st.plate[c] = 1;
+                    st.age[c] = 50.0;
+                }
+            }
+            st.plates[1].alive = true;
+            let before = st.plate.clone();
+            assert_eq!(split_at_the_equator(&mesh, &mut st).is_some(), splits);
+            assert_eq!(st.plate != before, splits);
+        }
+    }
+
+    #[test]
+    fn a_slab_passes_only_to_a_plate_above_the_same_sinking_plate() {
+        let mesh = draft_mesh();
+        let mut st = two_plate_ocean(&mesh, 0.0, 0.0);
+        st.subduction_zones.clear();
+        st.subduction_zones.insert((0, 1), slab(500.0));
+        let (running, beside) = site_sinking_east(&mesh);
+        let handed_to = |new_trench: (u16, u16)| {
+            let mut pair = vec![None; mesh.len()];
+            pair[running] = Some((0, 1));
+            pair[beside] = Some(new_trench);
+            st.slabs_changing_overriding_plate(&mesh, &pair)
+        };
+        assert_eq!(handed_to((2, 1)), BTreeMap::from([((2, 1), 500.0)]));
+        assert_eq!(handed_to((0, 2)), BTreeMap::new());
+        assert_eq!(handed_to((2, 3)), BTreeMap::new());
+    }
+
+    /// Mean of `per_trench` over a trench whose convergence rises from 0 to `closing_cm` and
+    /// falls again along half a great circle, times that half circle's length (rad).
+    fn along_trench(closing_cm: f64, per_trench: impl Fn(f64) -> f64) -> f64 {
+        let samples = 1000;
+        (0..samples)
+            .map(|index| math::PI * (f64::from(index) + 0.5) / f64::from(samples))
+            .map(|angle| per_trench(closing_cm * math::sin(angle)))
+            .sum::<f64>()
+            * math::PI
+            / f64::from(samples)
+    }
+
+    #[test]
+    fn a_fast_margin_grows_its_arc_with_the_square_root_of_convergence() {
+        let mesh = draft_mesh();
+        let growth = |closing_cm: f64| {
+            let st = continental_margin(&mesh, 38.0, closing_cm, 0.0, |st, c| st.age[c] = 80.0);
+            let before = st.ledger.flux[super::super::ledger::ARC];
+            let after = after_a_step_above_slab(&mesh, st, 1000.0);
+            after.ledger.flux[super::super::ledger::ARC] - before
+        };
+        let expected = |closing_cm: f64| {
+            along_trench(closing_cm, |rate| {
+                math::sqrt(rate) * math::smoothstep(1.5, 5.0, rate)
+            })
+        };
+        let ratio = growth(14.0) / growth(6.0) / (expected(14.0) / expected(6.0));
+        assert!((ratio - 1.0).abs() < 0.25, "{ratio}");
+    }
+
+    #[test]
+    fn an_advancing_plate_shortens_its_retroarc_at_the_calibrated_rate() {
+        let mesh = draft_mesh();
+        let params = params_with_step(2.0);
+        let (closing_cm, advance_cm) = (6.0, 6.0);
+        let mut st = continental_margin(&mesh, 38.0, closing_cm, advance_cm, |st, c| {
+            st.age[c] = 60.0;
+        });
+        for c in 0..mesh.len() {
+            if st.plate[c] == 0 {
+                st.crust[c] = CrustType::Orogen as u8;
+            }
+        }
+        let before = st.ledger.flux[super::super::ledger::RETROARC];
+        let after = after_a_step_above_slab(&mesh, st, 1000.0);
+        let added = after.ledger.flux[super::super::ledger::RETROARC] - before;
+        let length_at_5_cm = along_trench(closing_cm + advance_cm, |rate| rate / 5.0);
+        let km3_per_km_myr = added * params.radius_km / length_at_5_cm / params.dt;
+        assert!((65.0..95.0).contains(&km3_per_km_myr), "{km3_per_km_myr}");
+    }
+
+    #[test]
     fn severed_pieces_the_size_of_nazca_become_plates_and_their_crumbs_follow() {
         let mesh = draft_mesh();
         let params = params_with_step(2.0);
