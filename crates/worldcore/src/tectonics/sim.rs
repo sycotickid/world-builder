@@ -3245,6 +3245,36 @@ impl SimState {
         zone.beneath_ocean = true;
     }
 
+    /// The neighbor beneath which old floor at `c` would founder: one across a plate boundary
+    /// before one inside the plate, then the youngest ocean floor, then the plate's own
+    /// continent. `None` where nothing beside `c` is weak or it already sinks there.
+    fn weakest_neighbor(&self, mesh: &SphereMesh, c: usize) -> Option<usize> {
+        let p = self.plate[c];
+        let strength = |nb: usize| {
+            let age = if is_cont(self.crust[nb]) {
+                f32::INFINITY
+            } else {
+                self.age[nb]
+            };
+            (self.plate[nb] == p, age)
+        };
+        mesh.neighbors(c)
+            .iter()
+            .map(|&nb| nb as usize)
+            .filter(|&nb| {
+                self.is_weaker(c, nb)
+                    && (!is_cont(self.crust[nb]) || self.plate[nb] == p)
+                    && !self.sinks_beneath_ocean(self.plate[nb], p)
+            })
+            .min_by(|&a, &b| {
+                let ((a_inside, a_age), (b_inside, b_age)) = (strength(a), strength(b));
+                a_inside
+                    .cmp(&b_inside)
+                    .then(a_age.total_cmp(&b_age))
+                    .then(a.cmp(&b))
+            })
+    }
+
     /// Weak zones where old ocean floor can founder: `(cell, neighbour it sinks toward,
     /// weight)`. A site is an oceanic cell older than `FOUNDER_AGE_MYR` that is not already
     /// subducting, next to continental crust of its own plate (a passive margin) or to ocean
@@ -3266,17 +3296,8 @@ impl SimState {
                     return None;
                 }
                 let p = self.plate[c];
-                let toward = mesh
-                    .neighbors(c)
-                    .iter()
-                    .map(|&nb| nb as usize)
-                    .find(|&nb| {
-                        self.is_weaker(c, nb) && (!is_cont(self.crust[nb]) || self.plate[nb] == p)
-                    })?;
+                let toward = self.weakest_neighbor(mesh, c)?;
                 let over = self.plate[toward];
-                if self.sinks_beneath_ocean(over, p) {
-                    return None;
-                }
                 let length = math::sqrt(mesh.area[c]) * radius_km / 1000.0;
                 let excess = (f64::from(age) - t0) / FOUNDER_AGE_SCALE_MYR;
                 let weakness = if over == p { INTRAPLATE_WEAKNESS } else { 1.0 };
@@ -6340,6 +6361,58 @@ mod tests {
         let inside = weight(&fractured_basin(&mesh, 200.0));
         let on_boundary = weight(&old_plate_beside_a_younger_one(&mesh, 200.0));
         assert!((on_boundary / inside - 50.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn old_floor_founders_beneath_its_weakest_neighbor_in_whatever_order_they_come() {
+        let mut mesh = draft_mesh();
+        let radius_km = params_with_step(2.0).radius_km;
+        let (old, _) = site_sinking_east(&mesh);
+        let around: Vec<usize> = mesh.neighbors(old).iter().map(|&nb| nb as usize).collect();
+        let (coast, own, middling, youngest, sinking) =
+            (around[0], around[1], around[2], around[3], around[4]);
+        let mut st = two_plate_ocean(&mesh, 0.0, 0.0);
+        st.plate.fill(0);
+        st.boundary.fill(Boundary::None as u8);
+        st.age.fill(90.0);
+        st.subduction_zones.clear();
+        st.start_trench(4, 0);
+        st.age[old] = 200.0;
+        for &nb in &around {
+            st.age[nb] = 190.0;
+        }
+        st.crust[coast] = CrustType::Continental as u8;
+        for (cell, plate, age) in [
+            (own, 0, 10.0),
+            (middling, 2, 60.0),
+            (youngest, 3, 40.0),
+            (sinking, 4, 5.0),
+        ] {
+            st.plate[cell] = plate;
+            st.age[cell] = age;
+        }
+        let mut chosen = |st: &SimState| {
+            let first = st
+                .initiation_sites(&mesh, radius_km)
+                .iter()
+                .find(|site| site.0 == old)
+                .map(|site| site.1);
+            let cells = mesh.off[old] as usize..mesh.off[old + 1] as usize;
+            for _ in 0..around.len() {
+                mesh.nbr[cells.clone()].rotate_left(1);
+                assert_eq!(st.weakest_neighbor(&mesh, old), first);
+            }
+            first
+        };
+        assert_eq!(chosen(&st), Some(youngest));
+        st.age[youngest] = 190.0;
+        assert_eq!(chosen(&st), Some(middling));
+        st.age[middling] = 190.0;
+        assert_eq!(chosen(&st), Some(own));
+        st.age[own] = 190.0;
+        assert_eq!(chosen(&st), Some(coast));
+        st.crust[coast] = CrustType::Oceanic as u8;
+        assert_eq!(chosen(&st), None);
     }
 
     #[test]
