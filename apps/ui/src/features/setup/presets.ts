@@ -103,7 +103,7 @@ export const PRESETS: Preset[] = [
     description: "Little ocean, high CO₂ and strong evaporation: deserts dominate.",
     patch: () => ({
       planet: { oceanFraction: 0.42 },
-      atmosphere: { co2Ppm: 700, aerosolOpticalDepth: 0.2 },
+      atmosphere: { co2Ppm: 700, aerosolOpticalDepth: 0.1 },
       climate: { iceAgeCycles: false, variability: 0.35 },
       hydrology: { lakeEvaporationFactor: 1.8, riverThresholdM3s: 80 },
     }),
