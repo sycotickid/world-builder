@@ -538,15 +538,22 @@ pub fn simulate_with(world: &World, ctx: &Ctx, opts: &Options) -> StageResult<Cl
         );
         let storm = storm_field(cgeo, &jets1);
         let ts = surf_t(&st1.monthly, &zmean_c);
-        // Without a sea the air over land drives the winds of the rain belts.
-        let has_sea = land_f.contains(&0.0);
+        let ground_or_sea: Vec<[f64; 12]> = (0..nc)
+            .map(|c| {
+                if land_c[c] > 0.5 {
+                    st1.land[c]
+                } else {
+                    st1.ocean[c]
+                }
+            })
+            .collect();
         let m1 = moisture::simulate(&moisture::MoistureInput {
             geo: cgeo,
             radius_m: s.radius_m,
             elev: &zmean_c,
             land: &land_c,
             t_surf: &ts,
-            sst: if has_sea { &st1.ocean } else { &st1.land },
+            sst: &ground_or_sea,
             wind: moisture::Winds::F64(&circ1.wind),
             transport: moisture::Winds::F64(&circ1.twind),
             itcz: &circ1.itcz,

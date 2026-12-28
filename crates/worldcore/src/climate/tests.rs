@@ -259,12 +259,12 @@ fn raised_continents_stay_about_as_warm() {
     assert!((quick_high - full).abs() < 3.0);
 }
 
-/// The noise world with a fifth of its relief and no sea, its lowest ground at 0 m.
-fn without_sea() -> World {
+/// The noise world with this share of its relief and no sea, its lowest ground at 0 m.
+fn without_sea(relief: f32) -> World {
     let w = &earth().0;
     let lowest = w.elevation.iter().copied().fold(f32::MAX, f32::min);
     // Whole meters, so that raising the ground does not round them.
-    let ground = w.elevation.iter().map(|&z| ((z - lowest) * 0.2).round());
+    let ground = w.elevation.iter().map(|&z| ((z - lowest) * relief).round());
     World::new(draft(), w.mesh.clone(), ground.collect())
 }
 
@@ -272,7 +272,7 @@ fn without_sea() -> World {
 /// must count from the ground itself. The solver stops within 0.003 K.
 #[test]
 fn a_planet_without_a_sea_is_the_same_at_any_height() {
-    let low = without_sea();
+    let low = without_sea(0.2);
     let climate = |w: &World| simulate(w, &Ctx::silent()).unwrap();
     let quick = |w: &World| quick_annual(&w.config, &w.mesh, &w.elevation, 280.0).global_mean_c;
     let rain = |w: &World, c: &Climate| {
@@ -299,11 +299,43 @@ fn a_planet_without_a_sea_is_the_same_at_any_height() {
     }
 }
 
+/// Where ice sheets settle hangs on a few kelvin of summer warmth, so a height counted from
+/// the wrong zero moves their edge.
+#[test]
+fn ice_sheets_cover_the_same_ground_at_any_height() {
+    let low = without_sea(1.5);
+    let ground = low.elevation.iter().map(|z| z + 1500.0).collect();
+    let high = World::new(draft(), low.mesh.clone(), ground);
+    let climate = |w: &World| simulate(w, &Ctx::silent()).unwrap();
+    let (base, raised) = (climate(&low), climate(&high));
+    let iced = |c: &Climate| c.ice_thickness.iter().filter(|&&h| h > 0.0).count();
+    let cells = low.mesh.len();
+    let warmer = raised.global_mean_c - base.global_mean_c;
+    eprintln!(
+        "ice on {} and {} of {cells} cells, {warmer:.4} K",
+        iced(&base),
+        iced(&raised)
+    );
+    assert!((cells / 20..cells * 19 / 20).contains(&iced(&base)));
+    assert!(iced(&raised).abs_diff(iced(&base)) <= cells / 1000);
+    assert!(warmer.abs() < 0.02, "{warmer} K");
+}
+
+#[test]
+fn only_ground_above_the_air_columns_foot_has_plateau_warming() {
+    let air = Radiative::new(&draft()).standing_at(2000.0);
+    let level = 2000.0 - atmosphere::EARTH_COLUMN_FOOT_M;
+    assert_eq!(plateau_warming(&air, 0.0), 0.0);
+    assert_eq!(plateau_warming(&air, level - 1.0), 0.0);
+    let warming = plateau_warming(&air, level + 1000.0);
+    assert!((warming - 1000.0 * PLATEAU_WARMING).abs() < 1e-9);
+}
+
 /// Ice sheets are ground to the air as well: a planet all under ice is as warm as its
 /// energy balance makes it, however thick the ice.
 #[test]
 fn an_ice_planet_keeps_its_energy_balance() {
-    let mut w = without_sea();
+    let mut w = without_sea(0.2);
     w.config.planet.solar_constant = 1100.0;
     let c = simulate(&w, &Ctx::silent()).unwrap();
     assert!(c.ice_thickness.iter().all(|&h| h > 0.0));

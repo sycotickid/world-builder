@@ -47,6 +47,9 @@ const MIN_LAKE_DEPTH: f64 = 5.0;
 /// the rounds go on until nothing is left to cut; 65 worlds needed at most 8.
 const MAX_BREACH_PASSES: usize = 20;
 
+/// Depth (m) an overflowing lake wears into ground level with it on the way to its outlet.
+const SILL_DEPTH: f64 = 0.01;
+
 #[derive(Clone, Debug, Default)]
 pub struct Hydrology {
     /// Downstream cell, or `NO_FLOW` for ocean / endorheic sinks.
@@ -185,6 +188,72 @@ pub(crate) fn reroute(
     let channels = Some(&previous.flow_to[..]);
     let routed = lakes::route_in_channels(world, &h, &water, &nd, channels, ctx)?;
     Ok(finish(world, &h, water, routed, previous.sediment))
+}
+
+/// Like [`reroute`], and wears the level sills of `surface` down under their lakes.
+pub(crate) fn reroute_over_sills(
+    world: &World,
+    surface: &mut [f32],
+    previous: Hydrology,
+    ctx: &Ctx,
+) -> StageResult<Hydrology> {
+    let nd = flow::neighbor_dists(&world.mesh, world.radius_km() * 1000.0);
+    let mut h: Vec<f64> = surface.iter().map(|&e| f64::from(e)).collect();
+    let water = water::balance(world, &h, &world.elevation);
+    let channels = Some(&previous.flow_to[..]);
+    let routed = route_wearing_sills(world, &mut h, &water, &nd, channels, ctx)?;
+    for (stored, &worn) in surface.iter_mut().zip(&h) {
+        *stored = worn as f32;
+    }
+    Ok(finish(world, &h, water, routed, previous.sediment))
+}
+
+/// Routes the surface `h` and wears its level sills until none is left. This ends because
+/// every round lowers dry cells, and none below the bed of the lake it is level with.
+fn route_wearing_sills(
+    world: &World,
+    h: &mut [f64],
+    water: &water::Water,
+    nd: &[f64],
+    channels: Option<&[u32]>,
+    ctx: &Ctx,
+) -> StageResult<lakes::Routed> {
+    loop {
+        ctx.check()?;
+        let routed = lakes::route_in_channels(world, h, water, nd, channels, ctx)?;
+        if wear_level_sills(h, &routed) == 0 {
+            return Ok(routed);
+        }
+    }
+}
+
+/// Lowers the dry cells exactly level with an open lake that its water crosses on the way
+/// to the outlet, so that the lake covers them and takes in the rivers that end there.
+/// Returns how many cells it lowered.
+fn wear_level_sills(h: &mut [f64], routed: &lakes::Routed) -> usize {
+    let mut sills = Vec::new();
+    for (c, &id) in routed.lake.iter().enumerate() {
+        let Some(lake) = routed.lakes.get((id as usize).wrapping_sub(1)) else {
+            continue;
+        };
+        let level = f64::from(lake.level);
+        let crossed = |&r: &u32| routed.lake[r as usize] == 0 && h[r as usize] == level;
+        let mut path = Vec::new();
+        let mut next = routed.flow_to[c];
+        while next != lake.outlet && crossed(&next) {
+            path.push(next as usize);
+            next = routed.flow_to[next as usize];
+        }
+        if next == lake.outlet {
+            sills.append(&mut path);
+        }
+    }
+    sills.sort_unstable();
+    sills.dedup();
+    for &c in &sills {
+        h[c] = f64::from((h[c] - SILL_DEPTH) as f32);
+    }
+    sills.len()
 }
 
 /// Discharge, stream order and basins of a routed surface.

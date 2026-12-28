@@ -395,7 +395,9 @@ fn route_finished_ground(
     ctx.check()?;
     ctx.report("landforms", 0.8);
     if let Some(steering) = settled {
-        s.hy = Some(crate::hydro::reroute(s.w, &s.e, steering, ctx)?);
+        s.hy = Some(crate::hydro::reroute_over_sills(
+            s.w, &mut s.e, steering, ctx,
+        )?);
     }
     Ok(depressions)
 }
