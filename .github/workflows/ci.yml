@@ -47,7 +47,7 @@ jobs:
       - run: pnpm --filter @terraforge/ui build
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace --release
+      - run: cargo test --workspace --release --no-fail-fast
 
   # Determinism canary: the core must produce the same golden hashes on another OS/libc.
   # The host crate (project files, validation, exports, detail cache) is tested here too.
@@ -63,7 +63,7 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo clippy -p terraforge-worldcore -p terraforge-worldexport -p terraforge-worldhost --all-targets -- -D warnings
-      - run: cargo test -p terraforge-worldcore -p terraforge-worldexport -p terraforge-worldhost --release
+      - run: cargo test -p terraforge-worldcore -p terraforge-worldexport -p terraforge-worldhost --release --no-fail-fast
 
   # Native/WASM determinism parity (SPEC §4, M11): golden stage hashes computed by the wasm32
   # build (Node) must equal the natively blessed hashes. Also lints the wasm32-only code
