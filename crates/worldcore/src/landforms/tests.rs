@@ -501,36 +501,74 @@ fn no_sediment_is_left_behind_a_dam_the_river_cut() {
     assert!(rivers > 50, "only {rivers} cells of big rivers");
 }
 
+/// Makes a lake of two cells of a river out of its first and third cell, 10 m deep, at the
+/// level of the third. The second lies dry between them, exactly at that level. Returns the
+/// world, the dry cell and a cell beside it from which water does not come back to the lake.
+fn lake_in_two_parts() -> (World, usize, usize) {
+    let mut w = base().clone();
+    let s = Sculpt::new(&w, w.elevation.clone(), w.hydro.clone());
+    let is_dry = |c: usize| w.is_land(c) && s.lake(c) == 0;
+    let neighbors = |c: usize| w.mesh.neighbors(c).iter().map(|&j| j as usize);
+    let (path, beside) = rivers_by_size(&w)
+        .into_iter()
+        .map(|c| s.path_down(c, 4))
+        .filter(|path| path.len() == 4 && path.iter().all(|&c| is_dry(c)))
+        .filter(|path| {
+            let holds = |c: usize| path.contains(&c) || w.elevation[c] >= w.elevation[path[2]];
+            neighbors(path[0]).chain(neighbors(path[2])).all(holds)
+        })
+        .find_map(|path| {
+            let leads_away = |j: usize| s.path_down(j, 1000).iter().all(|c| !path.contains(c));
+            let beside = neighbors(path[1]).find(|&j| is_dry(j) && leads_away(j))?;
+            Some((path, beside))
+        })
+        .expect("a river in a valley, with a slope beside it that drains elsewhere");
+    drop(s);
+    let (upper, dry, lower, outlet) = (path[0], path[1], path[2], path[3]);
+    let level = w.elevation[lower];
+    w.elevation[upper] = level - 10.0;
+    w.elevation[dry] = level;
+    w.elevation[lower] = level - 10.0;
+    let area_km2 = w.cell_area_km2(upper) + w.cell_area_km2(lower);
+    let hy = w.hydro.as_mut().unwrap();
+    let id = hy.lakes.len() as u32 + 1;
+    for c in [upper, lower] {
+        hy.lake[c] = id;
+        hy.lake_level[c] = level;
+    }
+    hy.lakes.push(crate::hydro::Lake {
+        id,
+        level,
+        endorheic: false,
+        salt: false,
+        outlet: outlet as u32,
+        area_km2,
+        center: lower as u32,
+        depth_m: 10.0,
+        inflow_m3s: hy.discharge[lower],
+        outflow_m3s: hy.discharge[lower],
+    });
+    (w, dry, beside)
+}
+
 #[test]
 fn parts_of_a_lake_may_meet_over_a_dry_cell_at_its_level() {
-    let w = base();
-    let hy = w.hydro.as_ref().unwrap();
-    let next = |c: usize| hy.flow_to[c] as usize;
-    // Two cells of an open lake in a row, both draining within the lake.
-    let (upper, sill) = (0..w.mesh.len())
-        .filter(|&c| hy.lake[c] != 0 && !hy.lakes[hy.lake[c] as usize - 1].endorheic)
-        .map(|c| (c, next(c)))
-        .find(|&(c, r)| hy.lake[r] == hy.lake[c] && hy.lake[next(r)] == hy.lake[c])
-        .expect("a lake of three cells");
-    let level = hy.lake_level[upper];
-    let check = |ground: f32, leads_to: usize| {
+    let (w, dry, beside) = lake_in_two_parts();
+    let check = |height: f32, leads_to: Option<usize>| {
         let mut w = w.clone();
-        w.elevation[sill] = ground;
+        w.elevation[dry] += height;
         let hy = w.hydro.as_mut().unwrap();
-        hy.lake[sill] = 0;
-        hy.lake_level[sill] = 0.0;
-        hy.flow_to[sill] = leads_to as u32;
+        if let Some(to) = leads_to {
+            hy.flow_to[dry] = to as u32;
+        }
         // More than any slope around the lake brings to the dry cell.
-        hy.discharge[sill] = 1e9;
+        hy.discharge[dry] = 1e9;
         validate_hydro(&w)
     };
-    check(level, next(sill)).unwrap();
-    assert!(check(level + 0.01, next(sill)).is_err());
-    let shore = w.mesh.neighbors(sill).iter().map(|&j| j as usize);
-    let away = shore
-        .filter(|&j| hy.lake[j] == 0 && w.is_land(j))
-        .find(|&j| check(level, j).is_err_and(|error| error.contains("sends")));
-    assert!(away.is_some(), "water may leave the lake over the dry cell");
+    check(0.0, None).unwrap();
+    assert!(check(0.01, None).is_err());
+    let error = check(0.0, Some(beside)).unwrap_err();
+    assert!(error.contains("sends"), "{error}");
 }
 
 #[test]
@@ -724,19 +762,40 @@ fn cuts_take_what_is_left_on_the_old_bed_and_no_rock() {
     assert!(ground_left(0.0, 0.0, 60.0).abs() < 0.01);
 }
 
-/// A world with a megaflood after its ice, with the flood cells that ended below the ground
+/// The base world without ice but for one sheet that lay across the valley of river cell `dam`
+/// while the glacial index was above 0.3.
+fn with_ice_across(dam: usize) -> World {
+    let mut w = base().clone();
+    let reach = 1.5 * w.mesh.spacing;
+    let covered: Vec<bool> = (0..w.mesh.len())
+        .map(|c| w.mesh.dist(dam, c) <= reach)
+        .collect();
+    let epoch = w.epoch.as_mut().unwrap();
+    for (c, &covered) in covered.iter().enumerate() {
+        epoch.ice_lgm[c] = f32::from(u8::from(covered));
+        epoch.ice_onset[c] = if covered { 0.3 } else { f32::INFINITY };
+    }
+    w
+}
+
+/// A river dammed by ice until it broke out, with the flood cells that ended below the ground
 /// the ice had left before any deposit.
 fn scoured_by_floods() -> (Sculpt<'static>, Trace, Vec<usize>) {
+    fn sculpted(w: &World) -> (Sculpt<'_>, Trace) {
+        let mut s = Sculpt::new(w, w.elevation.clone(), w.hydro.clone());
+        let mut t = Trace::new(s.n());
+        ice::run(&mut s, &mut t);
+        (s, t)
+    }
     static W: OnceLock<World> = OnceLock::new();
-    let seed = "cedar";
-    let w = W.get_or_init(|| to_epoch(&cfg(seed, Quality::Draft)));
-    let mut s = Sculpt::new(w, w.elevation.clone(), w.hydro.clone());
-    let mut t = Trace::new(s.n());
-    ice::run(&mut s, &mut t);
-    assert!(
-        !t.flood_paths.is_empty(),
-        "world {seed} has no megaflood any more: these tests need a world that has one"
-    );
+    let w = W.get_or_init(|| {
+        rivers_by_size(base())
+            .into_iter()
+            .map(with_ice_across)
+            .find(|w| !sculpted(w).1.flood_paths.is_empty())
+            .expect("ice across a river dams a lake that breaks out")
+    });
+    let (s, t) = sculpted(w);
     let scoured = (0..s.n())
         .filter(|&c| t.flood[c] > t.moraine[c] + t.outwash[c] + 5.0)
         .collect();
