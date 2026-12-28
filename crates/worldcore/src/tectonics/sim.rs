@@ -3368,11 +3368,35 @@ impl SimState {
         })
     }
 
+    /// Pairs `(over, sub)` of plates whose ocean trench could turn so that `sub` sinks: along their
+    /// boundary the floor of `sub`, which now overrides, is on average the older one. A trench
+    /// turns as a whole, so the whole of it must have cause to.
+    fn trenches_that_can_turn(&self, mesh: &SphereMesh) -> BTreeSet<(u16, u16)> {
+        let mut older_by: BTreeMap<(u16, u16), f64> = BTreeMap::new();
+        for c in (0..mesh.len()).filter(|&c| !is_cont(self.crust[c])) {
+            for &nb in mesh.neighbors(c) {
+                let nb = nb as usize;
+                let (over, sub) = (self.plate[nb], self.plate[c]);
+                if over != sub && !is_cont(self.crust[nb]) && self.sinks_beneath_ocean(sub, over) {
+                    *older_by.entry((over, sub)).or_default() +=
+                        f64::from(self.age[c]) - f64::from(self.age[nb]);
+                }
+            }
+        }
+        older_by.retain(|_, older_by| *older_by > 0.0);
+        older_by.into_keys().collect()
+    }
+
     /// The neighbor beneath which old floor at `c` would founder: one across a plate boundary
     /// before one inside the plate, then the youngest ocean floor, then the plate's own
     /// continent. `None` where nothing beside `c` is weak, it already sinks there, or the trench
-    /// that sinks the other way has only just turned.
-    fn weakest_neighbor(&self, mesh: &SphereMesh, c: usize) -> Option<usize> {
+    /// that sinks the other way has only just turned or is not among those that `can_turn`.
+    fn weakest_neighbor(
+        &self,
+        mesh: &SphereMesh,
+        c: usize,
+        can_turn: &BTreeSet<(u16, u16)>,
+    ) -> Option<usize> {
         let p = self.plate[c];
         let strength = |nb: usize| {
             let age = if is_cont(self.crust[nb]) {
@@ -3390,6 +3414,8 @@ impl SimState {
                     && (!is_cont(self.crust[nb]) || self.plate[nb] == p)
                     && !self.sinks_beneath_ocean(self.plate[nb], p)
                     && !self.turned_lately(p, self.plate[nb])
+                    && (!self.sinks_beneath_ocean(p, self.plate[nb])
+                        || can_turn.contains(&(self.plate[nb], p)))
             })
             .min_by(|&a, &b| {
                 let ((a_inside, a_age), (b_inside, b_age)) = (strength(a), strength(b));
@@ -3409,6 +3435,7 @@ impl SimState {
     /// (Parsons 1982), so the chance that floor sinks climbs steeply as it nears that age.
     fn initiation_sites(&self, mesh: &SphereMesh, radius_km: f64) -> Vec<(usize, usize, f64)> {
         let t0 = FOUNDER_AGE_MYR;
+        let can_turn = self.trenches_that_can_turn(mesh);
         (0..mesh.len())
             .filter_map(|c| {
                 let age = self.age[c];
@@ -3421,7 +3448,7 @@ impl SimState {
                     return None;
                 }
                 let p = self.plate[c];
-                let toward = self.weakest_neighbor(mesh, c)?;
+                let toward = self.weakest_neighbor(mesh, c, &can_turn)?;
                 let over = self.plate[toward];
                 let length = math::sqrt(mesh.area[c]) * radius_km / 1000.0;
                 let excess = (f64::from(age) - t0) / FOUNDER_AGE_SCALE_MYR;
@@ -6573,7 +6600,7 @@ mod tests {
             let cells = mesh.off[old] as usize..mesh.off[old + 1] as usize;
             for _ in 0..around.len() {
                 mesh.nbr[cells.clone()].rotate_left(1);
-                assert_eq!(st.weakest_neighbor(&mesh, old), first);
+                assert_eq!(st.weakest_neighbor(&mesh, old, &BTreeSet::new()), first);
             }
             first
         };
@@ -6666,6 +6693,36 @@ mod tests {
         assert!(!st.subduction_zones[&(1, 0)].beneath_ocean);
         let reversed = st.subduction_zones[&(0, 1)];
         assert!(reversed.beneath_ocean && reversed.slab_km < 1.0);
+    }
+
+    #[test]
+    fn a_trench_turns_only_if_the_plate_that_would_sink_is_mostly_the_older_one() {
+        let mesh = draft_mesh();
+        let radius_km = params_with_step(2.0).radius_km;
+        for (old_share, turns) in [(0.2, false), (0.8, true)] {
+            let mut st = two_plate_ocean(&mesh, 0.0, 0.0);
+            for c in 0..mesh.len() {
+                let [x, y, _] = mesh.points[c];
+                let along = math::atan2(y, x).abs() / math::PI;
+                st.age[c] = match st.plate[c] {
+                    0 if along < old_share => 200.0,
+                    0 => 20.0,
+                    _ => 60.0,
+                };
+            }
+            st.boundary = vec![Boundary::None as u8; mesh.len()];
+            st.subduction_zones.clear();
+            let starts_on_the_boundary = |st: &SimState| {
+                let sites = st.initiation_sites(&mesh, radius_km);
+                sites
+                    .iter()
+                    .any(|&(c, toward, _)| st.plate[c] != st.plate[toward])
+            };
+            assert!(starts_on_the_boundary(&st));
+            st.start_trench(0, 1);
+            st.time_myr += TRENCH_MEMORY_MYR;
+            assert_eq!(starts_on_the_boundary(&st), turns, "{old_share}");
+        }
     }
 
     #[test]
