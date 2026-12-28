@@ -445,10 +445,11 @@ const LATERAL_FLOW_SHARE: f32 = 0.5;
 /// Share of the smoothed uplift rate (`SimState::uplift`) kept per 2 Myr.
 const UPLIFT_KEEP_PER_2MYR: f64 = 0.6;
 /// Starts per Myr per 1000 km of plate boundary carrying floor `FOUNDER_AGE_SCALE_MYR`
-/// older than `FOUNDER_AGE_MYR`. Calibrated with `INTRAPLATE_WEAKNESS` as a
-/// compromise: starts inside plates split them, so a higher rate recycles the oldest floor
-/// closer to Earth's ≈ 180 Myr (Müller et al. 2008) but wears down the continents' cores.
-const INITIATION_RATE: f64 = 0.018;
+/// older than `FOUNDER_AGE_MYR`. Calibrated together with `MIN_OLD_FLOOR_AREA` against the age
+/// of the oldest floor (≈ 180 Myr on Earth, Müller et al. 2008) and the speed of the plates.
+/// Both together open ≈ 800 km of new trench per Myr, against ≈ 1,060 on Earth in the Cenozoic
+/// (Lallemand & Arcay 2021).
+const INITIATION_RATE: f64 = 0.072;
 /// Chance of a trench starting inside a plate relative to one starting on a plate boundary.
 /// Most of the starts of the last 100 Myr were forced and lay near existing subduction zones
 /// (Crameri et al. 2020).
@@ -458,6 +459,10 @@ const INTRAPLATE_WEAKNESS: f64 = 0.02;
 const FOUNDER_AGE_MYR: f64 = 100.0;
 /// Smallest area (fraction of the sphere) either side of a new trench may have.
 const MIN_FOUNDER_AREA: f64 = 0.003;
+/// Smallest area (fraction of the sphere) of floor older than `OLD_FLOOR_MYR` that must sink for
+/// a plate to split: only a plate with enough dense floor is torn by its weight.
+const MIN_OLD_FLOOR_AREA: f64 = 0.004;
+const OLD_FLOOR_MYR: f64 = 150.0;
 /// Smallest area (fraction of the sphere) of a severed piece that goes on as a plate of its own:
 /// about the Philippine Sea plate.
 const SEVERED_PLATE_AREA: f64 = 0.01;
@@ -3186,8 +3191,8 @@ impl SimState {
 
     /// Starts a trench at weak-zone cell `seed`, sinking toward neighbor cell `toward`, and pushes
     /// it shut. On a plate boundary no plate is split; inside a plate everything behind the trench
-    /// becomes the sinking plate, unless either side would be too small. Returns whether a plate
-    /// was split.
+    /// becomes the sinking plate, unless either side would be too small or too little old floor
+    /// would sink. Returns whether a plate was split.
     fn initiate_subduction(
         &mut self,
         mesh: &SphereMesh,
@@ -3208,8 +3213,16 @@ impl SimState {
             };
             let behind = area(&mut sinking.iter().copied());
             let whole = area(&mut (0..mesh.len()).filter(|&c| self.plate[c] == p));
-            let smallest = MIN_FOUNDER_AREA * 4.0 * math::PI;
-            if behind <= smallest || whole - behind <= smallest {
+            let old_floor =
+                area(&mut sinking.iter().copied().filter(|&c| {
+                    !is_cont(self.crust[c]) && f64::from(self.age[c]) > OLD_FLOOR_MYR
+                }));
+            let sphere = 4.0 * math::PI;
+            let smallest = MIN_FOUNDER_AREA * sphere;
+            if behind <= smallest
+                || whole - behind <= smallest
+                || old_floor < MIN_OLD_FLOOR_AREA * sphere
+            {
                 return false;
             }
             let id = self.split_plate(p);
@@ -6129,7 +6142,7 @@ mod tests {
     fn the_chance_of_a_new_trench_over_a_fixed_time_does_not_depend_on_the_step() {
         let mesh = draft_mesh();
         let basin = fractured_basin(&mesh, 200.0);
-        let myr = 60.0;
+        let myr = 15.0;
         let radius_km = params_with_step(1.0).radius_km;
         let weak_zone_km: f64 = (0..mesh.len())
             .filter(|&c| {
@@ -6141,7 +6154,7 @@ mod tests {
             })
             .map(|c| mesh.area[c].sqrt() * radius_km)
             .sum();
-        let starts_per_myr_per_1000_km = 0.00036;
+        let starts_per_myr_per_1000_km = 0.00144;
         let expected = 1.0 - math::exp(-starts_per_myr_per_1000_km * weak_zone_km / 1000.0 * myr);
         assert!((0.3..0.8).contains(&expected), "{expected}");
         for (dt, mantle_heat) in [(1.0, 1.0), (2.0, 1.0), (5.0, 1.0), (2.0, 2.0)] {
@@ -6814,10 +6827,10 @@ mod tests {
     #[test]
     fn no_trench_starts_that_would_leave_a_sliver_of_a_plate() {
         let mesh = draft_mesh();
-        for (share_of_globe, splits) in [(0.005, false), (0.008, true)] {
+        for (latitude, splits) in [(0.13, false), (0.05, true)] {
             let mut st = fractured_basin(&mesh, 200.0);
             for c in 0..mesh.len() {
-                if mesh.points[c][0] < 1.0 - 2.0 * share_of_globe {
+                if !within(mesh.points[c], latitude, 0.0, 0.22) {
                     st.plate[c] = 1;
                     st.age[c] = 50.0;
                 }
@@ -6826,6 +6839,23 @@ mod tests {
             let before = st.plate.clone();
             assert_eq!(split_at_the_equator(&mesh, &mut st).is_some(), splits);
             assert_eq!(st.plate != before, splits);
+        }
+    }
+
+    #[test]
+    fn a_plate_splits_only_where_enough_old_floor_would_sink() {
+        let mesh = draft_mesh();
+        for (old_share, splits) in [(0.0, false), (0.003, false), (0.006, true)] {
+            let mut st = fractured_basin(&mesh, 200.0);
+            for c in 0..mesh.len() {
+                let [x, _, z] = mesh.points[c];
+                if z <= 0.0 {
+                    st.age[c] = 90.0;
+                } else if x < 1.0 - 4.0 * old_share {
+                    st.age[c] = 140.0;
+                }
+            }
+            assert_eq!(split_at_the_equator(&mesh, &mut st).is_some(), splits);
         }
     }
 
