@@ -243,7 +243,7 @@ impl Trench {
     /// trench: the thickened margin resists further convergence (Iaffaldano et al. 2006 for
     /// the Andes), as continental collisions do at a larger scale.
     fn shortening_share(&self) -> f64 {
-        (self.shortening_cm / RETROARC_SHORTENING_CM[1]).clamp(0.0, 1.0)
+        (self.shortening_cm / FULL_RESISTANCE_SHORTENING_CM).clamp(0.0, 1.0)
     }
 }
 
@@ -307,7 +307,7 @@ const KM_PER_MYR_PER_CM_PER_YR: f64 = 10.0;
 /// Huene 2009; Jicha & Jagoutz 2015). Above 5 cm/yr it follows the square root of the
 /// convergence rate (≈ 86 at 10 cm/yr). Below that it also fades to nothing at 1.5 cm/yr, so
 /// margins slower than ≈ 3.5 cm/yr fall under Earth's range (≈ 44, 19 and 2 at 4, 3 and
-/// 2 cm/yr). `RETROARC_PROFILE` holds only part of the shortening of an Andean margin.
+/// 2 cm/yr). Shortening behind the arc is separate (`RETROARC_SHARES`).
 const ARC_PROFILE: [f32; 5] = [0.0, 0.03, 0.225, 0.21, 0.08];
 /// Relaxation time (Myr) of an arc's thick crust once subduction beneath it has stopped.
 const RELIC_ARC_MYR: f64 = 45.0;
@@ -403,13 +403,13 @@ const FLAT_SLAB_FULL_AGE_MYR: f64 = 4.0;
 /// the most strongly shortened Andean segments (Ramos & Folguera 2009) and underlie ≈ 10 %
 /// of ocean–continent margins (Gutscher et al. 2000).
 const FLAT_SLAB_SHORTENING_CM: [f64; 2] = [0.0, 2.0];
-/// Overriding-plate shortening rate (cm/yr, from the trench kinematics) at which retroarc
-/// shortening starts and reaches full strength. Upper plates moving toward the trench
-/// faster than it can migrate are in compression behind the arc, those above a rolling-back
-/// trench in extension (Lallemand et al. 2005; Heuret & Lallemand 2005); the Andes and the
-/// Altiplano grew as South America advanced on a trench whose wide, old slab barely
-/// migrates (Oncken et al. 2006; Schellart 2008), at ≈ 0.5–1.5 cm/yr of shortening.
-const RETROARC_SHORTENING_CM: [f64; 2] = [0.0, 1.5];
+/// Shortening rate (cm/yr) of the overriding plate at which its thickened margin resists further
+/// convergence with full strength. Upper plates moving toward the trench faster than it can
+/// migrate are in compression behind the arc, those above a rolling-back trench in extension
+/// (Lallemand et al. 2005; Heuret & Lallemand 2005); the Andes and the Altiplano grew as South
+/// America advanced on a trench whose wide, old slab barely migrates (Oncken et al. 2006;
+/// Schellart 2008), at ≈ 0.5–1.5 cm/yr of shortening.
+const FULL_RESISTANCE_SHORTENING_CM: f64 = 1.5;
 /// Trench kinematics (all speeds in cm/yr, positive toward the overriding plate). A neutral
 /// trench, whose overriding plate neither shortens nor extends, moves at
 /// `TRENCH_SUBDUCTING_SHARE · v_sub − v_roll` (Lallemand et al. 2008: Vt = 0.5 Vsub − 2.3
@@ -429,15 +429,15 @@ const TRENCH_UPPER_PLATE_COUPLING: f64 = 0.5;
 /// mesh, behind the arc), with these shares of the opening per hop.
 const BACKARC_HOPS: [u8; 2] = [4, 6];
 const BACKARC_PROFILE: [f64; 3] = [0.3, 0.4, 0.3];
-/// Extension rate (cm/yr) the overriding plate's strength takes up before its back-arc
-/// rifts: slower departures leave the margin neutral (Heuret & Lallemand 2005 class
-/// slower back-arc deformation as neutral).
-const BACKARC_YIELD_CM: f64 = 0.5;
-/// Reach of retroarc shortening (cells from the trench, ≈ 750 km on the Draft mesh) and its
-/// thickening rate (km/Myr at 5 cm/yr convergence) from hop 3 inland: fold-thrust belts
-/// behind the arc out to the Subandean front.
+/// Extension or shortening rate (cm/yr) that the strength of the overriding plate takes up
+/// before it deforms behind the arc: slower departures leave the margin neutral (Heuret &
+/// Lallemand 2005 class slower back-arc deformation as neutral).
+const UPPER_PLATE_YIELD_CM: f64 = 0.5;
+/// Reach of retroarc shortening (cells from the trench, ≈ 750 km on the Draft mesh) and the share
+/// of it that each cell from hop 3 inland takes up: fold-thrust belts behind the arc out to the
+/// Subandean front.
 const RETROARC_HOPS: u8 = 7;
-const RETROARC_PROFILE: [f32; 5] = [0.03, 0.155, 0.25, 0.22, 0.12];
+const RETROARC_SHARES: [f32; 5] = [0.04, 0.20, 0.32, 0.28, 0.16];
 /// Share of an active belt's lower-crustal relaxation that flows sideways into thinner crust
 /// of the same plate (channel flow widening plateaus: Bird 1991, Clark & Royden 2000); the
 /// rest is lost from the column as before.
@@ -1409,7 +1409,7 @@ impl SimState {
         // that is driven over it does not sink steeply but underplates it, so shortening
         // steps far inland (Laramide, Sierras Pampeanas) and the arc shuts off.
         let mut flat = vec![0f32; n];
-        // Retroarc shortening strength (0…1): an overriding plate driven toward the trench
+        // Retroarc shortening rate (cm/yr): an overriding plate driven toward the trench
         // shortens and thickens its crust behind the arc (Andean retroarc fold-thrust
         // belts and the Altiplano), while a retreating one does not.
         let mut retro = vec![0f32; n];
@@ -1431,10 +1431,10 @@ impl SimState {
                     if trench.velocity_cm < 0.0 {
                         self.ledger.retreat_area += at;
                     }
-                    if trench.shortening_cm < -BACKARC_YIELD_CM {
+                    if trench.shortening_cm < -UPPER_PLATE_YIELD_CM {
                         self.ledger.extending_area += at;
                         extension[c] = (
-                            (-trench.shortening_cm - BACKARC_YIELD_CM) as f32,
+                            (-trench.shortening_cm - UPPER_PLATE_YIELD_CM) as f32,
                             trench.arcward,
                         );
                     } else if trench.shortening_cm > 0.0 {
@@ -1458,11 +1458,7 @@ impl SimState {
                             * overriding
                             * math::smoothstep(2.0, 6.0, f64::from(rate[c])))
                             as f32;
-                        retro[c] = math::smoothstep(
-                            RETROARC_SHORTENING_CM[0],
-                            RETROARC_SHORTENING_CM[1],
-                            trench.shortening_cm,
-                        ) as f32
+                        retro[c] = (trench.shortening_cm - UPPER_PLATE_YIELD_CM).max(0.0) as f32
                             * (1.0 - flat[c]);
                     }
                 }
@@ -1486,7 +1482,7 @@ impl SimState {
             for &c in &frontier {
                 let reach = if collide[c] || flat[c] >= 0.05 {
                     8
-                } else if retro[c] >= 0.05 {
+                } else if retro[c] > 0.0 {
                     RETROARC_HOPS
                 } else {
                     4
@@ -1510,6 +1506,7 @@ impl SimState {
             frontier = next;
         }
         let mh = params.mantle_heat as f32;
+        let cell_km = (mesh.spacing * params.radius_km) as f32;
         // Arc eruption rate (m/Myr): flux melting above the slab at ≈ 100 km depth.
         let mut arc_rate = vec![0f32; n];
         for c in 0..n {
@@ -1580,7 +1577,8 @@ impl SimState {
                     0.0
                 };
                 let ra = if (3..=usize::from(RETROARC_HOPS)).contains(&h) {
-                    RETROARC_PROFILE[h - 3] * weak()
+                    let shortened_km = retro[c] * KM_PER_MYR_PER_CM_PER_YR as f32;
+                    RETROARC_SHARES[h - 3] * weak() * self.thick[c] * shortened_km / cell_km / r
                 } else {
                     0.0
                 };
@@ -1590,7 +1588,7 @@ impl SimState {
                         units.load(arc * mh * mature[c] * (1.0 - 0.7 * flat[c])),
                     ),
                     (super::ledger::FLAT_SLAB, fs * flat[c]),
-                    (super::ledger::RETROARC, ra * retro[c]),
+                    (super::ledger::RETROARC, ra),
                 ]
             } else if hop[c] <= 3 {
                 // Intra-oceanic arc: grows slowly, so island arcs need long-lived subduction.
@@ -1612,7 +1610,7 @@ impl SimState {
             // whose keel survives (an arc or a suture at its margin, or collision overlap,
             // still turns it into belt crust), as Archean cratons have outlasted the belts
             // around them (Pearson et al. 2021).
-            let distal = far || flat[c] > 0.5 || (hop[c] >= 4 && retro[c] > 0.5);
+            let distal = far || flat[c] > 0.5 || (hop[c] >= 4 && retro[c] > 0.0);
             if collide[c] {
                 if ct.is_continental()
                     && self.thick[c] > 40.0
@@ -6907,12 +6905,14 @@ mod tests {
         assert!((ratio - 1.0).abs() < 0.25, "{ratio}");
     }
 
-    #[test]
-    fn an_advancing_plate_shortens_its_retroarc_at_the_calibrated_rate() {
+    /// Volume (km³ per Myr) by which one step thickens the crust behind the arc of a plate that
+    /// moves toward its trench at `advance_cm`, while floor of 60 Myr moves in at `closing_cm`,
+    /// and the volume that the trench's own shortening rate beyond the yield would add.
+    fn retroarc_volume(closing_cm: f64, advance_cm: f64) -> (f64, f64) {
+        const THICK_KM: f32 = 38.0;
         let mesh = draft_mesh();
         let params = params_with_step(2.0);
-        let (closing_cm, advance_cm) = (6.0, 6.0);
-        let mut st = continental_margin(&mesh, 38.0, closing_cm, advance_cm, |st, c| {
+        let mut st = continental_margin(&mesh, THICK_KM, closing_cm, advance_cm, |st, c| {
             st.age[c] = 60.0;
         });
         for c in 0..mesh.len() {
@@ -6923,9 +6923,33 @@ mod tests {
         let before = st.ledger.flux[super::super::ledger::RETROARC];
         let after = after_a_step_above_slab(&mesh, st, 1000.0);
         let added = after.ledger.flux[super::super::ledger::RETROARC] - before;
-        let length_at_5_cm = along_trench(closing_cm + advance_cm, |rate| rate / 5.0);
-        let km3_per_km_myr = added * params.radius_km / length_at_5_cm / params.dt;
-        assert!((65.0..95.0).contains(&km3_per_km_myr), "{km3_per_km_myr}");
+        let whole = closing_cm + advance_cm;
+        let expected = along_trench(whole, |rate| {
+            let along = rate / whole;
+            let motion = TrenchMotion::of(closing_cm * along, advance_cm * along, 60.0);
+            let beyond = (motion.shortening_cm - UPPER_PLATE_YIELD_CM).max(0.0);
+            beyond * KM_PER_MYR_PER_CM_PER_YR * f64::from(THICK_KM)
+        });
+        (added * params.radius_km / params.dt, expected)
+    }
+
+    #[test]
+    fn an_advancing_plate_shortens_its_retroarc_at_the_rate_of_its_trench() {
+        for (closing_cm, advance_cm) in [(6.0, 3.0), (6.0, 6.0)] {
+            let (added, expected) = retroarc_volume(closing_cm, advance_cm);
+            assert!(
+                (0.75..1.25).contains(&(added / expected)),
+                "{closing_cm} and {advance_cm} cm/yr: {added} against {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_plate_shortens_only_beyond_the_strength_it_shares_with_back_arcs() {
+        let shortening = |advance_cm| TrenchMotion::of(4.0, advance_cm, 60.0).shortening_cm;
+        assert!(shortening(1.0) > 0.0 && shortening(1.0) < UPPER_PLATE_YIELD_CM);
+        assert_eq!(retroarc_volume(4.0, 1.0).0, 0.0);
+        assert!(retroarc_volume(4.0, 2.5).0 > 0.0);
     }
 
     #[test]
