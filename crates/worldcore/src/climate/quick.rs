@@ -55,7 +55,7 @@ pub fn zonal_ebm(
     let mut alb = [0.0; NB];
     for j in 0..NB {
         let s = math::sin(lat(j));
-        t[j] = 28.0 - 45.0 * s * s;
+        t[j] = 28.0 - 45.0 * s * s + rad.sea_warming;
         alb[j] = planetary_albedo(
             surface_albedo(
                 t[j] + ANNUAL_ALBEDO_OFFSET,
@@ -136,8 +136,8 @@ pub fn quick_annual(
 ) -> QuickClimate {
     let atmosphere = Radiative::with_co2(cfg, co2_ppm);
     let heights: Vec<f64> = elevation.iter().map(|&z| f64::from(z.max(0.0))).collect();
-    let (gravity, lapse) = (cfg.planet.gravity(), atmosphere.lapse_rate);
-    let rad = atmosphere.standing_at(column_foot(&heights, &mesh.area, gravity, lapse));
+    let foot = column_foot(&heights, &mesh.area, atmosphere.lapse_rate);
+    let rad = atmosphere.standing_at(foot);
     let table = InsolationTable::new(&cfg.planet);
     let n = mesh.len();
     let lat: Vec<f64> = mesh

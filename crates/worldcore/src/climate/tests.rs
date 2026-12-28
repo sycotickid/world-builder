@@ -259,6 +259,60 @@ fn raised_continents_stay_about_as_warm() {
     assert!((quick_high - full).abs() < 3.0);
 }
 
+/// The noise world with a fifth of its relief and no sea, its lowest ground at 0 m.
+fn without_sea() -> World {
+    let w = &earth().0;
+    let lowest = w.elevation.iter().copied().fold(f32::MAX, f32::min);
+    // Whole meters, so that raising the ground does not round them.
+    let ground = w.elevation.iter().map(|&z| ((z - lowest) * 0.2).round());
+    World::new(draft(), w.mesh.clone(), ground.collect())
+}
+
+/// Without a sea, heights only count from an arbitrary zero: every rule with a height in it
+/// must count from the ground itself. The solver stops within 0.003 K.
+#[test]
+fn a_planet_without_a_sea_is_the_same_at_any_height() {
+    let low = without_sea();
+    let climate = |w: &World| simulate(w, &Ctx::silent()).unwrap();
+    let quick = |w: &World| quick_annual(&w.config, &w.mesh, &w.elevation, 280.0).global_mean_c;
+    let rain = |w: &World, c: &Climate| {
+        band_mean(
+            w,
+            0.0,
+            90.1,
+            |_| true,
+            |i| c.precip[i].iter().map(|&p| f64::from(p)).sum(),
+        )
+    };
+    let base = climate(&low);
+    for raise in [1500.0, 3000.0] {
+        let ground = low.elevation.iter().map(|z| z + raise).collect();
+        let high = World::new(draft(), low.mesh.clone(), ground);
+        let raised = climate(&high);
+        let warmer = raised.global_mean_c - base.global_mean_c;
+        let wetter = rain(&high, &raised) - rain(&low, &base);
+        let quick_warmer = quick(&high) - quick(&low);
+        eprintln!("+{raise} m: {warmer:.4} K, {wetter:.3} mm, quick {quick_warmer:.4} K");
+        assert!(warmer.abs() < 0.02, "{warmer} K at +{raise} m");
+        assert!(wetter.abs() < 0.2, "{wetter} mm at +{raise} m");
+        assert!(quick_warmer.abs() < 0.002, "quick {quick_warmer} K");
+    }
+}
+
+/// Ice sheets are ground to the air as well: a planet all under ice is as warm as its
+/// energy balance makes it, however thick the ice.
+#[test]
+fn an_ice_planet_keeps_its_energy_balance() {
+    let mut w = without_sea();
+    w.config.planet.solar_constant = 1100.0;
+    let c = simulate(&w, &Ctx::silent()).unwrap();
+    assert!(c.ice_thickness.iter().all(|&h| h > 0.0));
+    let absorbed = 1100.0 / 4.0 * (1.0 - 0.20 - 0.5 * ebm::ICE_ALBEDO);
+    let expected = (absorbed - atmosphere::OLR_A) / atmosphere::OLR_B;
+    eprintln!("ice planet {:.2}, balance {expected:.2}", c.global_mean_c);
+    assert!((f64::from(c.global_mean_c) - expected).abs() < 4.0);
+}
+
 #[test]
 fn quick_annual_matches_and_is_fast() {
     let (w, cl) = earth();

@@ -730,8 +730,8 @@ fn earth_column_foot() {
     let world = earth_world();
     let lapse = Radiative::new(&world.config).lapse_rate;
     let heights: Vec<f64> = world.elevation.iter().map(|&z| f64::from(z)).collect();
-    let gravity = world.config.planet.gravity();
-    let foot = column_foot(&heights, &world.mesh.area, gravity, lapse);
+    let foot = column_foot(&heights, &world.mesh.area, lapse);
+    eprintln!("Earth's air column stands at {foot:.2} m");
     assert!((foot - EARTH_COLUMN_FOOT_M).abs() < 1.0, "{foot}");
 }
 

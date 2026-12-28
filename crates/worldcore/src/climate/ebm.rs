@@ -381,7 +381,7 @@ impl Ebm<'_> {
         let mut t: Vec<f64> = (0..n)
             .map(|c| {
                 let s = math::sin(self.geo.lat[c]);
-                28.0 - 45.0 * s * s
+                28.0 - 45.0 * s * s + self.rad.sea_warming
             })
             .collect();
         let mut alb: Vec<f64> = (0..n).map(|c| self.albedo(c, t[c])).collect();
