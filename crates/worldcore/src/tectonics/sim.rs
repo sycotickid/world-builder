@@ -537,26 +537,16 @@ const MIN_RMS_SIN: f64 = 0.3;
 /// Outer bound on any plate's equatorial (angular) speed, kept from the pre-R10 kinematics.
 const ANGULAR_CAP_CM_YR: f64 = 11.0;
 
-/// Draws whether one of `sites` (`SimState::initiation_sites`) starts a trench within
-/// `heated_myr` (time step × mantle heat) and which, in proportion to their weights.
-fn pick_site(
-    sites: &[(usize, usize, f64)],
-    heated_myr: f64,
-    key: Key,
-    channel: u64,
-) -> Option<(usize, usize)> {
+/// The site of `sites` (`SimState::initiation_sites`) that `draw` (0…1) falls on, each taking up
+/// a share of the range in proportion to its weight.
+fn pick_site(sites: &[(usize, usize, f64)], draw: f64) -> Option<(usize, usize)> {
     let total: f64 = sites.iter().map(|site| site.2).sum();
-    let chance = 1.0 - math::exp(-INITIATION_RATE * total * heated_myr);
-    if total <= 0.0 || key.unit(0, channel, 0) >= chance {
-        return None;
-    }
-    let pick = key.unit(0, channel + 1, 0) * total;
     let mut passed = 0.0;
     sites
         .iter()
         .find(|site| {
             passed += site.2;
-            passed >= pick
+            passed >= draw * total
         })
         .or(sites.last())
         .map(|&(seed, toward, _)| (seed, toward))
@@ -2965,19 +2955,7 @@ impl SimState {
             }
         }
 
-        // Subduction initiation: old ocean floor founders where the lithosphere is weak, on a
-        // plate boundary, at a passive margin or where it abuts younger, more buoyant floor
-        // across a fracture zone (Stern 2004).
-        let (interior, boundary): (Vec<_>, Vec<_>) = self
-            .initiation_sites(mesh, params.radius_km)
-            .into_iter()
-            .partition(|&(c, toward, _)| self.plate[c] == self.plate[toward]);
-        for (channel, sites) in [(70, boundary), (72, interior)] {
-            let site = pick_site(&sites, dt * mh, key, channel);
-            if let Some((seed, toward)) = site.filter(|_| self.alive_plates() < MAX_PLATES) {
-                changed |= self.initiate_subduction(mesh, params, seed, toward);
-            }
-        }
+        changed |= self.start_subduction(mesh, params, key);
 
         // Microplates: occasionally a small spinning plate breaks off at a triple junction.
         let alive_count = self.alive_plates();
@@ -3165,6 +3143,42 @@ impl SimState {
             }
         }
         self.flood_where(mesh, seed, p, std::f64::consts::PI, |c| sinks[c])
+    }
+
+    /// Subduction initiation: old ocean floor founders where the lithosphere is weak, on a plate
+    /// boundary, at a passive margin or where it abuts younger, more buoyant floor across a
+    /// fracture zone (Stern 2004). Starts follow one another at random intervals until the step
+    /// is used up, so their number does not depend on the step length. A pair of plates starts at
+    /// most once per step, because its boundary is classified again only in the next one. Returns
+    /// whether a plate was split.
+    fn start_subduction(&mut self, mesh: &SphereMesh, params: &SimParams, key: Key) -> bool {
+        let heated_myr = params.dt * params.mantle_heat;
+        let ordered = |a: u16, b: u16| (a.min(b), a.max(b));
+        let mut started = BTreeSet::new();
+        let mut split = false;
+        for (channel, on_boundary) in [(70, true), (72, false)] {
+            let mut waited_myr = 0.0;
+            for draw in 0.. {
+                let sites: Vec<_> = self
+                    .initiation_sites(mesh, params.radius_km)
+                    .into_iter()
+                    .filter(|&(seed, toward, _)| {
+                        let (p, over) = (self.plate[seed], self.plate[toward]);
+                        (p != over) == on_boundary && !started.contains(&ordered(p, over))
+                    })
+                    .collect();
+                let starts_per_myr = INITIATION_RATE * sites.iter().map(|site| site.2).sum::<f64>();
+                waited_myr -= math::ln(1.0 - key.unit(draw, channel, 0)) / starts_per_myr;
+                let Some((seed, toward)) = pick_site(&sites, key.unit(draw, channel + 1, 0))
+                    .filter(|_| waited_myr <= heated_myr && self.alive_plates() < MAX_PLATES)
+                else {
+                    break;
+                };
+                split |= self.initiate_subduction(mesh, params, seed, toward);
+                started.insert(ordered(self.plate[seed], self.plate[toward]));
+            }
+        }
+        split
     }
 
     /// Starts a trench at weak-zone cell `seed`, sinking toward neighbor cell `toward`, and pushes
@@ -6133,6 +6147,49 @@ mod tests {
                 "dt {dt}, mantle heat {mantle_heat}: {share} of basins got a trench, expected {expected}"
             );
         }
+    }
+
+    #[test]
+    fn a_long_step_starts_as_many_trenches_as_short_ones() {
+        let mesh = draft_mesh();
+        let mut basin = fractured_basin(&mesh, 200.0);
+        let bands = 10;
+        for c in 0..mesh.len() {
+            let north = math::asin(mesh.points[c][2]) / math::PI + 0.5;
+            let band = ((north * f64::from(bands)) as u16).min(bands - 1);
+            basin.plate[c] = band;
+            basin.age[c] = if band.is_multiple_of(2) { 250.0 } else { 50.0 };
+        }
+        for plate in &mut basin.plates[..usize::from(bands)] {
+            plate.alive = true;
+            plate.w = [0.0; 3];
+        }
+        let mean_starts = |dt: f64| {
+            let params = params_with_step(dt);
+            let trials = 60;
+            let starts: usize = (0..trials)
+                .into_par_iter()
+                .map(|trial| {
+                    let mut st = basin.clone();
+                    let girdle = st.landmass_girdle(&mesh, params.radius_km);
+                    let key = Key::from_seed("many-starts").child(trial);
+                    for step in 0..(10.0 / dt) as u64 {
+                        st.plate_events(&mesh, &params, key.child(step), &girdle);
+                    }
+                    st.events
+                        .iter()
+                        .filter(|event| matches!(event.kind, EventKind::SubductionStart { .. }))
+                        .count()
+                })
+                .sum();
+            starts as f64 / trials as f64
+        };
+        let (short, long) = (mean_starts(1.0), mean_starts(10.0));
+        assert!(short > 2.0, "only {short} trenches start");
+        assert!(
+            (long / short - 1.0).abs() < 0.2,
+            "{long} starts in one step of 10 Myr against {short} in ten of 1 Myr"
+        );
     }
 
     #[test]
