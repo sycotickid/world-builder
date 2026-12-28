@@ -421,8 +421,10 @@ Other planets and mantles, 4 held-back worlds each, 2 Gyr, R28 → now:
 The limits were set for Earth's settings only. At 2 Earth radii and at heat 0.5 the plate count sits at or near `MAX_PLATES` (40), as it did before; at the cap no
 trench starts, so the higher rate cannot help there and the oldest floor rises.
 
-Scorecard at 400 Myr (terraforge, juniper, marl1, marl2): the continental area trend of marl2 leaves its hard range (2.3 → 8.4 % per Gyr, limit 5); the other three
-stay inside. No other hard measure fails anew.
+Scorecard at 400 Myr (terraforge, juniper, marl1, marl2), engine 0.16.21 → now:
+
+- **Deserts shrink in all four:** 13.1 → 9.9, 7.4 → 3.2, 10.1 → 5.5 and 20.8 → 12.0 % of land (Earth 17). juniper is now past the fail edge. The cause was not examined.
+- **Continental area trend** of marl2 leaves the good band (2.3 → 8.4 % per Gyr, band up to 5); the other three stay inside.
 
 ### 8.7 Open
 - **Four existing tests fail** on the new histories. Three need a world with a feature that their seed no longer has (`cedar` a megaflood, `ridge-9` a lake
