@@ -445,6 +445,11 @@ seeds never used before (quartzite1–24 at 400 Myr, 1–12 at 2 Gyr), engine 0.
 
 The land itself changes: less high ground at both ages, and more separate landmasses at 2 Gyr.
 
+**After the review of PR #42** a trench that takes over another one in a merge of plates keeps the later time at which either turned, so the 10 Myr
+without turning back survive the merge. The tables here are from before that. On 16 other worlds (gabbro1–16, 2 Gyr) nine histories stay the same bit for bit, and no average moves by
+more than two standard errors: oldest floor +1.0 ± 1.1 Myr, core share +0.001 ± 0.002, land +0.1 ± 0.1 points of the globe, finished land above 2 km
+−0.6 ± 0.6 points of land, new gatherings 1.52 → 1.64 per Gyr (+0.12 ± 0.06; the limit of 1.6 was judged on onyx1–32). The default worlds in the golden test are unchanged.
+
 **Trench lengths** are the longest active trench within 10 Myr of its start. "New" are starts that split a plate, starts on a boundary without a
 trench and trenches that appear where plates begin to converge. "Turned" are starts that reverse a running trench. An earlier version of this note
 called the sum "new trench"; about a third of it is turned trench.
