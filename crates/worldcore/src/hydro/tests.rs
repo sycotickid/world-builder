@@ -552,87 +552,161 @@ mod two_lows {
         assert!((0..h.len()).all(|c| h[c] == b.h[c] || h[c] >= level));
     }
 
-    /// Two deep lows with a ridge between them, and every pair of neighboring ridge cells
-    /// that leads from one to the other: the first touches only the western low, the
-    /// second only the eastern one.
-    fn lows_behind_a_ridge() -> (Basin, Vec<[usize; 2]>) {
-        let mut b = basin_with(EAST_BED);
-        let mesh = b.world.mesh.clone();
-        let longitude = |c: usize| math::to_lat_lon(mesh.points[c]).1;
-        let on_ridge = |c: usize| longitude(c).abs() < 1.5;
-        for c in (0..mesh.len()).filter(|&c| on_ridge(c)) {
-            b.h[c] = b.h[c].max(SILL + 150.0);
-        }
-        let low_beside = |low: &[usize], c: usize| {
-            let mut around = mesh.neighbors(c).iter().map(|&j| j as usize);
-            around.any(|j| !on_ridge(j) && low.contains(&j) && b.h[j] < CHANNEL)
+    /// Every chain of `cells` neighboring ridge cells that leads from one low to another:
+    /// only its first cell touches `from`, only its last one touches `to`.
+    fn channels(
+        mesh: &SphereMesh,
+        on_ridge: impl Fn(usize) -> bool,
+        from: impl Fn(usize) -> bool,
+        to: impl Fn(usize) -> bool,
+        cells: usize,
+    ) -> Vec<Vec<usize>> {
+        let around = |c: usize| mesh.neighbors(c).iter().map(|&j| j as usize);
+        let fits = |c: usize, index: usize| {
+            on_ridge(c)
+                && around(c).any(&from) == (index == 0)
+                && around(c).any(&to) == (index + 1 == cells)
         };
-        let mut pairs = Vec::new();
-        for first in (0..mesh.len()).filter(|&c| on_ridge(c)) {
-            for second in mesh.neighbors(first).iter().map(|&j| j as usize) {
-                if on_ridge(second)
-                    && low_beside(&b.west, first)
-                    && !low_beside(&b.east, first)
-                    && low_beside(&b.east, second)
-                    && !low_beside(&b.west, second)
-                {
-                    pairs.push([first, second]);
-                }
-            }
+        let mut chains: Vec<Vec<usize>> = (0..mesh.len())
+            .filter(|&c| fits(c, 0))
+            .map(|c| vec![c])
+            .collect();
+        for index in 1..cells {
+            chains = chains
+                .iter()
+                .flat_map(|chain| {
+                    around(chain[index - 1])
+                        .filter(|&c| fits(c, index))
+                        .map(|c| [&chain[..], &[c]].concat())
+                        .collect::<Vec<_>>()
+                })
+                .collect();
         }
-        (b, pairs)
+        chains
     }
 
-    /// Where the way to the outlet is level with the lake for two cells, the lake used to
-    /// end at the first and its water left the second.
+    /// Hydrology of the surface `h` routed as `r`, checked like a finished world.
+    fn check_routed(
+        b: &Basin,
+        h: &[f64],
+        water: &water::Water,
+        r: lakes::Routed,
+    ) -> Result<(), String> {
+        let mut world = b.world.clone();
+        world.elevation = h.iter().map(|&v| v as f32).collect();
+        world.hydro = Some(finish(&b.world, h, water.clone(), r, vec![0.0; h.len()]));
+        validate_hydro(&world)
+    }
+
+    /// Where the way to the outlet is level with the lake, the lake used to end at its
+    /// first cell and its water left the last.
     #[test]
     fn a_full_low_covers_the_level_ground_before_its_outlet() {
-        let (ridge, pairs) = lows_behind_a_ridge();
-        let nd = flow::neighbor_dists(&ridge.world.mesh, ridge.world.radius_km() * 1000.0);
-        let (mut long, mut short) = (0, 0);
-        for channel in pairs {
-            let mut water = water_of(&ridge, 800.0, 20.0);
-            let mut before = ridge.h.clone();
-            for c in channel {
-                before[c] = CHANNEL;
-                water.runoff_mm[c] = 10_000.0;
+        let mut ways_worn = [0; 3];
+        for (cells, half_width) in [(2, 1.5), (3, 2.2)] {
+            let mut ridge = basin_with(EAST_BED);
+            let mesh = ridge.world.mesh.clone();
+            let nd = flow::neighbor_dists(&mesh, ridge.world.radius_km() * 1000.0);
+            let longitude = |c: usize| math::to_lat_lon(mesh.points[c]).1;
+            let on_ridge = |c: usize| longitude(c).abs() < half_width;
+            for c in (0..mesh.len()).filter(|&c| on_ridge(c)) {
+                ridge.h[c] = ridge.h[c].max(SILL + 150.0);
             }
-            let settled = |h: &[f64]| lakes::route(&ridge.world, h, &water, &nd);
-            let checked = |h: &[f64]| {
-                let routed = settled(h);
-                let west = lake_of(&ridge, &routed, &ridge.west).clone();
-                assert_eq!(f64::from(west.level), CHANNEL);
-                let mut world = ridge.world.clone();
-                world.elevation = h.iter().map(|&v| v as f32).collect();
-                let sediment = vec![0.0; h.len()];
-                world.hydro = Some(finish(&ridge.world, h, water.clone(), routed, sediment));
-                (west, validate_hydro(&world))
-            };
-            let mut worn = before.clone();
-            let lowered = wear_level_sills(&mut worn, &settled(&before));
-            let (west, found) = checked(&before);
-            if lowered == 0 {
-                short += 1;
-                assert_eq!(west.outlet as usize, channel[0]);
-                found.unwrap();
-                continue;
+            let west = |c: usize| ridge.h[c] < CHANNEL && ridge.west.contains(&c);
+            let east = |c: usize| ridge.h[c] < CHANNEL && ridge.east.contains(&c);
+            for channel in channels(&mesh, on_ridge, west, east, cells) {
+                let mut water = water_of(&ridge, 800.0, 20.0);
+                let mut before = ridge.h.clone();
+                for &c in &channel {
+                    before[c] = CHANNEL;
+                    water.runoff_mm[c] = 10_000.0;
+                }
+                let settled = |h: &[f64]| lakes::route(&ridge.world, h, &water, &nd);
+                let r = settled(&before);
+                let lake = lake_of(&ridge, &r, &ridge.west).clone();
+                assert_eq!(f64::from(lake.level), CHANNEL);
+                let outlet = lake.outlet as usize;
+                let way = channel.iter().position(|&c| c == outlet).unwrap();
+                ways_worn[way] += 1;
+
+                let mut worn = before.clone();
+                assert_eq!(wear_level_sills(&mut worn, &r), way);
+                let found = check_routed(&ridge, &before, &water, r);
+                assert_eq!(found.is_err(), way > 0, "{found:?}");
+                for c in 0..worn.len() {
+                    let depth = before[c] - worn[c];
+                    if channel[..way].contains(&c) {
+                        assert!((0.005..0.015).contains(&depth), "{depth} m");
+                    } else {
+                        assert_eq!(depth, 0.0);
+                    }
+                }
+                let r = settled(&worn);
+                let lake = lake_of(&ridge, &r, &ridge.west);
+                assert_eq!(lake.outlet as usize, outlet);
+                assert!(channel[..way].iter().all(|&c| r.lake[c] == lake.id));
+                assert_eq!(wear_level_sills(&mut worn.clone(), &r), 0);
+                check_routed(&ridge, &worn, &water, r).unwrap();
             }
-            long += 1;
-            assert_eq!(west.outlet as usize, channel[1]);
-            found.unwrap_err();
-            for c in (0..worn.len()).filter(|&c| worn[c] != before[c]) {
-                assert_eq!(c, channel[0]);
-                assert!((0.005..0.015).contains(&(before[c] - worn[c])));
-            }
-            let routed = settled(&worn);
-            assert_eq!(routed.lake[channel[0]], routed.lake[west.center as usize]);
-            assert_eq!(routed.flow_to[channel[0]] as usize, channel[1]);
-            assert_eq!(wear_level_sills(&mut worn.clone(), &routed), 0);
-            let (covered, found) = checked(&worn);
-            assert_eq!(covered.outlet as usize, channel[1]);
-            found.unwrap();
         }
-        assert!(long > 0 && short > 0, "{long} long and {short} short ways");
+        assert!(ways_worn.iter().all(|&ways| ways > 0), "{ways_worn:?}");
+    }
+
+    /// A lake that grows over its level way evaporates more. Two lows below it that were
+    /// just full enough to share a lake then part, and the way between them is level too.
+    #[test]
+    fn sills_are_worn_until_none_is_left() {
+        const UPPER: f64 = 390.0;
+        const LOWER: f64 = 250.0;
+        let mut b = basin_with(EAST_BED);
+        let mesh = b.world.mesh.clone();
+        let nd = flow::neighbor_dists(&mesh, b.world.radius_km() * 1000.0);
+        let place = |c: usize| math::to_lat_lon(mesh.points[c]);
+        let on_ridge = |c: usize| place(c).1.abs() < 1.5;
+        let on_spur = |c: usize| !on_ridge(c) && place(c).1 > 0.0 && place(c).0.abs() < 1.5;
+        for c in (0..mesh.len()).filter(|&c| on_ridge(c) || on_spur(c)) {
+            b.h[c] = b.h[c].max(SILL + 150.0);
+        }
+        let west = |c: usize| b.h[c] < UPPER && b.west.contains(&c);
+        let east = |c: usize, level: f64| b.h[c] < level && b.east.contains(&c);
+        // Channels whose first cell has the lower id: their second cell is the outlet.
+        let long_way = |ridge: &dyn Fn(usize) -> bool,
+                        from: &dyn Fn(usize) -> bool,
+                        to: &dyn Fn(usize) -> bool| {
+            let ways = channels(&mesh, ridge, from, to, 2);
+            ways.into_iter().find(|way| way[0] < way[1])
+        };
+        let (upper, lower) = [1.0, -1.0]
+            .into_iter()
+            .find_map(|side| {
+                let near = |c: usize, level: f64| east(c, level) && place(c).0 * side > 0.0;
+                let far = |c: usize| east(c, LOWER) && place(c).0 * side < 0.0;
+                let upper = long_way(&on_ridge, &west, &|c| near(c, UPPER))?;
+                let lower = long_way(&on_spur, &|c| near(c, LOWER), &far)?;
+                Some((upper, lower))
+            })
+            .expect("two channels with a long way");
+        let mut ground = b.h.clone();
+        upper.iter().for_each(|&c| ground[c] = UPPER);
+        lower.iter().for_each(|&c| ground[c] = LOWER);
+
+        let mut parted = 0;
+        // Each step adds less water than one more cell of the upper lake evaporates.
+        for runoff in (600..1200).step_by(5) {
+            let water = water_of(&b, runoff as f32, 20.0);
+            let mut once = ground.clone();
+            let first = lakes::route(&b.world, &once, &water, &nd);
+            wear_level_sills(&mut once, &first);
+            let second = lakes::route(&b.world, &once, &water, &nd);
+            parted += usize::from(wear_level_sills(&mut once.clone(), &second) > 0);
+
+            let mut h = ground.clone();
+            let ctx = Ctx::silent();
+            let r = route_wearing_sills(&b.world, &mut h, &water, &nd, None, &ctx).unwrap();
+            assert_eq!(wear_level_sills(&mut h.clone(), &r), 0);
+            check_routed(&b, &h, &water, r).unwrap();
+        }
+        assert!(parted > 0, "one round was always enough");
     }
 
     /// Level ground between two parts of a lake does not lead to the outlet and stays.
