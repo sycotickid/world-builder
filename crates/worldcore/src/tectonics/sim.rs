@@ -110,6 +110,9 @@ pub struct SimState {
     /// Subduction zones by (overriding, subducting) plate; their slab length sets how far
     /// the arc above them has matured and how hard the slab pulls.
     pub subduction_zones: BTreeMap<(u16, u16), SubductionZone>,
+    /// How long (Myr) a continent on the sinking plate has been stuck in an ocean trench, by
+    /// (overriding, subducting) plate.
+    pub jams: BTreeMap<(u16, u16), f64>,
     pub events: Vec<TectonicEvent>,
     /// Lagrangian reference crust (state at the last resample). Current crust is looked up
     /// through each plate's accumulated rotation, so sub-cell motion accumulates exactly.
@@ -298,6 +301,10 @@ const ARC_MATURE_SLAB_KM: f64 = 400.0;
 /// Slab length (km) at which slab pull is full: the slab hangs through the upper mantle to
 /// 660 km depth at a dip of ≈ 60°.
 const FULL_PULL_SLAB_KM: f64 = 760.0;
+/// How long (Myr) a continent that reaches an ocean trench on the sinking plate blocks it before
+/// the floor in front sinks beneath the continent instead: slabs break off or reverse 2.5–4.5 Myr
+/// after a collision on average (Gün et al. 2024).
+const JAM_MYR: f64 = 4.0;
 /// A trench idle for this long (Myr) has lost its slab; convergence there restarts a new arc.
 const TRENCH_MEMORY_MYR: f64 = 10.0;
 const KM_PER_MYR_PER_CM_PER_YR: f64 = 10.0;
@@ -724,7 +731,12 @@ pub fn classify_boundaries(mesh: &SphereMesh, st: &SimState, radius_km: f64) -> 
                 } else if normal < 0.0 {
                     let me_cont = is_cont(st.crust[c]);
                     let nb_cont = is_cont(st.crust[nb]);
-                    let i_sink = !me_cont && (nb_cont || st.sinks_under(c, nb));
+                    let i_sink = !me_cont
+                        && if nb_cont {
+                            !st.is_jammed(a, b)
+                        } else {
+                            st.sinks_under(c, nb)
+                        };
                     if i_sink {
                         Boundary::Subduction
                     } else {
@@ -801,6 +813,66 @@ impl SimState {
         self.subduction_zones
             .get(&(over, sub))
             .is_some_and(|zone| zone.beneath_ocean)
+    }
+
+    /// Whether a continent of `sub` blocks the ocean trench beneath `over`.
+    fn is_jammed(&self, over: u16, sub: u16) -> bool {
+        self.jams
+            .get(&(over, sub))
+            .is_some_and(|&stuck_myr| stuck_myr < JAM_MYR - 1e-6)
+    }
+
+    /// Whether continental cell `c` is stuck in an ocean trench of a neighboring plate.
+    fn sticks_in_a_trench(&self, mesh: &SphereMesh, c: usize) -> bool {
+        is_cont(self.crust[c])
+            && mesh.neighbors(c).iter().any(|&nb| {
+                let nb = nb as usize;
+                !is_cont(self.crust[nb]) && self.is_jammed(self.plate[nb], self.plate[c])
+            })
+    }
+
+    /// Advances the clocks of continents that reach an ocean trench on the sinking plate, unless
+    /// the other plate already sinks beneath a margin of theirs. Where one
+    /// has blocked its trench for [`JAM_MYR`], the floor in front of it sinks beneath it, and the
+    /// whole trench turns if continents hold most of it.
+    fn track_jams(&mut self, mesh: &SphereMesh, dt: f64) {
+        let mut trenches: BTreeMap<(u16, u16), (f64, f64)> = BTreeMap::new();
+        for c in 0..mesh.len() {
+            let sub = self.plate[c];
+            let mut closing: BTreeSet<u16> = BTreeSet::new();
+            for &nb in mesh.neighbors(c) {
+                let nb = nb as usize;
+                let over = self.plate[nb];
+                if over != sub && !is_cont(self.crust[nb]) && self.sinks_beneath_ocean(over, sub) {
+                    let toward = tangent_to(mesh.points[c], mesh.points[nb]);
+                    if self.convergence_across(mesh, c, toward) > 0.0 {
+                        closing.insert(over);
+                    }
+                }
+            }
+            for over in closing {
+                let (held, whole) = trenches.entry((over, sub)).or_default();
+                *whole += mesh.area[c];
+                if is_cont(self.crust[c]) {
+                    *held += mesh.area[c];
+                }
+            }
+        }
+        trenches.retain(|&(over, sub), &mut (held, _)| {
+            let has_own_trench = self.subduction_zones.contains_key(&(sub, over));
+            held > 0.0 && (self.jams.contains_key(&(over, sub)) || !has_own_trench)
+        });
+        self.jams.retain(|pair, _| trenches.contains_key(pair));
+        for (&(over, sub), &(held, whole)) in &trenches {
+            let was_jammed = self.is_jammed(over, sub);
+            self.jams
+                .entry((over, sub))
+                .and_modify(|stuck_myr| *stuck_myr += dt)
+                .or_insert(0.0);
+            if was_jammed && !self.is_jammed(over, sub) && held > 0.5 * whole {
+                self.start_trench(sub, over);
+            }
+        }
     }
 
     /// Advances one full time step.
@@ -1396,6 +1468,7 @@ impl SimState {
         let dt = params.dt;
         let units = params.units();
         let n = mesh.len();
+        self.track_jams(mesh, dt);
         let info = classify_boundaries(mesh, self, params.radius_km);
         let before = self.thick.clone();
         let crust_before = self.crust.clone();
@@ -1421,7 +1494,8 @@ impl SimState {
             if info.kind[c] == Boundary::Convergent as u8 && info.closing_cm[c] > 0.2 {
                 hop[c] = 0;
                 rate[c] = info.closing_cm[c].min(15.0);
-                collide[c] = info.across_cont[c] && is_cont(self.crust[c]);
+                collide[c] = is_cont(self.crust[c])
+                    && (info.across_cont[c] || self.sticks_in_a_trench(mesh, c));
                 if !collide[c]
                     && let Some(trench) = self.trench_kinematics(mesh, c, params.radius_km)
                 {
@@ -1979,7 +2053,7 @@ impl SimState {
                 let flux = convergence * slab_weight(self.age[c]) * math::sqrt(mesh.area[c]);
                 sunk = math::add(sunk, math::scale(pc, flux * dt));
             } else if kind == Boundary::Divergent as u8 {
-            } else if is_cont(self.crust[c]) && nb_cont {
+            } else if is_cont(self.crust[c]) && (nb_cont || self.sticks_in_a_trench(mesh, c)) {
                 coll[a] = math::sub(coll[a], t);
             } else {
                 let rollback = self
@@ -2629,6 +2703,16 @@ impl SimState {
             })
             .collect();
         self.subduction_zones.extend(inherited);
+        let jams: Vec<((u16, u16), f64)> = self
+            .jams
+            .iter()
+            .filter(|(k, _)| k.0 == parent || k.1 == parent)
+            .map(|(&(over, sub), &stuck_myr)| {
+                let swap = |q: u16| if q == parent { child } else { q };
+                ((swap(over), swap(sub)), stuck_myr)
+            })
+            .collect();
+        self.jams.extend(jams);
     }
 
     /// Relabels every cell of plate `gone` as `keep` and retires `gone`.
@@ -2765,6 +2849,7 @@ impl SimState {
                 self.contact.retain(|k, _| k.0 != id16 && k.1 != id16);
                 self.subduction_zones
                     .retain(|k, _| k.0 != id16 && k.1 != id16);
+                self.jams.retain(|k, _| k.0 != id16 && k.1 != id16);
                 return id16;
             }
         }
@@ -6604,7 +6689,7 @@ mod tests {
         let mut st = two_plate_ocean(&mesh, 0.0, 5.0);
         let (side, _) = convergence(&mesh, &st, &params);
         for c in 0..mesh.len() {
-            if st.plate[c] == 0 && mesh.points[c][0] > 0.0 && mesh.points[c][1] * side > 0.0 {
+            if st.plate[c] == 0 && mesh.points[c][0] > 0.1 && mesh.points[c][1] * side > 0.0 {
                 st.crust[c] = CrustType::Continental as u8;
                 st.thick[c] = 38.0;
             }
@@ -6903,6 +6988,128 @@ mod tests {
         };
         let ratio = growth(14.0) / growth(6.0) / (expected(14.0) / expected(6.0));
         assert!((ratio - 1.0).abs() < 0.25, "{ratio}");
+    }
+
+    /// An ocean trench where plate 1 sinks beneath plate 0, with a continent on plate 1 along
+    /// `share` of the closing half of their boundary. Returns the state and the ocean cells of
+    /// plate 0 in front of the continent.
+    fn continent_in_a_trench(mesh: &SphereMesh, share: f64) -> (SimState, Vec<usize>) {
+        let mut st = ocean_ocean_subduction(mesh, 5.0);
+        st.step = 1;
+        st.volc = vec![Volc::NONE; mesh.len()];
+        st.subduction_zones.clear();
+        st.subduction_zones.insert((0, 1), slab(1000.0));
+        let (side, _) = convergence(mesh, &st, &params_with_step(2.0));
+        for c in 0..mesh.len() {
+            let [x, y, _] = mesh.points[c];
+            let from_middle = math::atan2(x.abs(), y * side) / (0.5 * math::PI);
+            if st.plate[c] == 1 && from_middle < share {
+                st.crust[c] = CrustType::Craton as u8;
+                st.thick[c] = CONT_THICKNESS;
+            }
+        }
+        let faces_a_continent = |c: usize| {
+            mesh.neighbors(c)
+                .iter()
+                .any(|&nb| st.plate[nb as usize] == 1 && is_cont(st.crust[nb as usize]))
+        };
+        let front: Vec<usize> = (0..mesh.len())
+            .filter(|&c| st.plate[c] == 0 && faces_a_continent(c))
+            .collect();
+        (st, front)
+    }
+
+    /// Whether most of `front` sinks after each step of `dt` in which the plates do not move.
+    fn sinking_after_steps(
+        mesh: &SphereMesh,
+        st: &mut SimState,
+        front: &[usize],
+        dt: f64,
+    ) -> Vec<bool> {
+        (0..(12.0 / dt) as usize)
+            .map(|_| {
+                st.track_jams(mesh, dt);
+                let info = classify_boundaries(mesh, st, params_with_step(dt).radius_km);
+                st.time_myr += dt;
+                let sinks = |c: &&usize| info.kind[**c] == Boundary::Subduction as u8;
+                2 * front.iter().filter(sinks).count() > front.len()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_continent_blocks_an_ocean_trench_for_the_same_time_at_any_step() {
+        let mesh = draft_mesh();
+        for dt in [1.0, 2.0] {
+            let (mut st, front) = continent_in_a_trench(&mesh, 0.2);
+            assert!(front.len() > 5);
+            let sinks = sinking_after_steps(&mesh, &mut st, &front, dt);
+            let blocked = sinks.iter().take_while(|&&sinks| !sinks).count();
+            assert_eq!(blocked as f64 * dt, JAM_MYR);
+            assert!(sinks[blocked..].iter().all(|&sinks| sinks), "{sinks:?}");
+        }
+    }
+
+    #[test]
+    fn a_trench_turns_as_a_whole_only_where_continents_hold_most_of_it() {
+        let mesh = draft_mesh();
+        for (share, turns) in [(0.3, false), (0.7, true)] {
+            let (mut st, front) = continent_in_a_trench(&mesh, share);
+            sinking_after_steps(&mesh, &mut st, &front, 2.0);
+            assert_eq!(st.ocean_trench_side(1, 0), Some(turns), "{share}");
+        }
+    }
+
+    #[test]
+    fn a_margin_with_a_trench_of_its_own_does_not_jam() {
+        let mesh = draft_mesh();
+        let (mut st, front) = continent_in_a_trench(&mesh, 0.2);
+        let own = SubductionZone {
+            beneath_ocean: false,
+            ..slab(1000.0)
+        };
+        st.subduction_zones.insert((1, 0), own);
+        let sinks = sinking_after_steps(&mesh, &mut st, &front, 2.0);
+        assert!(sinks.iter().all(|&sinks| sinks), "{sinks:?}");
+    }
+
+    #[test]
+    fn a_continent_that_leaves_its_trench_starts_the_next_jam_anew() {
+        let mesh = draft_mesh();
+        let (mut st, _) = continent_in_a_trench(&mesh, 0.2);
+        st.track_jams(&mesh, 2.0);
+        st.track_jams(&mesh, 2.0);
+        assert_eq!(st.jams[&(0, 1)], 2.0);
+        st.inherit_subduction_zones(1, 2);
+        assert_eq!(st.jams[&(0, 2)], 2.0);
+        let crust = std::mem::replace(&mut st.crust, vec![CrustType::Oceanic as u8; mesh.len()]);
+        st.track_jams(&mesh, 2.0);
+        assert!(st.jams.is_empty());
+        st.crust = crust;
+        st.track_jams(&mesh, 2.0);
+        assert!(st.is_jammed(0, 1));
+    }
+
+    #[test]
+    fn a_continent_stuck_in_a_trench_resists_like_a_collision() {
+        let mesh = draft_mesh();
+        let (mut st, _) = continent_in_a_trench(&mesh, 0.2);
+        let stuck = |st: &SimState| {
+            (0..mesh.len())
+                .filter(|&c| st.sticks_in_a_trench(&mesh, c))
+                .count()
+        };
+        assert_eq!(stuck(&st), 0);
+        st.track_jams(&mesh, 2.0);
+        assert!(stuck(&st) > 5);
+        let sutured = |st: &SimState| st.ledger.flux[super::super::ledger::SUTURE];
+        let mut free = st.clone();
+        free.jams.insert((0, 1), JAM_MYR);
+        for state in [&mut st, &mut free] {
+            state.interact(&mesh, &params_with_step(2.0), Key::from_seed("stuck"));
+        }
+        assert!(sutured(&st) > 0.0);
+        assert_eq!(sutured(&free), 0.0);
     }
 
     /// Volume (km³ per Myr) by which one step thickens the crust behind the arc of a plate that
