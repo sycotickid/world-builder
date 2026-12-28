@@ -54,6 +54,8 @@ pub struct SubductionZone {
     /// Whether it sets which plate sinks where ocean floor meets ocean floor. False for a
     /// trench confined to continental margins of a boundary that sinks the other way elsewhere.
     pub beneath_ocean: bool,
+    /// When old floor last started to founder here and set that direction (Myr).
+    pub turned_myr: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2524,6 +2526,7 @@ impl SimState {
                 slab_km: handed_over.get(&k).copied().unwrap_or(start_slab),
                 seen_myr: now,
                 beneath_ocean,
+                turned_myr: f64::NEG_INFINITY,
             });
             t.slab_km += sum / count * KM_PER_MYR_PER_CM_PER_YR * dt;
             t.beneath_ocean |= beneath_ocean;
@@ -3255,13 +3258,24 @@ impl SimState {
                 slab_km: 0.0,
                 seen_myr: now,
                 beneath_ocean: true,
+                turned_myr: now,
             });
         zone.beneath_ocean = true;
+        zone.turned_myr = now;
+    }
+
+    /// Whether floor of `sub` started to founder beneath `over` so lately that the slab of the
+    /// opposite trench, which it replaced, still hangs.
+    fn turned_lately(&self, over: u16, sub: u16) -> bool {
+        self.subduction_zones.get(&(over, sub)).is_some_and(|zone| {
+            zone.beneath_ocean && self.time_myr - zone.turned_myr < TRENCH_MEMORY_MYR
+        })
     }
 
     /// The neighbor beneath which old floor at `c` would founder: one across a plate boundary
     /// before one inside the plate, then the youngest ocean floor, then the plate's own
-    /// continent. `None` where nothing beside `c` is weak or it already sinks there.
+    /// continent. `None` where nothing beside `c` is weak, it already sinks there, or the trench
+    /// that sinks the other way has only just turned.
     fn weakest_neighbor(&self, mesh: &SphereMesh, c: usize) -> Option<usize> {
         let p = self.plate[c];
         let strength = |nb: usize| {
@@ -3279,6 +3293,7 @@ impl SimState {
                 self.is_weaker(c, nb)
                     && (!is_cont(self.crust[nb]) || self.plate[nb] == p)
                     && !self.sinks_beneath_ocean(self.plate[nb], p)
+                    && !self.turned_lately(p, self.plate[nb])
             })
             .min_by(|&a, &b| {
                 let ((a_inside, a_age), (b_inside, b_age)) = (strength(a), strength(b));
@@ -5939,6 +5954,7 @@ mod tests {
             slab_km: 500.0,
             seen_myr: 0.0,
             beneath_ocean: true,
+            turned_myr: f64::NEG_INFINITY,
         };
         let one_plate = |mut st: SimState| {
             st.plate.fill(0);
@@ -6033,6 +6049,7 @@ mod tests {
                 slab_km,
                 seen_myr: 0.0,
                 beneath_ocean: true,
+                turned_myr: f64::NEG_INFINITY,
             };
             st.subduction_zones.insert((0, 1), zone);
             assert!((st.hanging_slab(&mesh, cell) - share).abs() < 1e-12);
@@ -6212,6 +6229,7 @@ mod tests {
             slab_km: 500.0,
             seen_myr: 0.0,
             beneath_ocean: true,
+            turned_myr: f64::NEG_INFINITY,
         };
         st.subduction_zones.insert((5, 0), mature);
         let start = first_trench(&mesh, &mut st, &params, Key::from_seed("push"), 400.0).unwrap();
@@ -6269,6 +6287,7 @@ mod tests {
                 slab_km,
                 seen_myr: 0.0,
                 beneath_ocean: true,
+                turned_myr: f64::NEG_INFINITY,
             };
             st.subduction_zones.clear();
             st.subduction_zones.insert((0, 1), zone);
@@ -6296,6 +6315,7 @@ mod tests {
                 slab_km,
                 seen_myr: 0.0,
                 beneath_ocean: true,
+                turned_myr: f64::NEG_INFINITY,
             };
             st.subduction_zones.clear();
             st.subduction_zones.insert((0, 1), zone);
@@ -6526,6 +6546,7 @@ mod tests {
             slab_km: 900.0,
             seen_myr: st.time_myr,
             beneath_ocean: true,
+            turned_myr: f64::NEG_INFINITY,
         };
         st.subduction_zones.insert((1, 0), running);
         let sinking = |st: &SimState| -> Vec<u16> {
@@ -6549,6 +6570,20 @@ mod tests {
         assert!(!st.subduction_zones[&(1, 0)].beneath_ocean);
         let reversed = st.subduction_zones[&(0, 1)];
         assert!(reversed.beneath_ocean && reversed.slab_km < 1.0);
+    }
+
+    #[test]
+    fn a_trench_that_has_just_reversed_does_not_turn_back() {
+        let mesh = draft_mesh();
+        let radius_km = params_with_step(2.0).radius_km;
+        let mut st = old_plate_beside_a_younger_one(&mesh, 200.0);
+        assert!(!st.initiation_sites(&mesh, radius_km).is_empty());
+        st.start_trench(1, 0);
+        for (time_myr, may_turn) in [(0.0, false), (9.0, false), (10.0, true)] {
+            st.time_myr = time_myr;
+            let sites = st.initiation_sites(&mesh, radius_km);
+            assert_eq!(!sites.is_empty(), may_turn, "after {time_myr} Myr");
+        }
     }
 
     #[test]
@@ -6587,6 +6622,7 @@ mod tests {
                     slab_km,
                     seen_myr: 0.0,
                     beneath_ocean: true,
+                    turned_myr: f64::NEG_INFINITY,
                 };
                 st.subduction_zones.insert(pair, zone);
             }
@@ -6611,6 +6647,7 @@ mod tests {
             slab_km: 500.0,
             seen_myr: 0.0,
             beneath_ocean: false,
+            turned_myr: f64::NEG_INFINITY,
         };
         st.subduction_zones.clear();
         st.subduction_zones.insert((0, 1), zone);
@@ -6673,6 +6710,7 @@ mod tests {
             slab_km,
             seen_myr: 0.0,
             beneath_ocean: true,
+            turned_myr: f64::NEG_INFINITY,
         }
     }
 
