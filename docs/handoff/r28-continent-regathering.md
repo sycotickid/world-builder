@@ -49,7 +49,8 @@ narrow necks (note §1).
 - That a collision is shorter on a smaller planet is a scaling argument, not an observation (note §5.4).
 - New gatherings per Gyr depend on the set of seeds: 1.0 to 1.6. The highest is as often as the published figure for Earth.
 - One of ten worlds at ocean 0.2 froze over completely (basalt3, −55 °C); none of the ten did on master.
-- R28 does not change the temperature of small-ocean worlds. The 8 and 4 °C of warming reported on 12 worlds at ocean 0.2 and 0.3 were chance: 24 fresh worlds give −2.4 ± 2.0 and −1.1 ± 1.6 °C
+- The 8 and 4 °C of warming reported on 12 small-ocean worlds at ocean 0.2 and 0.3 were not reproduced on fresh worlds. Pooled: +0.7 ± 1.5 °C at 0.2 (44 worlds) and
+  +0.5 ± 1.4 °C at 0.3 (36 worlds; ± is one standard error). With the climate of 0.16.21-ocean2 the same terrain is colder with R28, by 2.4 ± 0.9 and 3.8 ± 0.9 °C
   (`small-ocean-climate.md`).
 - Trenches still ring half of every coast (R25 follow-up).
 - Land share varies more between finished worlds: 19–30 % against 22–29 %, same mean (note §6).
