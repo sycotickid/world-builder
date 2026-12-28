@@ -210,6 +210,9 @@ struct Trench {
     shortening_cm: f64,
 }
 
+/// Radius (cells) of the disc over which the direction across a plate boundary is averaged.
+const BOUNDARY_NORMAL_CELLS: f64 = 4.0;
+
 /// Trench motion from plate motions (cm/yr, positive toward the overriding plate).
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct TrenchMotion {
@@ -2208,16 +2211,42 @@ impl SimState {
 
     /// Whether cell `c` lies on a trench: its floor sinks there, or another plate's slab
     /// sinks beneath it (continental collisions excluded).
+    /// Unit tangent at boundary cell `c` toward the plates `across`, averaged over a disc: a
+    /// disc has no preferred direction, while the few neighbors of a cell follow the lattice of
+    /// the mesh.
+    fn across_boundary(&self, mesh: &SphereMesh, c: usize, across: &BTreeSet<u16>) -> Vec3 {
+        let point = mesh.points[c];
+        let reach = math::cos(BOUNDARY_NORMAL_CELLS * mesh.spacing);
+        let mut disc: BTreeSet<u32> = [c as u32].into();
+        let mut rim = vec![c as u32];
+        while let Some(cell) = rim.pop() {
+            for &nb in mesh.neighbors(cell as usize) {
+                if math::dot(mesh.points[nb as usize], point) >= reach && disc.insert(nb) {
+                    rim.push(nb);
+                }
+            }
+        }
+        let toward = disc
+            .into_iter()
+            .map(|cell| cell as usize)
+            .filter(|&cell| across.contains(&self.plate[cell]))
+            .fold([0.0; 3], |sum, cell| {
+                math::add(sum, tangent_to(point, mesh.points[cell]))
+            });
+        math::normalize(toward)
+    }
+
     /// Kinematics of the trench in front of convergent cell `c` on the overriding plate, if
-    /// oceanic floor of another plate subducts there.
+    /// oceanic floor of another plate subducts there. Speeds are taken across the trench, so
+    /// slip along it counts neither as convergence nor as shortening.
     fn trench_kinematics(&self, mesh: &SphereMesh, c: usize, radius_km: f64) -> Option<Trench> {
         let pc = mesh.points[c];
         let v_over = self.plates[self.plate[c] as usize].velocity(pc);
         let mut slab_age = f32::INFINITY;
         let mut slab_thick = 0f32;
-        let mut advance = f64::NEG_INFINITY;
-        let mut subducting = f64::NEG_INFINITY;
-        let mut toward_slab = [0.0; 3];
+        let mut v_slab = [0.0; 3];
+        let mut slab_cells = 0.0;
+        let mut sinking = BTreeSet::new();
         for &j in mesh.neighbors(c) {
             let j = j as usize;
             if self.plate[j] == self.plate[c] || is_cont(self.crust[j]) {
@@ -2225,22 +2254,22 @@ impl SimState {
             }
             slab_age = slab_age.min(self.age[j]);
             slab_thick = slab_thick.max(self.thick[j]);
-            let to_j = math::sub(mesh.points[j], pc);
-            let dir = math::normalize(math::sub(to_j, math::scale(pc, math::dot(to_j, pc))));
-            toward_slab = math::add(toward_slab, dir);
-            advance = advance.max(rad_per_myr_to_cm_per_yr(math::dot(v_over, dir), radius_km));
-            let v_slab = self.plates[self.plate[j] as usize].velocity(mesh.points[j]);
-            subducting =
-                subducting.max(rad_per_myr_to_cm_per_yr(-math::dot(v_slab, dir), radius_km));
+            sinking.insert(self.plate[j]);
+            let velocity = self.plates[self.plate[j] as usize].velocity(mesh.points[j]);
+            v_slab = math::add(v_slab, velocity);
+            slab_cells += 1.0;
         }
         if !slab_age.is_finite() {
             return None;
         }
-        let motion = TrenchMotion::of(subducting, advance, slab_age);
+        let toward_slab = self.across_boundary(mesh, c, &sinking);
+        let across =
+            |velocity: Vec3| rad_per_myr_to_cm_per_yr(math::dot(velocity, toward_slab), radius_km);
+        let motion = TrenchMotion::of(-across(v_slab) / slab_cells, across(v_over), slab_age);
         Some(Trench {
             slab_age,
             slab_thick,
-            arcward: math::scale(math::normalize(toward_slab), -1.0),
+            arcward: math::scale(toward_slab, -1.0),
             neutral_cm: motion.neutral_cm,
             velocity_cm: motion.velocity_cm,
             shortening_cm: motion.shortening_cm,
@@ -7167,6 +7196,25 @@ mod tests {
         }
         assert!(sutured(&st) > 0.0);
         assert_eq!(sutured(&free), 0.0);
+    }
+
+    #[test]
+    fn motion_along_a_trench_does_not_shorten_the_overriding_plate() {
+        let mesh = draft_mesh();
+        let radius_km = params_with_step(2.0).radius_km;
+        let shortening_when_slipping = || {
+            let mut st = continental_margin(&mesh, 38.0, 0.0, 0.0, |st, c| st.age[c] = 60.0);
+            st.plates[0].w = [0.0, 0.0, cm_per_yr_to_rad_per_myr(5.0, radius_km)];
+            let trenches: Vec<f64> = (0..mesh.len())
+                .filter(|&c| st.plate[c] == 0)
+                .filter_map(|c| st.trench_kinematics(&mesh, c, radius_km))
+                .map(|trench| trench.shortening_cm)
+                .collect();
+            trenches.iter().sum::<f64>() / trenches.len() as f64
+        };
+        let still = TrenchMotion::of(0.0, 0.0, 60.0).shortening_cm;
+        let along = shortening_when_slipping();
+        assert!((along - still).abs() < 0.1, "{along} against {still}");
     }
 
     /// Volume (km³ per Myr) by which one step thickens the crust behind the arc of a plate that
