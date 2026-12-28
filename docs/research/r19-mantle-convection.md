@@ -5,6 +5,10 @@ Status: implementation-ready design (Dec 2026). Branch `feature/r19-mantle-modes
 (kinematics diagnostics and speed caps) and R11 (plume generation zones), because it replaces
 pieces of all three. Never merge; the owner reviews.
 
+**R28 has replaced the Gathering phase and the switch between phases** (§3.1–3.3) with a one-sided flow of 5 cm/yr, stronger than the 1–3 cm/yr
+asked here. Still open: the two-sided flow after assembly, the next supercontinent about 90° away (R28 gives a median of 120°), and §3.4. The reasons are in
+`r28-continent-regathering.md` §5.3.
+
 ## 1. Problem
 - Plate kinematics (`tectonics/sim.rs::update_kinematics`) add a per-plate "mantle drive": an
   Ornstein–Uhlenbeck random walk (`tau_d = 70 Myr`), redrawn at random reorganisations
