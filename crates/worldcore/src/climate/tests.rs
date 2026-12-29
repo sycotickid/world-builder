@@ -426,6 +426,21 @@ fn an_ice_planet_keeps_its_energy_balance() {
     assert!((f64::from(c.global_mean_c) - expected).abs() < 4.0);
 }
 
+/// Both worlds need more than 8 years: the ice sheets cool them after the pass has started.
+#[test]
+fn the_second_pass_settles_on_a_small_ocean_and_on_a_frozen_planet() {
+    let earth = &earth().0;
+    let raised = earth.elevation.iter().map(|z| z + 2000.0).collect();
+    let small_ocean = World::new(draft(), earth.mesh.clone(), raised);
+    let mut frozen = without_sea(0.5);
+    frozen.config.planet.solar_constant = 1250.0;
+    for (name, w) in [("small ocean", small_ocean), ("frozen", frozen)] {
+        let years = simulate(&w, &Ctx::silent()).unwrap().second_pass_years;
+        eprintln!("{name}: second pass settled after {years} years");
+        assert!(years < SECOND_PASS_MAX_YEARS, "{name}: {years} years");
+    }
+}
+
 #[test]
 fn quick_annual_matches_and_is_fast() {
     let (w, cl) = earth();

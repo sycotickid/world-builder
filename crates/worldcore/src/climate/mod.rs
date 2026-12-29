@@ -67,6 +67,8 @@ pub struct Climate {
     /// Equilibrium ice-sheet thickness (m, 0 = none). The ice surface stands
     /// `icesheet::SURFACE_RISE·H` above the bedrock `elevation`; temperatures are given there.
     pub ice_thickness: Vec<f32>,
+    /// Years the second pass ran until it settled, at most [`SECOND_PASS_MAX_YEARS`].
+    pub second_pass_years: usize,
 }
 
 impl Climate {
@@ -78,6 +80,9 @@ impl Climate {
     }
 }
 
+/// Limit on the second pass. It ends earlier once it has settled: after 2 to 4 years on most
+/// worlds, later where new ice sheets cool the planet.
+pub const SECOND_PASS_MAX_YEARS: usize = 60;
 /// W/m² of EBM heating per K of SST anomaly.
 const OCEAN_COUPLING: f64 = 12.0;
 /// Share of the ocean model's SST anomaly added directly to the fine sea surface on top of
@@ -682,7 +687,7 @@ pub fn simulate_with(world: &World, ctx: &Ctx, opts: &Options) -> StageResult<Cl
         dk: &dk,
         upwind: Some(&up2),
     }
-    .run(Some(&second_start), 8);
+    .run(Some(&second_start), SECOND_PASS_MAX_YEARS);
     let circ2 = diagnose(&s, cgeo, &amplified(&st2), &land_c, Some(&oc1.sst_anomaly));
     let ann2 = annual(&st2.monthly);
     let oc2 = ocean_input(&ann2, &circ2.wind);
@@ -925,6 +930,7 @@ pub fn simulate_with(world: &World, ctx: &Ctx, opts: &Options) -> StageResult<Cl
         hadley_edge_deg: circ2.belts.hadley_deg as f32,
         ocean_basins: oc2.basins as u32,
         ice_thickness: ice_h,
+        second_pass_years: st2.years,
     };
     ctx.report(stage, 1.0);
     Ok(climate)
