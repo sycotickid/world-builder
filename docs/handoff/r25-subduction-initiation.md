@@ -84,7 +84,7 @@ back reuse `TRENCH_MEMORY_MYR`, but using it there is a modeling choice.
 
 ### Second follow-up: mountains and blocked trenches
 
-`feature/r25-continent-jam` (engine 0.16.24-r25c.2, SPEC v0.4.38, a provisional number). 32 seeds not used for tuning (obsidian1–32), engine 0.16.24 → now; details in §9 of the note. Finished worlds are at Standard quality (163,842 cells, about 56 km apart), and "cells above 7 km" counts cells of that mesh. Histories always run on the Draft mesh (40,962 cells, about 112 km apart). **Two limits are missed: landmasses at 2 Gyr and the highest cell at 400 Myr.**
+`feature/r25-continent-jam` (engine 0.16.25-r25c.3, SPEC v0.4.38, a provisional number). 32 seeds not used for tuning (obsidian1–32), engine 0.16.24 → now; details in §9 of the note. Finished worlds are at Standard quality (163,842 cells, about 56 km apart), and "cells above 7 km" counts cells of that mesh. Histories always run on the Draft mesh (40,962 cells, about 112 km apart). **Two limits are missed: landmasses at 2 Gyr and the highest cell at 400 Myr.**
 
 | Point | Now | Earth | Status |
 |---|---|---|---|

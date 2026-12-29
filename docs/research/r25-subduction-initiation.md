@@ -519,7 +519,7 @@ Fresh worlds quartzite1–8, 2 Gyr, after 400 Myr, logged when the start is deci
 - **Old floor.** The 99th percentile of floor age is about 220 Myr, not 180. More starts would lower it but make the plates too fast. The oldest single cell of a whole history is far older, about 596 Myr on average (530 before; 10 worlds, 2 Gyr): tiny patches that have escaped sinking so far (floor older than 300 Myr covers under 0.1 % of the globe).
 
 ## 9. Second follow-up: mountains and continents at trenches
-Branch `feature/r25-continent-jam`, engine 0.16.24-r25c.2. The first follow-up (§8) lost high ground, because fewer coasts have a trench and the crust behind
+Branch `feature/r25-continent-jam`, engine 0.16.25-r25c.3. The first follow-up (§8) lost high ground, because fewer coasts have a trench and the crust behind
 a trench was shortened by a fixed profile that did not know how fast the plates closed.
 
 ### 9.1 What changed

@@ -91,8 +91,9 @@ const GRADE: f64 = 0.0002;
 const WAVE: f64 = 0.08;
 /// Share of a regional load deficit expressed as flexural depression.
 const FLEX: f32 = 0.25;
-/// Swell over fully blanketed mantle (m at Earth gravity): the African superswell.
-const BLANKET_M: f64 = 800.0;
+/// Swell over fully blanketed mantle (m at Earth gravity): ≈ 100 K of warming under a
+/// supercontinent (Coltice et al. 2007) over a ≈ 150 km layer at α ≈ 3 × 10⁻⁵ K⁻¹.
+const BLANKET_M: f64 = 450.0;
 /// Time for the mantle under a stationary continent to warm (or cool once it leaves).
 const BLANKET_MYR: f64 = 70.0;
 
@@ -197,9 +198,10 @@ struct Blob {
     amp: f64,
 }
 
-/// Dynamic-topography sources at time `t`: twenty broad mantle swells (up to ≈ 1.6 km,
-/// plume heads and superswells) and sags (to ≈ −0.8 km, over sinking slabs) that drift
-/// slowly in the mantle frame and wax and wane over 150–400 Myr.
+/// Dynamic-topography sources at time `t`: twenty broad mantle swells (up to 1 km, plume
+/// heads and superswells) and sags (to −0.9 km, over sinking slabs) that drift slowly in
+/// the mantle frame and wax and wane over 150–400 Myr. Residual ocean depths peak at
+/// ≈ ±1 km over ~10³ km (Hoggard et al. 2016).
 fn blobs(seed: u64, t: f64) -> Vec<Blob> {
     let k = Key(seed);
     (0..20u64)
@@ -213,9 +215,9 @@ fn blobs(seed: u64, t: f64) -> Vec<Blob> {
             let u = k.unit(i, 7, 0);
             let cycle = 0.5 + 0.5 * math::sin(math::TAU * t / period + phase);
             let amp = if i % 5 < 4 {
-                (900.0 + 1200.0 * u) * (0.4 + 0.6 * cycle)
+                (400.0 + 600.0 * u) * (0.4 + 0.6 * cycle)
             } else {
-                -(300.0 + 500.0 * u) * cycle
+                -(400.0 + 500.0 * u) * cycle
             };
             Blob {
                 center: math::rotate(p0, axis, omega * t),
@@ -226,21 +228,78 @@ fn blobs(seed: u64, t: f64) -> Vec<Blob> {
         .collect()
 }
 
-/// Dynamic topography plus hotspot swells (m at Earth gravity) at `p`.
-fn mantle_topo(blobs: &[Blob], hotspots: &[Vec3], p: Vec3) -> f64 {
-    let mut v = 0.0;
-    for b in blobs {
-        // chord² = 2(1 − cos θ) ≈ θ².
-        let d2 = 2.0 * (1.0 - math::dot(p, b.center));
-        if d2 < b.r2 {
-            v += b.amp * bell(d2 / b.r2);
-        }
+/// The sub-lithospheric mantle flow at one time: the swell and sag sources plus their
+/// global mean, removed so the field neither lifts nor drowns the planet as a whole
+/// (dynamic topography changes basin volume by < 100 m of sea level; Conrad & Husson 2009).
+pub struct MantleField {
+    blobs: Vec<Blob>,
+    mean: f64,
+}
+
+impl MantleField {
+    /// The field of timeline `dyn_seed` at time `t` (Myr).
+    pub fn at(dyn_seed: u64, t: f64) -> Self {
+        let blobs = blobs(dyn_seed, t);
+        // A bell (1 − d²/r²)² in chord distance d covers π r²/3 of the unit sphere
+        // exactly (a cap of chord d has area π d²), so its global mean is amp · r²/12.
+        let mean = blobs.iter().map(|b| b.amp * b.r2 / 12.0).sum();
+        Self { blobs, mean }
     }
-    for &h in hotspots {
+
+    /// Mean-zero mantle swell (m at Earth gravity) under a bare mantle at `p`, before
+    /// the lithosphere filters it. Overlapping sources saturate at ±1 km, the largest
+    /// residual depths measured on the ocean floor.
+    pub fn swell(&self, p: Vec3) -> f64 {
+        let mut v = -self.mean;
+        for b in &self.blobs {
+            // chord² = 2(1 − cos θ) ≈ θ².
+            let d2 = 2.0 * (1.0 - math::dot(p, b.center));
+            if d2 < b.r2 {
+                v += b.amp * bell(d2 / b.r2);
+            }
+        }
+        v.clamp(-SWELL_MAX_M, SWELL_MAX_M)
+    }
+}
+
+/// Largest mantle swell or sag under a bare mantle (m at Earth gravity).
+const SWELL_MAX_M: f64 = 1000.0;
+
+/// Share of the mantle swell a column expresses at the surface. Thick, cold continental
+/// lithosphere filters the flow, while oceanic residual depth shows it in full. The continental
+/// shares are chosen values: they allow 250–500 m of relief, more than the ≈ 100 m that
+/// Molnar, England & Jones (2015) argue for.
+fn swell_expression(crust: u8) -> f64 {
+    match CrustType::from_u8(crust) {
+        CrustType::Oceanic => 1.0,
+        CrustType::Continental | CrustType::Rift | CrustType::VolcanicArc => 0.4,
+        CrustType::Orogen => 0.5,
+        CrustType::Craton => 0.25,
+    }
+}
+
+/// Share of a hotspot swell a column expresses: plume heads lift continents too (the
+/// Hoggar, Tibesti), less than an oceanic plate.
+fn hotspot_expression(crust: u8) -> f64 {
+    if is_cont(crust) { 0.6 } else { 1.0 }
+}
+
+/// Height of a hotspot swell (m at Earth gravity) over a plume of present relative buoyancy
+/// flux `flux` (`Plume::envelope`): ≈ 1 km for Hawaii, scaling weakly with flux (Crough
+/// 1983; Sleep 1990), so the swell rises with a new plume and subsides as the plume wanes.
+fn hotspot_height(flux: f64) -> f64 {
+    (900.0 * math::cbrt(flux)).min(1500.0)
+}
+
+/// Hotspot swells (m at Earth gravity) at `p`, for plumes given as (position, swell
+/// height).
+fn hotspot_swell(plumes: &[(Vec3, f64)], p: Vec3) -> f64 {
+    const R2: f64 = 0.075 * 0.075;
+    let mut v = 0.0;
+    for &(h, height) in plumes {
         let d2 = 2.0 * (1.0 - math::dot(p, h));
-        const R2: f64 = 0.075 * 0.075;
         if d2 < R2 {
-            v += 900.0 * bell(d2 / R2);
+            v += height * bell(d2 / R2);
         }
     }
     v
@@ -256,6 +315,33 @@ pub fn sediment_lift(crust: u8, g: f32) -> f32 {
     } else {
         SED_LIFT_SUBMARINE / g
     }
+}
+
+/// Non-isostatic relief per cell at time `t` (m at Earth gravity): the mean-zero mantle
+/// swell filtered by the lithosphere, hotspot swells and supercontinent blanketing.
+pub fn dynamic_topography(st: &SimState, mesh: &SphereMesh, t: f64) -> Vec<f64> {
+    let field = MantleField::at(st.dyn_seed, t);
+    let hot: Vec<(Vec3, f64)> = volcanism::plumes(st, t)
+        .into_iter()
+        .map(|p| (p.pos_at(t), hotspot_height(p.envelope(t))))
+        .filter(|&(_, height)| height > 0.0)
+        .collect();
+    (0..mesh.len())
+        .into_par_iter()
+        .map(|c| {
+            let p = mesh.points[c];
+            let crust = st.crust[c];
+            // Convex in the insulation: the swell is a broad dome peaking over the
+            // deepest interior rather than a uniform lift.
+            let blanket = st
+                .blanket
+                .get(c)
+                .map_or(0.0, |&b| BLANKET_M * f64::from(b) * f64::from(b));
+            swell_expression(crust) * field.swell(p)
+                + hotspot_expression(crust) * hotspot_swell(&hot, p)
+                + blanket
+        })
+        .collect()
 }
 
 /// Per-parcel local equilibrium surface (raw datum, m): crust and sediment isostasy.
@@ -301,8 +387,7 @@ pub fn equilibrium(st: &SimState, mesh: &SphereMesh, g: f32, t: f64) -> Vec<f32>
             })
             .collect();
     }
-    let bl = blobs(st.dyn_seed, t);
-    let hot = volcanism::active_hotspots(st, t);
+    let dynamic = dynamic_topography(st, mesh, t);
     let gk = 1.0 / f64::from(g);
     (0..n)
         .into_par_iter()
@@ -313,13 +398,7 @@ pub fn equilibrium(st: &SimState, mesh: &SphereMesh, g: f32, t: f64) -> Vec<f32>
                 0.0
             } + pile(c)
                 - VOLC_COMP * s[c][1];
-            // Convex in the insulation: the swell is a broad dome peaking over the
-            // deepest interior rather than a uniform lift.
-            let blanket = st
-                .blanket
-                .get(c)
-                .map_or(0.0, |&b| BLANKET_M * f64::from(b) * f64::from(b));
-            local[c] + flex + ((mantle_topo(&bl, &hot, mesh.points[c]) + blanket) * gk) as f32
+            local[c] + flex + (dynamic[c] * gk) as f32
         })
         .collect()
 }
@@ -1177,6 +1256,8 @@ mod tests {
     fn the_sea_lays_down_the_same_sediment_at_any_gravity() {
         for g in [0.3, 1.0, 2.0] {
             let mut config = cfg();
+            // A world with thousands of cells of abyss and of ridge at each of these gravities.
+            config.seed = "basalt1".into();
             config.planet.gravity_override = Some(g * 9.81);
             let params = SimParams::from_config(&config);
             let dt = params.dt as f32;
@@ -1563,5 +1644,148 @@ mod tests {
         let ng = nw.geology.as_ref().unwrap();
         assert_eq!(ng.erodibility.len(), nw.mesh.len());
         assert_eq!(ng.relief_m.len(), nw.mesh.len());
+    }
+
+    #[test]
+    fn mantle_sources_keep_their_height() {
+        let (swells, sags): (Vec<f64>, Vec<f64>) = (0..500u64)
+            .flat_map(|seed| blobs(seed, 100.0 * (seed % 20) as f64))
+            .map(|source| source.amp)
+            .partition(|&height| height > 0.0);
+        let mean = |heights: &[f64]| heights.iter().sum::<f64>() / heights.len() as f64;
+        let highest = swells.iter().copied().fold(0.0, f64::max);
+        let deepest = sags.iter().copied().fold(0.0, f64::min);
+        assert!((950.0..=1000.0).contains(&highest), "{highest:.0} m");
+        assert!((-900.0..=-850.0).contains(&deepest), "{deepest:.0} m");
+        assert!((mean(&swells) - 490.0).abs() < 15.0, "{:.0}", mean(&swells));
+        assert!((mean(&sags) + 325.0).abs() < 20.0, "{:.0}", mean(&sags));
+    }
+
+    #[test]
+    fn mantle_swell_is_mean_zero() {
+        let points = crate::mesh::fibonacci(20_000, Key(7), 0.0);
+        for seed in [1u64, 42, 9001] {
+            for t in [0.0, 500.0, 1500.0] {
+                let field = MantleField::at(seed, t);
+                let mean = points.iter().map(|&p| field.swell(p)).sum::<f64>() / 20_000.0;
+                assert!(
+                    mean.abs() < 20.0,
+                    "seed {seed} at {t} Myr: mean {mean:.1} m"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn hotspot_swell_rises_and_subsides_with_the_plume() {
+        let h = History::new(&cfg());
+        let st = &h.branches[0].head;
+        let height = |p: &volcanism::Plume, t: f64| hotspot_height(p.envelope(t));
+        for p in volcanism::plumes(st, 1000.0) {
+            let death = p.born_myr + p.life_myr;
+            let samples = (p.life_myr / 2.0) as usize;
+            let peak = (0..samples)
+                .map(|k| height(&p, p.born_myr + 2.0 * k as f64))
+                .fold(0.0, f64::max);
+            assert!(peak > 300.0 && peak <= 1500.0, "peak {peak:.0} m");
+            assert_eq!(height(&p, p.born_myr - 1.0), 0.0);
+            assert_eq!(height(&p, death + 1.0), 0.0);
+            let last = height(&p, death - 2.0);
+            assert!(
+                last < 0.35 * peak,
+                "a swell of {peak:.0} m still stands {last:.0} m high when its plume dies"
+            );
+            let steepest = (0..=(0.4 * p.life_myr * 4.0) as usize)
+                .map(|k| death - 0.25 * k as f64)
+                .map(|t| height(&p, t - 2.0) - height(&p, t))
+                .fold(0.0, f64::max);
+            assert!(
+                steepest < 450.0,
+                "a swell of {peak:.0} m sinks {steepest:.0} m in one step while its plume wanes"
+            );
+        }
+    }
+
+    #[test]
+    fn each_source_of_dynamic_topography_shows_at_its_own_strength() {
+        let h = History::new(&cfg());
+        let mesh = &h.mesh;
+        let mut st = h.branches[0].head.clone();
+        let t = 300.0;
+        let field = MantleField::at(st.dyn_seed, t);
+        let plumes = volcanism::plumes(&st, t);
+        assert!(
+            plumes
+                .iter()
+                .any(|p| p.envelope(t) > 0.0 && p.envelope(t) < 0.5 * p.strength),
+            "needs a plume well below its full strength"
+        );
+        let hot: Vec<(Vec3, f64)> = plumes
+            .iter()
+            .map(|p| {
+                let height = (900.0 * math::cbrt(p.envelope(t))).min(1500.0);
+                (p.pos_at(t), height)
+            })
+            .collect();
+        for (crust, mantle_share, hotspot_share) in [
+            (CrustType::Oceanic, 1.0, 1.0),
+            (CrustType::Continental, 0.4, 0.6),
+            (CrustType::Rift, 0.4, 0.6),
+            (CrustType::VolcanicArc, 0.4, 0.6),
+            (CrustType::Orogen, 0.5, 0.6),
+            (CrustType::Craton, 0.25, 0.6),
+        ] {
+            st.crust.fill(crust as u8);
+            for insulation in [0.0f32, 0.5, 1.0] {
+                st.blanket = vec![insulation; mesh.len()];
+                let blanket = 450.0 * f64::from(insulation * insulation);
+                let shown = dynamic_topography(&st, mesh, t);
+                for (c, &p) in mesh.points.iter().enumerate() {
+                    let expected = mantle_share * field.swell(p)
+                        + hotspot_share * hotspot_swell(&hot, p)
+                        + blanket;
+                    assert!(
+                        (shown[c] - expected).abs() < 1e-6,
+                        "{crust:?} cell {c}: {:.0} m, not {expected:.0} m",
+                        shown[c]
+                    );
+                }
+            }
+        }
+        for g in [0.5f32, 1.0, 2.0] {
+            let mut height = |insulation: f32| {
+                st.blanket = vec![insulation; mesh.len()];
+                equilibrium(&st, mesh, g, t)
+            };
+            let (bare, warmed) = (height(0.0), height(1.0));
+            for (low, high) in bare.iter().zip(&warmed) {
+                let lift = high - low;
+                assert!((lift - 450.0 / g).abs() < 0.1, "{lift:.1} m at {g} g");
+            }
+        }
+    }
+
+    #[test]
+    fn lithosphere_filters_the_swell() {
+        let c = cfg();
+        let mut h = History::new(&c);
+        let mut t = 0.0;
+        while t < 500.0 {
+            t += 50.0;
+            h.run(0, t, &Ctx::silent()).unwrap();
+            let st = &h.branches[0].head;
+            let field = MantleField::at(st.dyn_seed, t);
+            for (c, &p) in h.mesh.points.iter().enumerate() {
+                let swell = (swell_expression(st.crust[c]) * field.swell(p)).abs();
+                let cap = match CrustType::from_u8(st.crust[c]) {
+                    CrustType::Oceanic => 1000.0,
+                    CrustType::Orogen => 500.0,
+                    _ => 400.0,
+                };
+                assert!(swell <= cap, "cell {c} at {t} Myr: swell {swell:.0} m");
+                let b = f64::from(st.blanket[c]);
+                assert!(BLANKET_M * b * b <= 450.0);
+            }
+        }
     }
 }
