@@ -189,6 +189,18 @@ pub struct Tiles {
     pub deep: Vec<f64>,
 }
 
+impl Tiles {
+    /// The same temperatures, all warmer by `kelvin`.
+    pub fn warmer_by(&self, kelvin: f64) -> Self {
+        let warm = |tiles: &[f64]| tiles.iter().map(|t| t + kelvin).collect();
+        Self {
+            land: warm(&self.land),
+            ocean: warm(&self.ocean),
+            deep: warm(&self.deep),
+        }
+    }
+}
+
 /// Jacobi-preconditioned CG for `(diag + L)·x = b`, `L` the graph Laplacian with per-slot
 /// weights `dk`.
 /// Stops when the preconditioned residual (≈ temperature error, K) is below `tol` in every
@@ -381,7 +393,7 @@ impl Ebm<'_> {
         let mut t: Vec<f64> = (0..n)
             .map(|c| {
                 let s = math::sin(self.geo.lat[c]);
-                28.0 - 45.0 * s * s
+                28.0 - 45.0 * s * s + self.rad.sea_warming
             })
             .collect();
         let mut alb: Vec<f64> = (0..n).map(|c| self.albedo(c, t[c])).collect();

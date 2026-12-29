@@ -29,7 +29,7 @@ use crate::math::smoothstep;
 use crate::progress::{Ctx, StageResult};
 use crate::rng::Key;
 use crate::world::World;
-use atmosphere::Radiative;
+use atmosphere::{Radiative, column_foot};
 use circulation::ITCZ_BINS;
 use geom::{Geo, Grid};
 
@@ -67,6 +67,8 @@ pub struct Climate {
     /// Equilibrium ice-sheet thickness (m, 0 = none). The ice surface stands
     /// `icesheet::SURFACE_RISE·H` above the bedrock `elevation`; temperatures are given there.
     pub ice_thickness: Vec<f32>,
+    /// Years the second pass ran until it settled, at most [`SECOND_PASS_MAX_YEARS`].
+    pub second_pass_years: usize,
 }
 
 impl Climate {
@@ -78,6 +80,9 @@ impl Climate {
     }
 }
 
+/// Limit on the second pass. It ends earlier once it has settled, within 20 years on most
+/// worlds; planets on the verge of freezing over take longest.
+pub const SECOND_PASS_MAX_YEARS: usize = 60;
 /// W/m² of EBM heating per K of SST anomaly.
 const OCEAN_COUPLING: f64 = 12.0;
 /// Share of the ocean model's SST anomaly added directly to the fine sea surface on top of
@@ -100,6 +105,33 @@ const CIRC_LEAD_MONTHS: f64 = 0.5;
 /// Surface warming per metre of broad (coarse-scale) elevation, K/m: wide plateaus stand
 /// several kelvin above the free-air lapse rate (Tibet ≈ +10 K).
 const PLATEAU_WARMING: f64 = 2.0e-3;
+/// Plateau warming (K) of broad ground `z` meters above the sea.
+fn plateau_warming(rad: &Radiative, z: f64) -> f64 {
+    PLATEAU_WARMING * rad.earth_height(z).max(0.0)
+}
+
+/// Height (m) above the sea at which free air is as cold as plateau-warmed ground `z` meters
+/// above the sea, of which `broad` meters are broad high ground. Snow cover is judged there.
+fn snow_height(rad: &Radiative, broad: f64, z: f64) -> f64 {
+    z - plateau_warming(rad, broad.min(z)) / rad.lapse_rate
+}
+
+/// Share of the winter cold that ground `z` meters above the sea escapes: it stands above
+/// the shallow dome of cold air over the lowland.
+fn above_winter_dome(rad: &Radiative, z: f64) -> f64 {
+    WINTER_DOME_SHARE * smoothstep(500.0, 3500.0, rad.earth_height(z))
+}
+
+/// Sea-level temperature of the tile that covers most of a cell.
+fn main_tile(land_share: f64, land: [f64; 12], ocean: [f64; 12]) -> [f64; 12] {
+    if land_share > 0.5 { land } else { ocean }
+}
+
+/// The temperatures at which air standing on other ground radiates as much as `tiles` do.
+fn radiating_alike(tiles: &ebm::Tiles, before: &Radiative, after: &Radiative) -> ebm::Tiles {
+    tiles.warmer_by(after.sea_warming - before.sea_warming)
+}
+
 /// Surface-based inversion over ice sheets in the polar night (K): the snow surface
 /// radiates far below the air aloft, giving the flat "coreless" Antarctic winter.
 const ICE_INVERSION_K: f64 = 8.0;
@@ -267,9 +299,10 @@ pub fn simulate_with(world: &World, ctx: &Ctx, opts: &Options) -> StageResult<Cl
     ctx.report(stage, 0.0);
     ctx.check()?;
     let orbit = solar::Orbit::new(&cfg.planet);
-    let s = Setup {
+    let atmosphere = Radiative::with_co2(cfg, world.co2_ppm());
+    let mut s = Setup {
         world,
-        rad: Radiative::with_co2(cfg, world.co2_ppm()),
+        rad: atmosphere,
         radius_m: cfg.planet.radius_km() * 1000.0,
         omega: cfg.planet.omega(),
         decl: std::array::from_fn(|m| {
@@ -304,6 +337,9 @@ pub fn simulate_with(world: &World, ctx: &Ctx, opts: &Options) -> StageResult<Cl
         .iter()
         .map(|&z| f64::from(z.max(0.0)))
         .collect();
+    let standing_on =
+        |heights: &[f64]| atmosphere.standing_at(column_foot(heights, &fine.area, lapse));
+    s.rad = standing_on(&zpos_f);
     let land_c = grid.to_coarse(fine, &land_f);
     let zl_c = {
         let lz: Vec<f64> = (0..nf).map(|c| land_f[c] * zpos_f[c]).collect();
@@ -376,11 +412,9 @@ pub fn simulate_with(world: &World, ctx: &Ctx, opts: &Options) -> StageResult<Cl
         cgeo.smooth(&mut z, 1, None);
         z
     };
-    let plateau_f: Vec<f64> = {
+    let zplateau_f: Vec<f64> = {
         let zb = grid.to_fine(&zbig_c);
-        (0..nf)
-            .map(|c| PLATEAU_WARMING * zb[c].min(zpos_f[c]).max(0.0))
-            .collect()
+        (0..nf).map(|c| zb[c].min(zpos_f[c])).collect()
     };
     let table = solar::InsolationTable::new(&cfg.planet);
     let q_c: Vec<[f64; 12]> = cgeo
@@ -390,9 +424,8 @@ pub fn simulate_with(world: &World, ctx: &Ctx, opts: &Options) -> StageResult<Cl
         .collect();
     let mut surf = ebm::Surface {
         land: land_c.clone(),
-        // Snow cover is judged at the plateau-warmed surface.
         zland: (0..nc)
-            .map(|c| zl_c[c] - PLATEAU_WARMING / lapse * zbig_c[c].min(zl_c[c]).max(0.0))
+            .map(|c| snow_height(&s.rad, zbig_c[c], zl_c[c]))
             .collect(),
         arid: vec![0.0; nc],
         ocean_flux: vec![0.0; nc],
@@ -451,6 +484,7 @@ pub fn simulate_with(world: &World, ctx: &Ctx, opts: &Options) -> StageResult<Cl
     let ice_h: Vec<f32>;
     let dry_c: Vec<[f64; 12]>;
     let zsurf_f: Vec<f64>;
+    let second_start: ebm::Tiles;
     // Maritime advection for the first pass: idealised trades and westerlies.
     let up1 = {
         let wind: Vec<[[f64; 2]; 12]> = (0..nc)
@@ -485,7 +519,7 @@ pub fn simulate_with(world: &World, ctx: &Ctx, opts: &Options) -> StageResult<Cl
             ocean: &ocean_c,
             wind,
             t_annual,
-            air_density: s.rad.air_density,
+            air_density: atmosphere.air_density,
             omega: s.omega,
             radius_m: s.radius_m,
         })
@@ -531,13 +565,16 @@ pub fn simulate_with(world: &World, ctx: &Ctx, opts: &Options) -> StageResult<Cl
         );
         let storm = storm_field(cgeo, &jets1);
         let ts = surf_t(&st1.monthly, &zmean_c);
+        let ground_or_sea: Vec<[f64; 12]> = (0..nc)
+            .map(|c| main_tile(land_c[c], st1.land[c], st1.ocean[c]))
+            .collect();
         let m1 = moisture::simulate(&moisture::MoistureInput {
             geo: cgeo,
             radius_m: s.radius_m,
             elev: &zmean_c,
             land: &land_c,
             t_surf: &ts,
-            sst: &st1.ocean,
+            sst: &ground_or_sea,
             wind: moisture::Winds::F64(&circ1.wind),
             transport: moisture::Winds::F64(&circ1.twind),
             itcz: &circ1.itcz,
@@ -574,9 +611,10 @@ pub fn simulate_with(world: &World, ctx: &Ctx, opts: &Options) -> StageResult<Cl
         }
         .run(Some(&st1.end), 4);
         let mut ts_f = surf_t(&fine_sl(&st1b), &zpos_f);
-        for (t, &w) in ts_f.iter_mut().zip(&plateau_f) {
+        for (c, t) in ts_f.iter_mut().enumerate() {
+            let warm = land_f[c] * plateau_warming(&s.rad, zplateau_f[c]);
             for v in t.iter_mut() {
-                *v += w;
+                *v += warm;
             }
         }
         let p_cols: Vec<Vec<f64>> = (0..12)
@@ -610,6 +648,10 @@ pub fn simulate_with(world: &World, ctx: &Ctx, opts: &Options) -> StageResult<Cl
             }
         };
         zsurf_f = (0..nf).map(|c| zpos_f[c] + rise(ice_h[c])).collect();
+        // The ice sheets are ground to the air as well.
+        let bare_ground = s.rad;
+        s.rad = standing_on(&zsurf_f);
+        second_start = radiating_alike(&st1.end, &bare_ground, &s.rad);
         let iced: Vec<f64> = (0..nf)
             .map(|c| if ice_h[c] > 0.0 { land_f[c] } else { 0.0 })
             .collect();
@@ -619,8 +661,7 @@ pub fn simulate_with(world: &World, ctx: &Ctx, opts: &Options) -> StageResult<Cl
         for c in 0..nc {
             if land_c[c] > 1e-6 {
                 surf.ice[c] = (iced[c] / land_c[c]).clamp(0.0, 1.0);
-                let zl = lz[c] / land_c[c];
-                surf.zland[c] = zl - PLATEAU_WARMING / lapse * zbig_c[c].min(zl).max(0.0);
+                surf.zland[c] = snow_height(&s.rad, zbig_c[c], lz[c] / land_c[c]);
                 surf.forest[c] *= 1.0 - surf.ice[c];
             }
         }
@@ -646,7 +687,7 @@ pub fn simulate_with(world: &World, ctx: &Ctx, opts: &Options) -> StageResult<Cl
         dk: &dk,
         upwind: Some(&up2),
     }
-    .run(Some(&st1.end), 8);
+    .run(Some(&second_start), SECOND_PASS_MAX_YEARS);
     let circ2 = diagnose(&s, cgeo, &amplified(&st2), &land_c, Some(&oc1.sst_anomaly));
     let ann2 = annual(&st2.monthly);
     let oc2 = ocean_input(&ann2, &circ2.wind);
@@ -690,8 +731,12 @@ pub fn simulate_with(world: &World, ctx: &Ctx, opts: &Options) -> StageResult<Cl
         .into_par_iter()
         .map(|c| {
             let ice = ice_h[c] > 0.0;
-            let warm = if ice { 0.0 } else { plateau_f[c] };
             let dry_land = land_f[c] > 0.5 && !ice;
+            let warm = if dry_land {
+                plateau_warming(&s.rad, zplateau_f[c])
+            } else {
+                0.0
+            };
             let mut t: [f64; 12] = std::array::from_fn(|m| {
                 let mut t = t_sl[c][m] - lapse * zsurf_f[c] + warm;
                 if dry_land {
@@ -706,7 +751,7 @@ pub fn simulate_with(world: &World, ctx: &Ctx, opts: &Options) -> StageResult<Cl
             // continental inversion, so its cold-season anomaly is damped (Tibet stays
             // milder than the Siberian lowland).
             if land_f[c] > 0.5 && !ice {
-                let above = WINTER_DOME_SHARE * smoothstep(500.0, 3500.0, zsurf_f[c]);
+                let above = above_winter_dome(&s.rad, zsurf_f[c]);
                 let ann = t.iter().sum::<f64>() / 12.0;
                 for v in t.iter_mut() {
                     if *v < ann {
@@ -719,7 +764,7 @@ pub fn simulate_with(world: &World, ctx: &Ctx, opts: &Options) -> StageResult<Cl
         .collect();
     // Free the t_surf inputs before the moisture peak (audit H2): soil dryness and plateau
     // heating are dead now, and only the f32 insolation output is kept.
-    drop((dry_cols, plateau_f));
+    drop((dry_cols, zplateau_f));
     let insolation: Vec<[f32; 12]> = q_fine
         .iter()
         .map(|q| std::array::from_fn(|m| q[m] as f32))
@@ -885,6 +930,7 @@ pub fn simulate_with(world: &World, ctx: &Ctx, opts: &Options) -> StageResult<Cl
         hadley_edge_deg: circ2.belts.hadley_deg as f32,
         ocean_basins: oc2.basins as u32,
         ice_thickness: ice_h,
+        second_pass_years: st2.years,
     };
     ctx.report(stage, 1.0);
     Ok(climate)
