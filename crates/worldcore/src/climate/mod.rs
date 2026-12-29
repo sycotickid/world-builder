@@ -80,8 +80,8 @@ impl Climate {
     }
 }
 
-/// Limit on the second pass. It ends earlier once it has settled: after 2 to 4 years on most
-/// worlds, later where new ice sheets cool the planet.
+/// Limit on the second pass. It ends earlier once it has settled, within 20 years on most
+/// worlds; planets on the verge of freezing over take longest.
 pub const SECOND_PASS_MAX_YEARS: usize = 60;
 /// W/m² of EBM heating per K of SST anomaly.
 const OCEAN_COUPLING: f64 = 12.0;
