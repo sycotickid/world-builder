@@ -1133,9 +1133,14 @@ impl SimState {
             }
         }
         let reach = math::cos(PARCEL_REACH * mesh.spacing);
+        let inside = |c: usize| {
+            mesh.neighbors(c)
+                .iter()
+                .all(|&neighbor| self.plate[neighbor as usize] == self.plate[c])
+        };
         (0..n)
             .map(|c| match nearest.get(self.src[c] as usize) {
-                Some(&Some((close, cell))) if cell == c && close > reach => moved[c],
+                Some(&Some((close, cell))) if cell == c && close > reach && inside(c) => moved[c],
                 _ => mesh.points[c],
             })
             .collect()
