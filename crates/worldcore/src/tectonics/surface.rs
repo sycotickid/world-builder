@@ -1255,6 +1255,8 @@ mod tests {
     fn the_sea_lays_down_the_same_sediment_at_any_gravity() {
         for g in [0.3, 1.0, 2.0] {
             let mut config = cfg();
+            // A world with thousands of cells of abyss and of ridge at each of these gravities.
+            config.seed = "basalt1".into();
             config.planet.gravity_override = Some(g * 9.81);
             let params = SimParams::from_config(&config);
             let dt = params.dt as f32;

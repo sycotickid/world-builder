@@ -23,6 +23,8 @@ entry becomes v0.4.36.
 - Copying errors at every resample blur coasts. Next PR: parcels keep their true position.
 - Land at active margins changes more than quiet land.
 - Land above 2 km is 7.1 % against Earth's 10.7 % (7.7 % on master).
+- At 0.3 g sea level settles up to 1.3 km lower on some seeds, so oceans are shallower (§11.7).
+  `the_sea_lays_down_the_same_sediment_at_any_gravity` now uses the seed `basalt1` for that reason.
 
 ## Follow-ups
 - Read the sources behind the 135 m limit.

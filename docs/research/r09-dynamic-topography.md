@@ -1,7 +1,7 @@
 # R9: rescaled dynamic topography and thermal blanketing — design note
 
 Status: engine 0.16.23-r09.1, SPEC v0.4.37 (provisional), on master f44a4c0 (after R25 and R28). All
-required tests pass, `continent_shape` included. §11 has the current numbers. §8, §9 and §10 were
+required tests pass, `continent_shape` included; one existing test now uses another seed (§11.7). §11 has the current numbers. §8, §9 and §10 were
 measured on older bases; the cadence failure of §10.4 is gone.
 
 ## 1. Problem
@@ -486,3 +486,24 @@ their tectonics, so read single seeds with care.
 - Relief gate at 400 Myr: coast 0–100 km 208 / 213 / 151 → 235 / 203 / 163 m (terraforge / alpha /
   kepler), all below the 250–350 m band on both builds; peaks 6.8 / 7.5 / 8.2 → 7.0 / 7.0 / 6.8 km; land ≥ 2 km
   7.5 / 8.4 / 5.9 → 7.7 / 7.6 / 6.5 %. Interiors stand above the coast on every seed.
+
+### 11.7 Side effect: shallower oceans at low gravity
+At 0.3 g some worlds get a much lower sea level, and so shallower oceans. Sea level after 30 Myr, master → R9:
+
+| Seed | sea level (m, isostasy datum) | shift |
+|---|---|---|
+| surface-test | −1578 → −2831 | −1253 |
+| alpha | −472 → −1256 | −784 |
+| basalt1 / 2 | 93 → 34 / −1291 → −1324 | −59 / −33 |
+| basalt3 / 4 | −426 → −1343 / −1271 → −1940 | −917 / −669 |
+| basalt5 / 6 | −1370 → −1491 / 89 → −443 | −121 / −532 |
+
+- **Cause:** the starting sea level is solved for the requested ocean share (71 %). At 0.3 g heights spread
+  by 1/g, and that share falls in a sparse stretch between continents and ocean floor, where little area
+  spans kilometers of height. Small changes in relief then move sea level far. The old 2 km swells had
+  partly filled the stretch. Master is just as sensitive: its own seeds span 1.7 km.
+- **Effect:** land starts at 29 % on both builds. Median ocean depth falls, for example from 3.4 to 2.3 km on
+  surface-test. At 1 g and 2 g median depths change by less than 70 m (four seeds).
+- **A test needed another world.** `the_sea_lays_down_the_same_sediment_at_any_gravity` needs more than 20
+  cells of deep floor at 0.3 g. Its world had 39 on master and none with R9. It now uses the seed
+  `basalt1`, with thousands of cells, and all its limits are unchanged.
