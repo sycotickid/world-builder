@@ -492,9 +492,9 @@ fallback if R2, R3 and R6 do not stop shape drift. See crust-and-cratons.md F6.
 - **Costs:** mean age 61 → 54 Myr (Earth 64), core share 0.016 lower at 2 Gyr, plates 13 → 25.
 - **Follow-up after R28:** trenches consume the plate that sinks, not the older floor, and starts are calibrated again. Mean age 59 → 63 Myr, plate
   outlines smoother, less high ground (§8 of the note). What is still open is in `docs/handoff/r25-subduction-initiation.md`.
-- **Second follow-up:** crust behind a trench shortens at the trench's own rate up to a thickness of 65 km, and a continent that reaches an ocean trench blocks
+- **Second follow-up:** crust behind a trench shortens at a rate set by the motion of the trench (about half of it is taken up), to a thickness of at most 65 km, and a continent that reaches an ocean trench blocks
   and turns it. Land above 2 km 7 → 10–11 % of land (Earth 10.4), but more landmasses than the limit allowed (§9 of the note).
-- **Status:** `feature/r25-subduction-initiation` (PR #21), engine 0.16.16; follow-ups `feature/r25-trench-direction` (PR #42), engine 0.16.23, and `feature/r25-continent-jam`, engine 0.16.23-r25c.1.
+- **Status:** `feature/r25-subduction-initiation` (PR #21), engine 0.16.16; follow-ups `feature/r25-trench-direction` (PR #42), engine 0.16.23, and `feature/r25-continent-jam`, engine 0.16.24-r25c.2.
 
 ### R28. Continents gather again after a breakup — P1 / S
 - **What:** while continents are dispersed, an imposed one-sided mantle flow of tuned strength drags them together; the slabs

@@ -84,7 +84,7 @@ back reuse `TRENCH_MEMORY_MYR`, but using it there is a modeling choice.
 
 ### Second follow-up: mountains and blocked trenches
 
-`feature/r25-continent-jam` (engine 0.16.23-r25c.1, SPEC v0.4.38, a provisional number). 32 seeds not used for tuning, engine 0.16.23 → now; details in §9 of the note.
+`feature/r25-continent-jam` (engine 0.16.24-r25c.2, SPEC v0.4.38, a provisional number). 32 seeds not used for tuning, engine 0.16.23 → now; details in §9 of the note. These figures are for an earlier commit; since then plates that merge keep their blocked trenches (§9.4).
 
 | Point | Now | Earth | Status |
 |---|---|---|---|
@@ -92,10 +92,10 @@ back reuse `TRENCH_MEMORY_MYR`, but using it there is a modeling choice.
 | Very high ground | above 5 km 0.4 % of land; highest cell 6.8–6.9 km on average, above 7 km in 9 of 32 and 9 of 24 worlds | 0.4 %, 5.6 km | area resolved, peaks still too high |
 | Trenches on coasts | 44.0 → 42.0 % | 25 % (21–32) | open; the jam closes less of the gap than expected |
 | Reversals | 112 → 95 per Gyr; 0.9 % follow another one of the same two plates within 10 Myr (2.7 before) | no figure found | a continent now blocks and turns a trench, and only the older plate can founder |
-| Landmasses | 30.1 → 30.7 at 400 Myr, 28.9 → 34.5 at 2 Gyr (+5.5 ± 2.4) | 41.3 and 40.8 | **criterion missed** (no more than 2 standard errors above the previous engine); on an earlier set of seeds it was missed at 400 Myr instead |
+| Landmasses | 30.1 → 30.7 at 400 Myr, 28.9 → 34.5 at 2 Gyr (+5.5 ± 2.4) | 41.3 and 40.8 | **criterion missed** (no more than 2 standard errors above the previous engine); systematic: 72.0 → 85.1 per history frame (+13.1 ± 2.8, 12 other seeds). About three quarters comes from more stretching behind trenches (§9.7), which is closer to Earth than before |
 | Arc growth at slow margins | unchanged. Without the fade, arcs grew by 105 km³/km/Myr | 30–90 | dropped by the rule set beforehand |
-| Step length | starts per Gyr at 2, 5 and 10 Myr steps 157, 169 and 189 (164, 186 and 218 before; 8 worlds). New: 10 Myr steps shorten the crust behind trenches by 17 % less than 2 Myr steps | | open |
-| Existing tests | limits unchanged; one test narrowed: `rivers_cut_dams_that_emerge_from_an_emptied_lake` checks an upper dam only where its river still flows over it | | |
+| Step length | starts per Gyr at 2, 5 and 10 Myr steps 157, 169 and 189 (164, 186 and 218 before; 8 worlds). New: 10 Myr steps shorten the crust behind trenches by 17 % less than 2 Myr steps, because plates move several cells between two rounds of shortening; to be fixed for all time steps together | | open |
+| Existing tests | one limit replaced (retroarc shortening, 65–95 km³ per km per Myr became a ratio; the new rule gives 376 in the old units): owner's decision. One test has a smaller continent. `the_smallest_ocean_stays_a_sea_and_does_not_flood_the_land` fails with 1.19 % of land under lakes against 1 % (0.94 % on 0.16.24). One test narrowed: `rivers_cut_dams_that_emerge_from_an_emptied_lake` checks an upper dam only where its river still flows over it | | |
 
 Next: make the current crust the new reference when a trench turns, so that floor hidden beneath the other plate does not surface again.
 
