@@ -331,6 +331,87 @@ fn only_ground_above_the_air_columns_foot_has_plateau_warming() {
     assert!((warming - 1000.0 * PLATEAU_WARMING).abs() < 1e-9);
 }
 
+#[test]
+fn snow_height_is_where_free_air_is_as_cold_as_the_ground() {
+    let air = Radiative::new(&draft()).standing_at(2000.0);
+    let warming = plateau_warming(&air, 4000.0);
+    assert!(warming > 1.0);
+    let cooler_by = |z: f64| air.lapse_rate * z;
+    let plateau = snow_height(&air, 4000.0, 5000.0);
+    assert!((cooler_by(plateau) - cooler_by(5000.0) + warming).abs() < 1e-9);
+    assert_eq!(snow_height(&air, 4000.0, 1000.0), 1000.0);
+}
+
+#[test]
+fn ground_rises_out_of_the_winter_cold_between_500_and_3500_m_above_earths_sea() {
+    let air = Radiative::new(&draft()).standing_at(2000.0);
+    let share = |earth_height: f64| {
+        above_winter_dome(
+            &air,
+            2000.0 - atmosphere::EARTH_COLUMN_FOOT_M + earth_height,
+        )
+    };
+    assert_eq!(share(499.0), 0.0);
+    assert!(share(501.0) > 0.0);
+    assert!((share(2000.0) - 0.5 * WINTER_DOME_SHARE).abs() < 1e-9);
+    assert!(share(3499.0) < WINTER_DOME_SHARE);
+    assert_eq!(share(3501.0), WINTER_DOME_SHARE);
+}
+
+#[test]
+fn a_cell_has_the_temperature_of_the_tile_that_covers_most_of_it() {
+    let (land, ocean) = ([20.0; 12], [10.0; 12]);
+    assert_eq!(main_tile(0.4, land, ocean), ocean);
+    assert_eq!(main_tile(0.6, land, ocean), land);
+}
+
+#[test]
+fn air_on_higher_ground_starts_with_the_same_radiation() {
+    let air = Radiative::new(&draft());
+    let (low, high) = (air.standing_at(1000.0), air.standing_at(1500.0));
+    let tiles = ebm::Tiles {
+        land: vec![-10.0],
+        ocean: vec![5.0],
+        deep: vec![4.0],
+    };
+    let start = radiating_alike(&tiles, &low, &high);
+    let pairs = [
+        (start.land[0], tiles.land[0]),
+        (start.ocean[0], tiles.ocean[0]),
+        (start.deep[0], tiles.deep[0]),
+    ];
+    for (new, old) in pairs {
+        assert!(new > old);
+        assert!((high.olr(new) - low.olr(old)).abs() < 1e-9);
+    }
+}
+
+/// Ice does not warm the air like bare plateaus: between neighbors on an ice sheet only
+/// height counts.
+#[test]
+fn ice_sheets_on_high_ground_cool_with_height_like_free_air() {
+    let w = without_sea(1.5);
+    let c = simulate(&w, &Ctx::silent()).unwrap();
+    let iced = |i: usize| c.ice_thickness[i] > 0.0;
+    let surface = |i: usize| {
+        f64::from(w.elevation[i]) + icesheet::SURFACE_RISE * f64::from(c.ice_thickness[i])
+    };
+    let (mut covariance, mut variance) = (0.0, 0.0);
+    for i in (0..w.mesh.len()).filter(|&i| iced(i)) {
+        for &j in w.mesh.neighbors(i) {
+            let j = j as usize;
+            if iced(j) {
+                let rise = surface(j) - surface(i);
+                covariance += rise * f64::from(c.annual_temp(j) - c.annual_temp(i));
+                variance += rise * rise;
+            }
+        }
+    }
+    let cooling = -1000.0 * covariance / variance;
+    eprintln!("ice cools by {cooling:.2} K/km");
+    assert!((6.2..6.8).contains(&cooling), "{cooling} K/km");
+}
+
 /// Ice sheets are ground to the air as well: a planet all under ice is as warm as its
 /// energy balance makes it, however thick the ice.
 #[test]
