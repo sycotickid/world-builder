@@ -3,6 +3,7 @@
 Status: implemented on `feature/r25-subduction-initiation` (PR #21), engine 0.16.16, SPEC v0.4.27.
 The first version was measured on engines 0.16.2–0.16.6; this note describes the version rebased
 onto R10, R27, R11, R12 and R30, and the changes after its two reviews (§5.4–§5.9). Results are in §6.
+**Changed since:** the trench direction, the start rate and several rules below were corrected after R28; §8 holds what runs now.
 
 ## 1. Problem
 On master (engine 0.16.14) the 99th-percentile seafloor age averages 342 Myr over 0.4–3 Gyr on 36
@@ -276,7 +277,7 @@ finished worlds, may shift with it. The criteria were set before the run:
 | Subduction flux (km²/yr) | 7.5 | 6.8 | −0.7 ± 0.1 | |
 | Plates | 13.4 | 24.7 | +11.3 ± 0.2 | |
 | Plates of 0.5–5 % of the globe | 5.2 | 15.4 | +10.2 ± 0.3 | |
-| Area of the seven largest plates (%) | 83 | 63 | −20 ± 1 | ≈ 94 |
+| Area of the seven largest plates (%) | 83 | 63 | −20 ± 1 | 64–94 (§8.1) |
 | Sea-level swing (m) | 313 | 285 | −29 ± 11 | |
 
 Worst world at the three checked times: core 0.637 → 0.656, thin 0.0507 → 0.0488. First breakup (18
@@ -299,5 +300,220 @@ Relief gate (400 Myr) and R7 aggregate, before → after:
 | mean | 239 → 184 | 8.5 → 4.9 | 7.77 → 6.65 | 0.867 → 0.863 | 0.870 → 0.887 |
 
 ## 7. Open
-The list to resolve after R28, with what was already ruled out, is in
-`docs/handoff/r25-subduction-initiation.md`.
+See §8.8 and `docs/handoff/r25-subduction-initiation.md`.
+
+## 8. Follow-up after R28: trench direction (`feature/r25-trench-direction`)
+
+### 8.1 Earth, measured like the model
+Plate polygons of today (PB2002, Bird 2003) and two published reconstructions of the last 230 Myr (Zahirovic et al. 2022;
+Müller et al. 2016), put on the model's mesh and measured with the same code:
+
+| Measure | Earth, mean (range) | Earlier target |
+|---|---|---|
+| Area of the seven largest plates (%) | 79 (64–94), today 81 | ≈ 94, not confirmed by any source |
+| Plates of 0.5–5 % of the globe | 8 (1–15) | |
+| Compactness of plate outlines | 0.33 (0.30–0.37) | |
+| Coast with a trench (%) | 25 (21–32); 16–23 by PB2002 | 14–19, too narrow |
+| Trench length (1000 km) | 77 (66–85); 63 by PB2002 | 63 |
+
+New trenches: 70 Cenozoic sites with about 70,000 km of trench, about one start per Myr (Lallemand & Arcay 2021,
+*Earth-Sci. Rev.*, [doi:10.1016/j.earscirev.2021.103779](https://doi.org/10.1016/j.earscirev.2021.103779)). That is about 1,060 km per Myr. It includes trenches
+that replaced another one: by a 2019 conference abstract of the same authors (EGU2019-3378, about thirty cases), about half began on transform faults,
+fracture zones or strike-slip faults and most others by a flip or jump of subduction. **Unchecked:** only a search summary was read, and it gives no lengths.
+The same authors find that the sinking plate is as often the younger as the older one. Only search summaries were read; the paper
+was blocked by the network.
+
+### 8.2 The fault
+`advect` settled every overlap of two ocean floors by age: the older floor was consumed. `SubductionZone::beneath_ocean` has
+known since R25 which plate sinks, but only the classification of boundaries used it. Where the overriding plate carried older
+floor, that plate was eaten instead, cell by cell along one trench. The start rate had been calibrated on this.
+
+### 8.3 Changes, one at a time
+Paired against R28 on 16 tuning seeds (ember1–16), 2 Gyr, means after 400 Myr. Each row holds the rows above.
+
+| Step | 99th-percentile age (Myr) | Mean age (Myr) | Compactness | Coast with trench (points) | Arcs (% of globe) | Speed (cm/yr) | Land above 2 km (% of land) |
+|---|---|---|---|---|---|---|---|
+| R28 | 220.2 | 59.5 | 0.221 | 47.4 % | 0.52 | 3.71 | 9.9 |
+| The sinking plate is consumed | +31 ± 3 | +8.2 ± 0.7 | +0.038 ± 0.003 | −5.1 ± 0.9 | +0.24 ± 0.02 | −0.20 ± 0.06 | −2.4 ± 0.4 |
+| Weakest neighbor | +24 ± 3 | +7.6 ± 0.9 | +0.037 ± 0.004 | −4.9 ± 0.7 | +0.20 ± 0.02 | −0.11 ± 0.07 | −2.4 ± 0.4 |
+| Several starts per step | +23 ± 2 | +6.6 ± 0.8 | +0.038 ± 0.003 | −4.3 ± 0.6 | +0.18 ± 0.03 | −0.05 ± 0.06 | −2.0 ± 0.3 |
+| No turning back, new start rate | +2 ± 2 | +3.5 ± 0.8 | +0.037 ± 0.002 | −3.1 ± 0.8 | +0.16 ± 0.02 | −0.01 ± 0.05 | −1.3 ± 0.4 |
+
+### 8.4 Step length
+Each step drew at most one start on boundaries and one inside plates. With more starts, 5 Myr steps lost some: the oldest floor of a
+trial with four times the starts (here and below, the 99th percentile of floor age) was 17 ± 4 Myr older than at 2 Myr steps. Starts now follow one another at random (exponential)
+intervals until the step is used up. A pair of plates starts at most once per step, because its boundary is classified again only in the
+next one. At 5 Myr steps the oldest floor now differs by +1.5 ± 3.7 Myr on 8 tuning seeds (R28: +1.2 ± 5.2) and by
++9.0 ± 1.7 on 6 held-back ones (R28: +3.5 ± 4.3), and the mean age by +4.4 ± 1.1 (R28: +1.7 ± 1.3). 1 Myr steps change neither clearly (4 worlds: +5.5 ± 3.8
+and +1.3 ± 1.1). Rifting still allows one breakup per step; whether that explains the rest was not tested.
+
+So the chance at a given set of sites does not depend on the step, but whole histories still differ. The second review of PR #42 counted 167, 203 and 235
+starts per Gyr at steps of 2, 5 and 10 Myr, against 54, 63 and 74 on master (4 worlds, 1.5 Gyr).
+
+### 8.5 Start rate
+Nothing found gives a rate per length of old floor, so it is calibrated, on ember1–32. One constant was tried first, `INITIATION_RATE`, at 1, 2, 4
+and 8 times its value (16 seeds):
+
+| Rate | 99th percentile of floor age against R28 (Myr) | Speed against 0.16.19 | New trench (km/Myr) | Trench that turned (km/Myr) |
+|---|---|---|---|---|
+| ×1 | +23 | 1.17 | 524 | 158 |
+| ×2 | +8 | 1.20 | 586 | 214 |
+| ×4 | −12 | 1.23 | 642 | 254 |
+| ×8 | −25 | 1.26 | 729 | 315 |
+
+R28 has 386 and 72 on the same seeds. The rate was chosen by the 99th percentile of floor age and the speed, not by these lengths: it is tuned, without a source.
+
+None kept both the 99th percentile of floor age (at most +5 Myr) and the speed (at most 1.20). The fallback written down before the runs did: at ×4, a
+plate splits only where at least 0.4 % of the globe of floor older than 150 Myr would sink (`MIN_OLD_FLOOR_AREA`, `OLD_FLOOR_MYR`).
+Those two values come from the first trial of this follow-up on other seeds.
+
+**Turning back.** At ×4, 9–12 % of all reversals followed another one of the same two plates within 10 Myr, against a limit of 5 %.
+A trench that has just started now keeps its direction for the 10 Myr that `TRENCH_MEMORY_MYR` gives the old slab. This is a
+modeling choice without a source. It leaves 2.9 %. Maps of one world (onyx1, 1200–1240 Myr, 2 Myr apart for the first 16) show steady boundaries.
+
+### 8.6 Results
+32 seeds not used for tuning this change (onyx1–32; an early version of R28, since replaced, was tuned on onyx1–24), 2 Gyr, means after 400 Myr, run once after the version was frozen. "0.16.19" is master before R28.
+
+| Criterion, set before the runs | 0.16.19 | R28 | Now | Limit | |
+|---|---|---|---|---|---|
+| Median plate speed against 0.16.19 | 1 | 1.141 | 1.147 ± 0.014 | ≤ 1.20 | met |
+| Clustering of continents | | 0.592 | 0.596 (+0.004 ± 0.006) | ≥ −0.03 | met |
+| Core share | | 0.799 | 0.795 (−0.005 ± 0.002) | ≥ −0.02 | met |
+| Worlds that gather again | | 32 of 32 | 32 of 32 | ≥ half | met |
+| New gatherings per Gyr | | 1.23 | 1.52 (+0.28 ± 0.11) | 0.8–1.6 | met |
+| Time gathered (%) | | 18.9 | 18.7 | 10–50 | met |
+| Land (% of globe) | 23.2 | 25.4 | 25.2 (−0.3 ± 0.1) | ± 1.0 | met |
+| 99th percentile of floor age (Myr) | 236.0 | 222.5 | 222.3 (−0.3 ± 1.6) | ≤ +5 | met |
+| Highest plate count | | 34 | 35 | < 40 | met |
+| Reversals that follow another within 10 Myr (%) | | 3.9 | 2.9 | < 5 | met |
+
+| Quantity | R28 | Now | Difference | Earth |
+|---|---|---|---|---|
+| Mean floor age (Myr) | 59.5 | 62.9 | +3.4 ± 0.5 | 64 |
+| Compactness of plate outlines | 0.223 | 0.258 | +0.035 ± 0.002 | 0.33 |
+| Coast with a trench (%) | 47.8 | 43.8 | −4.0 ± 0.4 | 25 (21–32) |
+| Trench length (1000 km) | 93.7 | 88.2 | −5.4 ± 1.0 | 77 (66–85) |
+| Area of the seven largest plates (%) | 63.9 | 64.2 | +0.3 ± 0.7 | 79 (64–94) |
+| Plates of 0.5–5 % | 11.9 | 12.3 | +0.3 ± 0.3 | 8 (1–15) |
+| Volcanic arcs (% of globe) | 0.51 | 0.70 | +0.18 ± 0.01 | |
+| Land above 2 km (% of land) | 9.4 | 7.7 | −1.7 ± 0.2 | 10.7 |
+| New trench (km/Myr) | 403 | 572 | +169 ± 9 | |
+| Trench that turned (km/Myr) | 80 | 266 | +186 ± 6 | |
+| Both together (km/Myr) | 483 | 838 | +355 ± 12 | ≈ 1,060 (flips and jumps included: unchecked) |
+| Starts / reversals per Gyr | 58 / 25 | 179 / 119 | | ≈ 1,000 sites, many short |
+
+`seafloor_age` gives 220.6 Myr (232.8 before; limit 245) and a mean of 62.7. `continent_shape` passes with 1.46 gatherings per Gyr. No limit changed.
+The unit test of the start chance expects the new rate.
+
+Finished Standard worlds (8 seeds, engine 0.16.21 against this branch):
+
+| | 400 Myr | 2 Gyr |
+|---|---|---|
+| Land (%) | 25.4 → 26.2 (+0.8 ± 1.0) | 26.7 → 26.6 (−0.1 ± 0.5) |
+| Land above 2 km (% of land) | 10.0 → 6.6 (−3.4 ± 1.9) | 8.7 → 8.3 (−0.4 ± 1.3) |
+| Mean height (m) | 885 → 760 (−125 ± 71) | 837 → 872 (+35 ± 53) |
+| Highest peak (m) | 6248 → 5700 (−548 ± 380) | 6127 → 6277 (+150 ± 438) |
+| Mean temperature (°C) | 14.6 → 14.9 (+0.3 ± 0.6) | 14.4 → 14.5 (+0.1 ± 0.3) |
+| Rain on land (mm/yr) | 867 → 922 (+55 ± 78) | 923 → 808 (−115 ± 46) |
+| Ice cover (%) | 2.2 → 1.3 (−0.9 ± 1.1) | 2.6 → 2.2 (−0.5 ± 0.7) |
+
+Other planets and mantles, 4 held-back worlds each, 2 Gyr, R28 → now:
+
+| | 99th percentile of floor age (Myr) | Land (%) | Land above 2 km (% of globe) | Core share | Plates, mean | New gatherings per Gyr |
+|---|---|---|---|---|---|---|
+| 0.3 Earth radii | 175 → 197 (+22 ± 6) | 25.0 → 24.7 | 7.3 → 7.4 | 0.857 → 0.858 | 9.6 → 10.4 | 3.1 → 2.8 |
+| 0.5 Earth radii | 212 → 201 (−11 ± 5) | 26.0 → 25.2 | 6.2 → 5.9 | 0.847 → 0.841 | 12.1 → 13.2 | 1.9 → 2.5 |
+| 2 Earth radii | 293 → 324 (+31 ± 9) | 23.9 → 22.5 (−1.4 ± 0.1) | 1.9 → 1.3 | 0.633 → 0.613 | 38.7 → 38.9 | 0.1 → 0 |
+| Mantle heat 0.5 | 267 → 272 (+5 ± 4) | 19.9 → 20.0 | 0.14 → 0.17 | 0.758 → 0.767 | 31.3 → 32.3 | 0 → 0.5 |
+| Mantle heat 2 | 188 → 199 (+12 ± 1) | 27.9 → 26.7 (−1.3 ± 0.3) | 6.6 → 5.5 | 0.757 → 0.734 (−0.023 ± 0.002) | 16.2 → 16.7 | 1.9 → 1.5 |
+
+The limits were set for Earth's settings only. At 2 Earth radii and at heat 0.5 the plate count sits at or near `MAX_PLATES` (40), as it did before; at the cap no
+trench starts, so the higher rate cannot help there and the 99th percentile of floor age rises.
+
+**Climate on fresh worlds.** A first scorecard of four worlds showed smaller deserts and a lower aggregate, and the eight worlds above less rain at 2 Gyr. None of it holds on
+seeds never used before (quartzite1–24 at 400 Myr, 1–12 at 2 Gyr), engine 0.16.21 → now:
+
+| | 400 Myr, 24 worlds | 2 Gyr, 12 worlds | Earth |
+|---|---|---|---|
+| Scorecard aggregate | 0.877 → 0.862 (−0.015 ± 0.015) | 0.892 → 0.903 (+0.011 ± 0.027) | |
+| Desert (% of land) | 12.3 → 12.3 (+0.0 ± 0.7) | 10.2 → 12.9 (+2.7 ± 1.1) | 17 |
+| Rain on land (mm/yr) | 890 → 856 (−35 ± 32) | 902 → 889 (−14 ± 41) | |
+| Mean temperature (°C) | 14.7 → 14.7 (−0.1 ± 0.2) | 14.5 → 14.7 (+0.2 ± 0.2) | |
+| Continental climates, Köppen D (% of land) | 16.0 → 19.2 (+3.1 ± 2.3) | 22.9 → 17.2 (−5.7 ± 1.6) | 22.3 |
+| Share of land at 15–35° (%) | 33.0 → 32.9 (−0.1 ± 1.1) | 29.5 → 31.3 (+1.9 ± 1.5) | |
+| Largest landmass (share of land) | 0.57 → 0.63 (+0.06 ± 0.05) | 0.61 → 0.57 (−0.04 ± 0.07) | 0.54 |
+| Landmasses | 26 → 24 (−2 ± 2) | 23 → 32 (+9 ± 2) | |
+| Mean height of land (m) | 807 → 775 (−31 ± 28) | 880 → 750 (−130 ± 50) | |
+| Land above 2 km (% of land) | 7.8 → 6.0 (−1.7 ± 0.6) | 9.9 → 7.3 (−2.6 ± 1.1) | |
+
+The land itself changes: less high ground at both ages, and more separate landmasses at 2 Gyr. The fall in continental climates at 2 Gyr is a snapshot of
+one age and was not confirmed: over 8 ages on 10 other worlds (600–2000 Myr) the difference is +0.3 ± 1.6 points.
+
+**Second review of PR #42**, on its own seeds, engine 0.16.22 → this change:
+
+| | Before | Now | Difference |
+|---|---|---|---|
+| Land above 2 km, 2.5–4 Gyr (% of land, 4 worlds) | 12.2 | 9.0 | −3.2 ± 0.9 |
+| Mean height of land 150–500 km inland (m, 10 worlds, 8 ages, Draft) | 737 | 641 | −96 ± 21 |
+| 99th percentile of floor age at 0.3 Earth radii (Myr, 4 worlds) | 178 | 202 | +24 ± 8 |
+| Core share with 10 % continental crust (4 worlds) | 0.679 | 0.628 | −0.051 ± 0.010 |
+| Oldest single cell in a history (Myr, 10 worlds) | 530 | 596 | +66 ± 37 |
+
+**After the review of PR #42** a trench that takes over another one in a merge of plates keeps the later time at which either turned, so the 10 Myr
+without turning back survive the merge. The tables here are from before that. On 16 other worlds (gabbro1–16, 2 Gyr) nine histories stay the same bit for bit, and no average moves by
+more than two standard errors: 99th percentile of floor age +1.0 ± 1.1 Myr, core share +0.001 ± 0.002, land +0.1 ± 0.1 points of the globe, finished land above 2 km
+−0.6 ± 0.6 points of land, new gatherings 1.22 → 1.31 per Gyr (+0.09 ± 0.05; limit 1.6). The default worlds in the golden test are unchanged.
+
+**Trench lengths** are the longest active trench within 10 Myr of its start. "New" are starts that split a plate, starts on a boundary without a
+trench and trenches that appear where plates begin to converge. "Turned" are starts that reverse a running trench. An earlier version of this note
+called the sum "new trench"; about a third of it is turned trench.
+
+**Relief gate** (terraforge, kepler, alpha, beta, quartzite1–4, 400 Myr): coast 0–100 km 214 → 205 m on average, with one world of eight inside the
+250–350 m band before and one now; land above 2 km 7.8 → 7.9 %. The coast was too low before this change.
+
+### 8.7 Why trenches reverse more often
+Fresh worlds quartzite1–8, 2 Gyr, after 400 Myr, logged when the start is decided:
+
+| | 0.16.21 | Now |
+|---|---|---|
+| Reversals per Gyr | 22 | 114 |
+| Trenches at a time (pairs of plates, over 336 km) | 36 | 37 |
+| Trench length (1000 km), and of that beneath ocean floor | 93, 46 | 87, 48 |
+| Length turned (% of all trench length per Myr) | 0.16 | 0.64 |
+| Length turned (% of trench length beneath ocean floor per Myr) | 0.33 | 1.17 |
+| Age of the floor that founders, median (Myr) | 236 | 230 |
+| Age of the floor beneath which it founders, median (Myr) | 21 | 30 |
+| Difference, median (10th percentile) (Myr) | 196 (84) | 184 (74) |
+| Younger floor more than 0.64 of the older one's age (%) | 8.9 | 10.5 |
+| The same, with no arc or continent beside it (%) | 5.7 | 6.4 |
+| Continent, arc within 3 cells on the plate that now sinks (%) | 34, 6 | 46, 21 |
+| Arc or continent within 2 cells on the plate that sank before (%) | 5 | 7 |
+
+- **Trigger:** old floor on the overriding plate founders beneath much younger floor. The direction rule takes no part: once a trench has a direction, it holds whatever the ages.
+  0.64 of the age means plates that differ by less than 20 % in thickness under half-space cooling. The limit set before the runs was half of all reversals.
+- **Why five times as many** (ember1–16, reversals per Gyr): 23 before, 52 with the direction corrected, 69 with the weakest neighbor, 73 with several starts per step, 126 with the rate × 4,
+  115 in the final version. The first step fits the fault: old floor on the overriding plate used to be eaten by the wrong trench and now stays until it founders.
+- **Physical basis:** sinking of old, dense floor at a weak boundary is a proposed cause of subduction (Stern 2004). On Earth, reversals are usually explained differently, by an arc, plateau or
+  continent that jams the trench. That is beside only 7 % of the reversals here.
+- **Two lengths.** "Length turned" above counts all ocean floor along the turned boundary (543 km/Myr on these worlds), including stretches that slide
+  or open. The active trench on it is 254 km/Myr, the measure of §8.6; the two cannot be subtracted from each other.
+- **One site turns the whole boundary.** In 16 % of reversals (9 % before) the plate that now sinks is on average the younger one along the boundary.
+- **Earth:** no count or rate of Cenozoic reversals was found. The subduction initiation database names at least four in its search summary (Aleutian, New Hebrides–New Britain, Philippine,
+  Tonga–Kermadec) and calls itself incomplete. The sources themselves were blocked by the network.
+
+### 8.8 Open
+- **Small lakes on a warm planet without an ocean:** `a_warm_planet_without_an_ocean_has_many_small_lakes` met an older fault in lake outlets. Engine 0.16.22 fixes it (PR #41).
+- **Reversals** need the jam as their trigger (§8.7).
+- **Floor that comes back.** After a reversal, floor that lay hidden beneath the other plate can surface again, because the crust is looked up in the
+  state of the last resample. The review of PR #42 measured 3.0 % of the globe per Gyr on pairs that had just turned (0.4 before), while all floor that
+  comes back fell from 54 to 25 %. Making the current crust the new reference when a trench turns is planned after the next change.
+- **Overlaps of three or more plates** are settled pair by pair, so where three trenches run in a circle the result can depend on the plates' numbers
+  (about 0.06 % by the review's count).
+- **High ground** fell again (−1.7 points of land). Both plates used to be eaten and shortened. Planned next: shortening that follows the
+  trench's own rate, continents that jam a trench and then flip it, and arcs without the double fade below 5 cm/yr.
+- **Coasts** still have twice Earth's share of trenches. The jam should take about half of the rest of the gap.
+- **Plate sizes.** Without starts inside plates the seven largest would hold 80 %, but the 99th percentile of floor age would rise by 133 Myr. This needs trenches that grow
+  from a point, a research task of its own.
+- **Large planets** (2 Earth radii) reach 48 plates, above the cap of 40, as they did before, and the 99th percentile of their floor age is 324 Myr (293 before).
+- **Reversals at the plate cap** stop with all other starts, although they create no plate.
+- **Old floor.** The 99th percentile of floor age is about 220 Myr, not 180. More starts would lower it but make the plates too fast. The oldest single cell of a whole history is far older, about 596 Myr on average (530 before; 10 worlds, 2 Gyr): tiny patches that have escaped sinking so far (floor older than 300 Myr covers under 0.1 % of the globe).

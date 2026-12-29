@@ -53,42 +53,36 @@ condition that the points below are resolved right after R28.
 All figures were measured before merging the lake routing of PR #34. The simulated history is the same
 after it (3 seeds rerun over 3 Gyr); the relief gate and R7 of finished worlds may shift.
 
-## To resolve after R28
+## Resolved after R28, and still open
 
-**What R28 changed here** (32 seeds, 2 Gyr, against its first model): plates 22.8 → 20.8, core share 0.737 → 0.802, trenches 109 → 93 thousand km
-(Earth 63). Trenches still ring 48 % of the coasts (Earth 14–19 %). Fewer plates and trenches alone did not make continents gather.
-The figures for time assembled below count continents joined by narrow necks; use `shape::gathering` for new ones. The table is to be
-measured again on R28.
+`feature/r25-trench-direction` (engine 0.16.23, SPEC v0.4.35) is the first of two follow-ups. Figures are for 32 seeds not used for tuning this change,
+2 Gyr, R28 → now; details in §8 of the note.
 
-Before → after on the 32 seeds unless stated; the note has the full tables.
+| Point | Now | Earth | Status |
+|---|---|---|---|
+| Ragged plate outlines | compactness 0.223 → 0.258 | 0.33 (0.30–0.37) | about a third of the gap closed. Overlapping ocean floor was consumed by age, not by the trench's direction |
+| Seven largest plates | 64 % → 64 % | 79 % (64–94) | open; the old target of 94 % could not be confirmed. Better sizes cost 133 Myr of floor age, so this needs trenches that grow from a point |
+| Trenches on coasts | 47.8 → 43.8 % | 25 % (21–32) | open; the old target of 14–19 % was too narrow. Next: continents that jam a trench and flip it |
+| Mean against 99th percentile of floor age | 59.5 → 62.9 and 222 → 222 Myr; the oldest single cell, in a tiny patch that has escaped sinking so far, reaches about 596 Myr on average (530 before) | 64 and ≈ 180 Myr | mean resolved, 99th percentile open |
+| Age limit in `tests/seafloor_age.rs` | the test gives 220.6 Myr (232.8 before); limit still 245 | | the limit can come down in a change of its own |
+| Missing retroarc shortening | land above 2 km 9.4 → 7.7 % of land | 10.7 % | open and larger. Next: shortening from the trench's own rate |
+| Step length | several trenches can start in one step, so the chance at a given set of sites is the same at any step. Whole histories still differ: 167, 203 and 235 starts per Gyr at 2, 5 and 10 Myr (54, 63 and 74 before; 4 worlds), and 5 Myr steps raise the 99th percentile of floor age by 9 ± 2 Myr on 6 worlds and 1.5 ± 3.7 on 8 others | | partly resolved |
+| Which rate a site gets | the weakest neighbor, whatever the mesh order | | resolved |
+| Plate cap | highest count 35 of 40 at Earth's settings; reached at 2 Earth radii and in a cold mantle | | resolved for Earth only |
+| Arc growth at slow margins | fades out below 5 cm/yr as before | 30–90 km³/km/Myr | open, next |
+| Reversals | 25 → 119 per Gyr; a trench that has just reversed keeps its direction for 10 Myr, and 2.9 % of reversals still follow another one of the same two plates within that time | no figure found | kept: old floor founders beneath floor 184 Myr younger (median). On Earth a jammed trench is the usual cause; next |
+| Existing tests | all pass with their limits unchanged, on master with the lake fix (engine 0.16.22); three now build the megaflood and the lake they need | | resolved |
+| Untested behavior | nine older rules that had no test, and the rules of this change, now each have one that fails without them | | resolved |
 
-| Point | Now | Target |
-|---|---|---|
-| Plate count and sizes | 13.4 → 24.7 plates; those of 0.5–5 % of the globe 5.2 → 15.4; the seven largest hold 83 → 63 % | seven largest ≈ 94 % on Earth |
-| Raggedness | core share 0.728 → 0.712 at 2 Gyr and 0.720 → 0.706 at 3 Gyr; 3 of 32 worlds past the limits `continent_shape` sets for terraforge only (1 on master) | no worse than before R25 |
-| Mean against oldest seafloor age | mean 61 → 54 Myr, 99th percentile 343 → 238 Myr; both rise and fall together with the start rate | 64 and ≈ 180 Myr |
-| Age limit in `tests/seafloor_age.rs` | 245 Myr; the test gave 235 before R28 and 233 with it (engine 0.16.19). On 24 seeds over 2 Gyr R28 gives 220 Myr | back to 220 Myr or lower |
-| Missing retroarc shortening | replaces ≈ 30 % of the thickening taken out of the arcs; land above 2 km 14.1 → 10.1 % of land | the shortening of an Andean margin |
-| Step length | a test holds the chance of a start equal at 1, 2 and 5 Myr steps; all results above are at 2 Myr steps. On 8 seeds over 1.5 Gyr, 1 Myr steps change mean age by −3.9 ± 1.5 Myr, the 99th percentile by −0.1 ± 4.7 Myr and core share by −0.019 ± 0.013; 4 Myr steps by +4.1 ± 1.1 Myr, +6.6 ± 2.4 Myr and −0.004 ± 0.009 | same results at other steps |
-| High land in finished worlds | four relief-gate seeds at 400 Myr, before PR #34: land above 2 km 8.5 → 4.9 % of land, coast height 239 → 184 m, highest peak 7.8 → 6.7 km | no loss against before R25 |
-| Reversals | a start on a plate boundary whose opposite trench is running reverses that whole trench. 304 of 322 boundary starts did (94 %, 6 seeds). In 273 of those at least 3 cells of the trench were sinking just before; the median trench of these 273 had 31 sinking cells and converged at 5.8 cm/yr | see below |
-| Which rate a site gets | `initiation_sites` takes the first neighbor that passes `is_weaker`, so mesh neighbor order decides whether a site counts as on a boundary or inside a plate, and can drop a site whose first such neighbor lies over a trench already sinking that way. About 45 % of the boundary sites' weight is counted at 1/50 (6 seeds, 2 Gyr). Preferring the neighbor across the boundary gives 125 → 166 boundary starts per 3 Gyr and no other change beyond noise (16 seeds). For the same reason some starts at passive margins get no timeline marker: 9 in the 12 default worlds of the last review, against 15 marked | the neighbor order has no say; until then the rates in the SPEC are not exactly what runs |
-| Plate cap | the highest count seen was 39 on 16 seeds over 3 Gyr, just under `MAX_PLATES` = 40; the mean maximum is 33 (18 on master). At the cap, starts and rifts stop | counts that stay well clear of the cap |
-| Arc growth at slow margins | the square root of the convergence rate is multiplied by an older fade-out from 5 down to 1.5 cm/yr: 2, 19, 44, 61 and 86 km³/km/Myr at 2, 3, 4, 5 and 10 cm/yr | 30–90 over Earth's 2–10 cm/yr |
-| Untested behavior | changes to the code that no unit test notices, listed below | a direct test for each |
+Found in the second review and left for later:
 
-**Untested behavior.** The last review made 20 deliberate changes to the code, and 16 of them passed every
-`tectonics::` unit test. Six of those now fail a test. These ten still pass (the integration tests were not
-run against them):
+- Reversals stop at the plate cap (`MAX_PLATES`), although they create no plate.
+- Planets of 2 Earth radii reach 48 plates, above the cap of 40, before this change too.
 
-- `TRENCH_MEMORY_MYR` 10 → 2 Myr. The change to 11.9 Myr also passes, but does nothing at 2 Myr steps.
-- Eruptions, or island arcs, that ignore how mature the arc is.
-- A plate that starts sinking keeps the leftover rift push of its parent.
-- A sinking plate without a continent keeps its parent's rifting clock.
-- A slab passes to a new overriding plate next to any subducting plate, not only its own.
-- `RETROARC_PROFILE` back at its values before this branch.
-- Arc growth without the square root of the convergence rate.
-- No smallest area for either side of a new trench (`MIN_FOUNDER_AREA` = 0).
+Tuned, not sourced: `INITIATION_RATE` 0.072, `MIN_OLD_FLOOR_AREA` 0.4 % of the globe, `OLD_FLOOR_MYR` 150. The 10 Myr before a trench can turn
+back reuse `TRENCH_MEMORY_MYR`, but using it there is a modeling choice.
+
+The figures below are from before R28 and before this change.
 
 **Reversals.** Without them (16 paired seeds, 3 Gyr) the 99th-percentile age changes by +0.2 ± 2.8 Myr, core
 share by −0.019 ± 0.005 at 2 Gyr and −0.011 ± 0.008 at 3 Gyr, the share of time assembled goes from 0.198 to
