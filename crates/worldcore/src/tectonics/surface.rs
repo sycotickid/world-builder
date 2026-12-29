@@ -266,8 +266,9 @@ impl MantleField {
 const SWELL_MAX_M: f64 = 1000.0;
 
 /// Share of the mantle swell a column expresses at the surface. Thick, cold continental
-/// lithosphere filters the flow: convectively supported continental relief is ≲ 100–400 m
-/// (Molnar, England & Jones 2015), while oceanic residual depth shows it in full.
+/// lithosphere filters the flow, while oceanic residual depth shows it in full. The continental
+/// shares are chosen values: they allow 250–500 m of relief, more than the ≈ 100 m that
+/// Molnar, England & Jones (2015) argue for.
 fn swell_expression(crust: u8) -> f64 {
     match CrustType::from_u8(crust) {
         CrustType::Oceanic => 1.0,
@@ -1694,6 +1695,73 @@ mod tests {
                 last < 0.35 * peak,
                 "a swell of {peak:.0} m still stands {last:.0} m high when its plume dies"
             );
+            let steepest = (0..=(0.4 * p.life_myr * 4.0) as usize)
+                .map(|k| death - 0.25 * k as f64)
+                .map(|t| height(&p, t - 2.0) - height(&p, t))
+                .fold(0.0, f64::max);
+            assert!(
+                steepest < 450.0,
+                "a swell of {peak:.0} m sinks {steepest:.0} m in one step while its plume wanes"
+            );
+        }
+    }
+
+    #[test]
+    fn each_source_of_dynamic_topography_shows_at_its_own_strength() {
+        let h = History::new(&cfg());
+        let mesh = &h.mesh;
+        let mut st = h.branches[0].head.clone();
+        let t = 300.0;
+        let field = MantleField::at(st.dyn_seed, t);
+        let plumes = volcanism::plumes(&st, t);
+        assert!(
+            plumes
+                .iter()
+                .any(|p| p.envelope(t) > 0.0 && p.envelope(t) < 0.5 * p.strength),
+            "needs a plume well below its full strength"
+        );
+        let hot: Vec<(Vec3, f64)> = plumes
+            .iter()
+            .map(|p| {
+                let height = (900.0 * math::cbrt(p.envelope(t))).min(1500.0);
+                (p.pos_at(t), height)
+            })
+            .collect();
+        for (crust, mantle_share, hotspot_share) in [
+            (CrustType::Oceanic, 1.0, 1.0),
+            (CrustType::Continental, 0.4, 0.6),
+            (CrustType::Rift, 0.4, 0.6),
+            (CrustType::VolcanicArc, 0.4, 0.6),
+            (CrustType::Orogen, 0.5, 0.6),
+            (CrustType::Craton, 0.25, 0.6),
+        ] {
+            st.crust.fill(crust as u8);
+            for insulation in [0.0f32, 0.5, 1.0] {
+                st.blanket = vec![insulation; mesh.len()];
+                let blanket = 450.0 * f64::from(insulation * insulation);
+                let shown = dynamic_topography(&st, mesh, t);
+                for (c, &p) in mesh.points.iter().enumerate() {
+                    let expected = mantle_share * field.swell(p)
+                        + hotspot_share * hotspot_swell(&hot, p)
+                        + blanket;
+                    assert!(
+                        (shown[c] - expected).abs() < 1e-6,
+                        "{crust:?} cell {c}: {:.0} m, not {expected:.0} m",
+                        shown[c]
+                    );
+                }
+            }
+        }
+        for g in [0.5f32, 1.0, 2.0] {
+            let mut height = |insulation: f32| {
+                st.blanket = vec![insulation; mesh.len()];
+                equilibrium(&st, mesh, g, t)
+            };
+            let (bare, warmed) = (height(0.0), height(1.0));
+            for (low, high) in bare.iter().zip(&warmed) {
+                let lift = high - low;
+                assert!((lift - 450.0 / g).abs() < 0.1, "{lift:.1} m at {g} g");
+            }
         }
     }
 

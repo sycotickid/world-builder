@@ -1,6 +1,6 @@
 # R9: rescaled dynamic topography and thermal blanketing — design note
 
-Status: engine 0.16.24-r09.2, SPEC v0.4.37 (provisional), on master 2dac2a8 (after R25, R28 and the
+Status: released as engine 0.16.25, SPEC v0.4.37, on master 2dac2a8 (after R25, R28 and the
 small-ocean climate). All required tests pass, `continent_shape` included; one existing test now uses
 another seed (§11.7). §11 has the current numbers; its history and terrain figures were measured on
 f44a4c0, and the climate change since then alters neither (same golden hashes). §8, §9 and §10 were
@@ -30,7 +30,8 @@ not the main cause (see R18), but it inflates every one of these numbers.
   [doi:10.1038/ngeo2709](https://doi.org/10.1038/ngeo2709).
 - **Continents.** Molnar, England & Jones 2015, *JGR* 120:1932,
   [doi:10.1002/2014JB011724](https://doi.org/10.1002/2014JB011724), argue for ≲ 100 m of
-  convectively supported continental topography: southern Africa's height is mostly isostatic.
+  convectively supported continental topography: southern Africa's height is mostly isostatic. We
+  have not read the paper, only summaries of it.
   Thick continental lithosphere filters the short-wavelength part of mantle flow; Braun 2010,
   *Nat. Geosci.* 3:825, [doi:10.1038/ngeo1020](https://doi.org/10.1038/ngeo1020), reviews the
   surface expressions.
@@ -62,6 +63,9 @@ not the main cause (see R18), but it inflates every one of these numbers.
    - continental, rift, arc 0.4;
    - craton 0.25;
    - orogen 0.5.
+
+   These factors are chosen values, not taken from a source. With swells of up to 1 km they allow
+   250–500 m, more than the ≈ 100 m Molnar et al. argue for.
    Apply it per cell in `equilibrium()`, where `st.crust[c]` is available. Hotspot swells use 1.0
    on ocean and 0.6 on continents (continental swells such as the Hoggar exist; plume heads lift
    continents).
@@ -404,7 +408,7 @@ shows no orogeny, arc, rift, eruption, active margin or plate boundary for the w
 | Quantity | master → R9 | difference | criterion | met |
 |---|---|---|---|---|
 | Height change of quiet land against the sea, per 50 Myr | 200 → 107 m | −93 ± 5 | ≤ 135 m and > 2 SE below master | yes |
-| Land overlap after 50 Myr, continents that touch no other | 0.771 → 0.787 | +0.017 ± 0.009 | not lower by > 1 SE | yes; the goal of 0.80 is missed |
+| Land overlap after 50 Myr, continents that touch no other | 0.771 → 0.787 | +0.017 ± 0.009 | not lower by > 1 SE | yes, slightly better at most; the goal of 0.80 is missed |
 | Land share of the sphere | 25.6 → 25.6 % | +0.0 ± 0.2 | within 1.0 point | yes |
 | Mean land (Earth 797 m) | 810 → 753 m | −57 ± 14 | at most 50 m further from Earth | yes (31 m further) |
 | Land above 2 km (Earth 10.7 %) | 7.65 → 7.08 % | −0.57 ± 0.32 | at most 1.0 point lower | **missed on later seeds**, see below |
@@ -418,8 +422,13 @@ Residual topography is what isostasy and flexure do not explain: swells, hotspot
 Other numbers from the same runs:
 - Land above 1 km falls from 28.2 to 23.9 % (−4.3 ± 0.9 points; Earth 25.5 %); land above 3 km stays at
   2.6 %. The highest point falls from 4806 to 4656 m (−150 ± 44).
-- The lower land does not flood more. Sea level falls with the continents (234 → 200 m on the isostasy
-  datum, −34 ± 20), and land below 100 m grows only from 11.2 to 12.0 % (+0.8 ± 0.4 points).
+- **Continents flood slightly more.** The table shows no change on `basalt1` to `basalt16`, but 20 other seeds of a
+  review (`plover1` to `plover20`, same span) lose 0.40 ± 0.17 points of land, and their drowned share of
+  continental crust grows by 1.14 ± 0.49 points. Pooled with our 32 seeds: land **−0.17 ± 0.11** points, drowned
+  crust **+0.47 ± 0.32** points. Sea level falls with the continents (234 → 200 m on the isostasy datum, −34 ± 20),
+  which makes up for most of their lower height. Land below 100 m grows from 11.2 to 12.0 % (+0.8 ± 0.4 points).
+- **Height is clearly steadier, the outline slightly better at most.** The review finds the same for height
+  (199 → 109 m) and +0.009 ± 0.005 for the overlap of quiet land and sea.
 - **The criterion for high land is missed.** Met on the first 16 seeds, missed on the next 16 (`gneiss1` to
   `gneiss16`, run later for §11.8: −1.3 ± 0.3 points against 1.0, 8.9 → 7.5 %), at the limit over all 32
   (−1.0 ± 0.2, 8.3 → 7.3 %). Every other criterion holds on those
@@ -427,8 +436,13 @@ Other numbers from the same runs:
 - In 200–700 Myr land above 2 km falls by 0.9 ± 0.5 points (7.1 → 6.1 %), after 1300 Myr by
   0.5 ± 0.4 points. **High land was already short of Earth and R9 makes it slightly shorter.** Swells had
   been covering part of a shortage of thick crust. Its cause lies in mountain building and erosion.
-- Largest residual topography: ocean 1906 → 1169 m, continents 1863 → 679 m. Ocean residuals on Earth
-  peak at about ±1 km (Hoggard et al. 2016).
+- Largest residual topography: ocean 1906 → 1169 m, continents 1863 → 679 m. These are the highest cell of each
+  sampled time (every 50 Myr), averaged over times and then seeds. The highest cell of all ocean samples stands at
+  2199 m: the ±1 km cap holds the mantle swells only, and hotspot swells (up to 1.5 km) come on top. In most worlds
+  the ocean residual peaks at 1.5–2.1 km over a hotspot. Ocean residuals on Earth peak at about ±1 km (Hoggard et al. 2016).
+- 99th percentile of residual topography over continents: 1204 → 339 m (−865 ± 21), averaged the same way.
+- **Weaker gravity loses more high land.** Four seeds each, 200–500 Myr, measured by a review: land above 2 km falls by
+  6.9 ± 1.7 points at half of Earth's radius (28.4 → 21.5 %) and by 4.9 ± 0.7 points at 0.6 g (22.4 → 17.5 %).
 
 ### 11.3 The quiet-land test
 `tests/quiet_land.rs` follows each parcel for 50 Myr and averages the absolute height change of quiet land
@@ -505,8 +519,8 @@ At 0.3 g sea level settles lower with R9, and oceans are shallower. After 30 Myr
 - **Cause:** the starting sea level is solved for the requested ocean share (71 %). At 0.3 g that share falls
   in a sparse stretch between continents and ocean floor, where little area spans kilometers of height.
   Small changes in relief then move sea level far. The old 2 km swells had partly filled the stretch.
-- **Older root cause, a follow-up:** `isostasy` (`tectonics/sim.rs`) scales the height of continental crust by
-  1/g but not the depth of the ocean floor. That stretches the gap on small planets. Master is just as
+- **Older root cause, a follow-up:** crust is counted by its load, so a planet with weak gravity starts with crust that
+  is 1/g times thicker, while the depth of the ocean floor does not change. That stretches the gap on small planets. Master is just as
   sensitive: its own seeds span 2.7 km of sea level at 0.3 g.
 - **Effect:** land starts at 29 % on both builds. In 9 of 29 worlds the sea lies below the height of an
   unloaded new ridge crest (−2600 m), so ridges can stand as land. Less oceanic crust is dry than on master
@@ -561,14 +575,14 @@ that rounds the swells off instead of cutting them could keep both advantages; i
 
 ### 11.9 The scorecard at 2000 Myr
 A review measured 0.875 → 0.841 (−0.035 ± 0.013, failed metrics 29 → 37) on 24 seeds without kepler, so the
-drop is not one world's. Repeated on this engine with those seeds, 16 `gneiss` seeds and 16 further seeds that a
-second review ran, Draft:
+drop is not one world's. Repeated on this engine with those seeds, 16 `gneiss` seeds and 16 further seeds from that
+review's later check, Draft:
 
 | R7 aggregate | seeds | master → R9 | difference | failed metrics |
 |---|---|---|---|---|
-| First review's seeds | 24 | 0.874 → 0.841 | −0.033 ± 0.013 | 30 → 40 |
+| Review's first seeds | 24 | 0.874 → 0.841 | −0.033 ± 0.013 | 30 → 40 |
 | `gneiss` seeds | 16 | 0.861 → 0.877 | +0.016 ± 0.019 | 21 → 22 |
-| Second review's seeds | 16 | 0.867 → 0.841 | −0.025 ± 0.017 | 18 → 22 |
+| Review's later seeds | 16 | 0.867 → 0.841 | −0.025 ± 0.017 | 18 → 22 |
 | **All** | 56 | 0.868 → 0.851 | **−0.017 ± 0.009** | 69 → 84 |
 
 **Direct and indirect.** Swapping only the topography at 2000 Myr, with crust, plates and positions kept and the
@@ -578,8 +592,8 @@ course of the history.
 | Part | seeds | difference |
 |---|---|---|
 | Direct, on master's histories | 40 | −0.008 ± 0.002 |
-| Direct, on master's histories | second review's 16 | 0.000 ± 0.003 |
-| Direct, on R9's histories | second review's 16 | −0.007 ± 0.003 |
+| Direct, on master's histories | review's later 16 | 0.000 ± 0.003 |
+| Direct, on R9's histories | review's later 16 | −0.007 ± 0.003 |
 | Direct, on master's histories | all 56 | −0.006 ± 0.002 |
 | Indirect (total less the line above) | all 56 | −0.011 ± 0.009 |
 
