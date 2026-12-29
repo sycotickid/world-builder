@@ -170,6 +170,7 @@ fn uses_hydrology_fixture() {
         sediment: vec![0.0; n],
         basin: vec![0; n],
         runoff_mm: vec![0.0; n],
+        ..Default::default()
     };
     for c in 0..n {
         if w.is_land(c) && w.elevation[c] < 400.0 {

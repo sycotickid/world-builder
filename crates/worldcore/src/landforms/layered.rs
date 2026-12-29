@@ -204,7 +204,7 @@ pub(super) fn karst(s: &mut Sculpt<'_>, t: &mut Trace) {
         }
         let runoff =
             s.hy.as_ref()
-                .map_or(0.0, |h| f64::from(h.runoff_mm[c]).max(0.0));
+                .map_or(0.0, |h| f64::from(h.local_runoff_mm(c)).max(0.0));
         let warm = (0.4 + 0.04 * f64::from(s.t_ann(c))).clamp(0.2, 1.6);
         let rate = K_DISSOLVE * runoff * warm * co2;
         let d = (rate * f64::from(g.karst_myr[c]).min(T_KARST)) as f32;

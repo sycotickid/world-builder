@@ -90,8 +90,8 @@ pub struct Piece {
     /// a headwater piece).
     pub cell: u32,
     pub donor: u32,
-    /// Runoff-weighted area (m²) that reaches this piece's cell from lakes (lake cells are not
-    /// trunk nodes, so a trunk leaving a lake starts here); set on the node's main piece.
+    /// Runoff-weighted area (m²) that reaches this piece's cell from lakes and from under ice
+    /// (their cells are not trunk nodes, so a trunk leaving them starts here); set on the node's main piece.
     pub lake_in: f64,
     /// Downstream piece (`NONE` at a mouth) and the main upstream piece (`NONE` at a head).
     pub down: u32,
@@ -199,7 +199,8 @@ impl Trunks {
         let r_m = world.radius_km() * 1000.0;
         let pts = &world.mesh.points;
         let key = Key::from_seed(&world.config.seed).derive("trunks");
-        let land = |c: usize| world.elevation[c] >= 0.0 && hy.lake[c] == 0;
+        let open = |c: usize| hy.lake[c] == 0 && !hy.is_under_ice(c);
+        let land = |c: usize| world.elevation[c] >= 0.0 && open(c);
         let is_trunk = |c: usize| {
             land(c) && hy.flow_to[c] != crate::hydro::NO_FLOW && area_m2[c] >= TRUNK_AREA_M2
         };
@@ -298,7 +299,7 @@ impl Trunks {
         }
         for c in 0..n {
             let d = hy.flow_to[c];
-            if hy.lake[c] == 0 || d == crate::hydro::NO_FLOW || hy.lake[d as usize] != 0 {
+            if open(c) || d == crate::hydro::NO_FLOW || !open(d as usize) {
                 continue;
             }
             let dn = node_of[d as usize];

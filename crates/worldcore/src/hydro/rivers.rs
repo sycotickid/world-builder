@@ -72,7 +72,10 @@ pub fn river_polylines(world: &World, min_discharge_m3s: f32) -> Vec<RiverLine> 
     let mesh = &world.mesh;
     let n = mesh.len();
     let is_river = |c: usize| {
-        world.elevation[c] >= 0.0 && hy.lake[c] == 0 && hy.discharge[c] >= min_discharge_m3s
+        world.elevation[c] >= 0.0
+            && hy.lake[c] == 0
+            && !hy.is_under_ice(c)
+            && hy.discharge[c] >= min_discharge_m3s
     };
     let mut ndon = vec![0u32; n];
     let mut donor = vec![NO_FLOW; n];

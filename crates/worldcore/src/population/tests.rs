@@ -429,6 +429,7 @@ fn synthetic_fixtures_are_used() {
         sediment: vec![0.0; n],
         basin: vec![0; n],
         runoff_mm: vec![0.0; n],
+        ..Default::default()
     });
     let p = run(&w);
     // Uniformly benign climate raises capacity across the land.

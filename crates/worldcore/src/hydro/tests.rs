@@ -422,6 +422,8 @@ mod two_lows {
             runoff_mm,
             lake_evap_mm: vec![EVAPORATION as f32; n],
             temp_ann: vec![20.0; n],
+            ice: vec![None; n],
+            melt_m3s: vec![0.0; n],
         }
     }
 
@@ -469,7 +471,7 @@ mod two_lows {
     }
 
     fn assert_no_climb(b: &Basin, r: &lakes::Routed) {
-        let climb = worst_climb(&b.world.mesh, &b.h, &r.flow_to, &r.lake, &r.lake_level);
+        let climb = worst_climb(&b.world.mesh, &b.h, &r.flow_to, &r.lake, &r.lake_level, &[]);
         assert!(climb <= 0.01 + ROUNDING, "water climbs {climb} m");
     }
 
@@ -748,6 +750,203 @@ mod two_lows {
         assert_eq!(h, b.h);
     }
 
+    const RAIN: f32 = 4000.0;
+
+    /// Rain on both lows, with ice `rise` m high above the bed wherever `iced` holds.
+    fn iced_water(b: &Basin, rise: f32, iced: impl Fn(usize) -> bool) -> water::Water {
+        let mut water = water_of(b, RAIN, RAIN);
+        for c in (0..b.h.len()).filter(|&c| b.h[c] >= 0.0 && iced(c)) {
+            water.ice[c] = Some(rise);
+        }
+        water
+    }
+
+    /// Lets the ice carry its snow away and routes the rest. Returns the ice lost to the sea.
+    fn route_iced(b: &Basin, water: &mut water::Water) -> (lakes::Routed, f64) {
+        let nd = flow::neighbor_dists(&b.world.mesh, b.world.radius_km() * 1000.0);
+        let calved = ice::drain(&b.world, &b.h, &nd, water);
+        (lakes::route(&b.world, &b.h, water, &nd), calved)
+    }
+
+    fn all_rain(b: &Basin) -> f64 {
+        supply(b, &b.west, RAIN) + supply(b, &b.east, RAIN)
+    }
+
+    fn assert_all_water_leaves(b: &Basin, water: &water::Water, r: &lakes::Routed, calved: f64) {
+        let mesh = &b.world.mesh;
+        let hydro = finish(&b.world, &b.h, water.clone(), r.clone(), vec![]);
+        let to_sea: f64 = (0..mesh.len())
+            .filter(|&c| b.h[c] >= 0.0)
+            .filter(|&c| hydro.flow_to[c] != NO_FLOW && b.h[hydro.flow_to[c] as usize] < 0.0)
+            .map(|c| f64::from(hydro.discharge[c]))
+            .sum();
+        let kept: f64 = r
+            .lakes
+            .iter()
+            .map(|l| f64::from(l.inflow_m3s) - f64::from(l.outflow_m3s))
+            .sum();
+        let (got, all) = (to_sea + kept + calved, all_rain(b));
+        assert!((got - all).abs() < 1e-5 * all, "{got} of {all} m³/s leave");
+    }
+
+    #[test]
+    fn no_lake_lies_on_ice() {
+        let b = basin();
+        let flooded = route(&b, RAIN, RAIN);
+        assert!(b.east.iter().any(|&c| flooded.lake[c] != 0));
+        let mut water = iced_water(&b, 300.0, |c| b.east.contains(&c));
+        let (r, calved) = route_iced(&b, &mut water);
+        assert!(b.east.iter().all(|&c| r.lake[c] == 0));
+        assert!(b.west.iter().any(|&c| r.lake[c] != 0));
+        assert!(b.east.iter().all(|&c| water.runoff_mm[c] == 0.0));
+        let melt: f64 = water.melt_m3s.iter().sum();
+        let snow = supply(&b, &b.east, RAIN);
+        assert_eq!(calved, 0.0);
+        assert!((melt - snow).abs() < 1e-9 * snow, "{melt} of {snow} m³/s");
+        assert_all_water_leaves(&b, &water, &r, calved);
+        check_routed(&b, &b.h, &water, r).unwrap();
+    }
+
+    #[test]
+    fn meltwater_gathers_in_front_of_the_ice() {
+        let b = basin();
+        let east_of = |lon: f64| {
+            let mesh = b.world.mesh.clone();
+            move |c: usize| math::to_lat_lon(mesh.points[c]).1 > lon
+        };
+        let mut water = iced_water(&b, 300.0, east_of(8.0));
+        let (r, calved) = route_iced(&b, &mut water);
+        let level = lake_of(&b, &route(&b, RAIN, RAIN), &b.east).level;
+        let beside: Vec<usize> = (0..b.h.len())
+            .filter(|&c| r.lake[c] != 0)
+            .filter(|&c| {
+                let near = b.world.mesh.neighbors(c);
+                near.iter().any(|&j| water.ice[j as usize].is_some())
+            })
+            .collect();
+        assert!(!beside.is_empty());
+        for c in 0..b.h.len() {
+            assert!(r.lake[c] == 0 || water.ice[c].is_none());
+        }
+        assert_eq!(r.lakes[r.lake[beside[0]] as usize - 1].level, level);
+        assert_all_water_leaves(&b, &water, &r, calved);
+        check_routed(&b, &b.h, &water, r).unwrap();
+    }
+
+    #[test]
+    fn ice_that_covers_the_land_ends_in_the_sea() {
+        let b = basin();
+        let mut water = iced_water(&b, 0.0, |_| true);
+        let (r, calved) = route_iced(&b, &mut water);
+        assert!((calved - all_rain(&b)).abs() < 1e-9 * calved);
+        assert!(water.melt_m3s.iter().all(|&m| m == 0.0) && r.lakes.is_empty());
+        let mut world = b.world.clone();
+        world.hydro = Some(finish(&b.world, &b.h, water, r, vec![0.0; b.h.len()]));
+        validate_hydro(&world).unwrap();
+        let hydro = world.hydro.as_ref().unwrap();
+        assert!(hydro.order.iter().all(|&o| o == 0));
+        assert!(river_polylines(&world, 0.0).is_empty());
+    }
+
+    #[test]
+    fn ice_spreads_over_the_slopes_below_it_and_floats_at_the_coast() {
+        let b = basin();
+        let nd = flow::neighbor_dists(&b.world.mesh, b.world.radius_km() * 1000.0);
+        let mesh = &b.world.mesh;
+        let mut water = iced_water(&b, 0.0, |_| false);
+        let peak = (0..b.h.len()).max_by(|&a, &c| b.h[a].total_cmp(&b.h[c]));
+        let peak = peak.unwrap();
+        water.ice[peak] = Some(500.0);
+        water.runoff_mm[peak] = RAIN;
+        let snow = water::mm_to_m3s(f64::from(RAIN), b.world.cell_area_km2(peak));
+        ice::drain(&b.world, &b.h, &nd, &mut water);
+        for &j in mesh.neighbors(peak) {
+            let share = water.melt_m3s[j as usize] / snow;
+            assert!(share > 0.0 && share < 0.5, "{share} of the ice at one cell");
+        }
+
+        let coast = (0..b.h.len())
+            .find(|&c| {
+                let near = mesh.neighbors(c).iter().map(|&j| b.h[j as usize]);
+                b.h[c] > 0.0
+                    && near.clone().any(|h| h < 0.0)
+                    && near.clone().any(|h| h >= 0.0 && h < b.h[c])
+            })
+            .unwrap();
+        let calved = |sea_floor: f64| {
+            let mut water = iced_water(&b, 0.0, |_| false);
+            water.ice[coast] = Some(0.0);
+            water.runoff_mm[coast] = RAIN;
+            let depth = |&h: &f64| if h < 0.0 { sea_floor } else { h };
+            let h: Vec<f64> = b.h.iter().map(depth).collect();
+            ice::drain(&b.world, &h, &nd, &mut water)
+        };
+        assert!(calved(-10.0) > 0.0);
+        assert_eq!(calved(-10.0), calved(-4000.0));
+    }
+
+    /// A round basin as in [`basin`], on a planet of dry ground.
+    fn basin_without_a_sea() -> Basin {
+        let mut b = basin();
+        b.h.iter_mut().for_each(|h| *h = h.max(1.0));
+        b.world.elevation = b.h.iter().map(|&h| h as f32).collect();
+        b
+    }
+
+    #[test]
+    fn without_a_sea_ice_stands_above_the_lakes_beside_it() {
+        let b = basin_without_a_sea();
+        let mut water = water_of(&b, 1000.0, 1000.0);
+        let mesh = b.world.mesh.clone();
+        for &c in &b.east {
+            if math::to_lat_lon(mesh.points[c]).1 > 8.0 {
+                water.ice[c] = Some(500.0);
+            }
+        }
+        let (r, calved) = route_iced(&b, &mut water);
+        assert_eq!(calved, 0.0);
+        assert!(b.east.iter().any(|&c| r.lake[c] != 0));
+        for c in 0..b.h.len() {
+            assert!(r.lake[c] == 0 || water.ice[c].is_none());
+        }
+        assert_water_conserved(
+            &r,
+            supply(&b, &b.west, 1000.0) + supply(&b, &b.east, 1000.0),
+        );
+    }
+
+    #[test]
+    fn a_lake_over_thin_ice_counts_its_rain_once() {
+        let b = basin_without_a_sea();
+        let mut water = water_of(&b, 1000.0, 1000.0);
+        for &c in b.east.iter().filter(|&&c| b.h[c] < 200.0) {
+            water.ice[c] = Some(0.0);
+        }
+        let (r, _) = route_iced(&b, &mut water);
+        let covered = |&c: &usize| r.lake[c] != 0 && water.ice[c].is_some();
+        assert!(b.east.iter().any(covered));
+        assert_water_conserved(
+            &r,
+            supply(&b, &b.west, 1000.0) + supply(&b, &b.east, 1000.0),
+        );
+    }
+
+    #[test]
+    fn snow_that_never_melts_is_ice_without_a_sheet() {
+        let b = basin();
+        let high: Vec<f64> =
+            b.h.iter()
+                .map(|&h| h + 7000.0 * f64::from(h >= 0.0))
+                .collect();
+        let water = water::balance(&b.world, &high, &b.world.elevation);
+        for c in 0..high.len() {
+            assert_eq!(water.ice[c], (high[c] >= 7000.0).then_some(0.0));
+        }
+        let low = water::balance(&b.world, &b.h, &b.world.elevation);
+        let tropics = |c: usize| math::to_lat_lon(b.world.mesh.points[c]).0.abs() < 30.0;
+        assert!((0..b.h.len()).all(|c| !tropics(c) || low.ice[c].is_none()));
+    }
+
     #[test]
     fn two_full_lows_merge_below_the_rim() {
         let b = basin();
@@ -881,7 +1080,7 @@ impl LevelGround {
                 level[c as usize] = l.level as f32;
             }
         }
-        let climb = worst_climb(mesh, &self.h, &flow_to, &lake, &level);
+        let climb = worst_climb(mesh, &self.h, &flow_to, &lake, &level, &[]);
         Settled {
             lakes,
             flow_to,
@@ -979,10 +1178,14 @@ fn worst_climb(
     flow_to: &[u32],
     lake: &[u32],
     lake_level: &[f32],
+    under_ice: &[bool],
 ) -> f64 {
+    let iced = |c: usize| under_ice.get(c) == Some(&true);
     let surface = |c: usize| {
         if lake[c] != 0 {
             f64::from(lake_level[c])
+        } else if iced(c) {
+            f64::INFINITY
         } else {
             h[c]
         }
@@ -995,7 +1198,9 @@ fn worst_climb(
         if h[c] < 0.0 || r == NO_FLOW || h[r as usize] < 0.0 {
             continue;
         }
-        worst = worst.max(surface(r as usize) - lowest[c]);
+        if !iced(r as usize) {
+            worst = worst.max(surface(r as usize) - lowest[c]);
+        }
         lowest[r as usize] = lowest[r as usize].min(lowest[c]);
     }
     worst
@@ -1017,7 +1222,14 @@ fn no_river_climbs_on_generated_worlds() {
         simulate(&mut w, &Ctx::silent()).unwrap();
         let hy = w.hydro.as_ref().unwrap();
         let h: Vec<f64> = w.elevation.iter().map(|&e| f64::from(e)).collect();
-        let climb = worst_climb(&w.mesh, &h, &hy.flow_to, &hy.lake, &hy.lake_level);
+        let climb = worst_climb(
+            &w.mesh,
+            &h,
+            &hy.flow_to,
+            &hy.lake,
+            &hy.lake_level,
+            &hy.under_ice,
+        );
         eprintln!("{seed}: worst climb {climb:.1} m");
         assert!(climb < CLIMB_LIMIT, "{seed}: water climbs {climb:.1} m");
         assert_eq!(flow::upstream_order(&hy.flow_to).len(), w.mesh.len());
@@ -1151,13 +1363,137 @@ fn closed_basins_balance_on_rough_and_level_ground() {
             let r = lakes::route(&w, &h, &water, &nd);
             assert_lakes_get_their_inflow(&w, &water, &r);
             assert_lakes_balance(&w, &h, &water, &r);
-            let climb = worst_climb(&w.mesh, &h, &r.flow_to, &r.lake, &r.lake_level);
+            let under_ice: Vec<bool> = water.ice.iter().map(Option::is_some).collect();
+            let climb = worst_climb(&w.mesh, &h, &r.flow_to, &r.lake, &r.lake_level, &under_ice);
             assert!(climb < CLIMB_LIMIT, "water climbs {climb:.1} m");
             for c in 0..n {
                 assert!(r.lake[c] == 0 || f64::from(r.lake_level[c]) > h[c]);
+                assert!(r.lake[c] == 0 || !under_ice[c]);
                 let sink = h[c] >= 0.0 && r.flow_to[c] == NO_FLOW;
                 assert!(!sink || r.lakes[r.lake[c] as usize - 1].endorheic);
             }
         }
     }
+}
+
+/// A cold world with a small sea, before its climate.
+fn cold_world(seed: &str) -> World {
+    let mut cfg = WorldConfig {
+        quality: Quality::Draft,
+        seed: seed.into(),
+        ..Default::default()
+    };
+    cfg.planet.ocean_fraction = 0.2;
+    let mut history = crate::history::History::new(&cfg);
+    history.run(0, 200.0, &Ctx::silent()).unwrap();
+    history.finish_terrain(0, 200.0, &cfg)
+}
+
+/// What the later stages and the map make of the ice: no lakes, rivers or river valleys
+/// on it, and meltwater at its margin that is not rain on the ground there.
+#[test]
+fn finished_worlds_have_no_running_water_on_their_ice() {
+    let mut w = cold_world("serac");
+    crate::pipeline::finish(&mut w, &Ctx::silent()).unwrap();
+    crate::landforms::validate_hydro(&w).unwrap();
+    let climate = w.climate.as_ref().unwrap();
+    let hy = w.hydro.as_ref().unwrap();
+    let n = w.mesh.len();
+    let iced: Vec<usize> = (0..n)
+        .filter(|&c| w.is_land(c) && climate.ice_thickness[c] > 0.0)
+        .collect();
+    assert!(iced.len() > 100);
+    for &c in &iced {
+        assert!(hy.is_under_ice(c));
+        assert_eq!((hy.lake[c], hy.order[c], hy.runoff_mm[c]), (0, 0, 0.0));
+    }
+    for c in 0..n {
+        assert!(w.is_land(c) || !hy.is_under_ice(c));
+        let rain = climate.annual_precip(c);
+        assert!(hy.local_runoff_mm(c) <= 1.001 * rain, "cell {c}");
+    }
+    let margins = (0..n).filter(|&c| hy.runoff_mm[c] > climate.annual_precip(c));
+    assert!(margins.count() > 10);
+    let coarse = crate::detail::Coarse::new(&w, &crate::detail::ReliefModel::default());
+    assert!(!coarse.trunks.nodes.is_empty());
+    for node in &coarse.trunks.nodes {
+        assert!(!hy.is_under_ice(node.cell as usize));
+    }
+    let mut without_melt = w.clone();
+    let hydro = without_melt.hydro.as_mut().unwrap();
+    hydro.runoff_mm = (0..n).map(|c| hy.local_runoff_mm(c)).collect();
+    hydro.melt_mm.fill(0.0);
+    let dry = crate::detail::Coarse::new(&without_melt, &crate::detail::ReliefModel::default());
+    for (wet, dry) in coarse.relief.iter().zip(&dry.relief) {
+        assert_eq!(wet.sigma28, dry.sigma28);
+    }
+}
+
+/// Cold worlds with large ice sheets: no lake or river lies on the ice, lakes stand in front
+/// of it, and all rain and snow leaves through rivers, lakes or icebergs.
+#[test]
+fn ice_sheets_carry_no_lakes_and_keep_the_water_budget() {
+    let mut proglacial = 0;
+    for seed in ["firn", "serac"] {
+        let mut w = cold_world(seed);
+        w.climate = Some(crate::climate::simulate(&w, &Ctx::silent()).unwrap());
+        let mut bare = w.clone();
+        bare.climate.as_mut().unwrap().ice_thickness.fill(0.0);
+        simulate(&mut bare, &Ctx::silent()).unwrap();
+        simulate(&mut w, &Ctx::silent()).unwrap();
+        assert!(w.elevation == bare.elevation, "{seed}: ice shaped its bed");
+        let thickness = w.climate.as_ref().unwrap().ice_thickness.clone();
+        let hy = w.hydro.as_ref().unwrap();
+        let sheet: Vec<usize> = (0..w.mesh.len())
+            .filter(|&c| w.is_land(c) && thickness[c] > 0.0)
+            .collect();
+        assert!(sheet.len() > 100, "{seed}: {} cells of ice", sheet.len());
+        for &c in &sheet {
+            assert!(hy.is_under_ice(c));
+            let there = (hy.lake[c], hy.order[c], hy.runoff_mm[c]);
+            assert_eq!(there, (0, 0, 0.0), "{seed}: cell {c}");
+        }
+        proglacial += (0..w.mesh.len())
+            .filter(|&c| hy.lake[c] != 0)
+            .filter(|&c| {
+                w.mesh
+                    .neighbors(c)
+                    .iter()
+                    .any(|&j| thickness[j as usize] > 0.0)
+            })
+            .count();
+
+        let h: Vec<f64> = w.elevation.iter().map(|&e| f64::from(e)).collect();
+        let nd = flow::neighbor_dists(&w.mesh, w.radius_km() * 1000.0);
+        let mut water = water::balance(&w, &h, &w.elevation);
+        let given = |runoff_mm: &[f32]| -> f64 {
+            (0..h.len())
+                .filter(|&c| h[c] >= 0.0)
+                .map(|c| water::mm_to_m3s(f64::from(runoff_mm[c]), w.cell_area_km2(c)))
+                .sum()
+        };
+        let all = given(&water.runoff_mm);
+        let calved = ice::drain(&w, &h, &nd, &mut water);
+        let melt: f64 = water.melt_m3s.iter().sum();
+        assert!(
+            melt > 0.0 && calved > 0.0,
+            "{seed}: {melt} and {calved} m³/s"
+        );
+        let gap = given(&water.runoff_mm) + melt + calved - all;
+        assert!(gap.abs() < 1e-9 * all, "{seed}: {gap} of {all} m³/s");
+        let routed = lakes::route(&w, &h, &water, &nd);
+        let hy = finish(&w, &h, water, routed, vec![]);
+        let to_sea: f64 = (0..h.len())
+            .filter(|&c| hy.flow_to[c] != NO_FLOW && h[hy.flow_to[c] as usize] < 0.0)
+            .map(|c| f64::from(hy.discharge[c]))
+            .sum();
+        let kept: f64 = hy
+            .lakes
+            .iter()
+            .map(|l| f64::from(l.inflow_m3s) - f64::from(l.outflow_m3s))
+            .sum();
+        let gap = to_sea + kept + calved - all;
+        assert!(gap.abs() < 1e-5 * all, "{seed}: {gap} of {all} m³/s");
+    }
+    assert!(proglacial > 0);
 }

@@ -171,8 +171,8 @@ pub fn relief_inputs(world: &World, rm: &ReliefModel, c: usize) -> ReliefInputs 
     let runoff = world
         .hydro
         .as_ref()
-        .and_then(|h| h.runoff_mm.get(c))
-        .map_or(400.0, |&r| f64::from(r).max(0.0));
+        .filter(|h| h.runoff_mm.len() == world.mesh.len())
+        .map_or(400.0, |h| f64::from(h.local_runoff_mm(c)).max(0.0));
     let wet = math::pow(500.0 / (runoff + 100.0), 0.12).clamp(0.85, 1.15);
     ReliefInputs {
         erosion_rate: e as f32,

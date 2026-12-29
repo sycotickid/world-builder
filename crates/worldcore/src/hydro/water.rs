@@ -4,6 +4,7 @@
 
 use rayon::prelude::*;
 
+use crate::climate::icesheet::SURFACE_RISE;
 use crate::graph;
 use crate::math;
 use crate::world::World;
@@ -30,6 +31,11 @@ pub(super) struct Water {
     pub lake_evap_mm: Vec<f32>,
     /// Annual mean temperature (°C) at the current surface.
     pub temp_ann: Vec<f32>,
+    /// Height (m) of the ice surface above the bed where ice covers the cell: an ice sheet,
+    /// or firn (height 0) where no month thaws.
+    pub ice: Vec<Option<f32>>,
+    /// Meltwater that ice leaves on each ice-free cell at its margin (m³/s).
+    pub melt_m3s: Vec<f64>,
 }
 
 /// Synthetic annual mean sea-level temperature (°C) by latitude.
@@ -63,7 +69,7 @@ fn fu_et_ratio(phi: f64, omega: f64) -> f64 {
 /// (Fu 1981; Zhang et al. 2004): `R = P·(1 − ET/P)`. A monthly bucket put cold, seasonal
 /// climates far above the curve (snowmelt soaked into the soil and evaporated in summer),
 /// while catchments plot near it worldwide. Where no month thaws, PET is 0 and all
-/// precipitation leaves as glacier discharge.
+/// precipitation leaves as ice (`ice`).
 fn bucket(t: &[f64; 12], p: &[f64; 12], lat_deg: f64, tilt_deg: f64) -> (f64, f64) {
     let pet: f64 = crate::biome::pet_thornthwaite_f64(t, lat_deg, tilt_deg)
         .iter()
@@ -140,7 +146,10 @@ pub(super) fn balance(world: &World, h: &[f64], ref_elev: &[f32]) -> Water {
     } else {
         Vec::new()
     };
-    let rows: Vec<(f32, f32, f32, f32)> = (0..n)
+    let sheet = climate
+        .map(|c| c.ice_thickness.as_slice())
+        .filter(|thickness| thickness.len() == n);
+    let rows: Vec<(f32, f32, f32, f32, Option<f32>)> = (0..n)
         .into_par_iter()
         .map(|c| {
             let p3 = mesh.points[c];
@@ -173,11 +182,14 @@ pub(super) fn balance(world: &World, h: &[f64], ref_elev: &[f32]) -> Water {
                 (ro, ev * evap_factor)
             };
             let tann = t.iter().sum::<f64>() / 12.0;
+            let thickness = sheet.map_or(0.0, |thickness| thickness[c]);
+            let iced = h[c] >= 0.0 && (thickness > 0.0 || t.iter().all(|&t| t <= 0.0));
             (
                 ro as f32,
                 p.iter().sum::<f64>() as f32,
                 ev as f32,
                 tann as f32,
+                iced.then_some(SURFACE_RISE as f32 * thickness),
             )
         })
         .collect();
@@ -186,6 +198,8 @@ pub(super) fn balance(world: &World, h: &[f64], ref_elev: &[f32]) -> Water {
         precip_mm: rows.iter().map(|r| r.1).collect(),
         lake_evap_mm: rows.iter().map(|r| r.2).collect(),
         temp_ann: rows.iter().map(|r| r.3).collect(),
+        ice: rows.iter().map(|r| r.4).collect(),
+        melt_m3s: vec![0.0; n],
     }
 }
 
