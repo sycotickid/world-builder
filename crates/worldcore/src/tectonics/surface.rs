@@ -1646,6 +1646,21 @@ mod tests {
     }
 
     #[test]
+    fn mantle_sources_keep_their_height() {
+        let (swells, sags): (Vec<f64>, Vec<f64>) = (0..500u64)
+            .flat_map(|seed| blobs(seed, 100.0 * (seed % 20) as f64))
+            .map(|source| source.amp)
+            .partition(|&height| height > 0.0);
+        let mean = |heights: &[f64]| heights.iter().sum::<f64>() / heights.len() as f64;
+        let highest = swells.iter().copied().fold(0.0, f64::max);
+        let deepest = sags.iter().copied().fold(0.0, f64::min);
+        assert!((950.0..=1000.0).contains(&highest), "{highest:.0} m");
+        assert!((-900.0..=-850.0).contains(&deepest), "{deepest:.0} m");
+        assert!((mean(&swells) - 490.0).abs() < 15.0, "{:.0}", mean(&swells));
+        assert!((mean(&sags) + 325.0).abs() < 20.0, "{:.0}", mean(&sags));
+    }
+
+    #[test]
     fn mantle_swell_is_mean_zero() {
         let points = crate::mesh::fibonacci(20_000, Key(7), 0.0);
         for seed in [1u64, 42, 9001] {
