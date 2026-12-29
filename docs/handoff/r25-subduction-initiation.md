@@ -63,7 +63,7 @@ after it (3 seeds rerun over 3 Gyr); the relief gate and R7 of finished worlds m
 | Ragged plate outlines | compactness 0.223 → 0.258 | 0.33 (0.30–0.37) | about a third of the gap closed. Overlapping ocean floor was consumed by age, not by the trench's direction |
 | Seven largest plates | 64 % → 64 % | 79 % (64–94) | open; the old target of 94 % could not be confirmed. Better sizes cost 133 Myr of floor age, so this needs trenches that grow from a point |
 | Trenches on coasts | 47.8 → 43.8 % | 25 % (21–32) | open; the old target of 14–19 % was too narrow. Next: continents that jam a trench and flip it |
-| Mean against 99th percentile of floor age | 59.5 → 62.9 and 222 → 222 Myr; the oldest single cell, a trapped remnant, reaches about 596 Myr on average (530 before) | 64 and ≈ 180 Myr | mean resolved, 99th percentile open |
+| Mean against 99th percentile of floor age | 59.5 → 62.9 and 222 → 222 Myr; the oldest single cell, in a tiny patch that has escaped sinking so far, reaches about 596 Myr on average (530 before) | 64 and ≈ 180 Myr | mean resolved, 99th percentile open |
 | Age limit in `tests/seafloor_age.rs` | the test gives 220.6 Myr (232.8 before); limit still 245 | | the limit can come down in a change of its own |
 | Missing retroarc shortening | land above 2 km 9.4 → 7.7 % of land | 10.7 % | open and larger. Next: shortening from the trench's own rate |
 | Step length | several trenches can start in one step, so the chance at a given set of sites is the same at any step. Whole histories still differ: 167, 203 and 235 starts per Gyr at 2, 5 and 10 Myr (54, 63 and 74 before; 4 worlds), and 5 Myr steps raise the 99th percentile of floor age by 9 ± 2 Myr on 6 worlds and 1.5 ± 3.7 on 8 others | | partly resolved |

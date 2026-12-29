@@ -516,4 +516,4 @@ Fresh worlds quartzite1–8, 2 Gyr, after 400 Myr, logged when the start is deci
   from a point, a research task of its own.
 - **Large planets** (2 Earth radii) reach 48 plates, above the cap of 40, as they did before, and the 99th percentile of their floor age is 324 Myr (293 before).
 - **Reversals at the plate cap** stop with all other starts, although they create no plate.
-- **Old floor.** The 99th percentile of floor age is about 220 Myr, not 180. More starts would lower it but make the plates too fast. The oldest single cell of a whole history is far older, about 596 Myr on average (530 before; 10 worlds, 2 Gyr): small trapped remnants that never reach a trench.
+- **Old floor.** The 99th percentile of floor age is about 220 Myr, not 180. More starts would lower it but make the plates too fast. The oldest single cell of a whole history is far older, about 596 Myr on average (530 before; 10 worlds, 2 Gyr): tiny patches that have escaped sinking so far (floor older than 300 Myr covers under 0.1 % of the globe).
