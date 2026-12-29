@@ -396,7 +396,7 @@ modeling choice without a source. It leaves 2.9 %. Maps of one world (onyx1, 120
 | Land above 2 km (% of land) | 9.4 | 7.7 | −1.7 ± 0.2 | 10.7 |
 | New trench (km/Myr) | 403 | 572 | +169 ± 9 | |
 | Trench that turned (km/Myr) | 80 | 266 | +186 ± 6 | |
-| Both together (km/Myr) | 483 | 838 | +355 ± 12 | ≈ 1,060 |
+| Both together (km/Myr) | 483 | 838 | +355 ± 12 | ≈ 1,060 (flips and jumps included: unchecked) |
 | Starts / reversals per Gyr | 58 / 25 | 179 / 119 | | ≈ 1,000 sites, many short |
 
 `seafloor_age` gives 220.6 Myr (232.8 before; limit 245) and a mean of 62.7. `continent_shape` passes with 1.46 gatherings per Gyr. No limit changed.
