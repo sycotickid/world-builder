@@ -10,7 +10,9 @@
 //!    (fans, floodplains, deltas).
 //! 3. Depressions and lakes (`lakes`): Priority-Flood (Barnes 2014) on the final surface;
 //!    each depression's water balance decides between an open lake (filled to the spill
-//!    point) and an endorheic lake (level where inflow equals evaporation).
+//!    point) and a closed basin, where every low has its own water balance and holds an
+//!    endorheic lake (level where inflow equals evaporation) or spills into the next low
+//!    (`lows`).
 //!    Outlet incision (`breach`): open lakes cut their outlet down to an equilibrium depth
 //!    that only structure (glacial scour, rift grabens, subsidence) keeps large, and noise
 //!    pits are breached; then the surface is routed again.
@@ -23,6 +25,7 @@ mod erosion;
 mod flood;
 mod flow;
 mod lakes;
+mod lows;
 mod rivers;
 mod water;
 
@@ -32,12 +35,20 @@ mod tests;
 pub use rivers::{RiverLine, river_polylines};
 
 use crate::progress::{Ctx, StageResult};
+use crate::tectonics::surface::{level_for_volume, water_volume};
 use crate::world::World;
 
 pub const NO_FLOW: u32 = u32::MAX;
 
-/// Route → carve outlets → re-route rounds (nested basins emerge after the first cut).
-const BREACH_PASSES: usize = 3;
+/// Depressions shallower than this (m) are routed through without a lake.
+const MIN_LAKE_DEPTH: f64 = 5.0;
+
+/// Most route → carve outlets → re-route rounds. Nested basins emerge after each cut, so
+/// the rounds go on until nothing is left to cut; 65 worlds needed at most 8.
+const MAX_BREACH_PASSES: usize = 20;
+
+/// Depth (m) an overflowing lake wears into ground level with it on the way to its outlet.
+const SILL_DEPTH: f64 = 0.01;
 
 #[derive(Clone, Debug, Default)]
 pub struct Hydrology {
@@ -71,6 +82,8 @@ pub struct Lake {
     pub salt: bool,
     /// Cell the lake drains into (open lakes); `NO_FLOW` for endorheic lakes.
     pub outlet: u32,
+    /// Water surface (km²). An endorheic lake covers only the part of its cells that its
+    /// inflow can evaporate from, possibly less than one cell.
     pub area_km2: f64,
     /// Deepest cell of the lake bed (endorheic sink; good label anchor).
     pub center: u32,
@@ -94,6 +107,17 @@ pub fn route(world: &mut World, ctx: &Ctx) -> StageResult<()> {
     run(world, ctx, false)
 }
 
+/// Moves the zero of `elevation` to the sea level that holds the water of the surface
+/// `before` erosion: sediment has taken room in the sea, and glaciers have made some.
+fn settle_sea(elevation: &mut [f32], before: &[f32], area: &[f64]) {
+    let water = water_volume(before, area, 0.0);
+    if water <= 0.0 || water_volume(elevation, area, 0.0) == water {
+        return;
+    }
+    let level = level_for_volume(elevation, area, water);
+    elevation.iter_mut().for_each(|e| *e -= level);
+}
+
 fn run(world: &mut World, ctx: &Ctx, erode: bool) -> StageResult<()> {
     ctx.report("hydrology", 0.0);
     let mesh = world.mesh.clone();
@@ -111,6 +135,7 @@ fn run(world: &mut World, ctx: &Ctx, erode: bool) -> StageResult<()> {
         let sediment = erosion::run(world, &mut h, &water0, &nd, ctx)?;
         ctx.check()?;
         world.elevation = h.iter().map(|&e| e as f32).collect();
+        settle_sea(&mut world.elevation, &ref_elev, &mesh.area);
         world.elevation_changed();
         sediment.iter().map(|&s| s as f32).collect()
     } else {
@@ -124,10 +149,10 @@ fn run(world: &mut World, ctx: &Ctx, erode: bool) -> StageResult<()> {
 
     let water = water::balance(world, &h, &ref_elev);
     ctx.report("hydrology", 0.85);
-    let mut routed = lakes::route(world, &h, &water, &nd);
+    let mut routed = lakes::route_with(world, &h, &water, &nd, ctx)?;
     // Outlet incision is erosion too: none when erosion is switched off.
     let passes = if world.config.hydrology.erosion_strength > 0.0 {
-        BREACH_PASSES
+        MAX_BREACH_PASSES
     } else {
         0
     };
@@ -136,26 +161,127 @@ fn run(world: &mut World, ctx: &Ctx, erode: bool) -> StageResult<()> {
         if breach::carve(world, &mut h, &water, &routed) == 0 {
             break;
         }
-        routed = lakes::route(world, &h, &water, &nd);
+        routed = lakes::route_with(world, &h, &water, &nd, ctx)?;
     }
     world.elevation = h.iter().map(|&e| e as f32).collect();
     world.elevation_changed();
     ctx.check()?;
     ctx.report("hydrology", 0.95);
+    world.hydro = Some(finish(world, &h, water, routed, sediment));
+    ctx.report("hydrology", 1.0);
+    Ok(())
+}
 
+/// Lakes and rivers of the sculpted `surface` (m), whose deposits are too young for lake
+/// outlets to have cut down to their equilibrium depth. Rivers of the `previous` hydrology
+/// stay in their channels where these still run downhill. The climate is that of
+/// `world.elevation`. The surface is not changed.
+pub(crate) fn reroute(
+    world: &World,
+    surface: &[f32],
+    previous: Hydrology,
+    ctx: &Ctx,
+) -> StageResult<Hydrology> {
+    let nd = flow::neighbor_dists(&world.mesh, world.radius_km() * 1000.0);
+    let h: Vec<f64> = surface.iter().map(|&e| f64::from(e)).collect();
+    let water = water::balance(world, &h, &world.elevation);
+    let channels = Some(&previous.flow_to[..]);
+    let routed = lakes::route_in_channels(world, &h, &water, &nd, channels, ctx)?;
+    Ok(finish(world, &h, water, routed, previous.sediment))
+}
+
+/// Like [`reroute`], and wears the level sills of `surface` down under their lakes.
+pub(crate) fn reroute_over_sills(
+    world: &World,
+    surface: &mut [f32],
+    previous: Hydrology,
+    ctx: &Ctx,
+) -> StageResult<Hydrology> {
+    let nd = flow::neighbor_dists(&world.mesh, world.radius_km() * 1000.0);
+    let mut h: Vec<f64> = surface.iter().map(|&e| f64::from(e)).collect();
+    let water = water::balance(world, &h, &world.elevation);
+    let channels = Some(&previous.flow_to[..]);
+    let routed = route_wearing_sills(world, &mut h, &water, &nd, channels, ctx)?;
+    for (stored, &worn) in surface.iter_mut().zip(&h) {
+        *stored = worn as f32;
+    }
+    Ok(finish(world, &h, water, routed, previous.sediment))
+}
+
+/// Routes the surface `h` and wears its level sills until none is left. This ends because
+/// every round lowers dry cells, and none below the bed of the lake it is level with.
+fn route_wearing_sills(
+    world: &World,
+    h: &mut [f64],
+    water: &water::Water,
+    nd: &[f64],
+    channels: Option<&[u32]>,
+    ctx: &Ctx,
+) -> StageResult<lakes::Routed> {
+    loop {
+        ctx.check()?;
+        let routed = lakes::route_in_channels(world, h, water, nd, channels, ctx)?;
+        if wear_level_sills(h, &routed) == 0 {
+            return Ok(routed);
+        }
+    }
+}
+
+/// Lowers the dry cells exactly level with an open lake that its water crosses on the way
+/// to the outlet, so that the lake covers them and takes in the rivers that end there.
+/// Returns how many cells it lowered.
+fn wear_level_sills(h: &mut [f64], routed: &lakes::Routed) -> usize {
+    let mut sills = Vec::new();
+    for (c, &id) in routed.lake.iter().enumerate() {
+        let Some(lake) = routed.lakes.get((id as usize).wrapping_sub(1)) else {
+            continue;
+        };
+        let level = f64::from(lake.level);
+        let crossed = |&r: &u32| routed.lake[r as usize] == 0 && h[r as usize] == level;
+        let mut path = Vec::new();
+        let mut next = routed.flow_to[c];
+        while next != lake.outlet && crossed(&next) {
+            path.push(next as usize);
+            next = routed.flow_to[next as usize];
+        }
+        if next == lake.outlet {
+            sills.append(&mut path);
+        }
+    }
+    sills.sort_unstable();
+    sills.dedup();
+    for &c in &sills {
+        h[c] = f64::from((h[c] - SILL_DEPTH) as f32);
+    }
+    sills.len()
+}
+
+/// Discharge, stream order and basins of a routed surface.
+fn finish(
+    world: &World,
+    h: &[f64],
+    water: water::Water,
+    routed: lakes::Routed,
+    sediment: Vec<f32>,
+) -> Hydrology {
     let up = flow::upstream_order(&routed.flow_to);
     let is_ocean = |c: usize| h[c] < 0.0;
-    let discharge = flow::accumulate(&up, &routed.flow_to, &routed.local_m3s, &is_ocean);
+    let discharge = flow::accumulate(
+        &up,
+        &routed.flow_to,
+        &routed.local_m3s,
+        &routed.exits,
+        &is_ocean,
+    );
     let threshold = world.config.hydrology.river_threshold_m3s as f32;
     let mut order = flow::strahler(&up, &routed.flow_to, &discharge, threshold, &is_ocean);
-    for c in 0..n {
+    for (c, o) in order.iter_mut().enumerate() {
         if routed.lake[c] != 0 {
-            order[c] = 0;
+            *o = 0;
         }
     }
     let basin = flow::basins(&up, &routed.flow_to, &is_ocean);
-
-    world.hydro = Some(Hydrology {
+    Hydrology {
         flow_to: routed.flow_to,
         discharge,
         order,
@@ -165,7 +291,5 @@ fn run(world: &mut World, ctx: &Ctx, erode: bool) -> StageResult<()> {
         sediment,
         basin,
         runoff_mm: water.runoff_mm,
-    });
-    ctx.report("hydrology", 1.0);
-    Ok(())
+    }
 }

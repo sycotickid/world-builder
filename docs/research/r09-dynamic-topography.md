@@ -1,9 +1,8 @@
 # R9: rescaled dynamic topography and thermal blanketing — design note
 
-Status: engine 0.16.15, SPEC v0.4.27, on master be82dc5 (after R11, R12, R30). **One required test
-fails:** `continent_shape` on its supercontinent cadence (0.54 assemblies per Gyr per seed against a
-floor of 0.59). §10 has the current numbers, the diagnosis and the recommendation. §8 and §9 were
-measured on older bases.
+Status: engine 0.16.23-r09.1, SPEC v0.4.37 (provisional), on master f44a4c0 (after R25 and R28). All
+required tests pass, `continent_shape` included. §11 has the current numbers. §8, §9 and §10 were
+measured on older bases; the cadence failure of §10.4 is gone.
 
 ## 1. Problem
 `tectonics/surface.rs` adds non-isostatic relief from three sources in `equilibrium()`:
@@ -385,3 +384,105 @@ R7 aggregate, master → R9:
 - The 400 Myr losses are high land (above 1, 2 and 3 km), mean land and the climate shares that follow
   them. On the 36 unused seeds land above 2 km does not fall at 400 Myr (+1.4 ± 0.5 points on the history
   mesh), so that loss belongs to these four seeds; the lower interiors do not.
+
+## 11. On master f44a4c0 (engine 0.16.23-r09.1)
+
+### 11.1 The merge
+Only the version, the goldens and the SPEC conflicted. The physics is the change of §10, untouched.
+`continent_shape` passes with its limits unchanged: 1.29 assemblies per Gyr per seed (31 in 24
+seed-Gyr, band 0.59–2.19), mean core share 0.784 / 0.780 / 0.804 at 1 / 2 / 3 Gyr, mean strip share
+0.030 / 0.029 / 0.026. R28 supplies the gathering process that §10.4 found missing.
+
+### 11.2 Criteria and result
+The criteria were written down before the first run on this master. Seeds `basalt1` to `basalt16` were
+never used before. Draft, default settings, 200–2000 Myr in windows of 50 Myr, master against R9, paired
+by seed, ± one standard error over seeds. *Quiet land* is land whose tectonothermal clock (`stable_myr`)
+shows no orogeny, arc, rift, eruption, active margin or plate boundary for the whole window.
+
+| Quantity | master → R9 | difference | criterion | met |
+|---|---|---|---|---|
+| Height change of quiet land against the sea, per 50 Myr | 200 → 107 m | −93 ± 5 | ≤ 135 m and > 2 SE below master | yes |
+| Land overlap after 50 Myr, continents that touch no other | 0.771 → 0.787 | +0.017 ± 0.009 | not lower by > 1 SE | yes; the goal of 0.80 is missed |
+| Land share of the sphere | 25.6 → 25.6 % | +0.0 ± 0.2 | within 1.0 point | yes |
+| Mean land (Earth 797 m) | 810 → 753 m | −57 ± 14 | at most 50 m further from Earth | yes (31 m further) |
+| Land above 2 km (Earth 10.7 %) | 7.65 → 7.08 % | −0.57 ± 0.32 | at most 1.0 point lower | yes |
+| Continental crust under the sea | 26.8 → 26.8 % | −0.0 ± 0.6 | within 2.0 points | yes |
+| Residual topography, ocean: 99th percentile | 1098 → 536 m | −562 ± 16 | 500–1100 m | yes, near the lower edge |
+| Residual topography, ocean: mean | +64 → +5 m | −59 ± 2 | within 50 m of zero | yes |
+| Residual topography, continents: RMS | 300 → 107 m | −193 ± 7 | ≤ 200 m | yes |
+
+Residual topography is what isostasy and flexure do not explain: swells, hotspots and blanketing.
+
+Other numbers from the same runs:
+- Land above 1 km falls from 28.2 to 23.9 % (−4.3 ± 0.9 points; Earth 25.5 %); land above 3 km stays at
+  2.6 %. The highest point falls from 4806 to 4656 m (−150 ± 44).
+- The lower land does not flood more. Sea level falls with the continents (234 → 200 m on the isostasy
+  datum, −34 ± 20), and land below 100 m grows only from 11.2 to 12.0 % (+0.8 ± 0.4 points).
+- In 200–700 Myr land above 2 km falls by 0.9 ± 0.5 points (7.1 → 6.1 %), after 1300 Myr by
+  0.5 ± 0.4 points. **High land was already short of Earth and R9 makes it slightly shorter.** Swells had
+  been covering part of a shortage of thick crust. Its cause lies in mountain building and erosion.
+- Largest residual topography: ocean 1906 → 1169 m, continents 1863 → 679 m. Ocean residuals on Earth
+  peak at about ±1 km (Hoggard et al. 2016).
+
+### 11.3 The quiet-land test
+`tests/quiet_land.rs` follows each parcel for 50 Myr and averages the absolute height change of quiet land
+over eight seeds, 200–400 Myr. R9 gives 106 m (seeds 65–140), and the same test on master, which is R9's
+change reverted, **fails** at 194 m (seeds 158–212). It adds about 80 s on a busy 4-core machine.
+
+Where the limit of 135 m comes from, per 50 Myr:
+
+| Process | Published | per 50 Myr |
+|---|---|---|
+| Mantle topography | passive margins sank up to 350 ± 150 m in 140 Myr (Müller et al. 2018, Gondwana Research); New Jersey 105–180 m in 70 Myr (Müller et al. 2008, Science 319:1357) | 125 m |
+| Sea level | 170 m (85–270) above today in the Late Cretaceous (Müller et al. 2008) | 105 m |
+| Denudation of old interiors after rebound | 2.5–5 m/Myr; the surface falls by 0.15 of it | 30 m |
+
+Their root sum of squares is 166 m, and a normal distribution of that width has a mean absolute value of
+0.8 × 166 ≈ 135 m.
+
+What this limit is worth:
+- **The sources are unread.** The figures come from search summaries of the papers and their abstracts;
+  the papers could not be opened. Read them before relying on the number for anything else.
+- **The limit was proposed after the first results were known** (about 196 m on master and 95 m with R9
+  in the diagnosis). It was not chosen blind. The derivation uses no result of ours, and the limit was
+  not changed afterwards.
+- **It is generous.** It treats the largest published margin subsidence as typical. A typical Earth value
+  is probably lower, so passing does not prove that quiet land is as steady as Earth's.
+
+### 11.4 What R9 does not solve
+- **Copying errors.** Every resample moves crust to the nearest cell, and plate events trigger about eight
+  per 50 Myr. That alone lowers the land overlap to about 0.85. A separate change will let parcels keep
+  their true position.
+- **Active margins.** Land near subduction zones changes more than quiet land does: about 16 % of the land of
+  an isolated continent is lost or gained there in 50 Myr, against 10 % on quiet ground (diagnosis on
+  master 0.16.22, 8 seeds). Continental crust there is still thinned toward the passive-margin profile
+  while arcs thicken it.
+- **The pattern of the swells.** Most ocean floor still lies outside every swell. A long-wavelength field
+  is R19's task.
+
+### 11.5 Images
+Elevation maps of terraforge, alpha, kepler and basalt1 at Standard quality, before and after. The round
+domes that single swells raised inside continents (alpha, basalt1) and the pale bulges on the
+ocean floor are gone. Mountain belts, shelves and coasts look alike, and no artifacts were seen. The
+histories drift apart, so continents stand in other places. basalt1 is clearly lower with R9: 52 % of its
+land lies below 200 m, against 39 %.
+
+### 11.6 Record only: relief gate and scorecard
+Four seeds (terraforge / alpha / kepler / beta), Standard, master → R9. Single histories that differ in
+their tectonics, so read single seeds with care.
+
+| | 400 Myr | 2000 Myr |
+|---|---|---|
+| R7 aggregate | 0.942 / 0.959 / 0.859 / 0.866 → 0.919 / 0.929 / 0.871 / 0.920 | 0.896 / 0.870 / 0.895 / 0.904 → 0.918 / 0.861 / 0.761 / 0.909 |
+| mean aggregate | 0.907 → 0.910 | **0.891 → 0.862** |
+| mean land (m) | 813 / 731 / 523 / 976 → 833 / 701 / 522 / 800 | 949 / 782 / 622 / 967 → 768 / 642 / 613 / 649 |
+| land ≥ 2 km (%) | 7.0 / 7.6 / 5.2 / 12.4 → 7.7 / 6.8 / 5.3 / 7.8 | 9.3 / 5.2 / 6.1 / 6.7 → 7.9 / 4.2 / **2.4** / 4.4 |
+| failed metrics | 3 → 0 | 3 → 4 |
+
+- **The 2000 Myr drop is mostly kepler:** land above 2 and 3 km and the Köppen shares fail. Beta fails
+  land above 3 km. The 16 unused seeds show a much smaller loss of high land after 1300 Myr
+  (−0.5 ± 0.4 points on the history mesh), so most of this belongs to these four histories, but the
+  direction is the same.
+- Relief gate at 400 Myr: coast 0–100 km 208 / 213 / 151 → 235 / 203 / 163 m (terraforge / alpha /
+  kepler), all below the 250–350 m band on both builds; peaks 6.8 / 7.5 / 8.2 → 7.0 / 7.0 / 6.8 km; land ≥ 2 km
+  7.5 / 8.4 / 5.9 → 7.7 / 7.6 / 6.5 %. Interiors stand above the coast on every seed.

@@ -451,11 +451,12 @@ pub fn initial_state(config: &WorldConfig, mesh: &SphereMesh, key: Key) -> SimSt
         co2_ppm: config.atmosphere.co2_ppm,
         global_temp_c: super::carbon::temp_proxy_c(config.atmosphere.co2_ppm),
         contact: Default::default(),
+        subduction_zones: Default::default(),
         events: Vec::new(),
         reference: Default::default(),
         rot: Vec::new(),
         src: Vec::new(),
-        since_resample: 0,
+        since_resample_myr: 0.0,
         target_plates: n_plates as u32,
         cont_target: cont_area / total_area,
         surf: Vec::new(),
@@ -477,6 +478,8 @@ pub fn initial_state(config: &WorldConfig, mesh: &SphereMesh, key: Key) -> SimSt
         upwelling: 0.0,
         backarc: vec![0.0; n],
         stable_myr: vec![0.0; n],
+        slab_dipole: [0.0; 3],
+        overturn: [0.0; 3],
     };
     super::surface::init(
         &mut st,

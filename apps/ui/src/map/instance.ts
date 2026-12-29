@@ -37,8 +37,9 @@ export function viewCenter(): [number, number] | null {
 export function viewBounds(): [number, number, number, number] | null {
   const b = viewEdges();
   if (!b) return null;
-  const west = wrapLon(b.west);
-  return [round3(west), round3(b.south), round3(west + Math.min(360, b.east - b.west)), round3(b.north)];
+  // Wrapped after rounding, which can turn 179.9999 into 180.
+  const west = round3(wrapLon(round3(b.west)));
+  return [west, round3(b.south), round3(west + Math.min(360, b.east - b.west)), round3(b.north)];
 }
 
 /**

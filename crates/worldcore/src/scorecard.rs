@@ -998,6 +998,22 @@ impl RiverStats {
             f64::NAN
         };
         // Basins, mouths, sinuosity, endorheic share.
+        // A closed lake may cover only part of its mesh cells.
+        let mut lake_cells = vec![0.0f64; h.lakes.len()];
+        for c in 0..n {
+            if let Some(sum) = (h.lake[c] as usize)
+                .checked_sub(1)
+                .and_then(|id| lake_cells.get_mut(id))
+            {
+                *sum += mesh.area[c] * km2;
+            }
+        }
+        let wet_share = |id: u32| {
+            let id = id as usize - 1;
+            h.lakes
+                .get(id)
+                .map_or(1.0, |l| (l.area_km2 / lake_cells[id]).min(1.0))
+        };
         let mut basin_area = vec![0.0f64; n];
         let (mut land_a, mut endo, mut lake_a) = (0.0, 0.0, 0.0);
         let mut sinu = Vec::new();
@@ -1009,7 +1025,7 @@ impl RiverStats {
             let a = mesh.area[c] * km2;
             land_a += a;
             if h.lake[c] != 0 {
-                lake_a += a;
+                lake_a += a * wet_share(h.lake[c]);
             }
             let b = h.basin[c] as usize;
             if b < n {
@@ -2552,6 +2568,45 @@ mod tests {
         let s = Shape::of(&w);
         assert!((s.land_pct - before).abs() < 1e-12);
         assert_eq!(s.n_landmasses, 1.0);
+    }
+
+    #[test]
+    fn a_lake_smaller_than_its_cells_counts_by_its_area() {
+        let mut w = cap_world(5_000, 0.6, 1.0);
+        let n = w.mesh.len();
+        let c = (0..n).find(|&c| w.is_land(c)).unwrap();
+        let mut lake = vec![0u32; n];
+        lake[c] = 1;
+        w.hydro = Some(crate::hydro::Hydrology {
+            flow_to: vec![NO_FLOW; n],
+            discharge: vec![0.0; n],
+            order: vec![0; n],
+            basin: (0..n as u32).collect(),
+            lakes: vec![crate::hydro::Lake {
+                id: 1,
+                level: 501.0,
+                endorheic: true,
+                salt: true,
+                outlet: NO_FLOW,
+                area_km2: 0.25 * w.cell_area_km2(c),
+                center: c as u32,
+                depth_m: 1.0,
+                inflow_m3s: 1.0,
+                outflow_m3s: 0.0,
+            }],
+            lake,
+            ..Default::default()
+        });
+        let land: f64 = (0..n)
+            .filter(|&c| w.is_land(c))
+            .map(|c| w.cell_area_km2(c))
+            .sum();
+        let expected = 25.0 * w.cell_area_km2(c) / land;
+        let lake_pct = RiverStats::of(&w).unwrap().lake_pct;
+        assert!(
+            (lake_pct - expected).abs() < 1e-6 * expected,
+            "{lake_pct} vs {expected}"
+        );
     }
 
     #[test]

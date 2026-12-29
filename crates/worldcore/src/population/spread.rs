@@ -473,7 +473,7 @@ fn shock_cells(world: &World, env: &Env, s: &Shock) -> Vec<(u32, f32)> {
         .enumerate()
         .filter_map(|(i, &c)| {
             let d = math::dot(pc, world.mesh.points[c as usize]);
-            (d > cos_r).then(|| (i as u32, (1.0 - (1.0 - d) / denom) as f32))
+            (d > cos_r).then_some((i as u32, (1.0 - (1.0 - d) / denom) as f32))
         })
         .collect()
 }

@@ -1302,6 +1302,7 @@ table.kv td {
 }
 
 .modal > footer {
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
   border-top: 1px solid var(--line);
@@ -1315,6 +1316,10 @@ table.kv td {
 .modal-body {
   padding: 12px 14px;
   overflow-y: auto;
+}
+
+.wrap-anywhere {
+  overflow-wrap: anywhere;
 }
 
 .columns {

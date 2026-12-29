@@ -82,6 +82,8 @@ it("reads and moves the view in true coordinates", () => {
   expect(viewCrop()).toEqual([170, 60, 190, 75]);
   Object.assign(edges, { west: -540, east: -190 });
   expect(viewCrop()).toEqual([-180, 60, 170, 75]);
+  Object.assign(edges, { west: 179.9998, east: 200 });
+  expect(viewBounds()).toEqual([-180, 60, -160, 75]);
   Object.assign(edges, { west: 25, east: 385 });
   expect(viewCrop()).toEqual([-180, 60, 180, 75]);
   Object.assign(edges, { west: 170, south: 60, east: 190, north: 75 });

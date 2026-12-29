@@ -144,3 +144,48 @@ it("goes back to the asked zoom when a turned view turns back", () => {
   map.fire("rotate");
   expect(map.zoom).toBe(5);
 });
+
+/** Turns the wheel to `target` as MapLibre does: asks for the allowed target, then moves there in steps that end a rounding error off. */
+function wheelTo(map: FakeMap, target: number): void {
+  const start = map.zoom;
+  const allowed = map.limit!(map.center, target).zoom;
+  for (const part of [0.25, 0.5, 0.75, 1]) map.jumpTo({ zoom: start + (allowed - start) * part + 1e-12 });
+}
+
+function turnTo(map: FakeMap, bearing: number): void {
+  map.bearing = bearing;
+  map.fire("rotate");
+}
+
+it("goes back to the full view when the wheel zoomed a turned view out to its limit", () => {
+  const map = new FakeMap({ width: 1600, height: 800 });
+  map.show("equirectangular");
+  map.jumpTo({ zoom: 5 });
+  turnTo(map, 60);
+  wheelTo(map, 0);
+  expect(map.zoom).toBeGreaterThan(fullZoom(map.size) + 0.5);
+  turnTo(map, 0);
+  expect(map.zoom).toBeCloseTo(fullZoom(map.size), 6);
+  map.jumpTo({ zoom: 5 });
+  turnTo(map, 60);
+  wheelTo(map, 4);
+  turnTo(map, 0);
+  expect(map.zoom).toBeCloseTo(4, 6);
+});
+
+it("remembers the asked zoom of a turned view when switching between the 2D maps", () => {
+  const map = new FakeMap({ width: 1600, height: 800 });
+  const full = fullZoom(map.size);
+  let stop = map.show("equirectangular");
+  for (const asked of [full, full + 0.1]) {
+    map.jumpTo({ zoom: asked });
+    for (const projection of ["mercator", "equirectangular"] as const) {
+      turnTo(map, 60);
+      expect(map.zoom).toBeGreaterThan(asked + 0.05);
+      stop();
+      stop = map.show(projection);
+      turnTo(map, 0);
+      expect(map.zoom).toBeCloseTo(asked, 6);
+    }
+  }
+});

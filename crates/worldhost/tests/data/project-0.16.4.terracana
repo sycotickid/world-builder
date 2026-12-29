@@ -1,0 +1,217 @@
+{
+  "format": 1,
+  "engineVersion": "0.16.4",
+  "name": "Old notes",
+  "config": {
+    "engineVersion": "0.16.4",
+    "seed": "old-notes",
+    "quality": "draft",
+    "planet": {
+      "radiusEarths": 1.0,
+      "densityGcm3": 5.51,
+      "gravityOverride": null,
+      "axialTiltDeg": 23.4,
+      "rotationPeriodHours": 24.0,
+      "orbitalEccentricity": 0.0167,
+      "perihelionLongitudeDeg": 283.0,
+      "solarConstant": 1361.0,
+      "oceanFraction": 0.71
+    },
+    "atmosphere": {
+      "surfacePressureBar": 1.0,
+      "co2Ppm": 280.0,
+      "ch4Ppb": 700.0,
+      "o2Fraction": 0.21,
+      "aerosolOpticalDepth": 0.1,
+      "co2Evolution": "fixed"
+    },
+    "tectonics": {
+      "continentalSeeds": [],
+      "oceanicPlateCount": null,
+      "continentalCrustFraction": 0.35,
+      "mantleHeat": 1.0,
+      "hotspotCount": 8,
+      "quick": false
+    },
+    "timeline": {
+      "durationMyr": 400.0,
+      "stepMyr": 2.0,
+      "frameIntervalMyr": 5.0,
+      "checkpointIntervalMyr": 25.0
+    },
+    "climate": {
+      "iceAgeCycles": true,
+      "variability": 0.5
+    },
+    "hydrology": {
+      "erosionStrength": 1.0,
+      "riverThresholdM3s": 50.0,
+      "lakeEvaporationFactor": 1.0
+    },
+    "landforms": {
+      "maxLabelled": 30,
+      "perKindCap": null
+    },
+    "population": {
+      "detail": "off",
+      "eras": true,
+      "spawns": [],
+      "simYears": 20000.0,
+      "techMobility": 0.5
+    }
+  },
+  "branches": [
+    {
+      "id": 0,
+      "name": "main",
+      "parent": null,
+      "forkMyr": 0.0,
+      "config": {
+        "engineVersion": "0.16.4",
+        "seed": "old-notes",
+        "quality": "draft",
+        "planet": {
+          "radiusEarths": 1.0,
+          "densityGcm3": 5.51,
+          "gravityOverride": null,
+          "axialTiltDeg": 23.4,
+          "rotationPeriodHours": 24.0,
+          "orbitalEccentricity": 0.0167,
+          "perihelionLongitudeDeg": 283.0,
+          "solarConstant": 1361.0,
+          "oceanFraction": 0.71
+        },
+        "atmosphere": {
+          "surfacePressureBar": 1.0,
+          "co2Ppm": 280.0,
+          "ch4Ppb": 700.0,
+          "o2Fraction": 0.21,
+          "aerosolOpticalDepth": 0.1,
+          "co2Evolution": "fixed"
+        },
+        "tectonics": {
+          "continentalSeeds": [],
+          "oceanicPlateCount": null,
+          "continentalCrustFraction": 0.35,
+          "mantleHeat": 1.0,
+          "hotspotCount": 8,
+          "quick": false
+        },
+        "timeline": {
+          "durationMyr": 400.0,
+          "stepMyr": 2.0,
+          "frameIntervalMyr": 5.0,
+          "checkpointIntervalMyr": 25.0
+        },
+        "climate": {
+          "iceAgeCycles": true,
+          "variability": 0.5
+        },
+        "hydrology": {
+          "erosionStrength": 1.0,
+          "riverThresholdM3s": 50.0,
+          "lakeEvaporationFactor": 1.0
+        },
+        "landforms": {
+          "maxLabelled": 30,
+          "perKindCap": null
+        },
+        "population": {
+          "detail": "off",
+          "eras": true,
+          "spawns": [],
+          "simYears": 20000.0,
+          "techMobility": 0.5
+        }
+      },
+      "endMyr": 10.0
+    }
+  ],
+  "finished": [
+    {
+      "branch": 0,
+      "timeMyr": 10.0
+    },
+    {
+      "branch": 0,
+      "timeMyr": 10.0,
+      "config": {
+        "engineVersion": "0.16.4",
+        "seed": "old-notes",
+        "quality": "draft",
+        "planet": {
+          "radiusEarths": 1.0,
+          "densityGcm3": 5.51,
+          "gravityOverride": null,
+          "axialTiltDeg": 23.4,
+          "rotationPeriodHours": 24.0,
+          "orbitalEccentricity": 0.0167,
+          "perihelionLongitudeDeg": 283.0,
+          "solarConstant": 1361.0,
+          "oceanFraction": 0.55
+        },
+        "atmosphere": {
+          "surfacePressureBar": 1.0,
+          "co2Ppm": 280.0,
+          "ch4Ppb": 700.0,
+          "o2Fraction": 0.21,
+          "aerosolOpticalDepth": 0.1,
+          "co2Evolution": "fixed"
+        },
+        "tectonics": {
+          "continentalSeeds": [],
+          "oceanicPlateCount": null,
+          "continentalCrustFraction": 0.35,
+          "mantleHeat": 1.0,
+          "hotspotCount": 8,
+          "quick": false
+        },
+        "timeline": {
+          "durationMyr": 400.0,
+          "stepMyr": 2.0,
+          "frameIntervalMyr": 5.0,
+          "checkpointIntervalMyr": 25.0
+        },
+        "climate": {
+          "iceAgeCycles": true,
+          "variability": 0.5
+        },
+        "hydrology": {
+          "erosionStrength": 1.0,
+          "riverThresholdM3s": 50.0,
+          "lakeEvaporationFactor": 1.0
+        },
+        "landforms": {
+          "maxLabelled": 30,
+          "perKindCap": null
+        },
+        "population": {
+          "detail": "off",
+          "eras": true,
+          "spawns": [],
+          "simYears": 20000.0,
+          "techMobility": 0.5
+        }
+      }
+    }
+  ],
+  "annotations": {
+    "features": [],
+    "type": "FeatureCollection"
+  },
+  "thumbnail": null,
+  "chronicle": {
+    "0@10#895fbac37d1bf727": {
+      "renames": {},
+      "notes": {
+        "era:0": "re-run"
+      }
+    },
+    "0@10#d525b3f545cfc259": {
+      "renames": {},
+      "notes": {
+        "era:0": "original"
+      }
+    }
+  }
+}

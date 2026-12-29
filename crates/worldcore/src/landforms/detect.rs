@@ -10,7 +10,8 @@
 //! largest of each kind first) get a `label_rank`. `landforms.perKindCap` optionally
 //! limits each kind (off by default).
 
-use super::basins::NewLake;
+use std::collections::BTreeMap;
+
 use super::{LandformKind as K, Sculpt, Trace};
 use crate::graph;
 use crate::tectonics::CrustType;
@@ -138,9 +139,9 @@ fn min_extent_km(kind: K) -> f32 {
 }
 
 /// Classifies the simulated changes and records them (after the hydrology repair).
-pub(super) fn run(s: &mut Sculpt<'_>, t: &Trace, lakes: &[NewLake]) {
+pub(super) fn run(s: &mut Sculpt<'_>, t: &Trace, basins: &[Vec<u32>]) {
     let mut cands: Vec<Cand> = Vec::new();
-    glacial(s, t, lakes, &mut cands);
+    glacial(s, t, basins, &mut cands);
     fluvial(s, t, &mut cands);
     coastal(s, t, &mut cands);
     layered(s, t, &mut cands);
@@ -244,7 +245,7 @@ pub(super) fn run(s: &mut Sculpt<'_>, t: &Trace, lakes: &[NewLake]) {
     }
 }
 
-fn glacial(s: &Sculpt<'_>, t: &Trace, lakes: &[NewLake], out: &mut Vec<Cand>) {
+fn glacial(s: &Sculpt<'_>, t: &Trace, basins: &[Vec<u32>], out: &mut Vec<Cand>) {
     if !t.lgm_ice.iter().any(|&b| b) {
         return;
     }
@@ -269,8 +270,19 @@ fn glacial(s: &Sculpt<'_>, t: &Trace, lakes: &[NewLake], out: &mut Vec<Cand>) {
     }
     // Finger lakes: deep, elongated lakes in glacial overdeepenings (troughs scoured
     // along the ice flow), not shallow moraine-dammed ponds.
-    for lk in lakes {
-        let cells: Vec<usize> = lk.cells.iter().map(|&c| c as usize).collect();
+    let mut lakes: BTreeMap<u32, Vec<usize>> = basins
+        .iter()
+        .flatten()
+        .map(|&c| (s.lake(c as usize), Vec::new()))
+        .collect();
+    for c in 0..s.n() {
+        if let Some(cells) = lakes.get_mut(&s.lake(c)) {
+            cells.push(c);
+        }
+    }
+    lakes.remove(&0);
+    for (id, cells) in lakes {
+        let lk = &s.hy.as_ref().expect("lakes").lakes[id as usize - 1];
         let ext = extent_km(s, &cells);
         let elongated = ext * ext >= 2.5 * area_km2(s, &cells);
         if lk.depth_m < 100.0 || maxf(&cells, |c| t.glacial_ero[c]) < 150.0 || !elongated {
@@ -310,7 +322,8 @@ fn glacial(s: &Sculpt<'_>, t: &Trace, lakes: &[NewLake], out: &mut Vec<Cand>) {
     }
     // Terminal / recessional moraine belts on land: net constructional (the bed beneath
     // the margin was not scoured away by the same ice).
-    let ridge = |c: usize| t.moraine[c] >= 25.0 && s.e[c] >= 0.0 && s.e[c] >= s.e0[c];
+    let ridge =
+        |c: usize| t.moraine[c] >= 25.0 && s.e[c] >= 0.0 && s.e[c] + t.cut_dam[c] >= s.e0[c];
     for comp in comps(s, ridge) {
         for ch in chunks(s, &comp, |c| t.moraine[c], 300.0, 1) {
             let vol = km3(s, &ch, |c| t.moraine[c]);
@@ -330,7 +343,9 @@ fn glacial(s: &Sculpt<'_>, t: &Trace, lakes: &[NewLake], out: &mut Vec<Cand>) {
     for comp in comps(s, plain) {
         for ch in chunks(s, &comp, |c| t.outwash[c], 300.0, 1) {
             let vol = km3(s, &ch, |c| t.outwash[c]);
-            if area_km2(s, &ch) < 20_000.0 || vol < 800.0 {
+            let kept = ch.iter().filter(|&&c| t.cut_dam[c] < 0.5 * t.outwash[c]);
+            let mostly_cut = 10 * kept.count() < ch.len();
+            if area_km2(s, &ch) < 20_000.0 || vol < 800.0 || mostly_cut {
                 continue;
             }
             out.push(Cand {

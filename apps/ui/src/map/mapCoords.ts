@@ -21,6 +21,9 @@ export const isFlat = (projection: MapProjection): projection is FlatProjection 
 /** The tiles a projection draws. */
 export const tileGrid = (projection: MapProjection): TileGrid => projection;
 
+/** Whether tiles of two grids cover the same places (the globe and Mercator differ only near the poles). */
+export const sameRows = (a: TileGrid, b: TileGrid): boolean => (a === "equirectangular") === (b === "equirectangular");
+
 /** Source limits keeping MapLibre from asking for tiles beyond the poles (a hair inside them). */
 export function gridBounds(grid: TileGrid): { bounds?: [number, number, number, number] } {
   if (grid !== "equirectangular") return {};

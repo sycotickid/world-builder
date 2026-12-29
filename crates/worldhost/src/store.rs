@@ -44,6 +44,8 @@ pub struct FinishedRef {
 #[serde(rename_all = "camelCase")]
 pub struct ProjectFile {
     pub format: u32,
+    /// Engine that last saved the file; empty when the file does not say (`version::check`).
+    #[serde(default, deserialize_with = "lenient_version")]
     pub engine_version: String,
     pub name: String,
     pub config: WorldConfig,
@@ -59,6 +61,19 @@ pub struct ProjectFile {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub chronicle:
         std::collections::BTreeMap<String, worldcore::population::chronicle::ChronicleEdits>,
+}
+
+/// Anything but a readable text is no version, so that a damaged version gets the notice of an
+/// unknown one instead of making the project unreadable. Taken as raw text first, which has no
+/// nesting limit.
+fn lenient_version<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let written = Box::<serde_json::value::RawValue>::deserialize(d)?;
+    let text: Option<String> = serde_json::from_str(written.get()).ok();
+    Ok(text
+        .as_deref()
+        .and_then(crate::version::readable)
+        .unwrap_or_default()
+        .into())
 }
 
 pub fn branch_ops(h: &History) -> Vec<BranchOp> {
@@ -126,10 +141,7 @@ pub fn decode_recipe(s: &str) -> Result<ProjectFile, String> {
     let json = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(body)
         .map_err(|e| format!("bad recipe encoding: {e}"))?;
-    let file: ProjectFile =
-        serde_json::from_slice(&json).map_err(|e| format!("bad recipe: {e}"))?;
-    crate::validate::project_file(&file)?;
-    Ok(file)
+    crate::validate::read_project(&json, "bad recipe")
 }
 
 /// File-name-safe stem.

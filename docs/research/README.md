@@ -479,6 +479,32 @@ fallback if R2, R3 and R6 do not stop shape drift. See crust-and-cratons.md F6.
   equals the plates' net opening; mean age goes from ≈ 39 to ≈ 50 Myr.
 - **Status:** `feature/r24-ridge-production`, engine 0.15.26.
 
+### R25. Age-dependent subduction initiation — P1 / S
+- **What:** old ocean floor (> 100 Myr) founders at weak zones (passive margins; fracture
+  zones, fossil ridges and transforms with a ≥ 30 Myr age contrast), on plate
+  boundaries, where nearly all starts reverse a running trench, and inside plates. The rate of starts grows with the length
+  of such sites and the cube of the floor's excess age. Slab pull and arcs grow with the slab, a trench sinks one way along its
+  length, and a plate cut in two becomes two plates.
+- **Basis:** Stern 2004; Hall et al. 2003; Crameri et al. 2020; Scholl & von Huene 2009. See
+  r25-subduction-initiation.md.
+- **Improves:** *realism* of the oldest ocean floor. 99th-percentile age goes from 343 to 238 Myr
+  (Earth ≈ 180) over 3 Gyr on 32 seeds not used in tuning.
+- **Costs:** mean age 61 → 54 Myr (Earth 64), core share 0.016 lower at 2 Gyr, plates 13 → 25.
+- **Follow-up after R28:** trenches consume the plate that sinks, not the older floor, and starts are calibrated again. Mean age 59 → 63 Myr, plate
+  outlines smoother, less high ground (§8 of the note). What is still open is in `docs/handoff/r25-subduction-initiation.md`.
+- **Status:** `feature/r25-subduction-initiation` (PR #21), engine 0.16.16; follow-up `feature/r25-trench-direction`, engine 0.16.23.
+
+### R28. Continents gather again after a breakup — P1 / S
+- **What:** while continents are dispersed, an imposed one-sided mantle flow of tuned strength drags them together; the slabs
+  only choose its direction. Under a supercontinent it dies down. Replaces the gathering phase of R19. Colliding continents converge for 70 Myr before their plates weld.
+- **Basis:** Gurnis 1988; McNamara & Zhong 2005; Zhong et al. 2007; Copley et al. 2010; van Hinsbergen et al. 2012. See
+  r28-continent-regathering.md.
+- **Improves:** *realism* of the supercontinent cycle. On 24 seeds used for nothing before, 21 worlds have
+  a gathering that follows an earlier one within 2 Gyr (1 on master) and are gathered 17 % of the time. Continents are more compact and the oldest floor is younger.
+- **Costs:** plates move 17 % faster (3.72 cm/yr, Earth ≈ 4), and shelf seas in finished worlds at 2 Gyr shrink from 4.5 to 3.3 % of the globe (Earth 4.7).
+- **Note:** earlier figures for assemblies in R24, R25 and R30 also counted continents strung together by narrow necks.
+- **Status:** `feature/r28-continent-regathering` (PR #24), engine 0.16.21.
+
 ---
 
 ## Further candidates (P2–P3)

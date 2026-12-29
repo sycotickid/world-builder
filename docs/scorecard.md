@@ -167,6 +167,8 @@ literature values (below).
     with A ≥ 10⁵ km², of the longest-path length divided by the great-circle distance from
     its source, then **divided by the mesh path inflation**. Only meandering beyond the cell
     stencil counts. `RiverStats` also exposes the raw value and the factor.
+  - **Lake share:** lake cells, each counted by the water share of its lake
+    (`area_km2` over the area of the lake's cells); a closed lake may cover less than a cell.
   - **Endorheic share:** land and lake area whose `hydro.basin` terminal cell (on land or
     in a lake, including lake sinks below sea level) has no receiver.
 - **Continent health.** Up to 80 evenly spaced history frames on the Draft history mesh.

@@ -10,6 +10,7 @@
 use worldcore::config::WorldConfig;
 
 use crate::api::R;
+use crate::chronicle_keys;
 use crate::store::ProjectFile;
 
 /// Latest simulated time a branch may reach (Myr). Long histories are supported, but a
@@ -23,6 +24,9 @@ pub const MAX_ANNOTATION_BYTES: usize = 16 << 20;
 pub const MAX_OCEANIC_PLATES: u32 = 512;
 const MAX_BRANCHES: usize = 4096;
 const MAX_FINISHED: usize = 4096;
+/// Most worlds with chronicle edits: 16 for every finished world a file may list, as edits
+/// of worlds that are no longer listed stay. Each was typed by hand.
+const MAX_CHRONICLES: usize = 16 * MAX_FINISHED;
 const MAX_NAME_CHARS: usize = 1000;
 
 fn range(what: &str, v: f64, lo: f64, hi: f64) -> R<()> {
@@ -236,6 +240,11 @@ pub fn project_file(f: &ProjectFile) -> R<()> {
     if f.thumbnail.as_ref().is_some_and(|t| t.len() > 8 << 20) {
         return bad("thumbnail is too large".into());
     }
+    if f.chronicle.len() > MAX_CHRONICLES {
+        return bad(format!(
+            "chronicle edits of more than {MAX_CHRONICLES} worlds"
+        ));
+    }
     for (k, e) in &f.chronicle {
         name("chronicle key", k)?;
         let n = serde_json::to_vec(e).map_or(usize::MAX, |v| v.len());
@@ -255,10 +264,25 @@ pub fn parse_project(bytes: &[u8]) -> R<ProjectFile> {
             MAX_FILE_BYTES >> 20
         ));
     }
-    let f: ProjectFile =
-        serde_json::from_slice(bytes).map_err(|e| format!("not a Terracana project: {e}"))?;
-    project_file(&f)?;
-    Ok(f)
+    read_project(bytes, "not a Terracana project")
+}
+
+/// Reads and validates project JSON. A file from a newer engine that this one cannot read is
+/// reported as such, not as damaged.
+pub(crate) fn read_project(json: &[u8], problem: &str) -> R<ProjectFile> {
+    let read = || {
+        let mut f: ProjectFile =
+            serde_json::from_slice(json).map_err(|e| format!("{problem}: {e}"))?;
+        project_file(&f)?;
+        chronicle_keys::adopt(&mut f, json);
+        Ok(f)
+    };
+    read().map_err(|error: String| {
+        serde_json::from_slice(json)
+            .ok()
+            .and_then(|value| crate::version::newer_file_hint(&value))
+            .map_or_else(|| error.clone(), |hint| format!("{hint} ({error})"))
+    })
 }
 
 fn annotations_value(v: &serde_json::Value) -> R<()> {
@@ -329,6 +353,17 @@ mod tests {
     fn accepts_valid_files() {
         project_file(&file()).unwrap();
         config(&WorldConfig::default()).unwrap();
+    }
+
+    #[test]
+    fn bounds_the_number_of_worlds_with_chronicle_edits() {
+        let mut f = file();
+        f.chronicle = (0..MAX_CHRONICLES)
+            .map(|i| (format!("0@{i}#0"), Default::default()))
+            .collect();
+        project_file(&f).unwrap();
+        f.chronicle.insert("0@0.5#0".into(), Default::default());
+        assert!(project_file(&f).unwrap_err().contains("chronicle edits"));
     }
 
     #[test]

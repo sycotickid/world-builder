@@ -131,7 +131,11 @@ fn fnv(bytes: &[u8]) -> u64 {
 /// different world, with its own edits).
 pub fn world_key(meta: &WorldMeta, world: &World) -> String {
     let cfg = serde_json::to_vec(&world.config).unwrap_or_default();
-    format!("{}@{}#{:016x}", meta.branch, meta.time_myr, fnv(&cfg))
+    format!("{}@{}#{}", meta.branch, meta.time_myr, fingerprint(&cfg))
+}
+
+pub(crate) fn fingerprint(config_json: &[u8]) -> String {
+    format!("{:016x}", fnv(config_json))
 }
 
 /// The user's edits for a world (empty for worlds without a project), with the names

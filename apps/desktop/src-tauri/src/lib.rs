@@ -93,6 +93,8 @@ pub fn run() {
             commands::list_projects,
             commands::save_project,
             commands::open_project,
+            commands::project_version,
+            commands::recipe_version,
             commands::delete_project,
             commands::pick_save_path,
             commands::pick_open_path,

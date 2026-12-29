@@ -7,6 +7,7 @@
 
 pub mod api;
 pub mod chronicle;
+pub(crate) mod chronicle_keys;
 pub mod detail;
 pub mod export;
 pub mod grants;
@@ -19,3 +20,4 @@ pub mod sync;
 pub mod tiles;
 pub mod validate;
 pub mod vectors;
+pub mod version;

@@ -10,11 +10,13 @@
 pub mod carbon;
 pub mod init;
 pub mod ledger;
+mod seabed;
 pub mod secular;
 pub mod shape;
 pub mod sim;
 pub mod strata;
 pub mod surface;
+pub mod units;
 pub mod upsample;
 pub mod volcanism;
 
@@ -114,7 +116,7 @@ pub struct Geology {
     pub crust: Vec<u8>,
     /// Myr.
     pub crust_age: Vec<f32>,
-    /// km.
+    /// Crust thickness (km), counted by load at the default gravity (`units`).
     pub thickness: Vec<f32>,
     /// `Boundary as u8`.
     pub boundary: Vec<u8>,
