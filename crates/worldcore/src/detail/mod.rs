@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 use rayon::prelude::*;
 
+use crate::hydro::Hydrology;
 use crate::math::{self, Vec3};
 use crate::noise;
 use crate::render::Sampler;
@@ -212,15 +213,40 @@ fn runoff_weight(runoff_mm: f64) -> f64 {
     ((runoff_mm.max(0.0) + 50.0) / 400.0).clamp(0.1, 6.0)
 }
 
+/// Runoff weight of a coarse cell. Its own water has left ground under ice before it reaches
+/// a river, so only the rivers that run in from outside count there.
+fn cell_weight(hydro: &Hydrology, c: usize) -> f64 {
+    if hydro.is_under_ice(c) {
+        0.0
+    } else {
+        runoff_weight(f64::from(hydro.runoff_mm[c]))
+    }
+}
+
+/// Weight of the meltwater that reaches a cell from an ice margin beyond what
+/// [`runoff_weight`] can hold; it enters the detail at one point instead of as rain.
+fn melt_weight(hydro: &Hydrology, c: usize) -> f64 {
+    let melt = hydro.melt_mm.get(c).map_or(0.0, |&mm| f64::from(mm));
+    let local = runoff_weight(f64::from(hydro.local_runoff_mm(c)));
+    if melt > 0.0 {
+        (local + melt / 400.0 - cell_weight(hydro, c)).max(0.0)
+    } else {
+        0.0
+    }
+}
+
 impl Coarse {
     pub fn new(world: &World, rm: &ReliefModel) -> Self {
         let n = world.mesh.len();
         let r2 = (world.radius_km() * 1000.0) * (world.radius_km() * 1000.0);
         let relief: Vec<ReliefInputs> = (0..n).map(|c| relief_inputs(world, rm, c)).collect();
         let (mut area_m2, mut sinks) = (vec![0.0; n], Vec::new());
+        let mut melt_m2 = vec![0.0; n];
         if let Some(h) = world.hydro.as_ref() {
             for c in 0..n {
-                area_m2[c] = world.mesh.area[c] * r2 * runoff_weight(f64::from(h.runoff_mm[c]));
+                area_m2[c] = world.mesh.area[c] * r2 * cell_weight(h, c);
+                melt_m2[c] = world.mesh.area[c] * r2 * melt_weight(h, c);
+                area_m2[c] += melt_m2[c];
             }
             // Kahn order on the flow forest (deterministic: FIFO from index order).
             let mut indeg = vec![0u32; n];
@@ -254,7 +280,7 @@ impl Coarse {
             }
         }
         let erosion: Vec<f32> = relief.iter().map(|r| r.erosion_rate).collect();
-        let trunks = Arc::new(trunks::Trunks::new(world, &area_m2, &erosion));
+        let trunks = Arc::new(trunks::Trunks::new(world, &area_m2, &melt_m2, &erosion));
         Self {
             area_m2,
             relief,
@@ -480,7 +506,8 @@ fn sample_inputs(
                         break;
                     }
                 }
-                wr = runoff_weight(bary(&|c| f64::from(h.runoff_mm[c])));
+                let open = 1.0 - bary(&|c| f64::from(u8::from(h.is_under_ice(c))));
+                wr = open.max(0.0) * runoff_weight(bary(&|c| f64::from(h.runoff_mm[c])));
             }
             let rel = |f: &dyn Fn(&ReliefInputs) -> f32| bary(&|c| f64::from(f(&coarse.relief[c])));
             s.kind.push(kind);
@@ -1539,6 +1566,25 @@ mod tests {
             let s: f64 = patch_weights(&g, &prm, p).iter().map(|w| w.1).sum();
             assert!((s - 1.0).abs() < 1e-9, "sum {s}");
         }
+    }
+
+    #[test]
+    fn ground_under_ice_adds_no_runoff() {
+        let mut world = crate::terrain::noise_world(&WorldConfig {
+            quality: Quality::Draft,
+            ..Default::default()
+        });
+        crate::hydro::simulate(&mut world, &crate::progress::Ctx::silent()).unwrap();
+        let grid = CubeGrid::new(world.radius_km(), 160.0);
+        let rm = ReliefModel::default();
+        let weights = |world: &World| {
+            let coarse = Coarse::new(world, &rm);
+            sample_inputs(world, &coarse, &rm, &grid, None, 0, 0, 0, 32, 32).weight
+        };
+        assert!(weights(&world).iter().all(|&weight| weight >= 0.1));
+        let hydro = world.hydro.as_mut().unwrap();
+        hydro.under_ice = vec![true; hydro.lake.len()];
+        assert!(weights(&world).iter().all(|&weight| weight < 1e-6));
     }
 
     #[test]

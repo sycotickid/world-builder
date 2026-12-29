@@ -220,7 +220,7 @@ pub(super) fn karst(s: &mut Sculpt<'_>, t: &mut Trace) {
         // Towers and cockpits need deep dissolution under a hot, wet climate (fengcong,
         // fenglin); cooler or drier karst stays a pitted plateau.
         let humid_tropics =
-            s.t_ann(c) >= 18.0 && s.hy.as_ref().is_some_and(|h| h.runoff_mm[c] >= 700.0);
+            s.t_ann(c) >= 18.0 && s.hy.as_ref().is_some_and(|h| h.local_runoff_mm(c) >= 700.0);
         let massive = 0.5 + 0.5 * s.noise(c, 181, 1.7) as f32;
         let tower = d >= TOWER_MIN && humid_tropics && massive > 0.62;
         if tower {

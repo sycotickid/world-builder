@@ -90,8 +90,9 @@ pub struct Piece {
     /// a headwater piece).
     pub cell: u32,
     pub donor: u32,
-    /// Runoff-weighted area (m²) that reaches this piece's cell from lakes and from under ice
-    /// (their cells are not trunk nodes, so a trunk leaving them starts here); set on the node's main piece.
+    /// Runoff-weighted area (m²) that reaches this piece's cell from lakes, from under ice
+    /// (their cells are not trunk nodes, so a trunk leaving them starts here) and as
+    /// meltwater; set on the node's main piece.
     pub lake_in: f64,
     /// Downstream piece (`NONE` at a mouth) and the main upstream piece (`NONE` at a head).
     pub down: u32,
@@ -190,8 +191,9 @@ fn slerp_mid(a: Vec3, b: Vec3) -> Vec3 {
 
 impl Trunks {
     /// Builds the trunk network from the world's coarse river tree (`area_m2` is the
-    /// runoff-weighted upstream area per coarse cell, `erosion` the erosion-rate proxy m/Myr).
-    pub fn new(world: &World, area_m2: &[f64], erosion: &[f32]) -> Self {
+    /// runoff-weighted upstream area per coarse cell, `melt_m2` the part of it that enters
+    /// the cell at one point as meltwater, `erosion` the erosion-rate proxy m/Myr).
+    pub fn new(world: &World, area_m2: &[f64], melt_m2: &[f64], erosion: &[f32]) -> Self {
         let Some(hy) = world.hydro.as_ref() else {
             return Self::default();
         };
@@ -296,6 +298,9 @@ impl Trunks {
                     pieces.push(mk(u, quad(start, pts[c], end, tail), node_of[u as usize]));
                 }
             }
+        }
+        for (node, &first) in nodes.iter().zip(&first_piece) {
+            pieces[first as usize].lake_in += melt_m2[node.cell as usize];
         }
         for c in 0..n {
             let d = hy.flow_to[c];

@@ -3,7 +3,7 @@
 
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use worldcore::math::Vec3;
+use worldcore::math::{self, Vec3};
 use worldcore::vector::{self, Polyline, Ring};
 use worldcore::world::World;
 
@@ -183,6 +183,13 @@ pub fn rivers(world: &World, min_order: u8, style: &LineStyle) -> Vec<(u8, Polyl
                 break;
             }
             c = d as usize;
+            if h.is_under_ice(c) {
+                chain.push(math::normalize(math::add(
+                    chain[chain.len() - 1],
+                    mesh.points[c],
+                )));
+                break;
+            }
             if !is_river(c) {
                 chain.push(mesh.points[c]);
                 break;
@@ -237,4 +244,52 @@ pub fn elevation_bands(world: &World, breaks: &[f32]) -> Vec<(f32, f32, Vec<Vec<
         })
         .filter(|(_, _, p)| !p.is_empty())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use worldcore::config::{Quality, WorldConfig};
+    use worldcore::hydro::{Hydrology, NO_FLOW};
+
+    #[test]
+    fn a_river_ends_at_the_edge_of_the_ice() {
+        let mut world = worldcore::terrain::noise_world(&WorldConfig {
+            quality: Quality::Draft,
+            ..Default::default()
+        });
+        let n = world.mesh.len();
+        let land = |c: usize| world.is_land(c);
+        let near = |c: usize| world.mesh.neighbors(c).iter().map(|&j| j as usize);
+        let river = (0..n).find(|&c| land(c) && near(c).all(land)).unwrap();
+        let iced = near(river).next().unwrap();
+        let mut hydro = Hydrology {
+            flow_to: vec![NO_FLOW; n],
+            discharge: vec![0.0; n],
+            order: vec![0; n],
+            lake: vec![0; n],
+            under_ice: vec![false; n],
+            ..Default::default()
+        };
+        hydro.order[river] = 2;
+        (hydro.discharge[river], hydro.discharge[iced]) = (500.0, 600.0);
+        let length = |world: &World| {
+            let style = LineStyle {
+                simplify_deg: 0.0,
+                smooth: 0,
+            };
+            let lines = rivers(world, 1, &style);
+            assert_eq!(lines.len(), 1);
+            let points = &lines[0].1.points;
+            let ends = [0, points.len() - 1].map(|k| {
+                let [lat, lon] = points[k];
+                math::from_lat_lon(lat, lon)
+            });
+            math::angle(ends[0], ends[1])
+        };
+        world.hydro = Some(hydro);
+        let whole = length(&world);
+        world.hydro.as_mut().unwrap().under_ice[iced] = true;
+        assert!((length(&world) - 0.5 * whole).abs() < 1e-3 * whole);
+    }
 }

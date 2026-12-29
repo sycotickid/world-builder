@@ -553,7 +553,7 @@ impl Env {
 }
 
 /// Drainage from `world.hydro`, or a priority-flood fallback driven by (P − ½PET) runoff.
-fn build_water(world: &World, precip: &[f32], temp: &[f32]) -> Water {
+pub(super) fn build_water(world: &World, precip: &[f32], temp: &[f32]) -> Water {
     let mesh = &*world.mesh;
     let n = mesh.len();
     let thr = world.config.hydrology.river_threshold_m3s as f32;
@@ -570,6 +570,7 @@ fn build_water(world: &World, precip: &[f32], temp: &[f32]) -> Water {
                 .map(|c| {
                     world.is_land(c)
                         && !lake[c]
+                        && !h.is_under_ice(c)
                         && (h.order.get(c).is_some_and(|&o| o > 0) || h.discharge[c] >= thr)
                 })
                 .collect();

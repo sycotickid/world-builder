@@ -56,6 +56,64 @@ fn deterministic() {
     assert_eq!(h1.order, h2.order);
 }
 
+/// Towers need a wet climate: meltwater that arrives from an ice sheet is not enough.
+#[test]
+fn meltwater_raises_no_karst_towers() {
+    let mut w = base().clone();
+    let n = w.mesh.len();
+    let geology = w.geology.as_mut().unwrap();
+    geology
+        .lith_top
+        .fill(crate::tectonics::strata::Lith::Carbonate as u8);
+    geology.karst_myr.fill(10.0);
+    w.epoch.as_mut().unwrap().t_ann.fill(25.0);
+    let hydro = w.hydro.as_mut().unwrap();
+    hydro.runoff_mm.fill(1000.0);
+    let towers = |melt_mm: f32| {
+        let mut hydro = w.hydro.clone().unwrap();
+        hydro.melt_mm = vec![melt_mm; n];
+        let mut s = Sculpt::new(&w, w.elevation.clone(), Some(hydro));
+        let mut t = Trace::new(n);
+        layered::karst(&mut s, &mut t);
+        t.tower.iter().filter(|&&tower| tower).count()
+    };
+    assert!(towers(0.0) > 0);
+    assert_eq!(towers(400.0), 0);
+}
+
+/// A river under the ice follows its pressure, but it cannot come out above where it went in.
+#[test]
+fn water_that_leaves_the_ice_above_its_entry_is_invalid() {
+    let mut w = base().clone();
+    let n = w.mesh.len();
+    let hy = w.hydro.as_mut().unwrap();
+    let mut donors = vec![0; n];
+    for &to in hy.flow_to.iter().filter(|&&to| to != NO_FLOW) {
+        donors[to as usize] += 1;
+    }
+    let dry = |c: usize| w.elevation[c] >= 0.0 && hy.lake[c] == 0;
+    let near_lake = |c: usize| w.mesh.neighbors(c).iter().any(|&j| !dry(j as usize));
+    let onward = |c: usize| {
+        let next = hy.flow_to[c];
+        (next != NO_FLOW && dry(next as usize) && donors[next as usize] == 1)
+            .then_some(next as usize)
+    };
+    let way = |spring: usize| {
+        let entry = onward(spring)?;
+        let bed = onward(entry)?;
+        let exit = onward(bed)?;
+        (dry(spring) && donors[spring] == 0 && !near_lake(exit))
+            .then_some([spring, entry, bed, exit])
+    };
+    let [spring, entry, bed, exit] = (0..n).find_map(way).unwrap();
+    hy.under_ice = (0..n).map(|c| c == entry || c == bed).collect();
+    w.elevation[bed] = w.elevation[spring] + 500.0;
+    validate_hydro(&w).unwrap();
+    w.elevation[exit] = w.elevation[spring] + 100.0;
+    let error = validate_hydro(&w).unwrap_err();
+    assert!(error.contains(&format!("from {bed} to {exit}")), "{error}");
+}
+
 /// Only a planet without an ocean may have a sink that holds no lake.
 #[test]
 fn a_dry_sink_without_a_lake_is_invalid_beside_an_ocean() {

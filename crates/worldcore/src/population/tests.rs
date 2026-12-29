@@ -448,6 +448,26 @@ fn synthetic_fixtures_are_used() {
 }
 
 #[test]
+fn water_under_ice_is_no_river() {
+    let mut w = world(PopulationDetail::Low, "under-ice");
+    let n = w.mesh.len();
+    let land: Vec<usize> = (0..n).filter(|&c| w.is_land(c)).collect();
+    let (open, iced) = (land[0], land[1]);
+    let mut hydro = Hydrology {
+        flow_to: vec![NO_FLOW; n],
+        discharge: vec![0.0; n],
+        under_ice: vec![false; n],
+        ..Default::default()
+    };
+    hydro.discharge[open] = 1e4;
+    hydro.discharge[iced] = 1e4;
+    hydro.under_ice[iced] = true;
+    w.hydro = Some(hydro);
+    let river = capacity::build_water(&w, &[], &[]).river;
+    assert!(river[open] && !river[iced]);
+}
+
+#[test]
 fn quantize_round_trip() {
     for d in [0.002f32, 0.1, 1.0, 37.0, 900.0, 30_000.0] {
         let r = dequantize(quantize(d));

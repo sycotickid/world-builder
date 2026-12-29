@@ -6,7 +6,7 @@
 //! detail patches and stitches it to the coarse network:
 //!
 //! - **Where detail relief is shown in full** (the "detail zone": the detail-erosion gate
-//!   [`crate::render::detail_gate`] at least ½, land, not lake) rivers are the
+//!   [`crate::render::detail_gate`] at least ½, land, neither lake nor ice) rivers are the
 //!   cells of the level's global cube grid whose blended drainage area is at least a zoom-
 //!   scaled threshold. Each channel cell flows to the neighbour with the largest drainage area
 //!   above its own (area grows strictly downstream, so this never cycles and follows the
@@ -298,7 +298,7 @@ fn in_zone(world: &World, p: Vec3, hint: &mut Option<u32>) -> bool {
     let (t, w, c) = world.mesh.locate(world.coast_warp(p), *hint);
     *hint = Some(c);
     if let Some(h) = world.hydro.as_ref()
-        && h.lake.get(c as usize).is_some_and(|&l| l != 0)
+        && (h.lake.get(c as usize).is_some_and(|&l| l != 0) || h.is_under_ice(c as usize))
     {
         return false;
     }
@@ -1032,6 +1032,58 @@ mod tests {
                 "line end {p:?} not continued in the next tile"
             );
         }
+    }
+
+    /// Channels stop where the ice begins and start again behind it.
+    #[test]
+    fn no_channel_is_drawn_on_ice() {
+        use crate::config::{Quality, WorldConfig};
+        use crate::detail::{Cascade, CascadeCache, ensure_cascade};
+        let mut world = crate::terrain::noise_world(&WorldConfig {
+            seed: "detail".into(),
+            quality: Quality::Draft,
+            ..Default::default()
+        });
+        crate::hydro::simulate(&mut world, &crate::progress::Ctx::silent()).unwrap();
+        let mut cascade = Cascade::with_top(40.0, 160.0);
+        for (k, l) in cascade.levels.iter_mut().enumerate() {
+            (l.patch, l.margin, l.blend) = if k == 0 { (24, 8, 6) } else { (32, 10, 8) };
+            l.solver.iterations = 8;
+        }
+        let prm = *cascade.finest();
+        let start = [math::from_lat_lon(25.0, 39.0)];
+        let near = 0.3 * world.mesh.spacing;
+        let drawn = |world: &World| -> Vec<usize> {
+            let coarse = CoarseRivers::new(world);
+            let mut cache = CascadeCache::default();
+            ensure_cascade(world, &cascade, 1, &start, &mut cache);
+            loop {
+                let detail = Some((&prm, &cache.sets[1], 2e3));
+                let (features, missing) = tile_rivers(world, detail, &coarse, 5, 19, 13);
+                if missing.is_empty() {
+                    let channels = features.iter().filter(|f| f.detail);
+                    let vertices = channels.flat_map(|f| f.lonlat.iter());
+                    break vertices
+                        .map(|p| world.coast_warp(math::from_lat_lon(p[1], p[0])))
+                        .map(|p| (p, world.mesh.nearest(p, None) as usize))
+                        .filter(|&(p, c)| math::angle(p, world.mesh.points[c]) < near)
+                        .map(|(_, c)| c)
+                        .collect();
+                }
+                let points: Vec<Vec3> = missing.values().copied().collect();
+                ensure_cascade(world, &cascade, 1, &points, &mut cache);
+            }
+        };
+        let open = drawn(&world);
+        let hydro = world.hydro.as_mut().unwrap();
+        let river = open
+            .iter()
+            .copied()
+            .max_by(|&a, &b| hydro.discharge[a].total_cmp(&hydro.discharge[b]))
+            .unwrap();
+        hydro.under_ice = (0..hydro.lake.len()).map(|c| c == river).collect();
+        let frozen = drawn(&world);
+        assert!(!frozen.is_empty() && !frozen.contains(&river));
     }
 
     #[test]

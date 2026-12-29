@@ -193,6 +193,33 @@ fn uses_hydrology_fixture() {
 }
 
 #[test]
+fn water_under_ice_is_no_former_river() {
+    let mut w = draft_world();
+    let n = w.mesh.len();
+    let land: Vec<usize> = (0..n).filter(|&c| w.is_land(c)).collect();
+    let (river, dry, iced) = (land[0], land[1], land[2]);
+    let mut hydro = Hydrology {
+        flow_to: vec![0; n],
+        discharge: vec![0.0; n],
+        order: vec![0; n],
+        lake: vec![0; n],
+        under_ice: vec![false; n],
+        ..Default::default()
+    };
+    hydro.order[river] = 1;
+    for c in [river, dry, iced] {
+        hydro.discharge[c] = 1000.0;
+    }
+    hydro.under_ice[iced] = true;
+    w.hydro = Some(hydro);
+    let mut flags = vec![0; n];
+    let once_green = vec![(0.0, 0.0, 1.0); n];
+    mark_pluvial_features(&w, &vec![0.0; n], &once_green, &mut flags);
+    let former = |c: usize| flags[c] & paleo::PALEO_RIVER != 0;
+    assert!(former(dry) && !former(iced));
+}
+
+#[test]
 fn deterministic() {
     let w = draft_world();
     let a = simulate(&w, &Ctx::silent()).unwrap();

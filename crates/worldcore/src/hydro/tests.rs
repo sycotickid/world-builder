@@ -1427,6 +1427,28 @@ fn finished_worlds_have_no_running_water_on_their_ice() {
     for (wet, dry) in coarse.relief.iter().zip(&dry.relief) {
         assert_eq!(wet.sigma28, dry.sigma28);
     }
+    let m2 = |c: usize| w.mesh.area[c] * (w.radius_km() * 1000.0).powi(2);
+    let mut concentrated = 0;
+    for piece in &coarse.trunks.pieces {
+        let c = piece.cell as usize;
+        let first = piece.donor == crate::detail::trunks::NONE;
+        let beyond = m2(c) * (f64::from(hy.melt_mm[c]) / 400.0 - 6.0);
+        if first && beyond > 0.0 {
+            assert!(piece.lake_in >= beyond, "cell {c}");
+            concentrated += 1;
+        }
+    }
+    assert!(concentrated > 0);
+    let mut entering = vec![0.0; n];
+    for c in (0..n).filter(|&c| hy.flow_to[c] != NO_FLOW) {
+        entering[hy.flow_to[c] as usize] += coarse.area_m2[c];
+    }
+    for c in 0..n {
+        let own = coarse.area_m2[c] - entering[c];
+        let melt = m2(c) * f64::from(hy.melt_mm[c]) / 400.0;
+        assert!(own >= melt - 1.0, "cell {c}: {own} of {melt} m²");
+        assert!(!hy.is_under_ice(c) || own.abs() < 1.0, "cell {c}: {own} m²");
+    }
 }
 
 /// Cold worlds with large ice sheets: no lake or river lies on the ice, lakes stand in front

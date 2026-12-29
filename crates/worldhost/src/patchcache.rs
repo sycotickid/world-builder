@@ -48,7 +48,11 @@ pub fn world_key(world: &World, probe_prm: &DetailParams) -> u64 {
     f.bytes(&(world.mesh.len() as u64).to_le_bytes());
     f.f32s(&world.elevation);
     if let Some(h) = world.hydro.as_ref() {
-        f.f32s(&h.runoff_mm).u32s(&h.lake).f32s(&h.lake_level);
+        f.f32s(&h.runoff_mm)
+            .f32s(&h.melt_mm)
+            .u32s(&h.lake)
+            .f32s(&h.lake_level)
+            .bytes(&h.under_ice.iter().map(|&b| u8::from(b)).collect::<Vec<_>>());
     }
     if let Some(g) = world.geology.as_ref() {
         f.f32s(&g.erodibility)
