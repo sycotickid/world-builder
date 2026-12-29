@@ -145,7 +145,8 @@ use.
     in summer and sat far above the Budyko curve (ET/P 0.91 where Fu gives 0.40–0.82 at
     φ = 0.93). The harness now runs the hydrology water balance (no erosion) and reports
     the land runoff ratio: 0.42 (296 mm/yr), against ≈ 0.35–0.40 observed (Dai & Trenberth
-    2002). It includes the ice sheets, where all precipitation runs off. Thornthwaite also
+    2002). Since engine 0.16.24-ice1 the ice that calves into the sea is no longer runoff,
+    which gives 0.39 (273 mm/yr). Thornthwaite also
     underestimates PET in hot, dry climates. A Priestley–Taylor PET from the EBM's net
     radiation is the natural next step.
 
