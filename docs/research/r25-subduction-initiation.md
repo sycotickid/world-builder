@@ -317,7 +317,9 @@ Müller et al. 2016), put on the model's mesh and measured with the same code:
 | Trench length (1000 km) | 77 (66–85); 63 by PB2002 | 63 |
 
 New trenches: 70 Cenozoic sites with about 70,000 km of trench, about one start per Myr (Lallemand & Arcay 2021,
-*Earth-Sci. Rev.*, [doi:10.1016/j.earscirev.2021.103779](https://doi.org/10.1016/j.earscirev.2021.103779)). That is about 1,060 km per Myr.
+*Earth-Sci. Rev.*, [doi:10.1016/j.earscirev.2021.103779](https://doi.org/10.1016/j.earscirev.2021.103779)). That is about 1,060 km per Myr. It includes trenches
+that replaced another one: by a 2019 conference abstract of the same authors (EGU2019-3378, about thirty cases), about half began on transform faults,
+fracture zones or strike-slip faults and most others by a flip or jump of subduction. **Unchecked:** only a search summary was read, and it gives no lengths.
 The same authors find that the sinking plate is as often the younger as the older one. Only search summaries were read; the paper
 was blocked by the network.
 
@@ -349,12 +351,14 @@ and +1.3 ± 1.1). Rifting still allows one breakup per step; whether that explai
 Nothing found gives a rate per length of old floor, so it is calibrated, on ember1–32. One constant was tried first, `INITIATION_RATE`, at 1, 2, 4
 and 8 times its value (16 seeds):
 
-| Rate | Oldest floor against R28 (Myr) | Speed against 0.16.19 | New trench (km/Myr; Earth ≈ 1,060) |
-|---|---|---|---|
-| ×1 | +23 | 1.17 | 683 |
-| ×2 | +8 | 1.20 | 799 |
-| ×4 | −12 | 1.23 | 896 |
-| ×8 | −25 | 1.26 | 1044 |
+| Rate | Oldest floor against R28 (Myr) | Speed against 0.16.19 | New trench (km/Myr) | Trench that turned (km/Myr) |
+|---|---|---|---|---|
+| ×1 | +23 | 1.17 | 524 | 158 |
+| ×2 | +8 | 1.20 | 586 | 214 |
+| ×4 | −12 | 1.23 | 642 | 254 |
+| ×8 | −25 | 1.26 | 729 | 315 |
+
+R28 has 386 and 72 on the same seeds. The rate was chosen by the oldest floor and the speed, not by these lengths: it is tuned, without a source.
 
 None kept both the oldest floor (at most +5 Myr) and the speed (at most 1.20). The fallback written down before the runs did: at ×4, a
 plate splits only where at least 0.4 % of the globe of floor older than 150 Myr would sink (`MIN_OLD_FLOOR_AREA`, `OLD_FLOOR_MYR`).
@@ -390,7 +394,9 @@ modeling choice without a source. It leaves 2.9 %. Maps of one world (onyx1, 120
 | Plates of 0.5–5 % | 11.9 | 12.3 | +0.3 ± 0.3 | 8 (1–15) |
 | Volcanic arcs (% of globe) | 0.51 | 0.70 | +0.18 ± 0.01 | |
 | Land above 2 km (% of land) | 9.4 | 7.7 | −1.7 ± 0.2 | 10.7 |
-| New trench (km/Myr) | 483 | 838 | | ≈ 1,060 |
+| New trench (km/Myr) | 403 | 572 | +169 ± 9 | |
+| Trench that turned (km/Myr) | 80 | 266 | +186 ± 6 | |
+| Both together (km/Myr) | 483 | 838 | +355 ± 12 | ≈ 1,060 |
 | Starts / reversals per Gyr | 58 / 25 | 179 / 119 | | ≈ 1,000 sites, many short |
 
 `seafloor_age` gives 220.6 Myr (232.8 before; limit 245) and a mean of 62.7. `continent_shape` passes with 1.46 gatherings per Gyr. No limit changed.
@@ -439,6 +445,15 @@ seeds never used before (quartzite1–24 at 400 Myr, 1–12 at 2 Gyr), engine 0.
 
 The land itself changes: less high ground at both ages, and more separate landmasses at 2 Gyr.
 
+**After the review of PR #42** a trench that takes over another one in a merge of plates keeps the later time at which either turned, so the 10 Myr
+without turning back survive the merge. The tables here are from before that. On 16 other worlds (gabbro1–16, 2 Gyr) nine histories stay the same bit for bit, and no average moves by
+more than two standard errors: oldest floor +1.0 ± 1.1 Myr, core share +0.001 ± 0.002, land +0.1 ± 0.1 points of the globe, finished land above 2 km
+−0.6 ± 0.6 points of land, new gatherings 1.22 → 1.31 per Gyr (+0.09 ± 0.05; limit 1.6). The default worlds in the golden test are unchanged.
+
+**Trench lengths** are the longest active trench within 10 Myr of its start. "New" are starts that split a plate, starts on a boundary without a
+trench and trenches that appear where plates begin to converge. "Turned" are starts that reverse a running trench. An earlier version of this note
+called the sum "new trench"; about a third of it is turned trench.
+
 **Relief gate** (terraforge, kepler, alpha, beta, quartzite1–4, 400 Myr): coast 0–100 km 214 → 205 m on average, with one world of eight inside the
 250–350 m band before and one now; land above 2 km 7.8 → 7.9 %. The coast was too low before this change.
 
@@ -466,15 +481,20 @@ Fresh worlds quartzite1–8, 2 Gyr, after 400 Myr, logged when the start is deci
   115 in the final version. The first step fits the fault: old floor on the overriding plate used to be eaten by the wrong trench and now stays until it founders.
 - **Physical basis:** sinking of old, dense floor at a weak boundary is a proposed cause of subduction (Stern 2004). On Earth, reversals are usually explained differently, by an arc, plateau or
   continent that jams the trench. That is beside only 7 % of the reversals here.
+- **Two lengths.** "Length turned" above counts all ocean floor along the turned boundary (543 km/Myr on these worlds), including stretches that slide
+  or open. The active trench on it is 254 km/Myr, the measure of §8.6; the two cannot be subtracted from each other.
 - **One site turns the whole boundary.** In 16 % of reversals (9 % before) the plate that now sinks is on average the younger one along the boundary.
 - **Earth:** no count or rate of Cenozoic reversals was found. The subduction initiation database names at least four in its search summary (Aleutian, New Hebrides–New Britain, Philippine,
   Tonga–Kermadec) and calls itself incomplete. The sources themselves were blocked by the network.
 
 ### 8.8 Open
-- **One existing test fails**, `a_warm_planet_without_an_ocean_has_many_small_lakes`. It meets a fault that is older than this change: an open lake drains to its outlet across
-  a dry cell exactly at its level, which `validate_hydro` allows only between two parts of a lake. At 1600 W/m² without an ocean it hits 3 of 30 worlds here and 1 of 24 on engine 0.16.21. A
-  separate change fixes it.
+- **Small lakes on a warm planet without an ocean:** `a_warm_planet_without_an_ocean_has_many_small_lakes` met an older fault in lake outlets. Engine 0.16.22 fixes it (PR #41).
 - **Reversals** need the jam as their trigger (§8.7).
+- **Floor that comes back.** After a reversal, floor that lay hidden beneath the other plate can surface again, because the crust is looked up in the
+  state of the last resample. The review of PR #42 measured 3.0 % of the globe per Gyr on pairs that had just turned (0.4 before), while all floor that
+  comes back fell from 54 to 25 %. Making the current crust the new reference when a trench turns is planned after the next change.
+- **Overlaps of three or more plates** are settled pair by pair, so where three trenches run in a circle the result can depend on the plates' numbers
+  (about 0.06 % by the review's count).
 - **High ground** fell again (−1.7 points of land). Both plates used to be eaten and shortened. Planned next: shortening that follows the
   trench's own rate, continents that jam a trench and then flip it, and arcs without the double fade below 5 cm/yr.
 - **Coasts** still have twice Earth's share of trenches. The jam should take about half of the rest of the gap.

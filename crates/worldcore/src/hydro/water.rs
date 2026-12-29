@@ -20,6 +20,7 @@ const ARID_EVAP_BOOST: f64 = 0.6;
 /// Antarctica's margins, a few mm on its cold plateau.
 const SUBLIMATION_MM: f64 = 10.0;
 
+#[derive(Clone)]
 pub(super) struct Water {
     /// Annual runoff (mm/yr).
     pub runoff_mm: Vec<f32>,
