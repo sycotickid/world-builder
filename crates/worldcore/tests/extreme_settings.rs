@@ -126,9 +126,11 @@ fn without_ocean(
 /// All water is ice, which neither runs nor fills lakes, on young and on worn land.
 #[test]
 fn a_frozen_planet_without_an_ocean_is_not_flooded() {
-    let default = WorldConfig::default().planet.solar_constant;
+    let dim = 0.8 * WorldConfig::default().planet.solar_constant;
     for myr in [MYR, 200.0] {
-        let world = without_ocean(0.0, myr, default, 1.0);
+        let world = without_ocean(0.0, myr, dim, 1.0);
+        let mean = world.climate.as_ref().unwrap().global_mean_c;
+        assert!(mean < -20.0, "{mean} °C is not frozen");
         let share = lake_share_without_ocean("frozen", &world);
         assert!(share < 0.01, "{share} under lakes after {myr} Myr");
     }

@@ -236,6 +236,211 @@ fn co2_quadrupling_warms() {
     assert!((4.0..=9.0).contains(&dq), "quick ΔT {dq}");
 }
 
+/// Land 1.5 km higher above the same sea: the ground's mean temperature hardly changes,
+/// because the air stands on it.
+#[test]
+fn raised_continents_stay_about_as_warm() {
+    let (w, base) = earth();
+    let raised: Vec<f32> = w
+        .elevation
+        .iter()
+        .map(|&z| if z >= 0.0 { z + 1500.0 } else { z })
+        .collect();
+    let quick = |z: &[f32]| quick_annual(&draft(), &w.mesh, z, 280.0).global_mean_c;
+    let high = World::new(draft(), w.mesh.clone(), raised.clone());
+    let full = simulate(&high, &Ctx::silent()).unwrap().global_mean_c;
+    let (quick_low, quick_high) = (quick(&w.elevation), quick(&raised));
+    eprintln!(
+        "raised by 1.5 km: full {:.2} -> {full:.2}, quick {quick_low:.2} -> {quick_high:.2}",
+        base.global_mean_c
+    );
+    assert!((full - base.global_mean_c).abs() < 3.0, "full {full}");
+    assert!((quick_high - quick_low).abs() < 3.0, "quick {quick_high}");
+    assert!((quick_high - full).abs() < 3.0);
+}
+
+/// The noise world with this share of its relief and no sea, its lowest ground at 0 m.
+fn without_sea(relief: f32) -> World {
+    let w = &earth().0;
+    let lowest = w.elevation.iter().copied().fold(f32::MAX, f32::min);
+    // Whole meters, so that raising the ground does not round them.
+    let ground = w.elevation.iter().map(|&z| ((z - lowest) * relief).round());
+    World::new(draft(), w.mesh.clone(), ground.collect())
+}
+
+/// Without a sea, heights only count from an arbitrary zero: every rule with a height in it
+/// must count from the ground itself. The solver stops within 0.003 K.
+#[test]
+fn a_planet_without_a_sea_is_the_same_at_any_height() {
+    let low = without_sea(0.2);
+    let climate = |w: &World| simulate(w, &Ctx::silent()).unwrap();
+    let quick = |w: &World| quick_annual(&w.config, &w.mesh, &w.elevation, 280.0).global_mean_c;
+    let rain = |w: &World, c: &Climate| {
+        band_mean(
+            w,
+            0.0,
+            90.1,
+            |_| true,
+            |i| c.precip[i].iter().map(|&p| f64::from(p)).sum(),
+        )
+    };
+    let base = climate(&low);
+    for raise in [1500.0, 3000.0] {
+        let ground = low.elevation.iter().map(|z| z + raise).collect();
+        let high = World::new(draft(), low.mesh.clone(), ground);
+        let raised = climate(&high);
+        let warmer = raised.global_mean_c - base.global_mean_c;
+        let wetter = rain(&high, &raised) - rain(&low, &base);
+        let quick_warmer = quick(&high) - quick(&low);
+        eprintln!("+{raise} m: {warmer:.4} K, {wetter:.3} mm, quick {quick_warmer:.4} K");
+        assert!(warmer.abs() < 0.02, "{warmer} K at +{raise} m");
+        assert!(wetter.abs() < 0.2, "{wetter} mm at +{raise} m");
+        assert!(quick_warmer.abs() < 0.002, "quick {quick_warmer} K");
+    }
+}
+
+/// Where ice sheets settle hangs on a few kelvin of summer warmth, so a height counted from
+/// the wrong zero moves their edge.
+#[test]
+fn ice_sheets_cover_the_same_ground_at_any_height() {
+    let low = without_sea(1.5);
+    let ground = low.elevation.iter().map(|z| z + 1500.0).collect();
+    let high = World::new(draft(), low.mesh.clone(), ground);
+    let climate = |w: &World| simulate(w, &Ctx::silent()).unwrap();
+    let (base, raised) = (climate(&low), climate(&high));
+    let iced = |c: &Climate| c.ice_thickness.iter().filter(|&&h| h > 0.0).count();
+    let cells = low.mesh.len();
+    let warmer = raised.global_mean_c - base.global_mean_c;
+    eprintln!(
+        "ice on {} and {} of {cells} cells, {warmer:.4} K",
+        iced(&base),
+        iced(&raised)
+    );
+    assert!((cells / 20..cells * 19 / 20).contains(&iced(&base)));
+    assert!(iced(&raised).abs_diff(iced(&base)) <= cells / 1000);
+    assert!(warmer.abs() < 0.02, "{warmer} K");
+}
+
+#[test]
+fn only_ground_above_the_air_columns_foot_has_plateau_warming() {
+    let air = Radiative::new(&draft()).standing_at(2000.0);
+    let level = 2000.0 - atmosphere::EARTH_COLUMN_FOOT_M;
+    assert_eq!(plateau_warming(&air, 0.0), 0.0);
+    assert_eq!(plateau_warming(&air, level - 1.0), 0.0);
+    let warming = plateau_warming(&air, level + 1000.0);
+    assert!((warming - 1000.0 * PLATEAU_WARMING).abs() < 1e-9);
+}
+
+#[test]
+fn snow_height_is_where_free_air_is_as_cold_as_the_ground() {
+    let air = Radiative::new(&draft()).standing_at(2000.0);
+    let warming = plateau_warming(&air, 4000.0);
+    assert!(warming > 1.0);
+    let cooler_by = |z: f64| air.lapse_rate * z;
+    let plateau = snow_height(&air, 4000.0, 5000.0);
+    assert!((cooler_by(plateau) - cooler_by(5000.0) + warming).abs() < 1e-9);
+    assert_eq!(snow_height(&air, 4000.0, 1000.0), 1000.0);
+}
+
+#[test]
+fn ground_rises_out_of_the_winter_cold_between_500_and_3500_m_above_earths_sea() {
+    let air = Radiative::new(&draft()).standing_at(2000.0);
+    let share = |earth_height: f64| {
+        above_winter_dome(
+            &air,
+            2000.0 - atmosphere::EARTH_COLUMN_FOOT_M + earth_height,
+        )
+    };
+    assert_eq!(share(499.0), 0.0);
+    assert!(share(501.0) > 0.0);
+    assert!((share(2000.0) - 0.5 * WINTER_DOME_SHARE).abs() < 1e-9);
+    assert!(share(3499.0) < WINTER_DOME_SHARE);
+    assert_eq!(share(3501.0), WINTER_DOME_SHARE);
+}
+
+#[test]
+fn a_cell_has_the_temperature_of_the_tile_that_covers_most_of_it() {
+    let (land, ocean) = ([20.0; 12], [10.0; 12]);
+    assert_eq!(main_tile(0.4, land, ocean), ocean);
+    assert_eq!(main_tile(0.6, land, ocean), land);
+}
+
+#[test]
+fn air_on_higher_ground_starts_with_the_same_radiation() {
+    let air = Radiative::new(&draft());
+    let (low, high) = (air.standing_at(1000.0), air.standing_at(1500.0));
+    let tiles = ebm::Tiles {
+        land: vec![-10.0],
+        ocean: vec![5.0],
+        deep: vec![4.0],
+    };
+    let start = radiating_alike(&tiles, &low, &high);
+    let pairs = [
+        (start.land[0], tiles.land[0]),
+        (start.ocean[0], tiles.ocean[0]),
+        (start.deep[0], tiles.deep[0]),
+    ];
+    for (new, old) in pairs {
+        assert!(new > old);
+        assert!((high.olr(new) - low.olr(old)).abs() < 1e-9);
+    }
+}
+
+/// Ice does not warm the air like bare plateaus: between neighbors on an ice sheet only
+/// height counts.
+#[test]
+fn ice_sheets_on_high_ground_cool_with_height_like_free_air() {
+    let w = without_sea(1.5);
+    let c = simulate(&w, &Ctx::silent()).unwrap();
+    let iced = |i: usize| c.ice_thickness[i] > 0.0;
+    let surface = |i: usize| {
+        f64::from(w.elevation[i]) + icesheet::SURFACE_RISE * f64::from(c.ice_thickness[i])
+    };
+    let (mut covariance, mut variance) = (0.0, 0.0);
+    for i in (0..w.mesh.len()).filter(|&i| iced(i)) {
+        for &j in w.mesh.neighbors(i) {
+            let j = j as usize;
+            if iced(j) {
+                let rise = surface(j) - surface(i);
+                covariance += rise * f64::from(c.annual_temp(j) - c.annual_temp(i));
+                variance += rise * rise;
+            }
+        }
+    }
+    let cooling = -1000.0 * covariance / variance;
+    eprintln!("ice cools by {cooling:.2} K/km");
+    assert!((6.2..6.8).contains(&cooling), "{cooling} K/km");
+}
+
+/// Ice sheets are ground to the air as well: a planet all under ice is as warm as its
+/// energy balance makes it, however thick the ice.
+#[test]
+fn an_ice_planet_keeps_its_energy_balance() {
+    let mut w = without_sea(0.2);
+    w.config.planet.solar_constant = 1100.0;
+    let c = simulate(&w, &Ctx::silent()).unwrap();
+    assert!(c.ice_thickness.iter().all(|&h| h > 0.0));
+    let absorbed = 1100.0 / 4.0 * (1.0 - 0.20 - 0.5 * ebm::ICE_ALBEDO);
+    let expected = (absorbed - atmosphere::OLR_A) / atmosphere::OLR_B;
+    eprintln!("ice planet {:.2}, balance {expected:.2}", c.global_mean_c);
+    assert!((f64::from(c.global_mean_c) - expected).abs() < 4.0);
+}
+
+/// Both worlds need more than 8 years: the ice sheets cool them after the pass has started.
+#[test]
+fn the_second_pass_settles_on_a_small_ocean_and_on_a_frozen_planet() {
+    let earth = &earth().0;
+    let raised = earth.elevation.iter().map(|z| z + 2000.0).collect();
+    let small_ocean = World::new(draft(), earth.mesh.clone(), raised);
+    let mut frozen = without_sea(0.5);
+    frozen.config.planet.solar_constant = 1250.0;
+    for (name, w) in [("small ocean", small_ocean), ("frozen", frozen)] {
+        let years = simulate(&w, &Ctx::silent()).unwrap().second_pass_years;
+        eprintln!("{name}: second pass settled after {years} years");
+        assert!(years < SECOND_PASS_MAX_YEARS, "{name}: {years} years");
+    }
+}
+
 #[test]
 fn quick_annual_matches_and_is_fast() {
     let (w, cl) = earth();

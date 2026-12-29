@@ -723,6 +723,18 @@ fn render(world: &World, dir: &std::path::Path) {
     }
 }
 
+/// The height that counts as zero for the air column is Earth's own.
+#[test]
+fn earth_column_foot() {
+    use worldcore::climate::atmosphere::{EARTH_COLUMN_FOOT_M, Radiative, column_foot};
+    let world = earth_world();
+    let lapse = Radiative::new(&world.config).lapse_rate;
+    let heights: Vec<f64> = world.elevation.iter().map(|&z| f64::from(z)).collect();
+    let foot = column_foot(&heights, &world.mesh.area, lapse);
+    eprintln!("Earth's air column stands at {foot:.2} m");
+    assert!((foot - EARTH_COLUMN_FOOT_M).abs() < 1.0, "{foot}");
+}
+
 #[test]
 #[ignore = "slow Earth validation run; use --ignored --nocapture"]
 fn earth_climate_validation() {
