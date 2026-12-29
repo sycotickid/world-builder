@@ -561,46 +561,59 @@ also showed a fault the criteria did not cover: shortening went on at the same r
 | Highest point in the history (km) | +1.4 ± 0.2 | +0.1 ± 0.2 |
 
 ### 9.4 Verdict
-dolerite1–32, never used before, judged once with the criteria written before the runs. Histories of 2 Gyr; finished worlds at 400 Myr (32) and 2 Gyr (24).
-"0.16.22" is the engine before §8, "0.16.23" the engine after it.
+obsidian1–32, never used before, judged once with the criteria written before the runs. Histories of 2 Gyr; finished worlds at 400 Myr (32) and 2 Gyr (24).
+"0.16.22" is the engine before §8, "0.16.24" the engine after it with the climate of small oceans corrected. Finished worlds are at Standard quality (163,842 cells, about 56 km apart), and "cells above 7 km" counts cells of that mesh. Histories always run on the Draft mesh (40,962 cells, about 112 km apart).
 
-**The table is for commit 9674de7.** Since then the clocks of blocked trenches pass to the plate that remains when two merge, which changes worlds of Earth's size. The same criteria are
-measured again on obsidian1–32.
-
-| Criterion | 0.16.22 | 0.16.23 | Now | Limit | |
+| Finished worlds, 400 Myr / 2 Gyr | 0.16.22 | 0.16.24 | Now | Limit | |
 |---|---|---|---|---|---|
-| Land above 2 km, 400 Myr (% of land) | 7.8 | 6.3 | 11.0 (+3.2 ± 0.7 against 0.16.22) | not below 0.16.22 | met |
-| The same, 2 Gyr | 8.9 | 7.3 | 10.4 (+1.5 ± 0.8) | not below 0.16.22 | met |
-| Land above 3 km, 400 Myr / 2 Gyr (% of land; Earth 4.8) | 2.7 / 3.1 | 2.1 / 2.4 | 5.2 ± 0.3 / 4.8 ± 0.4 | 3.4–6.3 | met |
-| Land above 5 km (% of land; Earth 0.4) | 0.09 / 0.08 | 0.09 / 0.09 | 0.43 ± 0.07 / 0.38 ± 0.05 | ≤ 0.8 | met |
-| Highest cell, mean over worlds (km; Earth 5.6) | 6.1 / 5.8 | 6.0 / 5.9 | 6.78 ± 0.12 / 6.89 ± 0.12 | ≤ 7.0 | met on average; 9 of 32 and 9 of 24 worlds are above |
-| Cells above 7 km per world (Earth 0) | 0.4 / 0 | 0.2 / 0.3 | 3.0 ± 1.9 / 1.0 ± 0.4 | ≤ 5 | met |
-| Coast with a trench (%; Earth 21–32) | 48.5 | 44.0 | 42.0 (−2.0 ± 0.5 against 0.16.23) | not above 0.16.23 | met |
-| Compactness of plate outlines | 0.220 | 0.260 | 0.259 (−0.001 ± 0.002) | not below 0.16.23 | met |
-| New gatherings per Gyr | 1.55 | 1.39 | 1.25 ± 0.10 | 0.8–1.6 | met |
-| Worlds that gather again | 31 of 32 | 31 of 32 | 32 of 32 | ≥ half | met |
-| Time gathered (%) | 18.3 | 14.7 | 16.8 | 10–50 | met |
-| Median plate speed against 0.16.19 | 1.151 | 1.165 | 1.155 ± 0.012 | ≤ 1.20 | met |
-| 99th percentile of floor age (Myr) | 222.1 | 220.7 | 220.6 (−1.5 ± 1.7) | ≤ +5 | met |
-| Clustering of continents | 0.595 | 0.597 | 0.591 (−0.004 ± 0.007) | ≥ −0.03 | met |
-| Core share | 0.803 | 0.802 | 0.789 (−0.014 ± 0.002) | ≥ −0.02 | met |
-| Land (% of globe) | 26.0 | 25.9 | 25.7 (−0.3 ± 0.1) | ± 1.0 | met |
-| Highest plate count | 34 | 35 | 35 | < 40 | met |
-| Landmasses, 400 Myr (Earth 41.3) | 27.4 | 30.1 | 30.7 (+0.6 ± 2.5 against 0.16.23) | not above 0.16.23 | met |
-| **Landmasses, 2 Gyr (Earth 40.8)** | 27.6 | 28.9 | **34.5 (+5.5 ± 2.4)** | not above 0.16.23 | **missed** |
-| Scorecard aggregate, 400 Myr / 2 Gyr | 0.878 / 0.892 | 0.876 / 0.866 | 0.897 / 0.918 (+0.019 ± 0.010 / +0.026 ± 0.012) | not below 0.16.22 | met |
+| Land above 2 km (% of land; Earth 10.4) | 7.9 / 8.1 | 6.8 / 7.6 | 10.6 ± 0.5 / 10.3 ± 0.8 (+2.7 ± 0.6 / +2.2 ± 0.7 against 0.16.22) | not below 0.16.22 | met |
+| Land above 3 km (% of land; Earth 4.8) | 3.0 / 2.7 | 2.3 / 2.6 | 5.0 ± 0.3 / 4.7 ± 0.4 | 3.4–6.3 | met |
+| Land above 5 km (% of land; Earth 0.4) | 0.10 / 0.08 | 0.08 / 0.09 | 0.47 ± 0.06 / 0.42 ± 0.10 | ≤ 0.8 | met |
+| **Highest cell, average (km; Earth 5.6)** | 6.1 / 5.9 | 6.1 / 6.0 | **7.01 ± 0.15** / 6.88 ± 0.15 | ≤ 7.0 | **missed at 400 Myr** |
+| Cells above 7 km per world (Earth 0) | 0.2 / 0.2 | 0.3 / 0.4 | 4.0 ± 1.5 / 2.8 ± 1.5 | ≤ 5 | met |
+| **Landmasses (Earth 41.3)** | 29.7 / 30.8 | 27.8 / 26.8 | 30.8 / **33.8** (+3.0 ± 2.3 / **+7.0 ± 1.9** against 0.16.24) | not above 0.16.24 | **missed at 2 Gyr** |
+| Scorecard | 0.899 / 0.889 | 0.883 / 0.883 | 0.906 / 0.899 (+0.007 ± 0.011 / +0.010 ± 0.014 against 0.16.22) | not below 0.16.22 | met |
+
+| Histories, average after 400 Myr | 0.16.22 | 0.16.24 | Now | Limit | |
+|---|---|---|---|---|---|
+| Coast with a trench (%; Earth 21–32) | 47.8 | 44.6 | 41.2 (−3.4 ± 0.5) | not above 0.16.24 | met |
+| Compactness of plate outlines (Earth 0.33) | 0.220 | 0.260 | 0.258 (−0.002 ± 0.002) | not below 0.16.24 | met |
+| New gatherings of continents per Gyr | 1.38 | 1.16 | 1.48 ± 0.12 | 0.8–1.6 | met, but see below |
+| Worlds whose continents gather again | 31 of 32 | 31 of 32 | 31 of 32 | ≥ half | met |
+| Time gathered (%) | 18.0 | 13.8 | 17.9 | 10–50 | met |
+| Median plate speed, relative to 0.16.19 | 1.176 | 1.182 | 1.171 ± 0.012 | ≤ 1.20 | met |
+| 99th percentile of floor age (Myr) | 222.2 | 220.9 | 220.2 (−2.0 ± 1.8) | ≤ +5 | met |
+| Clustering of continents | 0.592 | 0.592 | 0.590 (−0.002 ± 0.008) | ≥ −0.03 | met |
+| Core share of continents | 0.799 | 0.800 | 0.789 (−0.010 ± 0.002) | ≥ −0.02 | met |
+| Land (% of globe) | 26.1 | 26.1 | 25.7 (−0.4 ± 0.1) | ± 1.0 | met |
+| Highest plate count | 36 | 33 | 35 | < 40 | met |
 
 "Not above" and "not below" allow 2 standard errors; Earth is measured on the same meshes. Desert, rain, mean temperature and continental climates do not differ from
-0.16.22 by more than 2 standard errors at either age.
+0.16.22 by more than 2 standard errors at either age. The criterion that existing tests pass with unchanged limits is not met either (§9.6, §9.9).
 
-**Landmasses.** The increase is systematic: averaged over the frames of whole histories on 12 other seeds (tern1–12) the count goes from 72.0 to 85.1 (+13.1 ± 2.8). Its main cause is
-stretching behind trenches (§9.7). Most of the extra ones at 2 Gyr are islands of 10,000–30,000 km² (20.2 → 24.2). The number of landmasses above 1 million km² (4.2 → 5.0, +0.8 ± 0.6) and the area of the
-largest (−10 ± 9 million km²) do not change clearly. On the marble seeds the limit was missed at 400 Myr and met at 2 Gyr, here it is the other way round. Both times
-the count stays below Earth's. On marble 63 % of the extra ones were small and near a trench or on arc or orogen crust, short of the two thirds set beforehand for calling
-them islands along margins.
+**Gatherings depend on how they are counted.** The recorded definition counts all new gatherings and divides by the whole 2 Gyr: 1.48 ± 0.12. Counted only from 400 Myr on, the rate is 1.66 ± 0.14, which would be above the limit of 1.6 (0.16.22: 1.58, 0.16.24: 1.33).
+
+**Highest cell.** Pooled over the dolerite and obsidian seeds the highest cell averages 6.90 ± 0.10 km at 400 Myr (64 worlds) and 6.89 ± 0.10 km at 2 Gyr (48). More than a third of these worlds have a cell above 7 km (24 of 64 and 19 of 48). So the average sits at the limit, not clearly below it. On obsidian alone it is 15 of 32 and 10 of 24 worlds; the highest of all is 9.3 km. The probable cause is the height at which the engine lets thick crust stand: 64 km of crust stands at about 6.5 km, while Tibet, with about 70 km, stands at about 5 km. **This is not proven yet.**
+
+**An earlier commit (9674de7) was judged on dolerite1–32.** On Earth-sized worlds it differs in that merging plates did not yet carry the clocks of blocked trenches, and in the climate of 0.16.24. All criteria on worlds were met except landmasses
+at 2 Gyr (28.9 → 34.5); the highest cell was 6.78 ± 0.12 / 6.89 ± 0.12 km and new gatherings 1.25 ± 0.10 per Gyr (1.45 counted from 400 Myr on).
+
+**Landmasses.** The increase is systematic at 2 Gyr:
+
+| Seeds, change against the previous engine | Engine | 400 Myr | 2 Gyr |
+|---|---|---|---|
+| marble | first version, before plateaus stopped thickening at 65 km; against 0.16.23 before release | +4.3 ± 2.0 (24 worlds) | −1.8 ± 2.4 (16) |
+| dolerite | 9674de7, before merging plates kept their blocked trenches; against 0.16.23 | +0.6 ± 2.5 (32) | +5.5 ± 2.4 (24) |
+| obsidian | this version; against 0.16.24 | +3.0 ± 2.3 (32) | +7.0 ± 1.9 (24) |
+| **All three** | | **+2.5 ± 1.3 (88)** | **+4.3 ± 1.4 (64)** |
+| dolerite and obsidian | | +1.8 ± 1.7 (64) | +6.3 ± 1.5 (48) |
+
+A review counted land on the coarser history mesh (Draft), single cells included, averaged over whole histories of 12 other seeds: 72.0 → 85.1 per frame (+13.1 ± 2.8). Its main cause is stretching behind trenches (§9.7). On obsidian about two thirds of the extra ones at 2 Gyr are
+islands of 10,000–30,000 km² (+4.5 ± 1.3). The number of landmasses above 1 million km² (+0.1 ± 0.5) and the area of the largest (+4 ± 9 million km²) do not change clearly. The count stays below
+Earth's. On marble 63 % of the extra ones at 400 Myr were small and near a trench or on arc or orogen crust, short of the two thirds set beforehand for calling them islands along margins.
 
 ### 9.5 Step length
-The unit tests show that the new shortening rule alone gives the same plateau at 1 and 5 Myr steps, within 1 %. Whole worlds were compared after the verdict, on
+The unit tests show that the new shortening rule alone gives the same plateau at 1 and 5 Myr steps, within 1 %. Whole worlds were compared at commit 9674de7 (§9.4), on
 dolerite1–8 over 2 Gyr:
 
 | | 0.16.23 at 2 / 5 / 10 Myr | Now at 2 / 5 / 10 Myr | Change of now from 2 to 10 Myr, less that of 0.16.23 |
@@ -663,23 +676,23 @@ old stretching rate 74.0. About three quarters of the increase comes from stretc
 The belt that shortens was counted in cells. On a small planet, plates move as many centimeters per year as on Earth, but the belt was narrower. It is now 280 to 840 km from the trench everywhere. Histories always run on
 the same mesh, whatever the quality of the finished world, so mesh quality never mattered. Worlds of Earth's radius are bit-identical with the belt in cells or in kilometers.
 
-This was not the reason for the high peaks. Finished worlds, 400 Myr, tern3–6, Draft:
+This was not the reason for the high peaks. Finished worlds at Draft quality (40,962 cells), 400 Myr, tern3–6 (tern1–12 at radius 1):
 
 | Radius (Earth = 1) | 0.3 | 0.5 | 1 | 2 |
 |---|---|---|---|---|
-| Highest cell, 0.16.23 (km) | 9.2 | 8.0 | | |
-| Belt counted in cells (km) | 14.7 | 10.5 | | |
-| Belt in kilometers (km) | 19.0 ± 0.8 | 13.1 ± 1.2 | 6.8 (§9.4) | 3.6 ± 0.4 |
-| The same times gravity (km at 1 g) | 5.7 | 6.5 | 6.8 | 7.1 |
+| Highest cell, 0.16.23 (km) | 9.2 | 8.0 | 5.6 | |
+| Belt counted in cells (km) | 14.7 | 10.5 | 6.5 | |
+| Belt in kilometers (km) | 19.0 ± 0.8 | 13.1 ± 1.2 | 6.5 ± 0.2 | 3.6 ± 0.4 |
+| The same times gravity (km at 1 g) | 5.7 | 6.5 | 6.5 | 7.1 |
 | Retroarc growth (km³ per km of margin per Myr), 0.16.23 → now | 4 → 64 | 11 → 68 | 39 → 89 | → 73 |
 
 A plateau of a given strength stands higher where gravity is weaker, in proportion to 1/g, and gravity grows with the radius here. With 1 g on a planet of 0.3 radii the highest cell is
-6.8 km on average, as on Earth's radius. Before, small planets never reached that height because the fixed profile gave them almost no shortening. A belt of true width makes the high ground wider, not
+6.8 ± 0.9 km on average, close to that on Earth's radius. Before, small planets never reached that height because the fixed profile gave them almost no shortening. A belt of true width makes the high ground wider, not
 only the peaks: land above 5 km is 16 % of the land at 0.3 radii (5.8 % with the belt in cells, 2.8 % before).
 
 ### 9.9 Open
-- **Peaks** are still 1.2–1.3 km higher than Earth's on the same mesh.
+- **Peaks** are 1.3–1.5 km higher than Earth's on the same mesh. The probable cause is the height at which the engine lets thick crust stand: 64 km of crust stands at about 6.5 km, while Tibet, with about 70 km, stands at about 5 km. **This is not proven yet.** The change is planned right after R9 (#11) and #43, together with the gravity change (crust counted in true kilometers).
 - **Coasts** still have more trenches than Earth's.
 - **Landmasses**, §9.4 and §9.7.
-- **Lakes with the smallest ocean:** `the_smallest_ocean_stays_a_sea_and_does_not_flood_the_land` finds 1.19 % of the land under lakes (0.94 % on 0.16.24); its limit is 1 %. The test is unchanged and fails.
+- **Lakes with the smallest ocean:** `the_smallest_ocean_stays_a_sea_and_does_not_flood_the_land` finds 1.19 % of the land under lakes (0.94 % on 0.16.24); its limit is 1 %. The test is unchanged and fails; the owner decides. So does the replaced retroarc limit (§9.6).
 - **Floor that comes back** after a reversal (§8.8) is next.
