@@ -455,8 +455,8 @@ const LATERAL_FLOW_SHARE: f32 = 0.5;
 /// Share of the smoothed uplift rate (`SimState::uplift`) kept per 2 Myr.
 const UPLIFT_KEEP_PER_2MYR: f64 = 0.6;
 /// Starts per Myr per 1000 km of plate boundary carrying floor `FOUNDER_AGE_SCALE_MYR`
-/// older than `FOUNDER_AGE_MYR`. Calibrated together with `MIN_OLD_FLOOR_AREA` against the age
-/// of the oldest floor (≈ 180 Myr on Earth, Müller et al. 2008) and the speed of the plates:
+/// older than `FOUNDER_AGE_MYR`. Calibrated together with `MIN_OLD_FLOOR_AREA` against the
+/// 99th percentile of floor age (≈ 180 Myr on Earth, Müller et al. 2008) and the speed of the plates:
 /// a tuned value without a source.
 const INITIATION_RATE: f64 = 0.072;
 /// Chance of a trench starting inside a plate relative to one starting on a plate boundary.
@@ -3323,10 +3323,10 @@ impl SimState {
     /// Subduction initiation: old ocean floor founders where the lithosphere is weak, on a plate
     /// boundary, at a passive margin or where it abuts younger, more buoyant floor across a
     /// fracture zone (Stern 2004). Starts follow one another at random intervals until the step
-    /// is used up, so their number does not depend on the step length. A pair of plates starts at
-    /// most once per step, because its boundary is classified again only in the next one, and a plate
-    /// that cannot split at the chosen site is not tried again in that step. Returns
-    /// whether a plate was split.
+    /// is used up, so the chance at a given set of sites does not depend on the step length. A pair
+    /// of plates starts at most once per step, because its boundary is classified again only in the
+    /// next one, and a plate that cannot split at the chosen site is not tried again in that step.
+    /// Returns whether a plate was split.
     fn start_subduction(&mut self, mesh: &SphereMesh, params: &SimParams, key: Key) -> bool {
         let heated_myr = params.dt * params.mantle_heat;
         let ordered = |a: u16, b: u16| (a.min(b), a.max(b));
@@ -6421,6 +6421,27 @@ mod tests {
     }
 
     #[test]
+    fn trenches_start_on_plate_boundaries_before_they_start_inside_plates() {
+        let mesh = draft_mesh();
+        let params = params_with_step(200.0);
+        for trial in 0..5 {
+            let mut st = banded_basin(&mesh);
+            for c in 0..mesh.len() {
+                st.plate[c] = u16::from(mesh.points[c][2] > 0.0);
+            }
+            st.plates[1].alive = true;
+            st.start_subduction(&mesh, &params, Key::from_seed("order").child(trial));
+            let splits: Vec<bool> = st
+                .events
+                .iter()
+                .map(|event| event.plates.0.max(event.plates.1) > 1)
+                .collect();
+            assert!(splits.contains(&false) && splits.contains(&true));
+            assert!(splits.is_sorted(), "{splits:?}");
+        }
+    }
+
+    #[test]
     fn a_plate_that_cannot_split_at_one_site_is_not_tried_again_in_the_same_step() {
         let mesh = draft_mesh();
         let params = params_with_step(1000.0);
@@ -6940,6 +6961,26 @@ mod tests {
     }
 
     #[test]
+    fn a_plate_split_from_another_keeps_its_trenches_protected_from_turning_back() {
+        let mesh = draft_mesh();
+        for parent in [0, 1] {
+            let mut st = old_plate_beside_a_younger_one(&mesh, 200.0);
+            st.time_myr = 100.0;
+            st.start_trench(1, 0);
+            let child = st.split_plate(parent);
+            let (over, sinks) = if parent == 0 { (1, child) } else { (child, 0) };
+            for (time_myr, protected) in [(109.0, true), (110.0, false)] {
+                st.time_myr = time_myr;
+                assert_eq!(
+                    st.turned_lately(over, sinks),
+                    protected,
+                    "plate {parent} split, at {time_myr} Myr"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_continental_margin_keeps_its_trench_where_the_ocean_floor_sinks_the_other_way() {
         let mesh = draft_mesh();
         let params = params_with_step(2.0);
@@ -7025,34 +7066,55 @@ mod tests {
         assert_eq!(slab_after_pause(11.0), None);
     }
 
+    /// Drives two ocean plates together for 20 Myr, with plate `older` carrying the older floor and
+    /// plate `sinking` going down at a trench, or without a trench. Returns the share of the ground
+    /// both plates claim that plate 1 covers.
+    fn overlap_covered_by_plate_1(mesh: &SphereMesh, sinking: Option<u16>, older: u16) -> f64 {
+        let mut st = two_plate_ocean(mesh, 0.0, 5.0);
+        for c in 0..mesh.len() {
+            st.age[c] = if st.plate[c] == older { 90.0 } else { 40.0 };
+        }
+        st.subduction_zones.clear();
+        if let Some(sinking) = sinking {
+            st.start_trench(1 - sinking, sinking);
+        }
+        st.resample();
+        let (side, _) = convergence(mesh, &st, &params_with_step(2.0));
+        let advanced_km = 5.0 * KM_PER_MYR_PER_CM_PER_YR * 20.0;
+        for _ in 0..20 {
+            st.advect(mesh, 1.0);
+        }
+        let reach = advanced_km / params_with_step(2.0).radius_km;
+        let overrun: Vec<bool> = (0..mesh.len())
+            .filter(|&c| mesh.points[c][1] * side > 0.9)
+            .filter(|&c| (-reach + mesh.spacing..-mesh.spacing).contains(&mesh.points[c][2]))
+            .map(|c| st.plate[c] == 1)
+            .collect();
+        overrun.iter().filter(|&&taken| taken).count() as f64 / overrun.len() as f64
+    }
+
     #[test]
     fn a_trench_consumes_only_the_plate_that_sinks_whatever_the_floor_ages() {
         let mesh = draft_mesh();
         for (sinking, older) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
-            let mut st = two_plate_ocean(&mesh, 0.0, 5.0);
-            for c in 0..mesh.len() {
-                st.age[c] = if st.plate[c] == older { 90.0 } else { 40.0 };
-            }
-            st.subduction_zones.clear();
-            st.start_trench(1 - sinking, sinking);
-            st.resample();
-            let (side, _) = convergence(&mesh, &st, &params_with_step(2.0));
-            let advanced_km = 5.0 * KM_PER_MYR_PER_CM_PER_YR * 20.0;
-            for _ in 0..20 {
-                st.advect(&mesh, 1.0);
-            }
-            let reach = advanced_km / params_with_step(2.0).radius_km;
-            let overrun: Vec<bool> = (0..mesh.len())
-                .filter(|&c| mesh.points[c][1] * side > 0.9)
-                .filter(|&c| (-reach + mesh.spacing..-mesh.spacing).contains(&mesh.points[c][2]))
-                .map(|c| st.plate[c] == 1)
-                .collect();
-            let share =
-                overrun.iter().filter(|&&taken| taken).count() as f64 / overrun.len() as f64;
+            let share = overlap_covered_by_plate_1(&mesh, Some(sinking), older);
             let expected = f64::from(u8::from(sinking == 0));
             assert!(
                 (share - expected).abs() < 0.05,
                 "plate {sinking} sinks, plate {older} is older: plate 1 covers {share} of its path"
+            );
+        }
+    }
+
+    #[test]
+    fn plates_that_meet_without_a_trench_consume_the_older_floor() {
+        let mesh = draft_mesh();
+        for older in [0, 1] {
+            let share = overlap_covered_by_plate_1(&mesh, None, older);
+            let expected = f64::from(u8::from(older == 0));
+            assert!(
+                (share - expected).abs() < 0.05,
+                "plate {older} is older: plate 1 covers {share} of its path"
             );
         }
     }
