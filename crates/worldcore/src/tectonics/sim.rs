@@ -1585,6 +1585,11 @@ impl SimState {
         let cell_km = (mesh.spacing * params.radius_km) as f32;
         // Arc eruption rate (m/Myr): flux melting above the slab at ≈ 100 km depth.
         let mut arc_rate = vec![0f32; n];
+        let widths_per_cm_yr = (KM_PER_MYR_PER_CM_PER_YR * dt) as f32 / cell_km;
+        let shortening: Vec<Option<f32>> = (0..n)
+            .map(|c| (hop[c] != u8::MAX && !collide[c]).then_some(retro[c] * widths_per_cm_yr))
+            .collect();
+        let retroarc = self.retroarc_strain(mesh, &hop, &shortening);
         for c in 0..n {
             if hop[c] == u8::MAX {
                 continue;
@@ -1603,21 +1608,7 @@ impl SimState {
             }
             let r = rate[c] / 5.0;
             let ct = CrustType::from_u8(self.crust[c]);
-            // Far field: shortening localises in weak zones (old belts, noise-patchy).
-            let weak = || {
-                if ct == CrustType::Orogen || ct == CrustType::Rift {
-                    1.0
-                } else if ct == CrustType::Craton {
-                    CRATON_WEAKNESS
-                } else {
-                    let q = math::scale(mesh.points[c], 6.0);
-                    math::smoothstep(
-                        0.05,
-                        0.3,
-                        noise::fbm(self.dyn_seed ^ 0x7153, q, 3, 2.0, 0.5),
-                    ) as f32
-                }
-            };
+            let weak = || self.shortening_ease(mesh, c);
             let far = (collide[c] && hop[c] > 3) || (!collide[c] && hop[c] > 4);
             if far && !ct.is_continental() {
                 continue;
@@ -1653,8 +1644,7 @@ impl SimState {
                     0.0
                 };
                 let ra = if (3..=usize::from(RETROARC_HOPS)).contains(&h) {
-                    let shortened_km = retro[c] * KM_PER_MYR_PER_CM_PER_YR as f32;
-                    RETROARC_SHARES[h - 3] * weak() * self.thick[c] * shortened_km / cell_km / r
+                    retroarc[c] * self.thick[c] / scale
                 } else {
                     0.0
                 };
@@ -2233,6 +2223,71 @@ impl SimState {
                 math::add(sum, tangent_to(point, mesh.points[cell]))
             });
         math::normalize(toward)
+    }
+
+    /// How easily (0…1) crust at `c` shortens far from a plate boundary: old belts and rifts are
+    /// weak, cratons strong, and other crust patchy.
+    fn shortening_ease(&self, mesh: &SphereMesh, c: usize) -> f32 {
+        match CrustType::from_u8(self.crust[c]) {
+            CrustType::Orogen | CrustType::Rift => 1.0,
+            CrustType::Craton => CRATON_WEAKNESS,
+            _ => {
+                let place = math::scale(mesh.points[c], 6.0);
+                let patchy = noise::fbm(self.dyn_seed ^ 0x7153, place, 3, 2.0, 0.5);
+                math::smoothstep(0.05, 0.3, patchy) as f32
+            }
+        }
+    }
+
+    /// Share of its width by which each cell behind a trench shortens in a step, where the plate
+    /// shortens by `shortening` cell widths in all (`None` where a cell takes no part). Crust takes shortening only up to
+    /// `COLLAPSE_KM`, because the weight of a plateau pushes the deformation to its edge (Molnar &
+    /// Lyon-Caen 1988; England & Houseman 1986). What a cell cannot take passes to its neighbors one
+    /// cell further inland (at a bend of the mesh, to those of the cells beside it), and beyond `RETROARC_HOPS` the plate does not shorten.
+    fn retroarc_strain(
+        &self,
+        mesh: &SphereMesh,
+        hop: &[u8],
+        shortening: &[Option<f32>],
+    ) -> Vec<f32> {
+        let takes_part = |c: usize| {
+            shortening[c].is_some() && CrustType::from_u8(self.crust[c]).is_continental()
+        };
+        let mut by_hop: [Vec<usize>; RETROARC_SHARES.len()] = Default::default();
+        for c in (0..mesh.len()).filter(|&c| takes_part(c)) {
+            if (3..=RETROARC_HOPS).contains(&hop[c]) {
+                by_hop[usize::from(hop[c]) - 3].push(c);
+            }
+        }
+        let mut strain = vec![0f32; mesh.len()];
+        let mut passed = vec![0f64; mesh.len()];
+        for (cells, share) in by_hop.iter().zip(RETROARC_SHARES) {
+            for &c in cells {
+                let received = (passed[c] / mesh.area[c]) as f32;
+                let wanted = (share * shortening[c].unwrap_or(0.0) + received)
+                    * self.shortening_ease(mesh, c);
+                let room = (COLLAPSE_KM / self.thick[c] - 1.0).max(0.0);
+                strain[c] = wanted.min(room);
+                let on_same_plate = |cell: usize, ring: u8| {
+                    let neighbors = mesh.neighbors(cell).iter().map(|&nb| nb as usize);
+                    neighbors.filter(move |&nb| {
+                        hop[nb] == ring && self.plate[nb] == self.plate[c] && takes_part(nb)
+                    })
+                };
+                let next = hop[c] + 1;
+                let mut inland: BTreeSet<usize> = on_same_plate(c, next).collect();
+                if inland.is_empty() {
+                    inland = on_same_plate(c, hop[c])
+                        .flat_map(|beside| on_same_plate(beside, next))
+                        .collect();
+                }
+                let left = f64::from(wanted - strain[c]) * mesh.area[c];
+                for &nb in &inland {
+                    passed[nb] += left / inland.len() as f64;
+                }
+            }
+        }
+        strain
     }
 
     /// Kinematics of the trench in front of convergent cell `c` on the overriding plate, if
@@ -7401,6 +7456,145 @@ mod tests {
             beyond * KM_PER_MYR_PER_CM_PER_YR * f64::from(THICK_KM)
         });
         (added * params.radius_km / params.dt, expected)
+    }
+
+    /// A belt of weak crust on plate 0, `thick_km(hop)` thick at each distance (cells) from the
+    /// trench along the equator, with those distances.
+    fn belt_behind_a_trench(
+        mesh: &SphereMesh,
+        thick_km: impl Fn(u8) -> f32,
+    ) -> (SimState, Vec<u8>) {
+        let mut st = continental_margin(mesh, 38.0, 0.0, 0.0, |_, _| {});
+        let mut hop = vec![u8::MAX; mesh.len()];
+        let beside = |c: usize, inside: &dyn Fn(usize) -> bool| {
+            mesh.neighbors(c).iter().any(|&nb| inside(nb as usize))
+        };
+        for distance in 0..=RETROARC_HOPS + 2 {
+            let ring: Vec<usize> = (0..mesh.len())
+                .filter(|&c| st.plate[c] == 0 && hop[c] == u8::MAX)
+                .filter(|&c| match distance {
+                    0 => beside(c, &|nb| st.plate[nb] == 1),
+                    _ => beside(c, &|nb| hop[nb] == distance - 1),
+                })
+                .collect();
+            for c in ring {
+                hop[c] = distance;
+                st.crust[c] = CrustType::Orogen as u8;
+                st.thick[c] = thick_km(distance);
+            }
+        }
+        (st, hop)
+    }
+
+    #[test]
+    fn a_plateau_passes_its_shortening_on_to_thinner_crust_inland() {
+        let mesh = draft_mesh();
+        let shortening = vec![Some(0.1); mesh.len()];
+        let shortened = |thick_km: &dyn Fn(u8) -> f32| {
+            let (st, hop) = belt_behind_a_trench(&mesh, thick_km);
+            let strain = st.retroarc_strain(&mesh, &hop, &shortening);
+            let mut by_hop = [0.0; 10];
+            for c in (0..mesh.len()).filter(|&c| hop[c] < 10) {
+                by_hop[usize::from(hop[c])] += f64::from(strain[c]) * mesh.area[c];
+            }
+            by_hop
+        };
+        let total = |by_hop: [f64; 10]| by_hop.iter().sum::<f64>();
+        let plain = shortened(&|_| 40.0);
+        let plateau = shortened(&|hop| {
+            if (3..=5).contains(&hop) {
+                COLLAPSE_KM
+            } else {
+                40.0
+            }
+        });
+        assert_eq!(plateau[3..=5], [0.0; 3]);
+        assert!(plateau[6] > plain[6] + plain[3..=5].iter().sum::<f64>() * 0.95);
+        assert!((total(plateau) / total(plain) - 1.0).abs() < 1e-5);
+        assert!((plateau[7] / plain[7] - 1.0).abs() < 0.1);
+        assert_eq!(plain[8..], [0.0; 2]);
+        assert_eq!(total(shortened(&|_| COLLAPSE_KM)), 0.0);
+        assert_eq!(total(shortened(&|_| COLLAPSE_KM + 5.0)), 0.0);
+        let edge = shortened(&|hop| {
+            if hop == RETROARC_HOPS {
+                COLLAPSE_KM
+            } else {
+                40.0
+            }
+        });
+        assert!((total(edge) - (total(plain) - plain[7])).abs() < 1e-6);
+    }
+
+    #[test]
+    fn shortening_fills_a_column_up_to_the_height_of_a_plateau_and_no_further() {
+        let mesh = draft_mesh();
+        let (st, hop) = belt_behind_a_trench(&mesh, |_| COLLAPSE_KM - 0.5);
+        let strain = st.retroarc_strain(&mesh, &hop, &vec![Some(1.0); mesh.len()]);
+        for c in (0..mesh.len()).filter(|&c| (3..=RETROARC_HOPS).contains(&hop[c])) {
+            let filled = st.thick[c] * (1.0 + strain[c]);
+            assert!((filled - COLLAPSE_KM).abs() < 1e-3, "{filled}");
+        }
+    }
+
+    #[test]
+    fn shortening_does_not_depend_on_the_order_of_the_cells() {
+        let mesh = draft_mesh();
+        let (st, hop) = belt_behind_a_trench(&mesh, |hop| 60.0 + f32::from(hop));
+        let shortening = vec![Some(0.3); mesh.len()];
+        let strain = st.retroarc_strain(&mesh, &hop, &shortening);
+        let last = mesh.len() - 1;
+        let mut reversed = mesh.clone();
+        reversed.points.reverse();
+        reversed.area.reverse();
+        reversed.off = vec![0];
+        reversed.nbr.clear();
+        for c in (0..mesh.len()).rev() {
+            let neighbors = mesh.neighbors(c).iter().rev();
+            reversed
+                .nbr
+                .extend(neighbors.map(|&nb| (last - nb as usize) as u32));
+            reversed.off.push(reversed.nbr.len() as u32);
+        }
+        let mut turned = st.clone();
+        turned.plate.reverse();
+        turned.crust.reverse();
+        turned.thick.reverse();
+        let hop: Vec<u8> = hop.into_iter().rev().collect();
+        let other = turned.retroarc_strain(&reversed, &hop, &shortening);
+        assert!(strain.iter().any(|&share| share > 0.0));
+        for c in 0..mesh.len() {
+            assert!((strain[c] - other[last - c]).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn a_plateau_grows_alike_at_short_and_long_steps() {
+        let mesh = draft_mesh();
+        let grown = |dt: f64| {
+            let (mut st, hop) =
+                belt_behind_a_trench(&mesh, |hop| 66.0 - 3.0 * f32::from(hop - hop.min(3)));
+            let shortening = vec![Some(0.02 * dt as f32); mesh.len()];
+            for _ in 0..(40.0 / dt) as usize {
+                let strain = st.retroarc_strain(&mesh, &hop, &shortening);
+                for c in 0..mesh.len() {
+                    st.thick[c] *= 1.0 + strain[c];
+                }
+            }
+            (3..=RETROARC_HOPS)
+                .map(|ring| {
+                    let cells = (0..mesh.len()).filter(|&c| hop[c] == ring);
+                    let (sum, count) = cells.fold((0.0, 0.0), |(sum, count), c| {
+                        (sum + f64::from(st.thick[c]), count + 1.0)
+                    });
+                    sum / count
+                })
+                .collect::<Vec<f64>>()
+        };
+        let (short, long) = (grown(1.0), grown(5.0));
+        assert!(short[4] > 56.0, "{short:?}");
+        for (short, long) in short.iter().zip(&long) {
+            assert!((short / long - 1.0).abs() < 0.01, "{short} against {long}");
+        }
     }
 
     #[test]
