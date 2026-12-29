@@ -496,7 +496,42 @@ pub struct CrustRef {
     pub stable_myr: Vec<f32>,
     pub strata: Vec<super::strata::Column>,
     pub volc: Vec<Volc>,
+    /// Where each parcel lay (unit vector) at the resample. Empty: at the cell centers.
+    pub position: Vec<Vec3>,
 }
+
+impl CrustRef {
+    fn parcel_position(&self, mesh: &SphereMesh, parcel: usize) -> Vec3 {
+        self.position
+            .get(parcel)
+            .copied()
+            .unwrap_or(mesh.points[parcel])
+    }
+
+    /// The parcel nearest to `point` (the search over the mesh starts at cell `start`).
+    fn nearest_parcel(&self, mesh: &SphereMesh, point: Vec3, start: u32) -> u32 {
+        let cell = mesh.walk(point, start);
+        if self.position.is_empty() {
+            return cell;
+        }
+        let closeness = |parcel: u32| math::dot(self.position[parcel as usize], point);
+        let mut best = (closeness(cell), cell);
+        for &neighbor in mesh.neighbors(cell as usize) {
+            let close = closeness(neighbor);
+            if close > best.0 {
+                best = (close, neighbor);
+            }
+        }
+        best.1
+    }
+}
+
+/// Farthest a parcel may lie from the center of the cell that holds it (cell spacings).
+/// Beyond it the cell starts a new parcel at its center, so lookups find every parcel among
+/// the direct neighbors of the nearest cell.
+const PARCEL_REACH: f64 = 1.5;
+/// Most cells searched for one that shows a copy, to make room for a parcel no cell shows.
+const SHIFT_SEARCH_CELLS: usize = 61;
 
 /// Rotation matrix about unit `axis` by `ang` radians.
 pub fn rot_matrix(axis: Vec3, ang: f64) -> Mat3 {
@@ -518,6 +553,11 @@ fn mat_mul(a: &Mat3, b: &Mat3) -> Mat3 {
         }
     }
     r
+}
+
+#[inline]
+fn mat_vec(m: &Mat3, v: Vec3) -> Vec3 {
+    std::array::from_fn(|row| math::dot(m[row], v))
 }
 
 /// `Mᵀ·v` (inverse rotation).
@@ -833,6 +873,7 @@ impl SimState {
         for _ in 0..nsub {
             self.advect(mesh, dt / f64::from(nsub));
         }
+        self.show_hidden_parcels(mesh);
         self.book(mesh, 0, &mut volume);
         observe(StepStage::Advect, self);
         self.interact(mesh, params, k);
@@ -1063,8 +1104,50 @@ impl SimState {
         if plates_changed || self.since_resample_myr >= RESAMPLE_MYR - 1e-6 {
             self.separate_severed_plates(mesh);
             self.smooth_plate_boundaries(mesh);
+            let position = self.parcel_positions(mesh);
             self.resample();
+            self.reference.position = position;
         }
+    }
+
+    /// Where the parcel of each cell lies now. Cells are filled from the nearest parcel, so
+    /// taking the cell center instead would round every parcel's path to whole cells at each
+    /// resample, and coasts would blur a little more each time. Of several cells that copied one
+    /// parcel, the nearest keeps its position; the others start new parcels at their centers.
+    fn parcel_positions(&self, mesh: &SphereMesh) -> Vec<Vec3> {
+        let n = mesh.len();
+        let moved: Vec<Vec3> = (0..n)
+            .into_par_iter()
+            .map(|c| match self.src[c] {
+                u32::MAX => mesh.points[c],
+                source => self.moved_parcel(mesh, source as usize),
+            })
+            .collect();
+        let mut nearest: Vec<Option<(f64, usize)>> = vec![None; n];
+        for (c, &at) in moved.iter().enumerate() {
+            if let Some(holder) = nearest.get_mut(self.src[c] as usize) {
+                let close = math::dot(at, mesh.points[c]);
+                if holder.is_none_or(|(best, _)| close > best) {
+                    *holder = Some((close, c));
+                }
+            }
+        }
+        let reach = math::cos(PARCEL_REACH * mesh.spacing);
+        (0..n)
+            .map(|c| match nearest.get(self.src[c] as usize) {
+                Some(&Some((close, cell))) if cell == c && close > reach => moved[c],
+                _ => mesh.points[c],
+            })
+            .collect()
+    }
+
+    /// Where the plate of a parcel of the reference crust has carried it.
+    fn moved_parcel(&self, mesh: &SphereMesh, parcel: usize) -> Vec3 {
+        let from = self.reference.parcel_position(mesh, parcel);
+        let plate = usize::from(self.reference.plate[parcel]);
+        self.rot
+            .get(plate)
+            .map_or(from, |rotation| mat_vec(rotation, from))
     }
 
     /// Makes the current crust the new Lagrangian reference.
@@ -1082,6 +1165,7 @@ impl SimState {
             stable_myr: self.stable_myr.clone(),
             strata: self.strata.clone(),
             volc: self.volc.clone(),
+            position: Vec::new(),
         };
         self.rot = vec![IDENTITY; self.plates.len()];
         self.src = (0..self.plate.len() as u32).collect();
@@ -1112,6 +1196,107 @@ impl SimState {
                 *r = col;
             }
             self.reference.volc[s] = self.volc[c];
+        }
+    }
+
+    /// Shows parcels that no cell shows, by passing parcels on from cell to cell until one that
+    /// shows a copy takes the last. So the inside of a plate neither loses crust nor holds any twice.
+    fn show_hidden_parcels(&mut self, mesh: &SphereMesh) {
+        let n = mesh.len();
+        let reach = math::cos(PARCEL_REACH * mesh.spacing);
+        let position: Vec<Vec3> = (0..n)
+            .into_par_iter()
+            .map(|parcel| self.moved_parcel(mesh, parcel))
+            .collect();
+        let mut shown_by: Vec<Option<(f64, usize)>> = vec![None; n];
+        let mut spare = vec![false; n];
+        for (c, &source) in self.src.iter().enumerate() {
+            let parcel = source as usize;
+            let Some(holder) = shown_by.get_mut(parcel) else {
+                continue;
+            };
+            let close = math::dot(position[parcel], mesh.points[c]);
+            match *holder {
+                Some((best, _)) if best >= close => spare[c] = true,
+                previous => {
+                    if let Some((_, other)) = previous {
+                        spare[other] = true;
+                    }
+                    *holder = Some((close, c));
+                }
+            }
+        }
+        let inside: Vec<bool> = (0..n)
+            .into_par_iter()
+            .map(|c| {
+                let same = |&neighbor: &u32| self.plate[neighbor as usize] == self.plate[c];
+                self.src[c] != u32::MAX && mesh.neighbors(c).iter().all(same)
+            })
+            .collect();
+        let mut source = self.src.clone();
+        let mut seen_for = vec![u32::MAX; n];
+        let mut chain: Vec<(usize, usize)> = Vec::with_capacity(SHIFT_SEARCH_CELLS);
+        for parcel in (0..n).filter(|&parcel| shown_by[parcel].is_none()) {
+            let plate = self.reference.plate[parcel];
+            let start = mesh.walk(position[parcel], parcel as u32) as usize;
+            if !inside[start] || self.plate[start] != plate {
+                continue;
+            }
+            // Breadth first, so the fewest parcels move.
+            chain.clear();
+            chain.push((start, 0));
+            seen_for[start] = parcel as u32;
+            let mut next = 0;
+            while next < chain.len() && !spare[chain[next].0] {
+                let giver = chain[next].0;
+                let from = position[source[giver] as usize];
+                for &neighbor in mesh.neighbors(giver) {
+                    let c = neighbor as usize;
+                    if chain.len() < SHIFT_SEARCH_CELLS
+                        && seen_for[c] != parcel as u32
+                        && inside[c]
+                        && math::dot(from, mesh.points[c]) > reach
+                    {
+                        seen_for[c] = parcel as u32;
+                        chain.push((c, next));
+                    }
+                }
+                next += 1;
+            }
+            if next == chain.len() {
+                continue;
+            }
+            spare[chain[next].0] = false;
+            while next != 0 {
+                let previous = chain[next].1;
+                source[chain[next].0] = source[chain[previous].0];
+                next = previous;
+            }
+            source[start] = parcel as u32;
+        }
+        for (c, parcel) in source.into_iter().enumerate() {
+            if parcel != self.src[c] {
+                self.show_parcel(c, parcel);
+            }
+        }
+    }
+
+    fn show_parcel(&mut self, c: usize, parcel: u32) {
+        let from = &self.reference;
+        let s = parcel as usize;
+        self.src[c] = parcel;
+        self.crust[c] = from.crust[s];
+        self.age[c] = from.age[s];
+        self.thick[c] = from.thick[s];
+        self.uplift[c] = from.uplift[s];
+        self.surf[c] = from.surf[s];
+        self.sed[c] = from.sed[s];
+        self.exhum[c] = from.exhum[s];
+        self.upl[c] = from.upl[s];
+        self.stable_myr[c] = from.stable_myr[s];
+        self.volc[c] = from.volc[s];
+        if let (Some(column), Some(&source)) = (self.strata.get_mut(c), from.strata.get(s)) {
+            *column = source;
         }
     }
 
@@ -1159,7 +1344,7 @@ impl SimState {
                         continue;
                     }
                     let src = mat_t_vec(&st.rot[p as usize], pc);
-                    let s = mesh.walk(src, c as u32);
+                    let s = rf.nearest_parcel(mesh, src, c as u32);
                     if rf.plate[s as usize] == p {
                         found[nf] = (p, s);
                         nf += 1;
@@ -4814,6 +4999,64 @@ mod tests {
                 });
             let moved = math::atan2(center[1], center[0]) / (200.0 * speed);
             assert!((moved - 1.0).abs() < 0.1, "{moved} at {dt} Myr steps");
+        }
+    }
+
+    /// Cells the continent would cover if it had moved without any rounding.
+    fn moved_rigidly(mesh: &SphereMesh, continent: &[bool], rotation: &Mat3) -> Vec<bool> {
+        let origin = |c: usize| mesh.nearest(mat_t_vec(rotation, mesh.points[c]), None);
+        (0..mesh.len())
+            .map(|c| continent[origin(c) as usize])
+            .collect()
+    }
+
+    #[test]
+    fn a_drifting_continent_keeps_its_shape_through_repeated_resampling() {
+        const RESAMPLES: u32 = 8;
+        let mesh = draft_mesh();
+        let area = |cells: &dyn Fn(usize) -> bool| -> f64 {
+            (0..mesh.len())
+                .filter(|&c| cells(c))
+                .map(|c| mesh.area[c])
+                .sum()
+        };
+        for speed_cm_yr in [2.0, 5.0, 9.0] {
+            let mut st = two_plate_ocean(&mesh, 0.0, 0.0);
+            let params = params_with_step(2.0);
+            st.plate.fill(0);
+            st.plates.truncate(1);
+            for c in 0..mesh.len() {
+                let coast = 0.85
+                    + 0.04 * math::sin(9.0 * math::atan2(mesh.points[c][1], mesh.points[c][2]));
+                if mesh.points[c][0] > coast {
+                    st.crust[c] = CrustType::Craton as u8;
+                }
+            }
+            let start: Vec<bool> = st.crust.iter().map(|&k| is_cont(k)).collect();
+            st.resample();
+            let speed = cm_per_yr_to_rad_per_myr(speed_cm_yr, params.radius_km);
+            let axis = math::normalize([0.3, 0.2, 1.0]);
+            st.plates[0].w = math::scale(axis, speed);
+            let mut resamples = 0;
+            let mut myr = 0.0;
+            while resamples < RESAMPLES {
+                st.advect(&mesh, 2.0);
+                st.show_hidden_parcels(&mesh);
+                st.resample_when_due(&mesh, 2.0, false);
+                myr += 2.0;
+                resamples += u32::from(st.since_resample_myr == 0.0);
+            }
+            st.advect(&mesh, 0.0);
+            let expected = moved_rigidly(&mesh, &start, &rot_matrix(axis, speed * myr));
+            let now = |c: usize| is_cont(st.crust[c]);
+            let overlap = area(&|c| now(c) && expected[c]) / area(&|c| now(c) || expected[c]);
+            eprintln!("rigid drift at {speed_cm_yr} cm/yr: overlap {overlap:.3}");
+            assert!(
+                overlap >= 0.95,
+                "a continent drifting at {speed_cm_yr} cm/yr keeps {overlap:.3} of its shape after {RESAMPLES} resamples"
+            );
+            let growth = area(&now) / area(&|c| start[c]) - 1.0;
+            assert!(growth.abs() < 0.01, "its area changes by {growth:.4}");
         }
     }
 
