@@ -158,7 +158,7 @@ climate only through where the first pass puts deserts and ice, or through a sta
 expose the inner state of the passes.
 
 ## Next
-1. The owner's decision on the failing test.
+1. The owner's decision on the limit of 1 % for lakes, and on a test case without an ocean at normal sunlight.
 2. The freezing of dry planets, and the quick climate at small oceans.
 3. Finishing keeps the area of a small sea and adds water to it: a separate change.
 4. Lakes and rivers on ice sheets, and the heights in biomes and population (table above).
