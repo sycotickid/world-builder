@@ -1,11 +1,8 @@
 # Handoff: R9 dynamic topography (feature/r09-dynamic-topography, PR #11)
 
-Status: on master 2dac2a8 as engine 0.16.24-r09.2, SPEC v0.4.37 (provisional). All required tests pass,
-`continent_shape` included (limits unchanged). Reviewed once; the review's points are worked in.
-
-## At the merge
-Take the next release number in `crates/worldcore/src/lib.rs` and `packages/engine-api/src/config.ts`,
-re-bless the goldens, and write the number into the SPEC entry.
+Status: released as engine 0.16.25, SPEC v0.4.37, on master 2dac2a8. All required tests pass,
+`continent_shape` included (limits unchanged). Two independent reviewers
+read it, and the first also checked the corrections. The points of both are worked in.
 
 ## What
 - `tectonics/surface.rs`: swells ≤ 1 km, sags ≥ −0.9 km; `MantleField` removes the analytic global mean
@@ -16,9 +13,13 @@ re-bless the goldens, and write the number into the SPEC entry.
 - `tests/quiet_land.rs`: quiet land changes height by at most 135 m per 50 Myr. Fails on master (194 m),
   passes here (106 m). The limit rests on unread sources: research note §11.3.
 - Unit tests: `mantle_sources_keep_their_height`, `mantle_swell_is_mean_zero`, `lithosphere_filters_the_swell`,
-  `hotspot_swell_rises_and_subsides_with_the_plume`.
+  `hotspot_swell_rises_and_subsides_with_the_plume`, `each_source_of_dynamic_topography_shows_at_its_own_strength`.
 
 ## Not solved here
+- Quiet land keeps its height much better, but its outline is only slightly steadier at most (§11.2).
+- Continents flood slightly more: drowned crust +0.5 ± 0.3 points, land −0.2 ± 0.1 (52 seeds, §11.2).
+- Weaker gravity loses more high land: −6.9 ± 1.7 points above 2 km at half of Earth's radius, −4.9 ± 0.7 at 0.6 g.
+- The lithosphere factors are chosen values; Molnar et al. 2015, which argues for less, has not been read.
 - Copying errors at every resample blur coasts. Next PR: parcels keep their true position.
 - Land at active margins changes more than quiet land.
 - Land above 2 km is 7.3 % against Earth's 10.7 % (8.3 % on master, 32 seeds). The limit of 1.0 point was met
@@ -28,8 +29,8 @@ re-bless the goldens, and write the number into the SPEC entry.
   `the_sea_lays_down_the_same_sediment_at_any_gravity` uses the seed `basalt1` for that reason.
 
 ## Follow-ups
-- `isostasy` (`tectonics/sim.rs`) scales continental height by 1/g but not ocean depth. This older fault makes
-  sea level at low gravity so sensitive.
+- Crust is counted by its load, so weak gravity makes it 1/g times thicker while ocean depth stays. This older
+  assumption makes sea level at low gravity so sensitive.
 - Higher swells with a rounded cap: closer to Earth's ocean floor without flat tops (§11.8).
 - Read the sources behind the 135 m limit.
 - Drive the blanket dome from R24's `upwelling`; put the sags under R27's trenches; R19's low-degree

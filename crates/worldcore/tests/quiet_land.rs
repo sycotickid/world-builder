@@ -1,6 +1,6 @@
 //! Quiet land keeps its height (SPEC §6.8b): ground without orogeny, arc, rift, eruption or plate
-//! boundary for 50 Myr rises and sinks against the sea no faster than on Earth, so coasts away
-//! from active margins do not wander.
+//! boundary for 50 Myr rises and sinks against the sea no faster than on Earth. This
+//! measures height only, not how steady coastlines are.
 //!
 //! The limit comes from published rates, scaled to 50 Myr: mantle topography ≈ 125 m (passive
 //! margins sank up to 350 m in 140 Myr, Müller et al. 2018), sea level ≈ 105 m (170 m in 80 Myr,
