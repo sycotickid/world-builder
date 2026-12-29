@@ -64,11 +64,12 @@ not the main cause (see R18), but it inflates every one of these numbers.
    - craton 0.25;
    - orogen 0.5.
 
-   These factors are chosen values, not taken from a source. With swells of up to 1 km they allow
-   250–500 m, more than the ≈ 100 m Molnar et al. argue for.
-   Apply it per cell in `equilibrium()`, where `st.crust[c]` is available. Hotspot swells use 1.0
-   on ocean and 0.6 on continents (continental swells such as the Hoggar exist; plume heads lift
+   Apply the factor per cell in `equilibrium()`, where `st.crust[c]` is available. Hotspot swells use
+   1.0 on ocean and 0.6 on continents (continental swells such as the Hoggar exist; plume heads lift
    continents).
+
+   The factors are chosen values, not taken from a source. With swells of up to 1 km they allow
+   250–500 m, more than the ≈ 100 m Molnar et al. argue for.
 4. **Hotspot swell strength.** `mantle_topo` takes the active plumes with their strength (R11
    provides `Plume::strength` and the waning envelope; until R11 lands use the existing 0.5–1.5
    strength): `900 · strength^(1/3)` m, capped at 1500 m.
