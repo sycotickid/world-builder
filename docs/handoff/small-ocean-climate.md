@@ -1,7 +1,7 @@
 # Handoff: climate of planets with a small ocean (`feature/small-ocean-climate-pr1`)
 
 ## Status
-Engine 0.16.23-ocean5 on master f44a4c0 (0.16.23), SPEC v0.4.36, goldens blessed (30 of 50 hashes differ from master: climate and later stages; tectonics and terrain are the same).
+Engine 0.16.24 on master f44a4c0 (0.16.23), SPEC v0.4.36, goldens blessed (30 of 50 hashes differ from master: climate and later stages; tectonics and terrain are the same).
 Unless a figure names another engine, it was measured on this one, and "before" is master 0.16.23.
 
 **For the owner: the limit of 1 % for lakes.** `the_smallest_ocean_stays_a_sea_and_does_not_flood_the_land` (`tests/extreme_settings.rs`) failed with 1.15 to 1.23 % on earlier
