@@ -407,7 +407,7 @@ shows no orogeny, arc, rift, eruption, active margin or plate boundary for the w
 | Land overlap after 50 Myr, continents that touch no other | 0.771 → 0.787 | +0.017 ± 0.009 | not lower by > 1 SE | yes; the goal of 0.80 is missed |
 | Land share of the sphere | 25.6 → 25.6 % | +0.0 ± 0.2 | within 1.0 point | yes |
 | Mean land (Earth 797 m) | 810 → 753 m | −57 ± 14 | at most 50 m further from Earth | yes (31 m further) |
-| Land above 2 km (Earth 10.7 %) | 7.65 → 7.08 % | −0.57 ± 0.32 | at most 1.0 point lower | yes |
+| Land above 2 km (Earth 10.7 %) | 7.65 → 7.08 % | −0.57 ± 0.32 | at most 1.0 point lower | **missed on later seeds**, see below |
 | Continental crust under the sea | 26.8 → 26.8 % | −0.0 ± 0.6 | within 2.0 points | yes |
 | Residual topography, ocean: 99th percentile | 1098 → 536 m | −562 ± 16 | 500–1100 m | yes, near the lower edge |
 | Residual topography, ocean: mean | +64 → +5 m | −59 ± 2 | within 50 m of zero | yes |
@@ -420,9 +420,9 @@ Other numbers from the same runs:
   2.6 %. The highest point falls from 4806 to 4656 m (−150 ± 44).
 - The lower land does not flood more. Sea level falls with the continents (234 → 200 m on the isostasy
   datum, −34 ± 20), and land below 100 m grows only from 11.2 to 12.0 % (+0.8 ± 0.4 points).
-- **On 16 more seeds the loss of high land is larger.** `gneiss1` to `gneiss16`, run later for §11.8, lose
-  1.3 ± 0.3 points of land above 2 km (8.9 → 7.5 %), more than the 1.0 point allowed. Over all 32 seeds
-  the loss is **1.0 ± 0.2 points (8.3 → 7.3 %)**, right at the limit. Every other criterion holds on those
+- **The criterion for high land is missed.** Met on the first 16 seeds, missed on the next 16 (`gneiss1` to
+  `gneiss16`, run later for §11.8: −1.3 ± 0.3 points against 1.0, 8.9 → 7.5 %), at the limit over all 32
+  (−1.0 ± 0.2, 8.3 → 7.3 %). Every other criterion holds on those
   seeds too. Mean land over all 32: 856 → 797 m, Earth's value.
 - In 200–700 Myr land above 2 km falls by 0.9 ± 0.5 points (7.1 → 6.1 %), after 1300 Myr by
   0.5 ± 0.4 points. **High land was already short of Earth and R9 makes it slightly shorter.** Swells had
@@ -540,13 +540,20 @@ looks natural, and does not lower the scorecard by more than one standard error.
 | Sea level at 0.3 g against master | – | −451 ± 112 m | −166 ± 30 m | |
 | Scorecard at 2 Gyr (14 seeds, climate of 0.16.23) | 0.862 | 0.879 | 0.837 | −0.042 ± 0.017 |
 
-**R9 stays as it is.** The variant fails three conditions:
-- **High land:** it loses 1.3 points of land above 2 km, over the limit of 1.0. R9 loses as much on these
-  seeds, so this does not separate the two.
-- **Natural look:** maps of the residual relief show flat-topped discs about 1300 km wide wherever a swell
+**R9 stays as it is.** The variant fails two conditions:
+- **High land:** it loses 1.3 points of land above 2 km, over the limit of 1.0. R9 misses the limit equally on
+  these seeds, so this does not separate the two.
+- **Natural look, the reason that separates them:** maps of the residual relief show flat-topped discs about 1300 km wide wherever a swell
   is cut off at the cap; almost every sampled time has one. Elevation maps of four worlds hide them under the
   texture of the floor.
-- **Scorecard:** it scores lower than R9. That is 2.5 standard errors on 14 seeds, so it is a hint, not proof.
+
+It meets both numeric limits set for the flat patches: 1.0 % of the ocean floor lies at the cap (limit 2 %), and
+the median patch is 1290 km wide (limit 1500 km).
+
+**The scorecard is no reason against it.** 40 seeds were planned and 14 finished. On those the variant scores
+0.042 ± 0.017 below R9, but R9 itself scores 0.033 ± 0.013 below master on the review's 24 seeds, and both are 2.5
+standard errors between histories that differ by 0.07 anyway (§11.9). On the same continents (40 seeds) the variant
+scores **0.003 ± 0.001 better** than R9.
 
 **What speaks for it:** its ocean floor is closer to Earth's range, and the low-gravity shift shrinks by
 two thirds. Four of the 16 `gneiss` worlds and two of the 16 `basalt` worlds lie below 500 m with R9. A cap
@@ -554,26 +561,37 @@ that rounds the swells off instead of cutting them could keep both advantages; i
 
 ### 11.9 The scorecard at 2000 Myr
 A review measured 0.875 → 0.841 (−0.035 ± 0.013, failed metrics 29 → 37) on 24 seeds without kepler, so the
-drop is not one world's. Repeated on this engine with those seeds and 16 fresh ones, Draft:
+drop is not one world's. Repeated on this engine with those seeds, 16 `gneiss` seeds and 16 further seeds that a
+second review ran, Draft:
 
-| Aggregate | seeds | master → R9 | difference | failed metrics |
+| R7 aggregate | seeds | master → R9 | difference | failed metrics |
 |---|---|---|---|---|
-| Review's seeds | 24 | 0.874 → 0.841 | −0.033 ± 0.013 | 30 → 40 |
+| First review's seeds | 24 | 0.874 → 0.841 | −0.033 ± 0.013 | 30 → 40 |
 | `gneiss` seeds | 16 | 0.861 → 0.877 | +0.016 ± 0.019 | 21 → 22 |
-| Together | 40 | 0.869 → 0.856 | −0.014 ± 0.011 | 51 → 62 |
-| **Same continents, only the topography swapped** | 40 | 0.869 → 0.861 | **−0.008 ± 0.002** | 51 → 54 |
+| Second review's seeds | 16 | 0.867 → 0.841 | −0.025 ± 0.017 | 18 → 22 |
+| **All** | 56 | 0.868 → 0.851 | **−0.017 ± 0.009** | 69 → 84 |
 
-For the last row, master's state at 2000 Myr received R9's topography and a sea level solved again for the same
-water; crust, plates and positions stayed. It isolates what R9 does directly.
+**Direct and indirect.** Swapping only the topography at 2000 Myr, with crust, plates and positions kept and the
+sea level solved again for the same water, shows what R9 costs directly. The rest is indirect: R9 changes the
+course of the history.
 
-- **R9 costs the scorecard about 0.01 directly.** The parts are hypsometry (−0.022 ± 0.004: land above 2 km
-  −0.8 points, land above 1 km −3.0 points, shelf area −0.35 points) and the ocean group (−0.019 ± 0.004:
-  passive shelves 10 ± 1 km narrower). Climate does not move (+0.002 ± 0.004).
-- **The rest is not distinguishable from chance.** After 2 Gyr the two builds have different continents, and one
-  pair differs by 0.07 (standard deviation), up or down. The review's 24 seeds show a drop at 2.6
-  standard errors, the 16 fresh ones none.
-- **Most of the additional failures are climate and land above 3 km:** the Köppen distance fails 2 → 6 times,
-  land above 3 km 4 → 9, although its mean does not change (2.3 %).
-- **Latitude does not explain it.** With R9, 1.8 ± 1.3 points more of the land lies poleward of 60°. Across the 40
+| Part | seeds | difference |
+|---|---|---|
+| Direct, on master's histories | 40 | −0.008 ± 0.002 |
+| Direct, on master's histories | second review's 16 | 0.000 ± 0.003 |
+| Direct, on R9's histories | second review's 16 | −0.007 ± 0.003 |
+| Direct, on master's histories | all 56 | −0.006 ± 0.002 |
+| Indirect (total less the line above) | all 56 | −0.011 ± 0.009 |
+
+- **The swap shows only the direct cost.** It says nothing about what R9 does to the history before.
+- **The indirect part is not distinguishable from scatter.** After 2 Gyr the two builds have different
+  continents, and one pair differs by 0.07 (standard deviation), up or down. That does not show it to be zero:
+  **a real total loss of up to about 0.035 cannot be excluded** (two standard errors).
+- **The direct cost on 40 seeds** is hypsometry (−0.022 ± 0.004: land above 2 km −0.8 points, land above 1 km
+  −3.0 points, shelf area −0.35 points) and the ocean group (−0.019 ± 0.004: passive shelves 10 ± 1 km
+  narrower). Climate does not move (+0.002 ± 0.004).
+- **Most of the additional failures on 40 seeds are climate and land above 3 km:** the Köppen distance fails 2 → 6
+  times, land above 3 km 4 → 9, although its mean does not change (2.3 %).
+- **Latitude explains little.** With R9, 1.8 ± 1.3 points more of the land lies poleward of 60°. Across the 40
   pairs that shift explains 1 % of the variation in the climate score and 5 % in the aggregate.
 - Plate forces read no elevation, so no route by which R9 would steer continents poleward is known.

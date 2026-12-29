@@ -21,8 +21,9 @@ re-bless the goldens, and write the number into the SPEC entry.
 ## Not solved here
 - Copying errors at every resample blur coasts. Next PR: parcels keep their true position.
 - Land at active margins changes more than quiet land.
-- Land above 2 km is 7.3 % against Earth's 10.7 % (8.3 % on master, 32 seeds).
-- The scorecard at 2 Gyr: −0.014 ± 0.011 on 40 seeds (§11.9).
+- Land above 2 km is 7.3 % against Earth's 10.7 % (8.3 % on master, 32 seeds). The limit of 1.0 point was met
+  on the first 16 seeds and missed on the next 16 (−1.3 ± 0.3).
+- The scorecard at 2 Gyr: −0.017 ± 0.009 on 56 seeds; a loss of up to about 0.035 cannot be excluded (§11.9).
 - At 0.3 g sea level settles 553 ± 79 m lower, so oceans are shallower (§11.7).
   `the_sea_lays_down_the_same_sediment_at_any_gravity` uses the seed `basalt1` for that reason.
 
