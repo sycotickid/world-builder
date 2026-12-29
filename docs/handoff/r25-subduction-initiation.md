@@ -82,7 +82,24 @@ Found in the second review and left for later:
 Tuned, not sourced: `INITIATION_RATE` 0.072, `MIN_OLD_FLOOR_AREA` 0.4 % of the globe, `OLD_FLOOR_MYR` 150. The 10 Myr before a trench can turn
 back reuse `TRENCH_MEMORY_MYR`, but using it there is a modeling choice.
 
-The figures below are from before R28 and before this change.
+### Second follow-up: mountains and blocked trenches
+
+`feature/r25-continent-jam` (engine 0.16.23-r25c.1, SPEC v0.4.38, a provisional number). 32 seeds not used for tuning, engine 0.16.23 → now; details in §9 of the note.
+
+| Point | Now | Earth | Status |
+|---|---|---|---|
+| Missing retroarc shortening | land above 2 km 6.3 → 11.0 % of land at 400 Myr, 7.3 → 10.4 % at 2 Gyr | 10.4 % on the same meshes | resolved |
+| Very high ground | above 5 km 0.4 % of land; highest cell 6.8–6.9 km on average, above 7 km in 9 of 32 and 9 of 24 worlds | 0.4 %, 5.6 km | area resolved, peaks still too high |
+| Trenches on coasts | 44.0 → 42.0 % | 25 % (21–32) | open; the jam closes less of the gap than expected |
+| Reversals | 112 → 95 per Gyr; 0.9 % follow another one of the same two plates within 10 Myr (2.7 before) | no figure found | a continent now blocks and turns a trench, and only the older plate can founder |
+| Landmasses | 30.1 → 30.7 at 400 Myr, 28.9 → 34.5 at 2 Gyr (+5.5 ± 2.4) | 41.3 and 40.8 | **criterion missed** (no more than 2 standard errors above the previous engine); on an earlier set of seeds it was missed at 400 Myr instead |
+| Arc growth at slow margins | unchanged. Without the fade, arcs grew by 105 km³/km/Myr | 30–90 | dropped by the rule set beforehand |
+| Step length | starts per Gyr at 2, 5 and 10 Myr steps 157, 169 and 189 (164, 186 and 218 before; 8 worlds). New: 10 Myr steps shorten the crust behind trenches by 17 % less than 2 Myr steps | | open |
+| Existing tests | limits unchanged; one test narrowed: `rivers_cut_dams_that_emerge_from_an_emptied_lake` checks an upper dam only where its river still flows over it | | |
+
+Next: make the current crust the new reference when a trench turns, so that floor hidden beneath the other plate does not surface again.
+
+The figures below are from before R28 and before these changes.
 
 **Reversals.** Without them (16 paired seeds, 3 Gyr) the 99th-percentile age changes by +0.2 ± 2.8 Myr, core
 share by −0.019 ± 0.005 at 2 Gyr and −0.011 ± 0.008 at 3 Gyr, the share of time assembled goes from 0.198 to
