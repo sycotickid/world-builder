@@ -6377,7 +6377,7 @@ mod tests {
     #[test]
     fn each_site_is_picked_as_often_as_its_weight() {
         let sites = [(10, 11, 1.0), (20, 21, 2.0), (30, 31, 1.0)];
-        let picks = [0.1, 0.4, 0.6, 0.9].map(|draw| pick_site(&sites, draw));
+        let picks = [0.1, 0.3, 0.6, 0.9].map(|draw| pick_site(&sites, draw));
         assert_eq!(
             picks.map(Option::unwrap),
             [(10, 11), (20, 21), (20, 21), (30, 31)]
@@ -6390,7 +6390,7 @@ mod tests {
         let mut st = fractured_basin(mesh, 200.0);
         for c in 0..mesh.len() {
             let north = math::asin(mesh.points[c][2]) / math::PI + 0.5;
-            st.age[c] = if (north * 10.0) as u16 % 2 == 0 {
+            st.age[c] = if ((north * 10.0) as u16).is_multiple_of(2) {
                 250.0
             } else {
                 50.0
