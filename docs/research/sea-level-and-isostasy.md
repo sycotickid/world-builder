@@ -11,8 +11,9 @@ adjustment, freeboard).
 - Foreland moats use a crude flexure: 25 % of a smoothed regional load deficit
   (`FLEX = 0.25`). Volcanic piles use their own flexural support (85 % of the pile smoothed
   over a few hundred km).
-- Dynamic topography: about 20 drifting swells up to +1.6 km and sags to −0.8 km, plus
-  thermal blanketing up to +800 m.
+- Dynamic topography since R9 (engine 0.16.25): about 20 drifting swells up to 1 km and sags to −0.9 km, with
+  zero global mean and filtered by the lithosphere, hotspot swells up to 1.5 km, plus thermal blanketing up
+  to 450 m. §5 describes the state before.
 - Passive margins thin toward shelves.
 - **Sea level is solved for the user's target ocean fraction.** A ±80 m "water-volume
   anomaly" relaxes back to that target over 60 Myr (`EUSTASY_M`, `solve_sea_level` in
@@ -240,7 +241,7 @@ decaying thermal subsidence. A rifted margin should:
   ([Flament et al. 2013 review](https://www.earthbyte.org/Resources/Pdf/Flament_etal_2013_ObservationsAndModelsOfDynTopo.pdf),
   citing Conrad & Husson 2009: ~90 ± 20 m offset, up to ~1 m/Myr of present rise).
 
-**Sim relevance.**
+**Sim relevance (before R9).**
 - ~20 swells up to 1.6 km is at the high end of model predictions and above the observed
   ±1 km.
 - Continental swells up to 1.6 km plus 800 m blanketing could produce ~2.4 km of
