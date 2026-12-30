@@ -2,8 +2,8 @@
 //!
 //! Snow that never melts turns to ice, and the ice flows down its own surface to the
 //! margin, spreading over all the slopes below it. The climate stage gives the sheets at
-//! equilibrium, where each year's loss equals the year's snow, so everything that falls on
-//! the ice leaves at its margin: as meltwater on the first ice-free land, or as icebergs
+//! equilibrium, where each year's loss equals the year's snow, so all runoff of iced ground
+//! (precipitation after evaporation) leaves at its margin: as meltwater on the first ice-free land, or as icebergs
 //! where the ice reaches the sea. Ground without a sheet where no month thaws keeps its snow
 //! the same way, as firn that creeps downhill.
 //!

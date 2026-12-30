@@ -91,7 +91,7 @@ fn water_that_leaves_the_ice_above_its_entry_is_invalid() {
     for &to in hy.flow_to.iter().filter(|&&to| to != NO_FLOW) {
         donors[to as usize] += 1;
     }
-    let dry = |c: usize| w.elevation[c] >= 0.0 && hy.lake[c] == 0;
+    let dry = |c: usize| w.elevation[c] >= 0.0 && hy.lake[c] == 0 && !hy.is_under_ice(c);
     let near_lake = |c: usize| w.mesh.neighbors(c).iter().any(|&j| !dry(j as usize));
     let onward = |c: usize| {
         let next = hy.flow_to[c];
@@ -106,7 +106,8 @@ fn water_that_leaves_the_ice_above_its_entry_is_invalid() {
             .then_some([spring, entry, bed, exit])
     };
     let [spring, entry, bed, exit] = (0..n).find_map(way).unwrap();
-    hy.under_ice = (0..n).map(|c| c == entry || c == bed).collect();
+    hy.under_ice[entry] = true;
+    hy.under_ice[bed] = true;
     w.elevation[bed] = w.elevation[spring] + 500.0;
     validate_hydro(&w).unwrap();
     w.elevation[exit] = w.elevation[spring] + 100.0;
@@ -659,9 +660,28 @@ fn an_outwash_plain_needs_ground_the_rivers_left() {
     assert_eq!(plains(cells.len()), 0);
 }
 
-/// The base world with every open lake that drains into a river dammed 100 m high.
+/// The base world with its ice gone and a thaw on all ground, since no lake lies on ice.
+fn thawed() -> &'static World {
+    static W: OnceLock<World> = OnceLock::new();
+    W.get_or_init(|| {
+        let mut w = base().clone();
+        let climate = w.climate.as_mut().unwrap();
+        climate.ice_thickness.fill(0.0);
+        for months in climate
+            .temp
+            .iter_mut()
+            .filter(|m| m.iter().all(|&t| t <= 0.0))
+        {
+            months[6] = 1.0;
+        }
+        crate::hydro::route(&mut w, &Ctx::silent()).unwrap();
+        w
+    })
+}
+
+/// That world with every open lake that drains into a river dammed 100 m high.
 fn dammed() -> (Sculpt<'static>, Vec<u32>) {
-    let w = base();
+    let w = thawed();
     let mut s = Sculpt::new(w, w.elevation.clone(), w.hydro.clone());
     let hy = w.hydro.as_ref().unwrap();
     let mut dams = Vec::new();
@@ -1052,7 +1072,8 @@ fn water_may_climb_out_of_shallow_hollows_only() {
         .filter_map(|c| s.rcv(c).map(|r| (c, r)))
         .find(|&(c, r)| {
             let dry = hy.lake[c] == 0 && hy.lake[r] == 0 && w.is_land(r);
-            dry && s.donors_of(r).len() == 1
+            let open = !hy.is_under_ice(c) && !hy.is_under_ice(r);
+            dry && open && s.donors_of(r).len() == 1
         })
         .expect("a source above a river of its own");
     let mut climb = |meters: f32| {

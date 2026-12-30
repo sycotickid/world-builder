@@ -119,7 +119,8 @@ pub fn lakes(world: &World, style: &LineStyle) -> Vec<Polyline> {
 
 /// River polylines with their maximum Strahler order, traced through river cells
 /// (`hydro.order > 0`, order ≥ `min_order`). Each cell drains to the neighbour with the
-/// largest discharge exceeding its own, or into an adjacent ocean / lake cell.
+/// largest discharge exceeding its own, or into an adjacent ocean / lake cell. It enters ice
+/// only where its water flows there, and is drawn up to the edge.
 pub fn rivers(world: &World, min_order: u8, style: &LineStyle) -> Vec<(u8, Polyline)> {
     let Some(h) = &world.hydro else {
         return Vec::new();
@@ -138,7 +139,9 @@ pub fn rivers(world: &World, min_order: u8, style: &LineStyle) -> Vec<(u8, Polyl
             }
             let mut best: Option<(f32, u32)> = None;
             let mut water: Option<u32> = None;
-            for &nb in mesh.neighbors(c) {
+            let flows_to = |nb: u32| h.flow_to.get(c) == Some(&nb);
+            let open = |nb: u32| !h.is_under_ice(nb as usize) || flows_to(nb);
+            for &nb in mesh.neighbors(c).iter().filter(|&&nb| open(nb)) {
                 let q = h.discharge[nb as usize];
                 if q > h.discharge[c] && best.is_none_or(|(bq, bn)| q > bq || (q == bq && nb < bn))
                 {
@@ -263,6 +266,7 @@ mod tests {
         let near = |c: usize| world.mesh.neighbors(c).iter().map(|&j| j as usize);
         let river = (0..n).find(|&c| land(c) && near(c).all(land)).unwrap();
         let iced = near(river).next().unwrap();
+        let beside = near(river).nth(1).unwrap();
         let mut hydro = Hydrology {
             flow_to: vec![NO_FLOW; n],
             discharge: vec![0.0; n],
@@ -272,6 +276,8 @@ mod tests {
             ..Default::default()
         };
         hydro.order[river] = 2;
+        hydro.flow_to[river] = iced as u32;
+        hydro.discharge[beside] = 550.0;
         (hydro.discharge[river], hydro.discharge[iced]) = (500.0, 600.0);
         let length = |world: &World| {
             let style = LineStyle {
@@ -291,5 +297,8 @@ mod tests {
         let whole = length(&world);
         world.hydro.as_mut().unwrap().under_ice[iced] = true;
         assert!((length(&world) - 0.5 * whole).abs() < 1e-3 * whole);
+        world.hydro.as_mut().unwrap().flow_to[river] = beside as u32;
+        let around = world.mesh.dist(river, beside);
+        assert!((length(&world) - around).abs() < 1e-3 * around);
     }
 }

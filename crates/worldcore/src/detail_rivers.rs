@@ -1039,6 +1039,7 @@ mod tests {
     fn no_channel_is_drawn_on_ice() {
         use crate::config::{Quality, WorldConfig};
         use crate::detail::{Cascade, CascadeCache, ensure_cascade};
+        use std::collections::BTreeSet;
         let mut world = crate::terrain::noise_world(&WorldConfig {
             seed: "detail".into(),
             quality: Quality::Draft,
@@ -1074,16 +1075,14 @@ mod tests {
                 ensure_cascade(world, &cascade, 1, &points, &mut cache);
             }
         };
-        let open = drawn(&world);
-        let hydro = world.hydro.as_mut().unwrap();
-        let river = open
-            .iter()
-            .copied()
-            .max_by(|&a, &b| hydro.discharge[a].total_cmp(&hydro.discharge[b]))
-            .unwrap();
-        hydro.under_ice = (0..hydro.lake.len()).map(|c| c == river).collect();
-        let frozen = drawn(&world);
-        assert!(!frozen.is_empty() && !frozen.contains(&river));
+        let cells: BTreeSet<usize> = drawn(&world).into_iter().collect();
+        assert!(cells.len() > 10);
+        for iced in cells {
+            let hydro = world.hydro.as_mut().unwrap();
+            hydro.under_ice = (0..hydro.lake.len()).map(|c| c == iced).collect();
+            let frozen = drawn(&world);
+            assert!(!frozen.is_empty() && !frozen.contains(&iced), "cell {iced}");
+        }
     }
 
     #[test]
