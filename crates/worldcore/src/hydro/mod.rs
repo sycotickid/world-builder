@@ -75,6 +75,9 @@ pub struct Hydrology {
     pub runoff_mm: Vec<f32>,
     /// The part of `runoff_mm` that is meltwater from an ice margin (mm/yr).
     pub melt_mm: Vec<f32>,
+    /// Runoff (mm/yr) of each cell's own rain and snow as if no ice covered it. It shapes the
+    /// detailed ground, whose valleys rivers cut before the ice came.
+    pub ground_runoff_mm: Vec<f32>,
     /// Cells under an ice sheet or lasting snow, where water runs beneath the ice.
     pub under_ice: Vec<bool>,
 }
@@ -83,6 +86,12 @@ impl Hydrology {
     /// Runoff (mm/yr) of the cell's own rain and snow.
     pub fn local_runoff_mm(&self, c: usize) -> f32 {
         self.runoff_mm[c] - self.melt_mm.get(c).copied().unwrap_or(0.0)
+    }
+
+    /// Runoff (mm/yr) of the cell as if no ice covered it.
+    pub fn ground_runoff_mm(&self, c: usize) -> f32 {
+        let ground = self.ground_runoff_mm.get(c).copied();
+        ground.unwrap_or_else(|| self.local_runoff_mm(c))
     }
 
     pub fn is_under_ice(&self, c: usize) -> bool {
@@ -329,6 +338,7 @@ fn finish(
         basin,
         runoff_mm: runoff_mm.collect(),
         melt_mm,
+        ground_runoff_mm: water.ground_runoff_mm,
         under_ice: water.ice.iter().map(Option::is_some).collect(),
     }
 }

@@ -25,6 +25,8 @@ const SUBLIMATION_MM: f64 = 10.0;
 pub(super) struct Water {
     /// Annual runoff (mm/yr).
     pub runoff_mm: Vec<f32>,
+    /// `runoff_mm` before ice carries any of it away.
+    pub ground_runoff_mm: Vec<f32>,
     /// Annual precipitation (mm/yr); without an ocean, 0 where no month thaws.
     pub precip_mm: Vec<f32>,
     /// Annual open-water evaporation (mm/yr), including `lake_evaporation_factor`.
@@ -194,6 +196,7 @@ pub(super) fn balance(world: &World, h: &[f64], ref_elev: &[f32]) -> Water {
         })
         .collect();
     Water {
+        ground_runoff_mm: rows.iter().map(|r| r.0).collect(),
         runoff_mm: rows.iter().map(|r| r.0).collect(),
         precip_mm: rows.iter().map(|r| r.1).collect(),
         lake_evap_mm: rows.iter().map(|r| r.2).collect(),

@@ -23,7 +23,7 @@ use worldcore::hashing::Fingerprint;
 use worldcore::world::World;
 
 /// Bump when the file format changes.
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 3;
 const MAGIC: &[u8; 4] = b"TCDP";
 
 /// Host storage for encoded patches (keys are file-name safe).
@@ -49,7 +49,7 @@ pub fn world_key(world: &World, probe_prm: &DetailParams) -> u64 {
     f.f32s(&world.elevation);
     if let Some(h) = world.hydro.as_ref() {
         f.f32s(&h.runoff_mm)
-            .f32s(&h.melt_mm)
+            .f32s(&h.ground_runoff_mm)
             .u32s(&h.lake)
             .f32s(&h.lake_level)
             .bytes(&h.under_ice.iter().map(|&b| u8::from(b)).collect::<Vec<_>>());
@@ -65,7 +65,7 @@ pub fn world_key(world: &World, probe_prm: &DetailParams) -> u64 {
     prm.solver.iterations = 3;
     let grid = CubeGrid::new(world.radius_km(), prm.res_km);
     let coarse = worldcore::detail::Coarse::new(world, &prm.relief);
-    f.f64s(&coarse.area_m2);
+    f.f64s(&coarse.area_m2).f64s(&coarse.shape_m2);
     let probe = solve_patch(
         world,
         &coarse,
@@ -80,6 +80,7 @@ pub fn world_key(world: &World, probe_prm: &DetailParams) -> u64 {
     );
     f.f32s(&probe.height)
         .f32s(&probe.area_km2)
+        .f32s(probe.water_km2())
         .bytes(&probe.dir);
     f.finish()
 }
@@ -95,8 +96,8 @@ pub fn patch_key(world_key: u64, level: usize, prm: &DetailParams, id: PatchId) 
     format!("{}-{}.tcdp", f.hex(), level)
 }
 
-fn checksum(a: &[f32], b: &[f32], d: &[u8]) -> u64 {
-    Fingerprint::default().f32s(a).f32s(b).bytes(d).finish()
+fn checksum(raw: &[u8]) -> u64 {
+    Fingerprint::default().bytes(raw).finish()
 }
 
 /// Byte-plane shuffle: all first bytes, then all second bytes, … (f32 fields compress far
@@ -116,10 +117,13 @@ fn unshuffle(b: &[u8], n: usize) -> Vec<f32> {
 
 /// Encodes a patch (lossless).
 pub fn encode(p: &Patch, key_hash: u64) -> Vec<u8> {
-    let mut raw = Vec::with_capacity(p.height.len() * 9);
+    let mut raw = Vec::with_capacity(p.height.len() * 13);
     shuffle(&p.height, &mut raw);
     shuffle(&p.area_km2, &mut raw);
     raw.extend_from_slice(&p.dir);
+    if let Some(water) = &p.water_km2 {
+        shuffle(water, &mut raw);
+    }
     let body = miniz_oxide::deflate::compress_to_vec(&raw, 4);
     let mut out = Vec::with_capacity(body.len() + 80);
     out.extend_from_slice(MAGIC);
@@ -142,7 +146,7 @@ pub fn encode(p: &Patch, key_hash: u64) -> Vec<u8> {
         out.extend_from_slice(&v.to_le_bytes());
     }
     out.extend_from_slice(&key_hash.to_le_bytes());
-    out.extend_from_slice(&checksum(&p.height, &p.area_km2, &p.dir).to_le_bytes());
+    out.extend_from_slice(&checksum(&raw).to_le_bytes());
     out.extend_from_slice(&body);
     out
 }
@@ -183,16 +187,14 @@ pub fn decode(b: &[u8], key_hash: u64, id: PatchId) -> Option<Patch> {
     if (PatchId { face, pi, pj }) != id || kh != key_hash || n == 0 || n > 1 << 24 {
         return None;
     }
-    let raw = miniz_oxide::inflate::decompress_to_vec_with_limit(r.0, n * 9).ok()?;
-    if raw.len() != n * 9 {
+    let raw = miniz_oxide::inflate::decompress_to_vec_with_limit(r.0, n * 13).ok()?;
+    if checksum(&raw) != sum || (raw.len() != n * 9 && raw.len() != n * 13) {
         return None;
     }
     let height = unshuffle(&raw[..n * 4], n);
     let area_km2 = unshuffle(&raw[n * 4..n * 8], n);
-    let dir = raw[n * 8..].to_vec();
-    if checksum(&height, &area_km2, &dir) != sum {
-        return None;
-    }
+    let dir = raw[n * 8..n * 9].to_vec();
+    let water_km2 = (raw.len() > n * 9).then(|| unshuffle(&raw[n * 9..], n));
     Some(Patch {
         id,
         i0,
@@ -201,6 +203,7 @@ pub fn decode(b: &[u8], key_hash: u64, id: PatchId) -> Option<Patch> {
         ny,
         height,
         area_km2,
+        water_km2,
         dir,
         stats: SolveStats {
             lp_error_m,
@@ -216,6 +219,76 @@ pub fn decode(b: &[u8], key_hash: u64, id: PatchId) -> Option<Patch> {
 /// Hash of a key string (stored in the file to reject renamed / colliding entries).
 pub fn key_hash(key: &str) -> u64 {
     Fingerprint::default().bytes(key.as_bytes()).finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use worldcore::config::{Quality, WorldConfig};
+    use worldcore::hydro::Hydrology;
+
+    fn world() -> World {
+        let mut world = worldcore::terrain::noise_world(&WorldConfig {
+            quality: Quality::Draft,
+            ..Default::default()
+        });
+        worldcore::hydro::simulate(&mut world, &worldcore::progress::Ctx::silent()).unwrap();
+        let hydro = world.hydro.as_mut().unwrap();
+        hydro.runoff_mm.fill(5000.0);
+        hydro.melt_mm.fill(1000.0);
+        hydro.ground_runoff_mm.fill(4000.0);
+        world
+    }
+
+    /// Every field of the water balance that the detailed ground reads is part of the key.
+    #[test]
+    fn the_key_covers_water_and_ice() {
+        let mut world = world();
+        let prm = DetailParams::new(160.0);
+        let before = world_key(&world, &prm);
+        assert_eq!(before, world_key(&world, &prm));
+        let c = (0..world.mesh.len()).find(|&c| world.is_land(c)).unwrap();
+        let changes: [fn(&mut Hydrology, usize); 4] = [
+            |hydro, c| hydro.runoff_mm[c] += 1.0,
+            |hydro, c| hydro.melt_mm[c] += 1.0,
+            |hydro, c| hydro.ground_runoff_mm[c] += 1.0,
+            |hydro, c| hydro.under_ice[c] ^= true,
+        ];
+        for (k, change) in changes.into_iter().enumerate() {
+            let water = world.hydro.clone();
+            change(world.hydro.as_mut().unwrap(), c);
+            assert_ne!(world_key(&world, &prm), before, "change {k}");
+            world.hydro = water;
+        }
+    }
+
+    /// Patches near ice carry a second drainage area, which the file keeps.
+    #[test]
+    fn a_patch_near_ice_is_read_back_whole() {
+        let mut world = world();
+        let hydro = world.hydro.as_mut().unwrap();
+        hydro.under_ice.fill(true);
+        let mut prm = DetailParams::new(160.0);
+        (prm.patch, prm.margin, prm.blend) = (12, 4, 2);
+        let grid = CubeGrid::new(world.radius_km(), prm.res_km);
+        let coarse = worldcore::detail::Coarse::new(&world, &prm.relief);
+        let id = PatchId {
+            face: 0,
+            pi: 1,
+            pj: 1,
+        };
+        let patch = solve_patch(&world, &coarse, &grid, &prm, None, id);
+        let file = encode(&patch, 7);
+        let read = decode(&file, 7, id).unwrap();
+        assert!(patch.water_km2.is_some());
+        assert_eq!(read.water_km2, patch.water_km2);
+        assert_eq!(read.area_km2, patch.area_km2);
+        assert_eq!((read.height, read.dir), (patch.height, patch.dir));
+        let mut broken = file;
+        let last = broken.len() - 1;
+        broken[last] ^= 1;
+        assert!(decode(&broken, 7, id).is_none());
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

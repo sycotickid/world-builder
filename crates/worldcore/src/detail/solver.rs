@@ -84,6 +84,14 @@ pub struct PatchInput {
     pub jitter: Vec<u32>,
     /// Successor (cell index or [`NO_NEXT`]) of each [`CHAN`] cell; empty when there are none.
     pub chan_next: Vec<u32>,
+    /// Today's water where it differs from `weight` and `inflow`, which shape the ground.
+    pub water: Option<WaterInput>,
+}
+
+/// Runoff weights and inflow (see [`PatchInput`]) of the water that flows today.
+pub struct WaterInput {
+    pub weight: Vec<f32>,
+    pub inflow: Vec<f32>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -260,6 +268,8 @@ pub struct Solved {
     pub height: Vec<f64>,
     /// Runoff-weighted drainage area (m²) of the final network, injected inflow included.
     pub area: Vec<f32>,
+    /// The same for [`PatchInput::water`], when there is one.
+    pub water: Option<Vec<f32>>,
     /// Receiver direction per cell (index into [`OFFS`]; [`NO_DIR`] for base levels).
     pub dir: Vec<u8>,
     pub stats: SolveStats,
@@ -269,12 +279,32 @@ pub struct Solved {
 /// (excluding the patch result kept afterwards, 9 bytes a cell).
 pub fn scratch_bytes(cells: usize) -> usize {
     // Inputs: target, init, weight, inflow, smax, a_crit, sigma, jitter (4 B), kind (1 B),
-    // chan_next (4 B, when trunks cross the patch).
-    let input = 7 * 4 + 4 + 1 + 4;
+    // chan_next (4 B, when trunks cross the patch), water (8 B, near ice).
+    let input = 7 * 4 + 4 + 1 + 4 + 2 * 4;
     // h (8), u, smax, smin, a, hb, f1-f3, blur tmp (4 each), rcv, order, ndon, fillp,
     // donors (4 each), dir + fill's `seen` (1 each), the fill heap (≤ 16).
     let scratch = 8 + 9 * 4 + 5 * 4 + 2 + 16;
     cells * (input + scratch)
+}
+
+/// Runoff-weighted drainage area (m²) of a `(weight, inflow)` along the receivers `rcv`,
+/// whose `order` runs upstream.
+fn drain(
+    area: &mut [f32],
+    (weight, inflow): (&[f32], &[f32]),
+    cell_area: f64,
+    order: &[u32],
+    rcv: &[u32],
+) {
+    for (c, area) in area.iter_mut().enumerate() {
+        *area = (cell_area * f64::from(weight[c])) as f32 + inflow[c];
+    }
+    for &c in order.iter().rev() {
+        let r = rcv[c as usize] as usize;
+        if r != c as usize {
+            area[r] += area[c as usize];
+        }
+    }
 }
 
 /// Solves one patch.
@@ -468,15 +498,7 @@ pub fn solve_interruptible(
         debug_assert_eq!(order.len(), n);
 
         // 3. Runoff-weighted drainage area (m²), upstream first.
-        for c in 0..n {
-            a[c] = (cell_area * f64::from(inp.weight[c])) as f32 + inp.inflow[c];
-        }
-        for &c in order.iter().rev() {
-            let r = rcv[c as usize] as usize;
-            if r != c as usize {
-                a[r] += a[c as usize];
-            }
-        }
+        drain(&mut a, (&inp.weight, &inp.inflow), cell_area, &order, &rcv);
 
         // 4. Steady-state surface integrated from the base levels: stream power below the
         //    channel head, linear (diffusive, convex) hillslopes above it, capped.
@@ -621,9 +643,16 @@ pub fn solve_interruptible(
             stats.inflow_leak_km2 += v;
         }
     }
+    let water = inp.water.as_ref().map(|water| {
+        let mut area = vec![0.0f32; n];
+        let input = (&water.weight[..], &water.inflow[..]);
+        drain(&mut area, input, cell_area, &order, &rcv);
+        area
+    });
     Some(Solved {
         height: h,
         area: a,
+        water,
         dir,
         stats,
     })
@@ -758,6 +787,7 @@ mod tests {
             sigma: vec![sigma; n],
             jitter: (0..n as u64).map(|c| crate::rng::mix64(c) as u32).collect(),
             chan_next: Vec::new(),
+            water: None,
         }
     }
 

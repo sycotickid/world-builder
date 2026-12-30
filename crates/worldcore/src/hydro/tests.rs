@@ -419,6 +419,7 @@ mod two_lows {
         }
         water::Water {
             precip_mm: runoff_mm.clone(),
+            ground_runoff_mm: runoff_mm.clone(),
             runoff_mm,
             lake_evap_mm: vec![EVAPORATION as f32; n],
             temp_ann: vec![20.0; n],
@@ -1427,6 +1428,9 @@ fn finished_worlds_have_no_running_water_on_their_ice() {
     for (wet, dry) in coarse.relief.iter().zip(&dry.relief) {
         assert_eq!(wet.sigma28, dry.sigma28);
     }
+    let shaped = |&&c: &&usize| hy.ground_runoff_mm(c) > 0.5 * climate.annual_precip(c);
+    assert!(iced.iter().filter(shaped).count() > 100);
+    detailed_ground_near_ice(&w, &coarse);
     let m2 = |c: usize| w.mesh.area[c] * (w.radius_km() * 1000.0).powi(2);
     let mut concentrated = 0;
     for piece in &coarse.trunks.pieces {
@@ -1448,6 +1452,52 @@ fn finished_worlds_have_no_running_water_on_their_ice() {
         let melt = m2(c) * f64::from(hy.melt_mm[c]) / 400.0;
         assert!(own >= melt - 1.0, "cell {c}: {own} of {melt} m²");
         assert!(!hy.is_under_ice(c) || own.abs() < 1.0, "cell {c}: {own} m²");
+    }
+}
+
+/// The detailed ground at the ten largest meltwater rivers has no cliffs under the ice, and
+/// the water of those rivers.
+fn detailed_ground_near_ice(w: &World, coarse: &crate::detail::Coarse) {
+    use crate::detail::{Cascade, CascadeCache, ensure_cascade, trunks::Q_PER_KM2};
+    let hy = w.hydro.as_ref().unwrap();
+    let melt = |c: usize| f64::from(hy.melt_mm[c]) * w.mesh.area[c];
+    let mut margins: Vec<usize> = coarse
+        .trunks
+        .nodes
+        .iter()
+        .map(|n| n.cell as usize)
+        .collect();
+    margins.sort_by(|&a, &b| melt(b).total_cmp(&melt(a)));
+    margins.truncate(10);
+    let cascade = Cascade::with_top(8.0, 8.0);
+    let points: Vec<_> = margins.iter().map(|&c| w.mesh.points[c]).collect();
+    let mut cache = CascadeCache::default();
+    ensure_cascade(w, &cascade, 0, &points, &mut cache);
+    let grid = crate::detail::CubeGrid::new(w.radius_km(), 8.0);
+    let mut shares = vec![0.0f64; margins.len()];
+    let (mut iced, mut cliff) = (0, 0.0f32);
+    for patch in cache.sets[0].values() {
+        let water = patch.water_km2();
+        for k in 0..patch.height.len() {
+            let (i, j) = (k % patch.nx, k / patch.nx);
+            let (x, y) = (patch.i0 + i as i64, patch.j0 + j as i64);
+            let p = grid.point(patch.id.face, x as f64 + 0.5, y as f64 + 0.5);
+            let c = w.mesh.nearest(p, None) as usize;
+            if let Some(m) = margins.iter().position(|&m| m == c) {
+                let river = f64::from(water[k]) * Q_PER_KM2 / f64::from(hy.discharge[c]);
+                shares[m] = shares[m].max(river);
+            }
+            if hy.is_under_ice(c) && i + 1 < patch.nx && j + 1 < patch.ny {
+                iced += 1;
+                let step = |to: usize| (patch.height[k] - patch.height[to]).abs();
+                cliff = cliff.max(step(k + 1)).max(step(k + patch.nx));
+            }
+        }
+    }
+    assert!(iced > 100_000);
+    assert!(cliff < 5000.0, "a cliff of {cliff} m on 8 km under the ice");
+    for (c, share) in margins.iter().zip(&shares) {
+        assert!((0.9..1.3).contains(share), "cell {c}: {share} of its river");
     }
 }
 

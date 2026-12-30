@@ -238,7 +238,8 @@ Standard world. The extra time is the relief constraint (two local-σ blurs per 
 and the D∞ facet search. Memory went down: buffers are f32 except the integrated height,
 blur scratch is reused across iterations, and the D8 jitter is a u32 per cell —
 ≈ 115 B/cell of peak scratch (`solver::scratch_bytes`) against ≈ 160 B/cell before (≈ 42 MB
-per 512² patch). The kept result is 9 B/cell (height, area, receiver direction).
+per 512² patch). The kept result is 9 B/cell (height, area, receiver direction), or 13 B/cell with ice upstream,
+where today's water has a drainage area of its own (SPEC §6.7 item 7).
 
 Wall-clock for whole requests is unchanged in shape: 500 km at 1 km ≈ 7–9 s, 160 km at
 250 m ≈ 11–15 s on 24 threads (level 0 must finish before level 1 starts).
@@ -487,7 +488,7 @@ Implemented in `worldhost::patchcache`:
   Never part of the `.terracana` file: it would bloat a recipe-sized file by orders of
   magnitude for data that can always be recomputed.
 - Key `(engine version, world fingerprint, solver probe, level params, patch id)`. The world
-  fingerprint hashes the config, time, mesh size, elevation, runoff and lakes; the probe is a
+  fingerprint hashes the config, time, mesh size, elevation, runoff, ice and lakes; the probe is a
   3-iteration 20² solve of a real patch on that world (4 ms), so changes to the solver or its
   inputs invalidate entries even without an engine version bump.
 - Payload checksum and key hash in the header; a corrupt or foreign file is ignored and the

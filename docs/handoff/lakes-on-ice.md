@@ -2,7 +2,7 @@
 
 ## Status
 
-PR against `master` ca8903b (0.16.25), engine 0.16.25-ice2, SPEC v0.4.38 (§6.7 item 7), goldens blessed.
+PR against `master` ca8903b (0.16.25), engine 0.16.25-ice3, SPEC v0.4.38 (§6.7 item 7), goldens blessed.
 
 - **Fault.** Where no month thaws, potential evapotranspiration is 0, so the water balance let all
   precipitation run off as water. Lake evaporation is 0 there too, so every low of the bed overflowed
@@ -26,7 +26,9 @@ PR against `master` ca8903b (0.16.25), engine 0.16.25-ice2, SPEC v0.4.38 (§6.7 
 | Karst, denudation, relief | `runoff_mm` | the cell's own runoff (`local_runoff_mm`), so meltwater does not dissolve or grade the ground |
 | Biomes, population, labels, exports | lakes on ice | ice |
 | Detailed river tiles and high-detail regions | channels on the ice | none on the ice; a river below it carries its meltwater |
-| Exported lines, former rivers, karst towers | ran to the center of an iced cell; counted iced cells; counted meltwater | end at the edge of the ice; skip iced cells; count local runoff |
+| Detailed ground under the ice | shaped by the runoff of all precipitation | the same (`ground_runoff_mm`), apart from the main river valleys, which end at the ice |
+| Patch cache | one drainage area | a second one near ice (13 instead of 9 bytes a cell), format 3 |
+| Exported lines, former rivers, karst towers | ran to the center of an iced cell; counted iced cells; counted meltwater | end at the edge of the ice, toward the cell the water flows to; skip iced cells; count local runoff |
 | Fjords and ice troughs | stopped at lakes on the ice and their rims | cut through, so 0.01 to 0.1 % more of the planet is sea |
 
 ## Measured (0.16.25, Draft, 400 Myr, seeds frost301–312, not used for the design)
@@ -71,13 +73,38 @@ Worlds for the open decision on the 1 % lake limit (limit, seed and test unchang
 | no ocean, normal sunlight, juniper, 60 Myr | 1.029 | 1.015 |
 | no ocean, normal sunlight, juniper, 200 Myr | 1.514 | 1.448 |
 
-### Rivers in the detail (cobalt1, ocean 0.2, 0.16.24)
+### Rivers in the detail (400 Myr, Draft)
 
-Eight zoom-7 tiles on the ice held 76 river lines (2,191 km) and now hold none. For the 847 river cells that
-carry over 2,000 m³/s, at least 30 % of it meltwater, the detail's discharge over the world's went from a
-median of 0.96 (5th to 95th percentile 0.37 to 1.80) to 1.07 (1.01 to 1.62). Rivers without meltwater are at
-1.21 (1.03 to 2.19) before and after, because the detail neither lets lakes evaporate nor drops the 50 mm/yr
-it adds to every cell's runoff.
+Eight zoom-7 tiles on the ice of cobalt1 (ocean 0.2) held 76 river lines (2,191 km) on 0.16.24 and now hold
+none. Discharge in the detail over the world's, for river cells with at least 30 % meltwater (5th to 95th
+percentile in brackets):
+
+| World | Main river network, over 2,000 m³/s | Solved ground at 4 km, 40 largest | At 250 m, 20 largest |
+|---|---|---|---|
+| cobalt1, ocean 0.2 | 1.07 (1.01–1.60), 641 cells | 1.11, lowest 1.00 | 1.12, lowest 1.01 |
+| basalt6, default ocean | 1.05 (1.01–1.18), 86 cells | 1.08, lowest 0.33 | 1.18, lowest 0.85 |
+
+The two basalt6 rivers below 0.5 (1,095 and 1,207 m³/s) are first-order cells right at the ice. Some rivers
+without meltwater are low as well (4 of 40 on cobalt1 and 3 of 40 on basalt6 at 4 km); the cause was not looked
+into. The ratio is mostly above 1 because the detail neither lets lakes evaporate nor drops the 50 mm/yr it
+adds to every cell's runoff. Before meltwater entered in full it was 0.96 (0.37–1.80; 0.16.24, 847 cells by a
+slightly wider choice).
+
+### Ground under the ice
+
+The relief solver shapes the ground from drainage area. A version of this branch (0.16.25-ice2) gave iced
+ground no drainage weight, which left plateaus with straight cliffs. The detail now keeps two areas: one from
+the runoff as if no ice covered the ground, which shapes the relief, and one of today's water. Largest step
+between neighboring pixels under the ice, zoom 7:
+
+| World | 0.16.25-ice2 | Now | Open ground now |
+|---|---|---|---|
+| cobalt1, ocean 0.2 (804 m pixels) | 18,873 m | 938 m | 1,626 m |
+| basalt6, default ocean (494 m pixels) | 19,870 m | 1,111 m | 614 m |
+
+Tiles at zoom 5, 7 and 10 far from ice have the same heights as on master, bit for bit. Under and beside the
+ice they differ: the main river valleys that crossed the ice are gone, lakes are gone, and small streams fed
+by meltwater are added.
 
 ## Left out
 
@@ -85,16 +112,25 @@ it adds to every cell's runoff.
 - Melt over the whole ablation zone: all of it appears at the margin.
 - Ice sublimation on planets with a sea.
 - Rivers under the ice follow the bed, not the pressure of the ice.
+- Lines of small streams break into dashes where detail patches overlap, as on master. About 70 % of the line
+  pieces at zoom 10 have at most three points, on ice-free ground (68 % on cobalt1, 64 % on basalt6) as at the
+  ice margin (71 and 66 %).
+- The patch cache's size estimate still counts 9 bytes a cell; patches near ice take 13.
 - Lowstand incision starts only at ice-free mouths, but can still cut up to five cells upstream under
   today's ice, as on master.
 
 ## Checks
 
-- Thirty-three deliberate faults in the new code are all caught, one of them (meltwater counted as local
-  runoff in denudation) only by the golden hashes.
+- Deliberate faults in the new code: 33 from the earlier rounds and 11 of 12 for the ground, the water and the
+  patch cache in this one are caught, one of them (meltwater counted as local runoff in denudation) only by
+  the golden hashes. The one not caught removed `melt_mm` from the cache key, which the upstream area in the
+  key already covers; the field was dropped from the key.
 - The test that dams lakes (`a_dammed_lake_rises_to_its_new_spill_point`) needs more than five lakes, and
   one of the six on 0.16.25 lay on frozen ground. Its world now gets no ice and a summer thaw everywhere;
   seed and limit are unchanged.
+- The test `water_may_climb_out_of_shallow_hollows_only` looks for a source above a river of its own, and now
+  skips cells under ice in that search, so it can pick another place. Its seed and limits are unchanged.
+- `worst_climb`, used by two tests in `hydro/tests.rs`, does not count a climb into a cell under ice.
 - `earth_climate` (ignored by default) passes. The change to `runoff_mm` moves only its runoff ratio.
-- The helper `worst_climb` in `hydro/tests.rs` and `validate_hydro` compare the water going into the ice
+- `worst_climb` and `validate_hydro` compare the water going into the ice
   with the water coming out, as the bed under ice may rise and fall. No limit or seed changed.

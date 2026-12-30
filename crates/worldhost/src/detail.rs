@@ -2131,6 +2131,7 @@ mod tests {
             && (a.i0, a.j0, a.nx, a.ny) == (b.i0, b.j0, b.nx, b.ny)
             && bits(&a.height) == bits(&b.height)
             && bits(&a.area_km2) == bits(&b.area_km2)
+            && a.water_km2.as_deref().map(bits) == b.water_km2.as_deref().map(bits)
             && a.stats.lp_error_m.to_bits() == b.stats.lp_error_m.to_bits()
             && a.stats.reroute_frac.to_bits() == b.stats.reroute_frac.to_bits()
     }
