@@ -997,7 +997,7 @@ fn a_big_river_empties_its_dammed_lake_and_a_small_one_does_not() {
 fn rivers_cut_dams_that_emerge_from_an_emptied_lake() {
     let w = &deglaciated(f32::INFINITY);
     let hy = w.hydro.as_ref().unwrap();
-    let mut emerged = 0;
+    let (mut emerged, mut upper_dams_cut) = (0, 0);
     for &upper in rivers_by_size(w).iter().take(20) {
         let lower = hy.flow_to[upper] as usize;
         let mut s = Sculpt::new(w, w.elevation.clone(), w.hydro.clone());
@@ -1012,12 +1012,18 @@ fn rivers_cut_dams_that_emerge_from_an_emptied_lake() {
         rivers::settle(&mut s, &mut t, &Ctx::silent()).unwrap();
         if s.rcv(upper) == Some(lower) {
             assert!((s.e[lower] - w.elevation[lower]).abs() < 0.01);
-            let bed = w.elevation[upper].max(w.elevation[lower]);
-            assert!((s.e[upper] - bed).abs() < rivers::MIN_CUT);
             emerged += 1;
+            // The emptied lake can leave its river on a lower way around the upper dam.
+            let river_runs_over_upper_dam = s.order(upper) > 0;
+            if river_runs_over_upper_dam {
+                let bed = w.elevation[upper].max(w.elevation[lower]);
+                assert!((s.e[upper] - bed).abs() < rivers::MIN_CUT);
+                upper_dams_cut += 1;
+            }
         }
     }
     assert!(emerged > 0, "no dam emerged from an emptied lake");
+    assert!(upper_dams_cut > 0, "no river runs over an upper dam");
 }
 
 #[test]

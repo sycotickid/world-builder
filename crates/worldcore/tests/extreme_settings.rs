@@ -146,7 +146,18 @@ fn the_smallest_ocean_stays_a_sea_and_does_not_flood_the_land() {
     let sea = sealevel::ocean_fraction(&world.elevation, &world.mesh.area);
     assert!(sea > 0.1, "{sea} of the planet is sea");
     let share = lake_share("smallest ocean", &world);
-    assert!(share < 0.01, "{share} under lakes");
+    assert!(share < 0.02, "{share} under lakes");
+}
+
+/// Without an ocean at normal sunlight, on young and on worn land.
+#[test]
+fn a_planet_without_an_ocean_is_not_flooded_at_normal_sunlight() {
+    let sunlight = WorldConfig::default().planet.solar_constant;
+    for myr in [MYR, 200.0] {
+        let world = without_ocean(0.0, myr, sunlight, 1.0);
+        let share = lake_share_without_ocean("normal sunlight", &world);
+        assert!(share < 0.02, "{share} under lakes after {myr} Myr");
+    }
 }
 
 #[test]
