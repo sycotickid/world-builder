@@ -102,6 +102,34 @@ New seeds `walnut1–6`, history mesh, mean of 200, 300 and 400 Myr, ± one stan
 
 Continental crust below the median ocean floor reached 5.9 % at 0.3 g and 7.8 % at radius 0.3 in the worst world before, and at most 0.01 % after. Finished Draft worlds (two seeds) have their highest cell at 14.4 km at 0.3 g (20.8 before), 10.4 km at 0.5 g (12.5), 6.7 km at 1 g, 4.5 km at 2 g (3.3) and 10.5 km at radius 0.3 (14.9).
 
+## 5. Does very thick crust stand too high?
+**No. The peaks above 6 km come from the mountain texture of the finished terrain, not from the crust.** The engine's isostasy stays as it is.
+
+**Thickness and height.** History mesh at 1 g, `slate1–6`, 200, 300 and 400 Myr. Height is above sea level, and includes sediment, swells and flexure:
+
+| Crust (km) | 40–45 | 45–50 | 50–55 | 55–60 | 60–65 | 65–70 |
+|---|---|---|---|---|---|---|
+| Mean height (km) | 1.2 | 1.9 | 2.7 | 3.4 | 4.3 | 4.6 |
+
+- **Tibet:** about 5 km high (reviews give 4 to 5) on 65 ± 5 km of crust in the center and 70 to 80 km elsewhere.
+- **Altiplano:** about 3.5 km high on 60 to 70 km.
+- **The model lies between them.** Its crust of 63.4 km stands at 4.3 km, not 6.5.
+- **Denser roots exist:** gravity models need partly eclogitized lower crust under southern Tibet, and the Altiplano is said to stand 1 to 2 km lower than Airy isostasy predicts, because of dense mantle below it. Warm mantle pushes the other way (about 1 km estimated for the Altiplano). The two plateaus differ by 1.5 km at similar thickness, so they give no reason for a correction in one direction.
+- **Read:** only search summaries of these papers. The sites that hold the full texts were not reachable, so check the figures before relying on them.
+
+**Where the height comes from.** Finished Standard worlds, `walnut1–8`, 400 Myr, against ETOPO1 on the same meshes:
+
+| | Earth | simulated surface | finished world | finished, ridge texture off |
+|---|---|---|---|---|
+| Highest cell (km) | 5.5 | 4.9 ± 0.1 | 6.7 ± 0.1 | 5.8 ± 0.2 |
+| Highest ground after smoothing (km) | 5.2 | 4.6 | 4.9 | 4.9 |
+| Cell-to-cell relief on ground above 4 km (m) | 229 | 147 | 579 | 257 |
+| The same at 3 to 4 km (m) | 260 | 398 | 698 | 436 |
+
+- The highest finished cell stands on 63.6 km of crust, at 4.4 km in the simulated surface. The texture lifts it to 7.2 km, and erosion lowers it to 6.7 km.
+- **Caveat:** ETOPO1 is sampled at 0.5°, close to the cell size, which may smooth Earth's relief a little.
+- **Proposal:** a separate change that sets the strength of the ridge texture in `terrain.rs` from Earth's cell-to-cell relief at each height. The part at 2 to 4 km is already too rough in the simulated surface, which that change cannot mend.
+
 ## Method of sections 1 to 3
 - Scratch builds on master 2dac2a8, R9 de057e0 and #43 6632080, with the option chosen at run time. Draft mesh.
 - The criteria were written before the runs. Clean separate builds reproduced six runs of the main batch byte for byte.
