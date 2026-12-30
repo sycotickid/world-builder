@@ -6,6 +6,7 @@ use std::sync::Arc;
 use rayon::prelude::*;
 
 use crate::config::WorldConfig;
+use crate::math::{self, Vec3};
 use crate::mesh::{self, SphereMesh};
 use crate::noise;
 use crate::rng::Key;
@@ -316,6 +317,33 @@ pub fn synthesize(
     elev
 }
 
+/// Height (m) of the mountain texture from valley to crest at full weight, on hard rock at
+/// Earth's gravity. Set so that finished land between 1 and 5 km has the relief from cell to
+/// cell that Earth's ground has when averaged over the same cells.
+const RIDGE_AMPLITUDE_M: f64 = 1500.0;
+
+/// Width (km) of the broadest ridges of the mountain texture, along the convergence vector.
+const RIDGE_WAVELENGTH_KM: f64 = 240.0;
+
+/// How much longer than wide the ridges are, less one.
+const RIDGE_STRETCH: f64 = 1.8;
+
+/// Mean of the ridged noise with the few octaves used here.
+const RIDGE_MEAN: f64 = 0.45;
+
+/// Ridged noise around 0 at `p`, stretched across the convergence vector `stress`. Its
+/// octaves stop at two cells of `spacing_km`: narrower ridges belong to the sub-cell detail.
+fn ridge_texture(p: Vec3, stress: [f32; 3], seed: u64, radius_km: f64, spacing_km: f64) -> f64 {
+    let stress = stress.map(f64::from);
+    let across = 1.0 + RIDGE_STRETCH;
+    let base = math::scale(p, radius_km / (RIDGE_WAVELENGTH_KM * across));
+    let along = math::scale(stress, math::dot(base, stress) * RIDGE_STRETCH);
+    let warped = noise::warp(seed ^ 0x51, math::add(base, along), 0.35 / across, 2);
+    let finer = math::log2(RIDGE_WAVELENGTH_KM / (2.0 * spacing_km)).floor();
+    let octaves = 1 + finer.clamp(0.0, 5.0) as u32;
+    noise::ridged(seed, warped, octaves, 2.05, 0.5) - RIDGE_MEAN
+}
+
 /// Broad form and texture of cell `c`.
 #[allow(clippy::too_many_arguments)]
 fn cell_terms(
@@ -329,7 +357,7 @@ fn cell_terms(
     r: f64,
     g_rel: f32,
 ) -> Parts {
-    use crate::math::{self, smoothstep};
+    use crate::math::smoothstep;
     use crate::tectonics::CrustType;
 
     let p = mesh.points[c];
@@ -385,21 +413,14 @@ fn cell_terms(
     let rock = 1.15 - 0.6 * smoothstep(0.45, 0.95, erod);
     let rug = (50.0 + 380.0 * rug_n + 520.0 * steep) * rock;
     let hq = noise::warp(s.hills ^ 0x3, math::scale(p, r / 380.0), 0.4, 2);
-    detail += noise::fbm(s.hills, hq, 5, 2.1, 0.5) * 2.0 * rug * gk;
-
     // Mountain texture: ridged crests across the convergence vector, where the simulated
-    // surface is high and steep.
+    // surface is high or steep. It takes the place of the hills there, so the two never add.
     let high = smoothstep(700.0 * gk, 3200.0 * gk, b0);
     let ridge_w = (0.75 * smoothstep(3.0, 14.0, sl)).max(high * (0.45 + 0.55 * steep));
+    detail += noise::fbm(s.hills, hq, 5, 2.1, 0.5) * 2.0 * rug * gk * (1.0 - ridge_w);
     if ridge_w > 0.01 {
-        let sd = g.stress_dir[c];
-        let sd = [f64::from(sd[0]), f64::from(sd[1]), f64::from(sd[2])];
-        let q = math::scale(p, r / 240.0);
-        let q = math::add(q, math::scale(sd, math::dot(q, sd) * 1.8));
-        let wq = noise::warp(s.mountains ^ 0x51, q, 0.35, 2);
-        let ridge = noise::ridged(s.mountains, wq, 6, 2.05, 0.5);
-        let amp = (0.45 * (b0 - 400.0 * gk).max(0.0) + 1100.0 * gk * ridge_w) * ridge_w;
-        detail += amp * (ridge * 2.0 - 0.8) * (0.8 + 0.4 * (1.0 - erod));
+        let ridge = ridge_texture(p, g.stress_dir[c], s.mountains, r, mesh.spacing * r);
+        detail += RIDGE_AMPLITUDE_M * gk * ridge_w * ridge * (0.8 + 0.4 * (1.0 - erod));
     }
 
     // Layered plateaus: uplifted, sediment-covered, gently sloping ground weathers into
@@ -461,7 +482,7 @@ fn volcano_detail(
     s: &Seeds,
     r: f64,
 ) -> f64 {
-    use crate::math::{self, smoothstep};
+    use crate::math::smoothstep;
     if !g.has_volcanism(g.crust.len()) {
         return 0.0;
     }
@@ -528,6 +549,47 @@ fn tidy_coasts(mesh: &SphereMesh, g: &crate::tectonics::Geology, elev: &mut [f32
         let rim = if rim.is_finite() { rim } else { 5.0 };
         for &c in cells {
             elev[c as usize] = (rim * 0.6).max(2.0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn textures(spacing_km: f64) -> Vec<(f64, f64, f64)> {
+        let radius_km = 6371.0;
+        (0..4000)
+            .map(|index| {
+                let latitude = f64::from(index % 61) - 30.0;
+                let place = math::from_lat_lon(latitude, f64::from(index) * 0.09);
+                let (east, north) = math::tangent_basis(place);
+                let stress = east.map(|x| x as f32);
+                let at = |point| ridge_texture(point, stress, 7, radius_km, spacing_km);
+                let shifted = |direction| {
+                    let step = math::scale(direction, 40.0 / radius_km);
+                    at(math::normalize(math::add(place, step)))
+                };
+                let here = at(place);
+                (here, shifted(east) - here, shifted(north) - here)
+            })
+            .collect()
+    }
+
+    fn rms(values: impl Iterator<Item = f64>) -> f64 {
+        let (sum, count) = values.fold((0.0, 0.0), |(s, n), v| (s + v * v, n + 1.0));
+        (sum / count).sqrt()
+    }
+
+    #[test]
+    fn ridges_run_across_the_convergence_vector_and_do_not_raise_the_land() {
+        for spacing_km in [112.0, 56.0] {
+            let samples = textures(spacing_km);
+            let mean = samples.iter().map(|s| s.0).sum::<f64>() / samples.len() as f64;
+            assert!(mean.abs() < 0.05, "mean {mean:.3} at {spacing_km} km");
+            let along = rms(samples.iter().map(|s| s.1));
+            let across = rms(samples.iter().map(|s| s.2));
+            assert!(along > 1.6 * across, "{along:.3} along, {across:.3} across");
         }
     }
 }

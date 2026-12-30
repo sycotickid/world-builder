@@ -45,6 +45,11 @@ pub struct World {
     bathy_grad: OnceLock<Vec<[f32; 3]>>,
 }
 
+/// Extra amplitude (m) of the sub-cell detail on high ground, for cells 60 km apart. At the
+/// same relief between cells, Earth's ground above 3 km has about 200 m more relief (standard
+/// deviation) within a cell than lower ground.
+const HIGHLAND_DETAIL_M: f64 = 700.0;
+
 impl World {
     pub fn new(config: WorldConfig, mesh: Arc<SphereMesh>, elevation: Vec<f32>) -> Self {
         let detail_seed = Key::from_seed(&config.seed).derive("detail").0;
@@ -210,7 +215,10 @@ impl World {
 
     /// [`World::detail_at`] with the local relief (m) given by the caller.
     fn detail_with_relief(&self, p: Vec3, relief: f64, base: f32) -> f32 {
-        let amp = 30.0 + 0.3 * relief;
+        let gk = 1.0 / self.config.planet.g_rel();
+        let high = math::smoothstep(700.0 * gk, 3200.0 * gk, f64::from(base));
+        let cell = math::pow(self.mesh.spacing * self.radius_km() / 60.0, 0.4);
+        let amp = 30.0 + 0.3 * relief + HIGHLAND_DETAIL_M * gk * cell * high;
         let k = math::smoothstep(0.0, 1.2 * amp, f64::from(base).abs());
         if k <= 0.0 {
             return 0.0;
@@ -251,5 +259,34 @@ impl World {
 
     pub fn is_land(&self, c: usize) -> bool {
         self.elevation[c] >= 0.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Quality;
+
+    fn detail_spread(world: &World, base: f32) -> f64 {
+        let values: Vec<f64> = (0..5000)
+            .map(|index| math::from_lat_lon(f64::from(index % 97) - 48.0, f64::from(index) * 0.07))
+            .map(|point| f64::from(world.detail_with_relief(point, 200.0, base)))
+            .collect();
+        let mean = values.iter().sum::<f64>() / values.len() as f64;
+        let squares: f64 = values.iter().map(|v| (v - mean).powi(2)).sum();
+        (squares / values.len() as f64).sqrt()
+    }
+
+    #[test]
+    fn high_ground_keeps_relief_inside_its_cells() {
+        let config = WorldConfig {
+            quality: Quality::Draft,
+            ..Default::default()
+        };
+        let world = crate::terrain::noise_world(&config);
+        let low = detail_spread(&world, 600.0);
+        let high = detail_spread(&world, 4500.0);
+        assert!(low < 40.0, "{low:.0} m on low ground");
+        assert!((150.0..400.0).contains(&high), "{high:.0} m on high ground");
     }
 }
