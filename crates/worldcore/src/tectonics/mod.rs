@@ -26,6 +26,9 @@ use crate::math::{self, Vec3};
 pub const CONT_THICKNESS: f32 = 35.0;
 /// Fresh oceanic crust thickness (km).
 pub const OCEAN_THICKNESS: f32 = 7.0;
+/// Gravity of the default planet relative to 9.81 m/s², at which the surface lifts below were
+/// set.
+pub const DEFAULT_GRAVITY: f32 = 1.000_425;
 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

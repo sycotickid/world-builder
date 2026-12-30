@@ -557,7 +557,6 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams, arc_rate: &[f32
     let n = mesh.len();
     let dt = p.dt;
     let t = st.time_myr + dt;
-    let units = p.units();
     let mh = p.mantle_heat as f32;
     if st.volc.len() != n {
         st.volc = vec![Volc::NONE; n];
@@ -608,9 +607,8 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams, arc_rate: &[f32
                     );
                 } else {
                     s.add(c, (PLUME_RATE * w) as f32, 0.03, Source::Hotspot);
-                    let up = st.thick[c] + units.load((UNDERPLATE * w * dt) as f32);
-                    let ceiling = units.thickened_floor(UNDERPLATE_MAX);
-                    st.thick[c] = st.thick[c].max(up.min(ceiling));
+                    let up = st.thick[c] + (UNDERPLATE * w * dt) as f32;
+                    st.thick[c] = st.thick[c].max(up.min(UNDERPLATE_MAX));
                 }
             }
         }
@@ -645,10 +643,7 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams, arc_rate: &[f32
             if !is_cont(st.crust[c]) {
                 // Oceanic plateau: the head's melt thickens the crust (Ontong Java).
                 let thicken = HEAD_THICKEN * rate / HEAD_RATE * w * dt;
-                let ceiling = units
-                    .thickened_floor(HEAD_CRUST_MAX)
-                    .max(st.thick[c].min(HEAD_CRUST_MAX));
-                st.thick[c] = (st.thick[c] + units.load(thicken as f32)).min(ceiling);
+                st.thick[c] = (st.thick[c] + thicken as f32).min(HEAD_CRUST_MAX);
             }
         }
     }
@@ -678,7 +673,7 @@ pub fn step(st: &mut SimState, mesh: &SphereMesh, p: &SimParams, arc_rate: &[f32
             // Arc growth in `SimState::interact` already counts arc magmatism in the crust
             // thickness; other piles (plume tracks, traps, rifts) add to the column.
             if v.source != Source::Arc as u8 {
-                st.thick[c] += units.load(x) / 1000.0;
+                st.thick[c] += x / 1000.0;
             }
         }
         let add = rate * dtf;

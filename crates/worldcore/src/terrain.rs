@@ -206,9 +206,8 @@ fn simulated_relief(
     if g.relief_m.len() == mesh.len() {
         return g.relief_m.clone();
     }
-    let g_rel = config.planet.g_rel() as f32;
     let raw: Vec<f32> = (0..mesh.len())
-        .map(|c| crate::tectonics::sim::isostasy(g.crust[c], g.thickness[c], g.crust_age[c], g_rel))
+        .map(|c| crate::tectonics::sim::isostasy(g.crust[c], g.thickness[c], g.crust_age[c]))
         .collect();
     let sl = sealevel::solve(&raw, &mesh.area, config.planet.ocean_fraction);
     raw.into_iter().map(|e| e - sl).collect()
