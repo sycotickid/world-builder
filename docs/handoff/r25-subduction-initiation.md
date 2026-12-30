@@ -82,7 +82,31 @@ Found in the second review and left for later:
 Tuned, not sourced: `INITIATION_RATE` 0.072, `MIN_OLD_FLOOR_AREA` 0.4 % of the globe, `OLD_FLOOR_MYR` 150. The 10 Myr before a trench can turn
 back reuse `TRENCH_MEMORY_MYR`, but using it there is a modeling choice.
 
-The figures below are from before R28 and before this change.
+### Second follow-up: mountains and blocked trenches
+
+`feature/r25-continent-jam` (engine 0.16.26, SPEC v0.4.38). 32 seeds not used for tuning (obsidian1–32), engine 0.16.24 → now; details in §9 of the note. Finished worlds are at Standard quality (163,842 cells, about 56 km apart), and "cells above 7 km" counts cells of that mesh. Histories always run on the Draft mesh (40,962 cells, about 112 km apart). **Two limits are missed on these seeds: landmasses at 2 Gyr and the highest cell at 400 Myr.** Together with R9, on 16 other seeds (schorl1–16, §9.9 of the note), the highest cell meets its limit (6.58 / 6.71 km), but landmasses miss it at both ages (+11.7 ± 3.2 / +8.2 ± 2.8 against 0.16.25), compactness misses it just (−0.0066 ± 0.0033), and speed misses it (1.23 against 1.20; 0.16.25 has 1.22).
+
+| Point | Now | Earth | Status |
+|---|---|---|---|
+| Missing retroarc shortening | land above 2 km 6.8 → 10.6 % of land at 400 Myr, 7.6 → 10.3 % at 2 Gyr | 10.4 % on the same meshes | resolved |
+| Very high ground | above 5 km 0.47 / 0.42 % of land; highest cell 7.01 ± 0.15 / 6.88 ± 0.15 km at 400 Myr / 2 Gyr, above 7 km in 15 of 32 and 10 of 24 worlds; pooled with dolerite 6.90 ± 0.10 / 6.89 ± 0.10 | 0.4 %, 5.6 km | area resolved; **criterion missed at 400 Myr** (≤ 7.0) |
+| Trenches on coasts | 44.6 → 41.2 % | 25 % (21–32) | open; the jam closes less of the gap than expected |
+| Reversals | 115 → 94 per Gyr; 1.0 % follow another one of the same two plates within 10 Myr (3.3 before) | no figure found | the first continent to arrive now blocks a trench for 4 Myr (rounded up to whole steps) and turns it if continents then hold most of it, and only the older plate can founder. A continent that arrives after the clock of that pair of plates has run out does neither (26 % of arrivals) |
+| Cool planets lose land | At a mantle heat of 0.5, land falls from 25.2 to 23.3 % of the globe at 400–800 Myr (−1.85 ± 0.26 points, 8 seeds) and from 20.7 to 18.3 % at 1–2 Gyr (−2.43 ± 0.08, 4 seeds). The cause is stretching behind trenches, which acts on 32 % of trenches there (14 % on 0.16.25) | | open |
+| Long histories | Over 4 Gyr (4 seeds, average of 2.6–4 Gyr) land is 1.0 ± 0.4 points of the globe lower than on 0.16.25 and the core share of continents 0.021 ± 0.006 lower. Both are at their limits (1.0 and 0.02) | | at the limits |
+| Landmasses | 27.8 → 30.8 at 400 Myr (+3.0 ± 2.3), 26.8 → 33.8 at 2 Gyr (+7.0 ± 1.9) | 41.3 | **criterion missed at 2 Gyr** (no more than 2 standard errors above the previous engine); systematic: 72.0 → 85.1 per history frame (+13.1 ± 2.8, 12 other seeds). About three quarters comes from more stretching behind trenches (§9.7), which is closer to Earth than before |
+| Gatherings per Gyr | 1.16 → 1.48 ± 0.12 by the recorded count; 1.66 ± 0.14 counted from 400 Myr on, above the limit of 1.6 | 0.8–1.6 | met by the recorded count |
+| Arc growth at slow margins | unchanged. Without the fade, arcs grew by 105 km³/km/Myr | 30–90 | dropped by the rule set beforehand |
+| Step length | starts per Gyr at 2, 5 and 10 Myr steps 157, 169 and 189 (164, 186 and 218 before; 8 worlds, on commit 9674de7). New: 10 Myr steps shorten the crust behind trenches by 17 % less than 2 Myr steps, because plates move several cells between two rounds of shortening; to be fixed for all time steps together | | open |
+| Existing tests | one limit replaced (retroarc shortening, 65–95 km³ per km per Myr (scaled to 5 cm/yr of convergence) became 0.75–1.25 times the rate of the trench; the new rule gives 376 in the old units. The setup is extreme: floor closes at 6 cm/yr and the plate advances at 6 cm/yr, which asks for 2.85 cm/yr of shortening beyond the 0.5 cm/yr yield where the plates meet head-on. The Andes shorten at about 0.5–1.5 cm/yr. At Andes-like speeds (4.5 and 3.5 cm/yr) the rule asks for 1.23 cm/yr beyond the yield and gives 196 in the old units), approved by the owner. One test has a smaller continent. `the_smallest_ocean_stays_a_sea_and_does_not_flood_the_land` finds 1.47 % of the planet under lakes (0.95 % on 0.16.25); the owner raised its limit from 1 to 2 % and approved a new test with the same limit for a planet without an ocean at normal sunlight (1.02 and 1.40 %). One test narrowed: `rivers_cut_dams_that_emerge_from_an_emptied_lake` checks an upper dam only where its river still flows over it | | |
+
+Next:
+1. **The height at which thick crust stands**, planned right after #43, together with the gravity change (crust counted in true kilometers). It is the probable cause of the high peaks: 64 km of crust stands at about 6.5 km, while Tibet, with about 70 km, stands at about 5 km. **This is not proven yet.**
+2. Shorter steps for motion and shortening together, with the change for all time steps.
+3. Make the current crust the new reference when a trench turns, so that floor hidden beneath the other plate does not surface again.
+4. Cool planets lose land, because their trenches stretch the plate above too often.
+
+The figures below are from before R28 and before these changes.
 
 **Reversals.** Without them (16 paired seeds, 3 Gyr) the 99th-percentile age changes by +0.2 ± 2.8 Myr, core
 share by −0.019 ± 0.005 at 2 Gyr and −0.011 ± 0.008 at 3 Gyr, the share of time assembled goes from 0.198 to
