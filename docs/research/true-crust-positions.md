@@ -57,9 +57,9 @@ others included):
 
 So the small gain for the actual land holds from new states too.
 
-**Long runs (review).** Two real continents on a rigid plate keep 0.94 and 0.93 of their outline after
-4,000 Myr (0.50 and 0.58 on master). In whole histories (10 seeds) the volume of the continental crust ends
-1.0 ± 0.3 % higher than on master.
+**Long runs (review).** The continents of two worlds, each put on one rigid plate, keep 0.94 and 0.93 of their outline after
+4,000 Myr (0.50 and 0.58 on master). In whole histories (10 seeds) the volume of the continental crust is
+on average 1.0 ± 0.3 % higher than on master (200–1,000 Myr).
 
 **Side effect: more single-cell shallows.** Single cells of sea in the land rise from 45 to 64 per Draft state
 (8 seeds, 200–900 Myr; per 1,000 land cells +1.8 ± 0.3), single-cell islands from 123 to 147. The count
