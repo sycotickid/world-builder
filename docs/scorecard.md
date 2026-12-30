@@ -485,7 +485,7 @@ terraforge / alpha / kepler / beta, Standard, default config.
   3.9 %; peaks 7.58 / 8.58 / 7.74 / 7.31 km. Mean coast over 8 seeds 271 → 229 m. The `[final]`
   line was not run.
 
-## Mountain relief against Earth (engine tag 0.16.25-tex1)
+## Mountain relief against Earth (engine tag 0.16.26-tex1)
 
 Relief here is the standard deviation (m) of cell heights around a smoothed surface (0.5 self + 0.5
 neighbors, 8 passes at Standard, 2 at Draft), by the height of that surface. Ice sheets are left out on
