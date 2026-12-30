@@ -414,10 +414,12 @@ fn cell_terms(
     let rug = (50.0 + 380.0 * rug_n + 520.0 * steep) * rock;
     let hq = noise::warp(s.hills ^ 0x3, math::scale(p, r / 380.0), 0.4, 2);
     // Mountain texture: ridged crests across the convergence vector, where the simulated
-    // surface is high or steep. It takes the place of the hills there, so the two never add.
+    // surface is high or steep. On high ground it takes the place of the hills; steep low
+    // coasts and islands keep theirs.
     let high = smoothstep(700.0 * gk, 3200.0 * gk, b0);
-    let ridge_w = (0.75 * smoothstep(3.0, 14.0, sl)).max(high * (0.45 + 0.55 * steep));
-    detail += noise::fbm(s.hills, hq, 5, 2.1, 0.5) * 2.0 * rug * gk * (1.0 - ridge_w);
+    let high_w = high * (0.45 + 0.55 * steep);
+    let ridge_w = (0.75 * smoothstep(3.0, 14.0, sl)).max(high_w);
+    detail += noise::fbm(s.hills, hq, 5, 2.1, 0.5) * 2.0 * rug * gk * (1.0 - high_w);
     if ridge_w > 0.01 {
         let ridge = ridge_texture(p, g.stress_dir[c], s.mountains, r, mesh.spacing * r);
         detail += RIDGE_AMPLITUDE_M * gk * ridge_w * ridge * (0.8 + 0.4 * (1.0 - erod));
