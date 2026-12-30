@@ -10,6 +10,9 @@ use crate::mesh::{self, SphereMesh};
 use crate::noise;
 use crate::rng::Key;
 use crate::sealevel;
+use crate::tectonics::sim::COLLAPSE_KM;
+use crate::tectonics::units::Units;
+use crate::tectonics::{CONT_THICKNESS, DEFAULT_GRAVITY};
 use crate::world::World;
 
 /// Builds the Tier A mesh for a config (seeded, jittered, one Lloyd pass).
@@ -186,7 +189,7 @@ impl Seeds {
 
 /// One cell's elevation split into the large-scale form (`broad`, which decides where
 /// coasts fall) and fine relief (`detail`, damped near sea level so coasts stay coherent).
-/// Raw metres, already gravity-scaled.
+/// Raw metres.
 #[derive(Clone, Copy, Default)]
 struct Parts {
     broad: f32,
@@ -266,7 +269,7 @@ pub fn synthesize(
     g: &crate::tectonics::Geology,
 ) -> Vec<f32> {
     let r = config.planet.radius_km();
-    let g_rel = config.planet.g_rel() as f32;
+    let ceiling = relief_ceiling(config.planet.g_rel() as f32);
     let n = mesh.len();
     let key = Key::from_seed(&config.seed).derive("terrain");
     let seeds = Seeds::new(key);
@@ -295,7 +298,7 @@ pub fn synthesize(
         .collect();
     let parts: Vec<Parts> = (0..n)
         .into_par_iter()
-        .map(|c| cell_terms(c, mesh, g, &f, &seeds, &relief, &slope, r, g_rel))
+        .map(|c| cell_terms(c, mesh, g, &f, &seeds, &relief, &slope, r, ceiling))
         .collect();
 
     // Provisional sea level on the broad form decides where fine relief must stay gentle.
@@ -315,6 +318,14 @@ pub fn synthesize(
     elev
 }
 
+/// Height (m) above which the broad form is compressed: 6 km on the default planet, and
+/// elsewhere as much higher or lower as the highest plateau stands.
+fn relief_ceiling(g_rel: f32) -> f64 {
+    let height = |units: Units| f64::from(units.thickness_limit(COLLAPSE_KM) - CONT_THICKNESS);
+    let taller = height(Units::new(g_rel)) / height(Units::new(DEFAULT_GRAVITY));
+    6000.0 * (1.0 / f64::from(DEFAULT_GRAVITY)) * taller
+}
+
 /// Broad form and texture of cell `c`.
 #[allow(clippy::too_many_arguments)]
 fn cell_terms(
@@ -326,14 +337,14 @@ fn cell_terms(
     relief: &[f32],
     slope: &[f32],
     r: f64,
-    g_rel: f32,
+    ceiling: f64,
 ) -> Parts {
     use crate::math::{self, smoothstep};
     use crate::tectonics::CrustType;
 
     let p = mesh.points[c];
     let crust = g.crust[c];
-    let gk = 1.0 / f64::from(g_rel);
+    let lift = 1.0 / f64::from(DEFAULT_GRAVITY);
     let d = |v: &[f32]| f64::from(v[c]);
     let b0 = f64::from(relief[c]);
     let sl = f64::from(slope[c]);
@@ -371,7 +382,7 @@ fn cell_terms(
     b += noise::fbm(s.coast, math::scale(p, r / 650.0), 3, 2.1, 0.5) * coast_amp * near_sea;
     let q = noise::warp(s.region_warp, math::scale(p, r / 900.0), 0.5, 2);
     let flat = 1.0 - smoothstep(1.5, 6.0, sl);
-    b += noise::fbm(s.region, q, 3, 2.0, 0.5) * 90.0 * gk * flat * (1.0 - near_sea);
+    b += noise::fbm(s.region, q, 3, 2.0, 0.5) * 90.0 * lift * flat * (1.0 - near_sea);
 
     // Hills: regional ruggedness, rougher on steep ground and hard rock, smoother on
     // soft sediment plains.
@@ -384,11 +395,11 @@ fn cell_terms(
     let rock = 1.15 - 0.6 * smoothstep(0.45, 0.95, erod);
     let rug = (50.0 + 380.0 * rug_n + 520.0 * steep) * rock;
     let hq = noise::warp(s.hills ^ 0x3, math::scale(p, r / 380.0), 0.4, 2);
-    detail += noise::fbm(s.hills, hq, 5, 2.1, 0.5) * 2.0 * rug * gk;
+    detail += noise::fbm(s.hills, hq, 5, 2.1, 0.5) * 2.0 * rug * lift;
 
     // Mountain texture: ridged crests across the convergence vector, where the simulated
     // surface is high and steep.
-    let high = smoothstep(700.0 * gk, 3200.0 * gk, b0);
+    let high = smoothstep(700.0 * lift, 3200.0 * lift, b0);
     let ridge_w = (0.75 * smoothstep(3.0, 14.0, sl)).max(high * (0.45 + 0.55 * steep));
     if ridge_w > 0.01 {
         let sd = g.stress_dir[c];
@@ -397,7 +408,7 @@ fn cell_terms(
         let q = math::add(q, math::scale(sd, math::dot(q, sd) * 1.8));
         let wq = noise::warp(s.mountains ^ 0x51, q, 0.35, 2);
         let ridge = noise::ridged(s.mountains, wq, 6, 2.05, 0.5);
-        let amp = (0.45 * (b0 - 400.0 * gk).max(0.0) + 1100.0 * gk * ridge_w) * ridge_w;
+        let amp = (0.45 * (b0 - 400.0 * lift).max(0.0) + 1100.0 * lift * ridge_w) * ridge_w;
         detail += amp * (ridge * 2.0 - 0.8) * (0.8 + 0.4 * (1.0 - erod));
     }
 
@@ -420,26 +431,24 @@ fn cell_terms(
     };
     let plateau = layered
         * smoothstep(300.0, 1500.0, sed)
-        * smoothstep(500.0 * gk, 1300.0 * gk, b0)
+        * smoothstep(500.0 * lift, 1300.0 * lift, b0)
         * (1.0 - smoothstep(3.0, 8.0, sl))
         * (0.6 + 0.4 * smoothstep(0.0, 400.0, upl));
     if plateau > 0.02 {
         let wq = noise::warp(s.plateau, math::scale(p, r / 260.0), 0.45, 2);
         let v = noise::fbm(s.plateau ^ 0x1, wq, 3, 2.0, 0.5) * 3.0;
         let stepped = (v.floor() + smoothstep(0.75, 1.0, v - v.floor())) / 3.0;
-        detail += plateau * 420.0 * gk * stepped;
+        detail += plateau * 420.0 * lift * stepped;
     }
 
     // Rift floors: tilted fault blocks (the graben itself is in the simulated surface).
     if d(&f.rift).is_finite() && crust == CrustType::Rift as u8 {
         let blocks = noise::worley3(s.rift, math::scale(p, r / 120.0), 1.0);
-        detail += (blocks.f2 - blocks.f1) * 500.0 * gk;
+        detail += (blocks.f2 - blocks.f1) * 500.0 * lift;
     }
 
-    // Soft ceiling: the gravity-scaled relief limit.
-    let cap = 6000.0 * gk;
-    if b > cap {
-        b = cap + (b - cap) * 0.3;
+    if b > ceiling {
+        b = ceiling + (b - ceiling) * 0.3;
     }
     Parts {
         broad: b as f32,

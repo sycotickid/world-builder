@@ -399,7 +399,7 @@ fn breaks_up(crust: u8, rifted: bool, thick: f32, above_sea: bool) -> bool {
 /// Crust thicker than this (km) spreads under its own weight even while convergence goes
 /// on: the hot, weak lower crust of a doubled orogen flows out sideways (gravitational
 /// collapse, channel flow), so plateaus such as Tibet stall near 70 km.
-const COLLAPSE_KM: f32 = 65.0;
+pub(crate) const COLLAPSE_KM: f32 = 65.0;
 /// Relaxation time (Myr) of crust above `COLLAPSE_KM`.
 const COLLAPSE_MYR: f64 = 20.0;
 /// Forearc crust removed by subduction erosion (km³ per km of trench per Myr) at
@@ -5085,9 +5085,9 @@ mod tests {
 
     #[test]
     fn thinned_ocean_crust_lies_deeper() {
-        let height = |thick: f32, g_rel: f32| isostasy(CrustType::Oceanic as u8, thick, 80.0);
+        let height = |thick: f32| isostasy(CrustType::Oceanic as u8, thick, 80.0);
         for g_rel in [0.5, 1.0, 2.0] {
-            let drop = height(OCEAN_THICKNESS, g_rel) - height(1.0, g_rel);
+            let drop = height(OCEAN_THICKNESS) - height(1.0);
             let expected = (OCEAN_THICKNESS - 1.0) * 150.0 / g_rel;
             assert!((drop - expected).abs() < 0.1, "{drop} m at {g_rel} g");
         }
