@@ -295,8 +295,6 @@ pub const IDENTITY: Mat3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
 /// Least time (Myr) between resamplings of the reference crust (it is also resampled after plate
 /// events); a step that does not divide it makes the time longer.
-/// Each one rounds the motion since the last to whole cells, so crust that moved under half a cell
-/// stands still: a plate at 1.5 cm/yr crosses more than a Draft cell in this time.
 const RESAMPLE_MYR: f64 = 10.0;
 /// Time (Myr) between checks for small continental pieces to drown.
 const SHARD_CHECK_MYR: f64 = 10.0;
@@ -526,7 +524,193 @@ pub struct CrustRef {
     pub stable_myr: Vec<f32>,
     pub strata: Vec<super::strata::Column>,
     pub volc: Vec<Volc>,
+    /// Where each parcel lay (unit vector, to about half a meter) at the resample. Empty: at the
+    /// cell centers.
+    pub position: Vec<[f32; 3]>,
 }
+
+impl CrustRef {
+    fn parcel_position(&self, mesh: &SphereMesh, parcel: usize) -> Vec3 {
+        self.position
+            .get(parcel)
+            .map_or(mesh.points[parcel], |at| at.map(f64::from))
+    }
+
+    /// The parcel nearest to `point` (the search over the mesh starts at cell `start`).
+    fn nearest_parcel(&self, mesh: &SphereMesh, point: Vec3, start: u32) -> u32 {
+        let cell = mesh.walk(point, start);
+        if self.position.is_empty() {
+            return cell;
+        }
+        let closeness = |parcel: u32| math::dot(self.parcel_position(mesh, parcel as usize), point);
+        let mut best = (closeness(cell), cell);
+        for &neighbor in mesh.neighbors(cell as usize) {
+            let close = closeness(neighbor);
+            if close > best.0 {
+                best = (close, neighbor);
+            }
+        }
+        best.1
+    }
+}
+
+/// Which parcel each cell shows while hidden parcels are given room.
+struct Passing {
+    source: Vec<u32>,
+    plate: Vec<u16>,
+    /// Cells that show a copy.
+    spare: Vec<bool>,
+    /// Where each parcel lies now.
+    position: Vec<Vec3>,
+    seen_for: Vec<(u32, bool)>,
+    /// Cells reached, each with the link before it.
+    chain: Vec<(usize, Option<usize>)>,
+}
+
+impl Passing {
+    /// Shows a hidden parcel by passing parcels of its plate on from cell to cell until the last
+    /// takes a cell that shows a copy or, where plates converge, one of the plate below.
+    fn make_room(
+        &mut self,
+        mesh: &SphereMesh,
+        st: &SimState,
+        parcel: usize,
+        keep_coasts: bool,
+    ) -> bool {
+        let reach = math::cos(PARCEL_REACH * mesh.spacing);
+        let plate = st.reference.plate[parcel];
+        let kind = |parcel: u32| is_cont(st.reference.crust[parcel as usize]);
+        let mark = (parcel as u32, keep_coasts);
+        let farthest = if keep_coasts {
+            SHIFT_SEARCH_CELLS
+        } else {
+            FAR_SEARCH_CELLS
+        };
+        self.chain.clear();
+        let mut below = None;
+        let mut taker = None;
+        // Breadth first, so the fewest parcels move.
+        let mut next: Option<usize> = None;
+        'search: loop {
+            let (giver, around) = match next {
+                None => (
+                    parcel as u32,
+                    mesh.walk(self.position[parcel], parcel as u32) as usize,
+                ),
+                Some(link) if link < self.chain.len() => {
+                    let cell = self.chain[link].0;
+                    (self.source[cell], cell)
+                }
+                Some(_) => break,
+            };
+            let from = self.position[giver as usize];
+            for &c in std::iter::once(&(around as u32)).chain(mesh.neighbors(around)) {
+                let c = c as usize;
+                let shown = self.source[c];
+                if shown == u32::MAX
+                    || self.seen_for[c] == mark
+                    || (keep_coasts && self.plate[c] != plate)
+                    || math::dot(from, mesh.points[c]) <= reach
+                {
+                    continue;
+                }
+                if self.plate[c] != plate {
+                    if !keep_coasts
+                        && below.is_none()
+                        && st.overrides(giver, shown)
+                        && gap_opening(mesh, st, c) <= 0.0
+                    {
+                        below = Some((c, next));
+                    }
+                    continue;
+                }
+                if self.chain.len() >= farthest || (keep_coasts && kind(giver) != kind(shown)) {
+                    continue;
+                }
+                self.seen_for[c] = mark;
+                self.chain.push((c, next));
+                if self.spare[c] {
+                    taker = Some(self.chain.len() - 1);
+                    break 'search;
+                }
+            }
+            if self.chain.len() >= farthest && (keep_coasts || below.is_some()) {
+                break;
+            }
+            next = Some(next.map_or(0, |link| link + 1));
+        }
+        if taker.is_none()
+            && let Some((c, giver)) = below
+        {
+            self.chain.push((c, giver));
+            self.plate[c] = plate;
+            taker = Some(self.chain.len() - 1);
+        }
+        let Some(mut link) = taker else {
+            return false;
+        };
+        self.spare[self.chain[link].0] = false;
+        while let (c, Some(previous)) = self.chain[link] {
+            self.source[c] = self.source[self.chain[previous].0];
+            link = previous;
+        }
+        self.source[self.chain[link].0] = parcel as u32;
+        true
+    }
+}
+
+/// The parcels that lie in each cell now.
+struct Lodgers {
+    first: Vec<u32>,
+    next: Vec<u32>,
+}
+
+impl Lodgers {
+    fn of(mesh: &SphereMesh, st: &SimState) -> Self {
+        let n = mesh.len();
+        // Walks start from a cell that showed the parcel last.
+        let mut shown_by: Vec<u32> = (0..n as u32).collect();
+        for (c, &source) in st.src.iter().enumerate() {
+            if let Some(cell) = shown_by.get_mut(source as usize) {
+                *cell = c as u32;
+            }
+        }
+        let cells: Vec<u32> = (0..n)
+            .into_par_iter()
+            .map(|parcel| mesh.walk(st.moved_parcel(mesh, parcel), shown_by[parcel]))
+            .collect();
+        let (mut first, mut next) = (vec![u32::MAX; n], vec![u32::MAX; n]);
+        for (parcel, &cell) in cells.iter().enumerate() {
+            next[parcel] = first[cell as usize];
+            first[cell as usize] = parcel as u32;
+        }
+        Self { first, next }
+    }
+
+    fn nearest(&self, mesh: &SphereMesh, st: &SimState, c: usize, plate: u16) -> Option<u32> {
+        let mut best: Option<(f64, u32)> = None;
+        let mut parcel = self.first[c];
+        while parcel != u32::MAX {
+            if st.reference.plate[parcel as usize] == plate {
+                let close = math::dot(st.moved_parcel(mesh, parcel as usize), mesh.points[c]);
+                if best.is_none_or(|(other, _)| close > other) {
+                    best = Some((close, parcel));
+                }
+            }
+            parcel = self.next[parcel as usize];
+        }
+        best.map(|(_, parcel)| parcel)
+    }
+}
+
+/// Farthest a parcel may lie from the center of the cell that holds it (cell spacings).
+/// Beyond it the cell starts a new parcel at its center, so lookups among the direct neighbors
+/// of the nearest cell find about 99 % of the parcels; `show_hidden_parcels` shows the rest.
+const PARCEL_REACH: f64 = 1.5;
+/// Most cells searched for one that shows a copy, to make room for a parcel no cell shows.
+const SHIFT_SEARCH_CELLS: usize = 61;
+/// The same for a parcel that found no room at first.
+const FAR_SEARCH_CELLS: usize = 4 * SHIFT_SEARCH_CELLS;
 
 /// Rotation matrix about unit `axis` by `ang` radians.
 pub fn rot_matrix(axis: Vec3, ang: f64) -> Mat3 {
@@ -548,6 +732,11 @@ fn mat_mul(a: &Mat3, b: &Mat3) -> Mat3 {
         }
     }
     r
+}
+
+#[inline]
+fn mat_vec(m: &Mat3, v: Vec3) -> Vec3 {
+    std::array::from_fn(|row| math::dot(m[row], v))
 }
 
 /// `Mᵀ·v` (inverse rotation).
@@ -824,6 +1013,29 @@ impl SimState {
             .unwrap_or(self.age[c] > self.age[nb])
     }
 
+    /// Whether the parcel that `c` shows lies in `c`, and not in a cell nearby.
+    fn shows_its_own_ground(&self, mesh: &SphereMesh, c: usize) -> bool {
+        let parcel = self.src[c];
+        parcel == u32::MAX
+            || mesh.walk(self.moved_parcel(mesh, parcel as usize), c as u32) == c as u32
+    }
+
+    /// Whether parcel `upper` of the reference stays on top where it meets `lower`.
+    fn overrides(&self, upper: u32, lower: u32) -> bool {
+        let (rf, top, bottom) = (&self.reference, upper as usize, lower as usize);
+        let score = |s: usize| {
+            if is_cont(rf.crust[s]) {
+                1.0e6 + f64::from(rf.thick[s])
+            } else {
+                -f64::from(rf.age[s])
+            }
+        };
+        let trench = (!is_cont(rf.crust[top]) && !is_cont(rf.crust[bottom]))
+            .then(|| self.ocean_trench_side(rf.plate[top], rf.plate[bottom]))
+            .flatten();
+        trench.unwrap_or(score(top) > score(bottom))
+    }
+
     /// Whether plate `a` overrides plate `b` where their ocean floors meet, or `None` where no
     /// trench between them has a direction yet.
     fn ocean_trench_side(&self, a: u16, b: u16) -> Option<bool> {
@@ -930,6 +1142,7 @@ impl SimState {
         for _ in 0..nsub {
             self.advect(mesh, dt / f64::from(nsub));
         }
+        self.show_hidden_parcels(mesh, dt);
         self.book(mesh, 0, &mut volume);
         observe(StepStage::Advect, self);
         self.interact(mesh, params, k);
@@ -1111,7 +1324,8 @@ impl SimState {
         id
     }
 
-    /// Majority filter on plate ids: a cell almost surrounded by another plate joins it.
+    /// Majority filter on plate ids: a cell almost surrounded by another plate joins it, unless
+    /// that would hand the tip of a continent to a plate with only ocean floor there.
     /// Removes the cell-scale interleaving that resampling leaves along boundaries.
     fn smooth_plate_boundaries(&mut self, mesh: &SphereMesh) {
         let st = &*self;
@@ -1147,7 +1361,11 @@ impl SimState {
                     .iter()
                     .enumerate()
                     .max_by(|a, b| a.1.cmp(b.1).then(ids[b.0].cmp(&ids[a.0])))?;
-                (m >= 4 && st.plates[ids[i] as usize].alive).then_some((c, ids[i]))
+                let joins = ids[i];
+                let same_crust =
+                    |&nb: &u32| st.plate[nb as usize] == joins && is_cont(st.crust[nb as usize]);
+                let torn_off = is_cont(st.crust[c]) && !nbs.iter().any(same_crust);
+                (m >= 4 && st.plates[joins as usize].alive && !torn_off).then_some((c, joins))
             })
             .collect();
         for (c, q) in relabel {
@@ -1160,8 +1378,72 @@ impl SimState {
         if plates_changed || self.since_resample_myr >= RESAMPLE_MYR - 1e-6 {
             self.separate_severed_plates(mesh);
             self.smooth_plate_boundaries(mesh);
+            let position = self.parcel_positions(mesh);
             self.resample();
+            self.reference.position = position
+                .into_iter()
+                .map(|at| at.map(|x| x as f32))
+                .collect();
         }
+    }
+
+    /// Where the parcel of each cell lies now. Cells are filled from the nearest parcel, so
+    /// taking the cell center instead would round every parcel's path to whole cells at each
+    /// resample: coasts would blur, and an edge that moves less than half a cell between
+    /// resamples would stand still. Of several cells that copied one parcel, the nearest keeps
+    /// its position; the others start new parcels at their centers. New crust starts as far from
+    /// its center as the crust of its plate beside it, so an opening gap fills at the right rate.
+    fn parcel_positions(&self, mesh: &SphereMesh) -> Vec<Vec3> {
+        let n = mesh.len();
+        let moved: Vec<Vec3> = (0..n)
+            .into_par_iter()
+            .map(|c| match self.src[c] {
+                u32::MAX => mesh.points[c],
+                source => self.moved_parcel(mesh, source as usize),
+            })
+            .collect();
+        let mut nearest: Vec<Option<(f64, usize)>> = vec![None; n];
+        for (c, &at) in moved.iter().enumerate() {
+            if let Some(holder) = nearest.get_mut(self.src[c] as usize) {
+                let close = math::dot(at, mesh.points[c]);
+                if holder.is_none_or(|(best, _)| close > best) {
+                    *holder = Some((close, c));
+                }
+            }
+        }
+        let reach = math::cos(PARCEL_REACH * mesh.spacing);
+        let holds = |c: usize| {
+            matches!(nearest.get(self.src[c] as usize),
+                Some(&Some((close, cell))) if cell == c && close > reach)
+        };
+        let shift_beside = |c: usize| {
+            let (mut shift, mut count) = ([0.0; 3], 0.0);
+            for &neighbor in mesh.neighbors(c) {
+                let neighbor = neighbor as usize;
+                if self.plate[neighbor] == self.plate[c] && holds(neighbor) {
+                    let from_center = math::sub(moved[neighbor], mesh.points[neighbor]);
+                    shift = math::add(shift, from_center);
+                    count += 1.0;
+                }
+            }
+            math::scale(shift, 1.0 / f64::max(count, 1.0))
+        };
+        (0..n)
+            .map(|c| match self.src[c] {
+                u32::MAX => math::normalize(math::add(mesh.points[c], shift_beside(c))),
+                _ if holds(c) => moved[c],
+                _ => mesh.points[c],
+            })
+            .collect()
+    }
+
+    /// Where the plate of a parcel of the reference crust has carried it.
+    fn moved_parcel(&self, mesh: &SphereMesh, parcel: usize) -> Vec3 {
+        let from = self.reference.parcel_position(mesh, parcel);
+        let plate = usize::from(self.reference.plate[parcel]);
+        self.rot
+            .get(plate)
+            .map_or(from, |rotation| mat_vec(rotation, from))
     }
 
     /// Makes the current crust the new Lagrangian reference.
@@ -1179,6 +1461,7 @@ impl SimState {
             stable_myr: self.stable_myr.clone(),
             strata: self.strata.clone(),
             volc: self.volc.clone(),
+            position: Vec::new(),
         };
         self.rot = vec![IDENTITY; self.plates.len()];
         self.src = (0..self.plate.len() as u32).collect();
@@ -1212,6 +1495,91 @@ impl SimState {
         }
     }
 
+    /// Makes room for most parcels that lie in a cell of their plate but that no cell shows. On a
+    /// rigid plate about 1 % of the cells still show a copy, and about as many parcels stay hidden.
+    fn show_hidden_parcels(&mut self, mesh: &SphereMesh, h: f64) {
+        let n = mesh.len();
+        let position: Vec<Vec3> = (0..n)
+            .into_par_iter()
+            .map(|parcel| self.moved_parcel(mesh, parcel))
+            .collect();
+        let mut shown_by: Vec<Option<(f64, usize)>> = vec![None; n];
+        let mut spare = vec![false; n];
+        for (c, &source) in self.src.iter().enumerate() {
+            let parcel = source as usize;
+            let Some(holder) = shown_by.get_mut(parcel) else {
+                continue;
+            };
+            let close = math::dot(position[parcel], mesh.points[c]);
+            match *holder {
+                Some((best, _)) if best >= close => spare[c] = true,
+                previous => {
+                    if let Some((_, other)) = previous {
+                        spare[other] = true;
+                    }
+                    *holder = Some((close, c));
+                }
+            }
+        }
+        let mut passing = Passing {
+            source: self.src.clone(),
+            plate: self.plate.clone(),
+            spare,
+            position,
+            seen_for: vec![(u32::MAX, false); n],
+            chain: Vec::with_capacity(SHIFT_SEARCH_CELLS),
+        };
+        let mut hidden: Vec<usize> = (0..n)
+            .into_par_iter()
+            .filter(|&parcel| {
+                shown_by[parcel].is_none() && {
+                    let cell = mesh.walk(passing.position[parcel], parcel as u32) as usize;
+                    self.src[cell] != u32::MAX && self.plate[cell] == self.reference.plate[parcel]
+                }
+            })
+            .collect();
+        // Parcels are first passed on among crust of their own kind, which leaves coasts in place.
+        for keep_coasts in [true, false] {
+            hidden.retain(|&parcel| !passing.make_room(mesh, self, parcel, keep_coasts));
+        }
+        let Passing { source, spare, .. } = passing;
+        for (c, parcel) in source.into_iter().enumerate() {
+            if parcel != self.src[c] {
+                self.show_parcel(c, parcel);
+            }
+        }
+        // A copy beside a boundary that no parcel needs marks a gap where plates move apart.
+        let gaps: Vec<(usize, Cell)> = (0..n)
+            .into_par_iter()
+            .filter(|&c| spare[c])
+            .filter(|&c| gap_opening(mesh, self, c) > 0.0)
+            .map(|c| (c, self.gap_cell(mesh, c, self.plate[c], h)))
+            .collect();
+        for (c, cell) in gaps {
+            self.put(c, &cell, &[]);
+        }
+    }
+
+    fn show_parcel(&mut self, c: usize, parcel: u32) {
+        let from = &self.reference;
+        let s = parcel as usize;
+        self.src[c] = parcel;
+        self.plate[c] = from.plate[s];
+        self.crust[c] = from.crust[s];
+        self.age[c] = from.age[s];
+        self.thick[c] = from.thick[s];
+        self.uplift[c] = from.uplift[s];
+        self.surf[c] = from.surf[s];
+        self.sed[c] = from.sed[s];
+        self.exhum[c] = from.exhum[s];
+        self.upl[c] = from.upl[s];
+        self.stable_myr[c] = from.stable_myr[s];
+        self.volc[c] = from.volc[s];
+        if let (Some(column), Some(&source)) = (self.strata.get_mut(c), from.strata.get(s)) {
+            *column = source;
+        }
+    }
+
     fn advect(&mut self, mesh: &SphereMesh, h: f64) {
         let n = mesh.len();
         if self.rot.len() < self.plates.len() {
@@ -1226,10 +1594,9 @@ impl SimState {
                 );
             }
         }
-        // Fresh ridge crust (depth is independent of gravity at the reference thickness).
-        let ridge_surf = isostasy(CrustType::Oceanic as u8, OCEAN_THICKNESS, 0.0, 1.0);
         let st = &*self;
         let rf = &self.reference;
+        let lodgers = Lodgers::of(mesh, st);
         let cells: Vec<Cell> = (0..n)
             .into_par_iter()
             .map(|c| {
@@ -1250,16 +1617,39 @@ impl SimState {
                 cands[..nc].sort_unstable();
                 let mut found = [(0u16, 0u32); 16];
                 let mut nf = 0usize;
-                for &p in &cands[..nc] {
-                    let pl = &st.plates[p as usize];
-                    if !pl.alive {
-                        continue;
+                // Beside a boundary a plate reaches as far as its parcels do: a cell belongs to a
+                // plate with a parcel in it, and an open gap stays open while plates move apart.
+                let beside_boundary = nc > 1;
+                if beside_boundary {
+                    for &p in &cands[..nc] {
+                        if st.plates[p as usize].alive
+                            && let Some(parcel) = lodgers.nearest(mesh, st, c, p)
+                        {
+                            found[nf] = (p, parcel);
+                            nf += 1;
+                        }
                     }
-                    let src = mat_t_vec(&st.rot[p as usize], pc);
-                    let s = mesh.walk(src, c as u32);
-                    if rf.plate[s as usize] == p {
-                        found[nf] = (p, s);
-                        nf += 1;
+                }
+                let stays_open = beside_boundary
+                    && nf == 0
+                    && st.src[c] == u32::MAX
+                    && gap_opening(mesh, st, c) > 0.0;
+                if nf == 0 && !stays_open {
+                    for &p in &cands[..nc] {
+                        if !st.plates[p as usize].alive {
+                            continue;
+                        }
+                        let src = mat_t_vec(&st.rot[p as usize], pc);
+                        // The parcel this cell showed last is seldom more than a cell away.
+                        let start = match st.src[c] {
+                            parcel if parcel != u32::MAX && st.plate[c] == p => parcel,
+                            _ => c as u32,
+                        };
+                        let s = rf.nearest_parcel(mesh, src, start);
+                        if rf.plate[s as usize] == p {
+                            found[nf] = (p, s);
+                            nf += 1;
+                        }
                     }
                 }
                 let copy = |p: u16, s: usize| Cell {
@@ -1278,141 +1668,21 @@ impl SimState {
                 };
                 match nf {
                     0 => {
-                        // Gap: ridge or rift. Continental crust is never created here: a
-                        // continent drifting off leaves ocean floor behind it (its trailing
-                        // crust would otherwise be copied into every gap and grow a ribbon
-                        // that heals back to full thickness), and only a continent torn
-                        // between two plates leaves a thinning rift.
                         let keep = st.plate[c];
                         let plate = if st.plates[keep as usize].alive {
                             keep
                         } else {
                             cands[0]
                         };
-                        let nbs = mesh.neighbors(c);
-                        let cont_nb = nbs
-                            .iter()
-                            .filter(|&&nb| is_cont(st.crust[nb as usize]))
-                            .count();
-                        let torn = nbs.iter().any(|&nb| {
-                            st.plate[nb as usize] != plate && is_cont(st.crust[nb as usize])
-                        });
-                        if !torn && is_cont(st.crust[c]) && cont_nb + 1 >= nbs.len() {
-                            // Rounding hole inside one plate's continent: keep the crust.
-                            Cell {
-                                plate,
-                                crust: st.crust[c],
-                                age: st.age[c],
-                                thick: st.thick[c],
-                                uplift: st.uplift[c],
-                                surf: st.surf[c],
-                                sed: st.sed[c],
-                                exhum: st.exhum[c],
-                                upl: st.upl[c],
-                                stable_myr: st.stable_myr[c],
-                                src: u32::MAX,
-                                fill: u32::MAX,
-                            }
-                        } else if torn
-                            && is_cont(st.crust[c])
-                            && cont_nb >= 3
-                            && st.thick[c] * 0.8 > 20.0
-                        {
-                            Cell {
-                                plate,
-                                crust: CrustType::Rift as u8,
-                                age: st.age[c],
-                                thick: (st.thick[c] - 1.5 * h as f32).max(15.0),
-                                uplift: 0.0,
-                                surf: st.surf[c],
-                                sed: st.sed[c],
-                                exhum: st.exhum[c],
-                                upl: st.upl[c],
-                                stable_myr: 0.0,
-                                src: u32::MAX,
-                                fill: u32::MAX,
-                            }
-                        } else if st.src[c] == u32::MAX
-                            && st.plate[c] == plate
-                            && st.crust[c] == CrustType::Oceanic as u8
-                        {
-                            // Still a gap since the last step: the crust that filled it keeps
-                            // ageing until the next resample makes it part of the reference.
-                            Cell {
-                                plate,
-                                crust: st.crust[c],
-                                age: st.age[c],
-                                thick: st.thick[c],
-                                uplift: st.uplift[c],
-                                surf: st.surf[c],
-                                sed: st.sed[c],
-                                exhum: st.exhum[c],
-                                upl: st.upl[c],
-                                stable_myr: st.stable_myr[c],
-                                src: u32::MAX,
-                                fill: c as u32,
-                            }
-                        } else {
-                            // New ocean floor only where the plates around the gap move apart.
-                            // Along a transform or a convergent boundary the gap is a
-                            // cell-scale rounding hole (paired with an overlap nearby), and
-                            // the neighbouring ocean floor fills it.
-                            let fill = (gap_opening(mesh, st, c) <= 0.0)
-                                .then(|| fill_source(mesh, st, c, plate))
-                                .flatten();
-                            match fill {
-                                Some(f) => Cell {
-                                    plate,
-                                    crust: CrustType::Oceanic as u8,
-                                    age: st.age[f],
-                                    thick: st.thick[f],
-                                    uplift: 0.0,
-                                    surf: st.surf[f],
-                                    sed: st.sed[f],
-                                    exhum: 0.0,
-                                    upl: 0.0,
-                                    stable_myr: 0.0,
-                                    src: u32::MAX,
-                                    fill: f as u32,
-                                },
-                                None => Cell {
-                                    plate,
-                                    crust: CrustType::Oceanic as u8,
-                                    age: 0.0,
-                                    thick: OCEAN_THICKNESS,
-                                    uplift: 0.0,
-                                    surf: ridge_surf,
-                                    sed: 0.0,
-                                    exhum: 0.0,
-                                    upl: 0.0,
-                                    stable_myr: 0.0,
-                                    src: u32::MAX,
-                                    fill: u32::MAX,
-                                },
-                            }
-                        }
+                        st.gap_cell(mesh, c, plate, h)
                     }
                     1 => copy(found[0].0, found[0].1 as usize),
                     _ => {
                         // Overlap: the most buoyant crust stays on top, and between two ocean floors
                         // the one that overrides at their trench.
-                        let score = |s: usize| -> f64 {
-                            if is_cont(rf.crust[s]) {
-                                1.0e6 + f64::from(rf.thick[s])
-                            } else {
-                                -f64::from(rf.age[s])
-                            }
-                        };
-                        let overrides = |upper: (u16, u32), lower: (u16, u32)| {
-                            let (top, bottom) = (upper.1 as usize, lower.1 as usize);
-                            let trench = (!is_cont(rf.crust[top]) && !is_cont(rf.crust[bottom]))
-                                .then(|| st.ocean_trench_side(upper.0, lower.0))
-                                .flatten();
-                            trench.unwrap_or(score(top) > score(bottom))
-                        };
                         let mut wi = 0;
                         for i in 1..nf {
-                            if overrides(found[i], found[wi]) {
+                            if st.overrides(found[i].1, found[wi].1) {
                                 wi = i;
                             }
                         }
@@ -1448,44 +1718,158 @@ impl SimState {
             })
             .collect();
         for (c, cell) in cells.iter().enumerate() {
-            self.plate[c] = cell.plate;
-            self.crust[c] = cell.crust;
-            self.age[c] = cell.age;
-            self.thick[c] = cell.thick;
-            self.uplift[c] = cell.uplift;
-            self.surf[c] = cell.surf;
-            self.sed[c] = cell.sed;
-            self.exhum[c] = cell.exhum;
-            self.upl[c] = cell.upl;
-            self.stable_myr[c] = cell.stable_myr;
-            // Stratigraphy follows the parcel (looked up here rather than carried in `Cell`):
-            // copied crust takes its reference column, a rift or a persisting gap keeps its
-            // own, a filled gap takes its neighbour's, new ocean floor starts bare.
-            if self.strata.len() == n {
-                if cell.fill != u32::MAX {
-                    if let Ok(i) = filled.binary_search_by_key(&c, |x| x.0) {
-                        self.strata[c] = filled[i].1;
-                    }
-                } else if cell.src != u32::MAX {
-                    self.strata[c] = self
-                        .reference
-                        .strata
-                        .get(cell.src as usize)
-                        .copied()
-                        .unwrap_or_default();
-                } else if !is_cont(cell.crust) {
-                    self.strata[c] = Default::default();
-                }
-            }
-            // The volcanic record rides with the reference crust (kept out of `Cell` to keep
-            // the advection pass lean): a rift gap keeps its own, new ocean floor has none.
-            self.volc[c] = match cell.src {
-                u32::MAX if cell.fill as usize == c || is_cont(cell.crust) => self.volc[c],
-                u32::MAX => Volc::NONE,
-                s => self.reference.volc[s as usize],
-            };
-            self.src[c] = cell.src;
+            self.put(c, cell, &filled);
         }
+    }
+
+    /// What fills cell `c` where no crust lies.
+    fn gap_cell(&self, mesh: &SphereMesh, c: usize, plate: u16, h: f64) -> Cell {
+        let st = self;
+        // Gap: ridge or rift. Continental crust is never created here: a
+        // continent drifting off leaves ocean floor behind it (its trailing
+        // crust would otherwise be copied into every gap and grow a ribbon
+        // that heals back to full thickness), and only a continent torn
+        // between two plates leaves a thinning rift.
+        let nbs = mesh.neighbors(c);
+        let cont_nb = nbs
+            .iter()
+            .filter(|&&nb| is_cont(st.crust[nb as usize]))
+            .count();
+        let torn = nbs
+            .iter()
+            .any(|&nb| st.plate[nb as usize] != plate && is_cont(st.crust[nb as usize]));
+        if !torn && is_cont(st.crust[c]) && cont_nb + 1 >= nbs.len() {
+            // Rounding hole inside one plate's continent: keep the crust.
+            Cell {
+                plate,
+                crust: st.crust[c],
+                age: st.age[c],
+                thick: st.thick[c],
+                uplift: st.uplift[c],
+                surf: st.surf[c],
+                sed: st.sed[c],
+                exhum: st.exhum[c],
+                upl: st.upl[c],
+                stable_myr: st.stable_myr[c],
+                src: u32::MAX,
+                fill: u32::MAX,
+            }
+        } else if torn && is_cont(st.crust[c]) && cont_nb >= 3 && st.thick[c] * 0.8 > 20.0 {
+            Cell {
+                plate,
+                crust: CrustType::Rift as u8,
+                age: st.age[c],
+                thick: (st.thick[c] - 1.5 * h as f32).max(15.0),
+                uplift: 0.0,
+                surf: st.surf[c],
+                sed: st.sed[c],
+                exhum: st.exhum[c],
+                upl: st.upl[c],
+                stable_myr: 0.0,
+                src: u32::MAX,
+                fill: u32::MAX,
+            }
+        } else if st.src[c] == u32::MAX
+            && st.plate[c] == plate
+            && st.crust[c] == CrustType::Oceanic as u8
+        {
+            // Still a gap since the last step: the crust that filled it keeps
+            // ageing until the next resample makes it part of the reference.
+            Cell {
+                plate,
+                crust: st.crust[c],
+                age: st.age[c],
+                thick: st.thick[c],
+                uplift: st.uplift[c],
+                surf: st.surf[c],
+                sed: st.sed[c],
+                exhum: st.exhum[c],
+                upl: st.upl[c],
+                stable_myr: st.stable_myr[c],
+                src: u32::MAX,
+                fill: c as u32,
+            }
+        } else {
+            // New ocean floor only where the plates around the gap move apart.
+            // Along a transform or a convergent boundary the gap is a
+            // cell-scale rounding hole (paired with an overlap nearby), and
+            // the neighbouring ocean floor fills it.
+            let fill = (gap_opening(mesh, st, c) <= 0.0)
+                .then(|| fill_source(mesh, st, c, plate))
+                .flatten();
+            match fill {
+                Some(f) => Cell {
+                    plate,
+                    crust: CrustType::Oceanic as u8,
+                    age: st.age[f],
+                    thick: st.thick[f],
+                    uplift: 0.0,
+                    surf: st.surf[f],
+                    sed: st.sed[f],
+                    exhum: 0.0,
+                    upl: 0.0,
+                    stable_myr: 0.0,
+                    src: u32::MAX,
+                    fill: f as u32,
+                },
+                // Depth is independent of gravity at the reference thickness.
+                None => Cell {
+                    plate,
+                    crust: CrustType::Oceanic as u8,
+                    age: 0.0,
+                    thick: OCEAN_THICKNESS,
+                    uplift: 0.0,
+                    surf: isostasy(CrustType::Oceanic as u8, OCEAN_THICKNESS, 0.0, 1.0),
+                    sed: 0.0,
+                    exhum: 0.0,
+                    upl: 0.0,
+                    stable_myr: 0.0,
+                    src: u32::MAX,
+                    fill: u32::MAX,
+                },
+            }
+        }
+    }
+
+    /// Puts `cell` in place; `filled` holds the columns of the cells that filled gaps.
+    fn put(&mut self, c: usize, cell: &Cell, filled: &[(usize, super::strata::Column)]) {
+        self.plate[c] = cell.plate;
+        self.crust[c] = cell.crust;
+        self.age[c] = cell.age;
+        self.thick[c] = cell.thick;
+        self.uplift[c] = cell.uplift;
+        self.surf[c] = cell.surf;
+        self.sed[c] = cell.sed;
+        self.exhum[c] = cell.exhum;
+        self.upl[c] = cell.upl;
+        self.stable_myr[c] = cell.stable_myr;
+        // Stratigraphy follows the parcel (looked up here rather than carried in `Cell`):
+        // copied crust takes its reference column, a rift or a persisting gap keeps its
+        // own, a filled gap takes its neighbour's, new ocean floor starts bare.
+        if self.strata.len() == self.plate.len() {
+            if cell.fill != u32::MAX {
+                if let Ok(i) = filled.binary_search_by_key(&c, |x| x.0) {
+                    self.strata[c] = filled[i].1;
+                }
+            } else if cell.src != u32::MAX {
+                self.strata[c] = self
+                    .reference
+                    .strata
+                    .get(cell.src as usize)
+                    .copied()
+                    .unwrap_or_default();
+            } else if !is_cont(cell.crust) {
+                self.strata[c] = Default::default();
+            }
+        }
+        // The volcanic record rides with the reference crust (kept out of `Cell` to keep
+        // the advection pass lean): a rift gap keeps its own, new ocean floor has none.
+        self.volc[c] = match cell.src {
+            u32::MAX if cell.fill as usize == c || is_cont(cell.crust) => self.volc[c],
+            u32::MAX => Volc::NONE,
+            s => self.reference.volc[s as usize],
+        };
+        self.src[c] = cell.src;
     }
 
     fn interact(&mut self, mesh: &SphereMesh, params: &SimParams, key: Key) {
@@ -1902,6 +2286,16 @@ impl SimState {
                 }
                 let u = key.unit(c as u64, 41, 0);
                 let ct = st.crust[c];
+                // A coast is judged where its parcels lie: a cell that shows a parcel from a
+                // cell nearby can look like a spur or a notch that the crust does not have.
+                let coastal = if is_cont(ct) {
+                    kc_any <= 1
+                } else {
+                    kc_same >= 2
+                };
+                if coastal && !st.shows_its_own_ground(mesh, c) {
+                    return 0;
+                }
                 if is_cont(ct) {
                     let arc = ct == CrustType::VolcanicArc as u8;
                     if ct == CrustType::Rift as u8 || kc_any == nbs.len() {
@@ -4477,12 +4871,8 @@ mod tests {
         for pole_lat_deg in [0.0, 30.0, 45.0, 60.0] {
             let mut st = two_plate_ocean(&mesh, pole_lat_deg, 5.0);
             let (dt, steps) = (2.0, 20);
-            for step in 0..steps {
-                st.advect(&mesh, dt);
-                if (step + 1) % 5 == 0 {
-                    st.smooth_plate_boundaries(&mesh);
-                    st.resample();
-                }
+            for _ in 0..steps {
+                move_crust(&mesh, &mut st, dt);
             }
             let created: f64 = (0..mesh.len())
                 .filter(|&c| st.age[c] == 0.0)
@@ -5061,6 +5451,316 @@ mod tests {
         }
     }
 
+    /// Cells the continent would cover if it had moved without any rounding.
+    fn moved_rigidly(mesh: &SphereMesh, continent: &[bool], rotation: &Mat3) -> Vec<bool> {
+        let origin = |c: usize| mesh.nearest(mat_t_vec(rotation, mesh.points[c]), None);
+        (0..mesh.len())
+            .map(|c| continent[origin(c) as usize])
+            .collect()
+    }
+
+    /// A world of one plate with a ragged continent, turning at `speed_cm_yr`.
+    fn turning_world(mesh: &SphereMesh, speed_cm_yr: f64) -> SimState {
+        let mut st = two_plate_ocean(mesh, 0.0, 0.0);
+        st.plate.fill(0);
+        st.plates.truncate(1);
+        for (crust, p) in st.crust.iter_mut().zip(&mesh.points) {
+            let bearing = math::atan2(p[1], p[2]);
+            if p[0] > 0.85 + 0.04 * math::sin(9.0 * bearing) {
+                *crust = CrustType::Craton as u8;
+            }
+        }
+        let speed = cm_per_yr_to_rad_per_myr(speed_cm_yr, params_with_step(2.0).radius_km);
+        st.plates[0].w = math::scale(math::normalize([0.3, 0.2, 1.0]), speed);
+        st.resample();
+        st
+    }
+
+    /// Moves the crust of a turning world until it was resampled `resamples` times. Returns the
+    /// time taken (Myr) and the largest share of parcels that no cell showed at a resample.
+    fn turn(mesh: &SphereMesh, st: &mut SimState, dt: f64, resamples: u32) -> (f64, f64) {
+        let (mut myr, mut most_lost, mut done) = (0.0, 0.0f64, 0);
+        while done < resamples {
+            st.advect(mesh, dt);
+            st.show_hidden_parcels(mesh, dt);
+            let shown: BTreeSet<u32> = st.src.iter().copied().collect();
+            st.resample_when_due(mesh, dt, false);
+            myr += dt;
+            if st.since_resample_myr == 0.0 {
+                most_lost = most_lost.max(1.0 - shown.len() as f64 / mesh.len() as f64);
+                done += 1;
+            }
+        }
+        (myr, most_lost)
+    }
+
+    #[test]
+    fn a_drifting_continent_keeps_its_shape_through_repeated_resampling() {
+        let mesh = draft_mesh();
+        let area = |cells: &dyn Fn(usize) -> bool| -> f64 {
+            (0..mesh.len())
+                .filter(|&c| cells(c))
+                .map(|c| mesh.area[c])
+                .sum()
+        };
+        for (speed_cm_yr, dt) in [(2.0, 2.0), (5.0, 2.0), (9.0, 2.0), (5.0, 5.0), (5.0, 10.0)] {
+            let mut st = turning_world(&mesh, speed_cm_yr);
+            let start: Vec<bool> = st.crust.iter().map(|&crust| is_cont(crust)).collect();
+            let (myr, _) = turn(&mesh, &mut st, dt, 8);
+            let speed = st.plates[0].omega();
+            let axis = math::scale(st.plates[0].w, 1.0 / speed);
+            let expected = moved_rigidly(&mesh, &start, &rot_matrix(axis, speed * myr));
+            let now = |c: usize| is_cont(st.crust[c]);
+            let overlap = area(&|c| now(c) && expected[c]) / area(&|c| now(c) || expected[c]);
+            let growth = area(&now) / area(&|c| start[c]) - 1.0;
+            eprintln!(
+                "{speed_cm_yr} cm/yr, {dt} Myr steps: overlap {overlap:.3}, area {growth:+.4}"
+            );
+            assert!(
+                overlap >= 0.95,
+                "at {speed_cm_yr} cm/yr and {dt} Myr steps {overlap:.3} of the shape is left"
+            );
+            assert!(growth.abs() < 0.01, "its area changes by {growth:.4}");
+        }
+    }
+
+    #[test]
+    fn resampling_neither_loses_nor_doubles_the_parcels_of_a_plate() {
+        let mesh = draft_mesh();
+        let mut st = turning_world(&mesh, 5.0);
+        let (_, most_lost) = turn(&mesh, &mut st, 2.0, 8);
+        assert!(
+            most_lost < 0.01,
+            "a resample loses {most_lost:.4} of the parcels"
+        );
+        let places: BTreeSet<[u32; 3]> = st
+            .reference
+            .position
+            .iter()
+            .map(|p| p.map(f32::to_bits))
+            .collect();
+        assert_eq!(places.len(), mesh.len(), "two parcels lie at one place");
+    }
+
+    #[test]
+    fn a_step_shows_nearly_every_parcel_of_a_plate() {
+        let mesh = draft_mesh();
+        let params = params_with_step(2.0);
+        let mut st = turning_world(&mesh, 5.0);
+        let mut most_hidden = 0.0f64;
+        for _ in 0..8 {
+            st.step_observed(&mesh, &params, Key::from_seed("hidden"), |stage, state| {
+                if stage == StepStage::Advect {
+                    let shown: BTreeSet<u32> = state.src.iter().copied().collect();
+                    let hidden = 1.0 - shown.len() as f64 / mesh.len() as f64;
+                    most_hidden = most_hidden.max(hidden);
+                }
+            });
+        }
+        assert!(
+            most_hidden < 0.01,
+            "no cell shows {most_hidden:.4} of the parcels"
+        );
+    }
+
+    #[test]
+    fn a_parcel_too_far_from_its_cell_starts_again_at_the_center() {
+        let mesh = draft_mesh();
+        let mut st = turning_world(&mesh, 0.0);
+        let cell = mesh.nearest([1.0, 0.0, 0.0], None) as usize;
+        let spacings = |parcel: usize| mesh.dist(cell, parcel) / mesh.spacing;
+        let distances = [(0.5, PARCEL_REACH, true), (PARCEL_REACH, 2.5, false)];
+        for (nearer, farther, keeps_position) in distances {
+            let parcel = (0..mesh.len())
+                .find(|&parcel| spacings(parcel) > nearer && spacings(parcel) < farther)
+                .unwrap();
+            st.src.fill(u32::MAX);
+            st.src[cell] = parcel as u32;
+            let lies_at = st.parcel_positions(&mesh)[cell];
+            let expected = mesh.points[if keeps_position { parcel } else { cell }];
+            assert_eq!(lies_at, expected, "{} spacings away", spacings(parcel));
+        }
+    }
+
+    /// Advances only the crust by one step of `dt` Myr, as a full step does.
+    fn move_crust(mesh: &SphereMesh, st: &mut SimState, dt: f64) {
+        st.advect(mesh, dt);
+        st.show_hidden_parcels(mesh, dt);
+        st.resample_when_due(mesh, dt, false);
+    }
+
+    #[test]
+    fn a_continent_beside_a_plate_boundary_keeps_its_area_at_any_speed() {
+        let mesh = draft_mesh();
+        for speed_cm_yr in [0.4, 0.7, 1.0, 5.0] {
+            for trailing in [false, true] {
+                let mut st = two_plate_ocean(&mesh, 0.0, speed_cm_yr);
+                for (c, &point) in mesh.points.iter().enumerate() {
+                    let leaves = math::cross(st.plates[1].w, point)[2] > 0.0;
+                    let beside = point[1].abs() > 0.8 && point[2] < 0.45;
+                    if st.plate[c] == 1 && leaves == trailing && beside {
+                        st.crust[c] = CrustType::Craton as u8;
+                        st.thick[c] = CONT_THICKNESS;
+                    }
+                }
+                st.start_trench(1, 0);
+                st.resample();
+                let area = |st: &SimState| -> f64 {
+                    (0..mesh.len())
+                        .filter(|&c| is_cont(st.crust[c]))
+                        .map(|c| mesh.area[c])
+                        .sum()
+                };
+                let start = area(&st);
+                for _ in 0..200 {
+                    move_crust(&mesh, &mut st, 2.0);
+                }
+                let left = area(&st) / start;
+                eprintln!("{speed_cm_yr} cm/yr, trailing {trailing}: {left:.3} of the area");
+                assert!(
+                    (0.95..1.05).contains(&left),
+                    "{speed_cm_yr} cm/yr, trailing {trailing}: {left:.3} of the area after 400 Myr"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn slow_ridges_open_as_fast_as_their_plates_part() {
+        let mesh = draft_mesh();
+        for speed_cm_yr in [0.4, 1.0] {
+            let mut st = two_plate_ocean(&mesh, 0.0, speed_cm_yr);
+            let (dt, steps) = (2.0, 100);
+            for _ in 0..steps {
+                move_crust(&mesh, &mut st, dt);
+            }
+            let new_floor: f64 = (0..mesh.len())
+                .filter(|&c| st.age[c] == 0.0)
+                .map(|c| mesh.area[c])
+                .sum();
+            // On a unit sphere a pole on the equator opens half of it at a mean of ω·2/π.
+            let opened = 2.0 * st.plates[1].omega() * dt * f64::from(steps);
+            let ratio = new_floor / opened;
+            assert!(
+                (0.9..1.1).contains(&ratio),
+                "{speed_cm_yr} cm/yr: {ratio:.3} of the floor that opened"
+            );
+        }
+    }
+
+    #[test]
+    fn floor_in_an_open_gap_keeps_its_age_while_the_plates_part() {
+        let mesh = draft_mesh();
+        let mut st = two_plate_ocean(&mesh, 0.0, 0.4);
+        for _ in 0..44 {
+            move_crust(&mesh, &mut st, 2.0);
+        }
+        let gaps: Vec<usize> = (0..mesh.len()).filter(|&c| st.src[c] == u32::MAX).collect();
+        assert!(gaps.len() > 20, "{} gaps", gaps.len());
+        for &c in &gaps {
+            st.age[c] = 3.0;
+        }
+        st.advect(&mesh, 0.1);
+        st.show_hidden_parcels(&mesh, 0.1);
+        for &c in &gaps {
+            assert!(
+                st.src[c] != u32::MAX || st.age[c] > 0.0,
+                "gap {c} opened anew"
+            );
+        }
+    }
+
+    #[test]
+    fn a_continental_tip_stays_on_its_plate_unless_the_other_has_a_continent_there() {
+        let mesh = draft_mesh();
+        let tip = mesh.nearest([1.0, 0.0, 0.0], None) as usize;
+        for (beside, joins) in [(CrustType::Oceanic, 1), (CrustType::Continental, 0)] {
+            let mut st = two_plate_ocean(&mesh, 0.0, 1.0);
+            st.plate.fill(0);
+            st.plate[tip] = 1;
+            st.crust[tip] = CrustType::Continental as u8;
+            for &neighbor in mesh.neighbors(tip) {
+                st.crust[neighbor as usize] = beside as u8;
+            }
+            st.smooth_plate_boundaries(&mesh);
+            assert_eq!(st.plate[tip], joins, "beside {beside:?}");
+        }
+    }
+
+    #[test]
+    fn a_notch_is_filled_only_where_its_own_crust_lies() {
+        let mesh = draft_mesh();
+        let params = params_with_step(2.0);
+        let notch = mesh.nearest([1.0, 0.0, 0.0], None) as usize;
+        for (source, filled) in [(notch as u32, true), (mesh.neighbors(notch)[0], false)] {
+            let mut st = two_plate_ocean(&mesh, 0.0, 1.0);
+            st.plate.fill(0);
+            st.crust.fill(CrustType::Continental as u8);
+            st.crust[notch] = CrustType::Oceanic as u8;
+            st.src[notch] = source;
+            st.regularize(&mesh, &params, Key::from_seed("notch"));
+            assert_eq!(is_cont(st.crust[notch]), filled);
+        }
+    }
+
+    #[test]
+    fn passing_parcels_on_keeps_them_whole_near_and_on_their_plate() {
+        let mesh = draft_mesh();
+        let mut st = drifting_continent(&mesh, 5.0);
+        for (c, volcanic) in st.volc.iter_mut().enumerate() {
+            volcanic.pile = c as f32;
+        }
+        st.resample();
+        let mut passed_on = 0;
+        for _ in 0..20 {
+            st.advect(&mesh, 2.0);
+            let (before, plate_before) = (st.src.clone(), st.plate.clone());
+            let shown_before: BTreeSet<u32> = before.iter().copied().collect();
+            st.show_hidden_parcels(&mesh, 2.0);
+            for c in 0..mesh.len() {
+                let source = st.src[c];
+                assert!(before[c] != u32::MAX || source == u32::MAX, "cell {c}");
+                if source == u32::MAX {
+                    continue;
+                }
+                let parcel = source as usize;
+                let from = &st.reference;
+                assert_eq!(st.plate[c], from.plate[parcel], "plate of cell {c}");
+                assert_eq!(st.volc[c], from.volc[parcel], "volcanoes of cell {c}");
+                if source != before[c] {
+                    passed_on += 1;
+                    let at = st.moved_parcel(&mesh, parcel);
+                    let spacings = math::angle(at, mesh.points[c]) / mesh.spacing;
+                    assert!(spacings <= PARCEL_REACH + 1e-6, "{spacings} spacings away");
+                    if !shown_before.contains(&source) {
+                        let lies_in = mesh.nearest(at, None) as usize;
+                        assert_eq!(plate_before[lies_in], st.plate[c], "sunk crust came up");
+                    }
+                }
+            }
+            st.resample_when_due(&mesh, 2.0, false);
+        }
+        assert!(passed_on > 1000, "only {passed_on}");
+    }
+
+    #[test]
+    fn the_nearest_of_two_copies_keeps_the_position_of_a_parcel() {
+        let mesh = draft_mesh();
+        let mut st = turning_world(&mesh, 1.0);
+        st.advect(&mesh, 2.0);
+        let parcel = mesh.nearest([1.0, 0.0, 0.0], None) as usize;
+        let lies_at = st.moved_parcel(&mesh, parcel);
+        assert_ne!(lies_at, mesh.points[parcel]);
+        let neighbors = mesh.neighbors(parcel).iter().map(|&c| c as usize);
+        for other in neighbors {
+            st.src = (0..mesh.len() as u32).collect();
+            st.src[other] = parcel as u32;
+            let positions = st.parcel_positions(&mesh);
+            assert_eq!(positions[parcel], lies_at);
+            assert_eq!(positions[other], mesh.points[other]);
+        }
+    }
+
     #[test]
     fn thinned_ocean_crust_lies_deeper() {
         let height =
@@ -5110,6 +5810,7 @@ mod tests {
         let (mut carried, mut moved, mut rifts, mut new_ocean) = (0, 0, 0, 0);
         for step in 0..60 {
             st.advect(&mesh, 2.0);
+            st.show_hidden_parcels(&mesh, 2.0);
             for c in 0..mesh.len() {
                 let clock = st.stable_myr[c];
                 let source = st.src[c];
@@ -5132,9 +5833,7 @@ mod tests {
                 }
             }
             st.write_back();
-            if step % 5 == 4 {
-                st.resample();
-            }
+            st.resample_when_due(&mesh, 2.0, false);
         }
         assert!(
             carried > 0 && moved > 1000 && rifts > 0 && new_ocean > 0,

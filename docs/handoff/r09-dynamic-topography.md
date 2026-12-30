@@ -20,7 +20,7 @@ read it, and the first also checked the corrections. The points of both are work
 - Continents flood slightly more: drowned crust +0.5 ± 0.3 points, land −0.2 ± 0.1 (52 seeds, §11.2).
 - Weaker gravity loses more high land: −6.9 ± 1.7 points above 2 km at half of Earth's radius, −4.9 ± 0.7 at 0.6 g.
 - The lithosphere factors are chosen values; Molnar et al. 2015, which argues for less, has not been read.
-- Copying errors at every resample blur coasts. Next PR: parcels keep their true position.
+- Copying errors at every resample blur coasts. Done since: `true-crust-positions.md`.
 - Land at active margins changes more than quiet land.
 - Land above 2 km is 7.3 % against Earth's 10.7 % (8.3 % on master, 32 seeds). The limit of 1.0 point was met
   on the first 16 seeds and missed on the next 16 (−1.3 ± 0.3).
