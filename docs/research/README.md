@@ -492,8 +492,8 @@ fallback if R2, R3 and R6 do not stop shape drift. See crust-and-cratons.md F6.
 - **Costs:** mean age 61 → 54 Myr (Earth 64), core share 0.016 lower at 2 Gyr, plates 13 → 25.
 - **Follow-up after R28:** trenches consume the plate that sinks, not the older floor, and starts are calibrated again. Mean age 59 → 63 Myr, plate
   outlines smoother, less high ground (§8 of the note). What is still open is in `docs/handoff/r25-subduction-initiation.md`.
-- **Second follow-up:** crust behind a trench shortens at a rate set by the motion of the trench (about half of it is taken up), to a thickness of at most 65 km, and a continent that reaches an ocean trench blocks
-  and turns it. Land above 2 km 7 → 10–11 % of land (Earth 10.4), but more landmasses at 2 Gyr and a higher highest cell at 400 Myr than the limits allowed; with R9 the highest cell meets its limit, landmasses miss it at both ages, and compactness and speed miss theirs (§9 of the note).
+- **Second follow-up:** crust behind a trench shortens at a rate set by the motion of the trench (about half of it is taken up), to a thickness of at most 65 km, and the first continent that reaches an ocean trench blocks
+  it for 4 Myr and turns it if continents then hold most of it. Land above 2 km 7 → 10–11 % of land (Earth 10.4), but more landmasses at 2 Gyr and a higher highest cell at 400 Myr than the limits allowed; with R9 the highest cell meets its limit, landmasses miss it at both ages, and compactness and speed miss theirs (§9 of the note).
 - **Status:** `feature/r25-subduction-initiation` (PR #21), engine 0.16.16; follow-ups `feature/r25-trench-direction` (PR #42), engine 0.16.23, and `feature/r25-continent-jam`, engine 0.16.25-r25c.3.
 
 ### R28. Continents gather again after a breakup — P1 / S

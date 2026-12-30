@@ -322,9 +322,9 @@ const ARC_MATURE_SLAB_KM: f64 = 400.0;
 /// Slab length (km) at which slab pull is full: the slab hangs through the upper mantle to
 /// 660 km depth at a dip of ≈ 60°.
 const FULL_PULL_SLAB_KM: f64 = 760.0;
-/// How long (Myr) a continent that reaches an ocean trench on the sinking plate blocks it before
-/// the floor in front sinks beneath the continent instead: slabs break off or reverse 2.5–4.5 Myr
-/// after a collision on average (Gün et al. 2024).
+/// How long (Myr, rounded up to whole steps) the first continent of the sinking plate to reach an
+/// ocean trench blocks it before the floor in front sinks beneath the continent instead: slabs
+/// break off or reverse 2.5–4.5 Myr after a collision on average (Gün et al. 2024).
 const JAM_MYR: f64 = 4.0;
 /// A trench idle for this long (Myr) has lost its slab; convergence there restarts a new arc.
 const TRENCH_MEMORY_MYR: f64 = 10.0;
@@ -853,10 +853,12 @@ impl SimState {
             })
     }
 
-    /// Advances the clocks of continents that reach an ocean trench on the sinking plate, unless
-    /// the other plate already sinks beneath a margin of theirs. Where one
-    /// has blocked its trench for [`JAM_MYR`], the floor in front of it sinks beneath it, and the
-    /// whole trench turns if continents hold most of it.
+    /// Advances the clocks of ocean trenches that continents on the sinking plate have reached,
+    /// unless the other plate already sinks beneath a margin of theirs. Each pair of plates has
+    /// one clock, which starts with the first continent and runs until none is left in the trench.
+    /// Once it reaches [`JAM_MYR`], floor in front of any continent there sinks beneath it, also
+    /// of one that arrives later, and the whole trench turns if continents hold most of it at that
+    /// moment.
     fn track_jams(&mut self, mesh: &SphereMesh, dt: f64) {
         let mut trenches: BTreeMap<(u16, u16), (f64, f64)> = BTreeMap::new();
         for c in 0..mesh.len() {
@@ -7428,14 +7430,15 @@ mod tests {
         (st, front)
     }
 
-    /// Whether most of `front` sinks after each step of `dt` in which the plates do not move.
+    /// Whether most of `front` sinks after each step of `dt` in 20 Myr in which the plates do not
+    /// move.
     fn sinking_after_steps(
         mesh: &SphereMesh,
         st: &mut SimState,
         front: &[usize],
         dt: f64,
     ) -> Vec<bool> {
-        (0..(12.0 / dt) as usize)
+        (0..(20.0 / dt) as usize)
             .map(|_| {
                 st.track_jams(mesh, dt);
                 let info = classify_boundaries(mesh, st, params_with_step(dt).radius_km);
@@ -7447,14 +7450,14 @@ mod tests {
     }
 
     #[test]
-    fn a_continent_blocks_an_ocean_trench_for_the_same_time_at_any_step() {
+    fn a_continent_blocks_an_ocean_trench_for_four_myr_rounded_up_to_whole_steps() {
         let mesh = draft_mesh();
-        for dt in [1.0, 2.0] {
+        for (dt, blocked_myr) in [(0.5, 4.0), (1.0, 4.0), (2.0, 4.0), (5.0, 5.0), (10.0, 10.0)] {
             let (mut st, front) = continent_in_a_trench(&mesh, 0.2);
             assert!(front.len() > 5);
             let sinks = sinking_after_steps(&mesh, &mut st, &front, dt);
             let blocked = sinks.iter().take_while(|&&sinks| !sinks).count();
-            assert_eq!(blocked as f64 * dt, JAM_MYR);
+            assert_eq!(blocked as f64 * dt, blocked_myr);
             assert!(sinks[blocked..].iter().all(|&sinks| sinks), "{sinks:?}");
         }
     }
@@ -7467,6 +7470,26 @@ mod tests {
             sinking_after_steps(&mesh, &mut st, &front, 2.0);
             assert_eq!(st.ocean_trench_side(1, 0), Some(turns), "{share}");
         }
+    }
+
+    #[test]
+    fn a_continent_that_arrives_after_the_clock_has_run_out_neither_blocks_nor_turns_the_trench() {
+        let mesh = draft_mesh();
+        let (mut st, first) = continent_in_a_trench(&mesh, 0.2);
+        let (wider, wider_front) = continent_in_a_trench(&mesh, 0.7);
+        sinking_after_steps(&mesh, &mut st, &first, 2.0);
+        assert!(!st.is_jammed(0, 1));
+
+        st.crust = wider.crust;
+        st.thick = wider.thick;
+        let late: Vec<usize> = wider_front
+            .into_iter()
+            .filter(|c| !first.contains(c))
+            .collect();
+        assert!(late.len() > first.len());
+        let sinks = sinking_after_steps(&mesh, &mut st, &late, 2.0);
+        assert!(sinks.iter().all(|&sinks| sinks), "{sinks:?}");
+        assert_eq!(st.ocean_trench_side(1, 0), Some(false));
     }
 
     #[test]
@@ -7578,14 +7601,15 @@ mod tests {
     }
 
     /// Volume (km³ per Myr) by which one step thickens the crust behind the arc of a plate that
-    /// moves toward its trench at `advance_cm`, while floor of 60 Myr moves in at `closing_cm`,
-    /// and the volume that the trench's own shortening rate beyond the yield would add.
-    fn retroarc_volume(closing_cm: f64, advance_cm: f64) -> (f64, f64) {
+    /// moves toward its trench at `advance_cm`, while floor of `slab_age` Myr moves in at
+    /// `closing_cm`, and the volume that the trench's own shortening rate beyond the yield would
+    /// add where the slab is not flat.
+    fn retroarc_volume(closing_cm: f64, advance_cm: f64, slab_age: f32) -> (f64, f64) {
         const THICK_KM: f32 = 38.0;
         let mesh = draft_mesh();
         let params = params_with_step(2.0);
         let mut st = continental_margin(&mesh, THICK_KM, closing_cm, advance_cm, |st, c| {
-            st.age[c] = 60.0;
+            st.age[c] = slab_age;
         });
         for c in 0..mesh.len() {
             if st.plate[c] == 0 {
@@ -7598,9 +7622,14 @@ mod tests {
         let whole = closing_cm + advance_cm;
         let expected = along_trench(whole, |rate| {
             let along = rate / whole;
-            let motion = TrenchMotion::of(closing_cm * along, advance_cm * along, 60.0);
+            let motion = TrenchMotion::of(closing_cm * along, advance_cm * along, slab_age);
             let beyond = (motion.shortening_cm - UPPER_PLATE_YIELD_CM).max(0.0);
-            beyond * KM_PER_MYR_PER_CM_PER_YR * f64::from(THICK_KM)
+            let [flat_from, flat_at] = FLAT_SLAB_SHORTENING_CM;
+            let steep = 1.0
+                - math::smoothstep(FLAT_SLAB_AGE_MYR, FLAT_SLAB_FULL_AGE_MYR, slab_age.into())
+                    * math::smoothstep(flat_from, flat_at, motion.shortening_cm)
+                    * math::smoothstep(2.0, 6.0, rate);
+            steep * beyond * KM_PER_MYR_PER_CM_PER_YR * f64::from(THICK_KM)
         });
         (added * params.radius_km / params.dt, expected)
     }
@@ -7870,7 +7899,7 @@ mod tests {
     #[test]
     fn an_advancing_plate_shortens_its_retroarc_at_the_rate_of_its_trench() {
         for (closing_cm, advance_cm) in [(6.0, 3.0), (6.0, 6.0)] {
-            let (added, expected) = retroarc_volume(closing_cm, advance_cm);
+            let (added, expected) = retroarc_volume(closing_cm, advance_cm, 60.0);
             assert!(
                 (0.75..1.25).contains(&(added / expected)),
                 "{closing_cm} and {advance_cm} cm/yr: {added} against {expected}"
@@ -7879,11 +7908,79 @@ mod tests {
     }
 
     #[test]
+    fn a_partly_flat_slab_takes_its_share_of_the_shortening_from_the_retroarc() {
+        let (added, expected) = retroarc_volume(6.0, 6.0, 9.0);
+        assert!(
+            (0.75..1.25).contains(&(added / expected)),
+            "{added} against {expected}"
+        );
+    }
+
+    /// A continent `STRETCHED_KM` thick before and after one step in which it moves away from its
+    /// trench at `retreat_cm`, while floor of `slab_age` Myr moves in at `closing_cm`.
+    fn retreating_margin(
+        mesh: &SphereMesh,
+        closing_cm: f64,
+        retreat_cm: f64,
+        slab_age: f32,
+    ) -> (SimState, SimState) {
+        let mut before =
+            continental_margin(mesh, STRETCHED_KM, closing_cm, -retreat_cm, |st, c| {
+                st.age[c] = slab_age
+            });
+        for c in 0..mesh.len() {
+            if before.plate[c] == 0 {
+                before.crust[c] = CrustType::Continental as u8;
+            }
+        }
+        let after = after_a_step_above_slab(mesh, before.clone(), 1000.0);
+        (before, after)
+    }
+
+    const STRETCHED_KM: f32 = 38.0;
+
+    #[test]
+    fn a_retreating_plate_stretches_behind_its_arc_at_the_rate_of_its_trench() {
+        let mesh = draft_mesh();
+        let params = params_with_step(2.0);
+        for (closing_cm, retreat_cm) in [(8.0, 5.0), (4.0, 2.0)] {
+            let (before, after) = retreating_margin(&mesh, closing_cm, retreat_cm, 60.0);
+            let thinned: f64 = (0..mesh.len())
+                .filter(|&c| after.backarc[c] > 0.0)
+                .map(|c| f64::from(before.thick[c] - after.thick[c]) * mesh.area[c])
+                .sum();
+            let thinned_km3_per_myr = thinned * params.radius_km / params.dt;
+            let whole = closing_cm - retreat_cm;
+            let expected = along_trench(whole, |rate| {
+                let along = rate / whole;
+                let motion = TrenchMotion::of(closing_cm * along, -retreat_cm * along, 60.0);
+                let beyond = (-motion.shortening_cm - UPPER_PLATE_YIELD_CM).max(0.0);
+                beyond * KM_PER_MYR_PER_CM_PER_YR * f64::from(STRETCHED_KM)
+            });
+            assert!(
+                (0.75..1.25).contains(&(thinned_km3_per_myr / expected)),
+                "{closing_cm} and {retreat_cm} cm/yr: {thinned_km3_per_myr} against {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_plate_that_retreats_slower_than_the_yield_does_not_stretch() {
+        let mesh = draft_mesh();
+        let motion = TrenchMotion::of(4.0, -2.5, 2.0);
+        assert!((-UPPER_PLATE_YIELD_CM..-0.4).contains(&motion.shortening_cm));
+        let (_, after) = retreating_margin(&mesh, 4.0, 2.5, 2.0);
+        assert!(after.ledger.trench_area > 0.0);
+        assert_eq!(after.ledger.extending_area, 0.0);
+        assert!(after.backarc.iter().all(|&rate| rate == 0.0));
+    }
+
+    #[test]
     fn a_plate_shortens_only_beyond_the_strength_it_shares_with_back_arcs() {
         let shortening = |advance_cm| TrenchMotion::of(4.0, advance_cm, 60.0).shortening_cm;
         assert!(shortening(1.0) > 0.0 && shortening(1.0) < UPPER_PLATE_YIELD_CM);
-        assert_eq!(retroarc_volume(4.0, 1.0).0, 0.0);
-        assert!(retroarc_volume(4.0, 2.5).0 > 0.0);
+        assert_eq!(retroarc_volume(4.0, 1.0, 60.0).0, 0.0);
+        assert!(retroarc_volume(4.0, 2.5, 60.0).0 > 0.0);
     }
 
     #[test]

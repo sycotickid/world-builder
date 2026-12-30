@@ -531,7 +531,9 @@ a trench was shortened by a fixed profile that did not know how fast the plates 
 - **Motion across the trench.** Speeds used to be the largest over the neighbor directions, so 5 cm/yr of pure slip along a trench added 0.8 cm/yr of
   shortening. They are now taken across the trench, whose direction is averaged over a disc of 4 cells, the smallest that kept the error in the unit test under 0.1 cm/yr.
 - **Blocked trenches.** A continent on the sinking plate that reaches an ocean trench blocks it for 4 Myr. Then the floor in front sinks beneath the
-  continent, and the whole trench turns if continents hold more than half of it.
+  continent, and the whole trench turns if continents hold more than half of it at that moment. The block lasts a whole number of steps: 4 Myr at steps of 0.5, 1 and 2 Myr, 5 at 5 and 10 at 10.
+- **One clock per pair of plates.** It starts with the first continent and runs until none is left in the trench. A continent that arrives after the clock has run out neither blocks the trench nor turns it.
+  The floor in front of it sinks beneath it at once. In 6 worlds over 1 Gyr, 26 % of arrivals (442 of 1,688) came after that, and in 397 cases a trench ran on unturned although continents came to hold most of it later. A trial that turns a trench whenever continents hold most of it was not clearly better, so the rule stays.
 - **Old floor turns a trench only where its plate is on average the older one** along the boundary.
 - **Plateaus stop thickening.** A column takes shortening only up to 65 km. The rest passes one cell further inland, up to the end of the 7 cells, and what no
   cell takes is not shortened. Craton takes a tenth of what weak crust takes, of the passed-on part too.
@@ -641,7 +643,8 @@ and the land area depend on the step about as they did before.
 Two existing tests changed besides the one that was narrowed:
 - `an_advancing_plate_shortens_its_retroarc_at_the_calibrated_rate` had a limit of 65–95 km³ per km of trench per Myr (at 5 cm/yr). It is now
   `…_at_the_rate_of_its_trench` and asks for 0.75–1.25 times what the motion of the trench gives. On the old setup in the old units the new rule gives **376**, far outside the
-  old limit, because there the plate advances on its trench at 6 cm/yr. Replacing the limit is a decision for the owner.
+  old limit. The setup is extreme: floor closes at 6 cm/yr and the plate advances at 6 cm/yr, which asks for 2.85 cm/yr of shortening beyond the 0.5 cm/yr yield where the plates meet head-on. The Andes shorten at about 0.5–1.5 cm/yr. At Andes-like speeds (4.5 and 3.5 cm/yr) the rule asks for 1.23 cm/yr beyond the yield and gives 196 in the old units (227 above a slab of 40 instead of 60 Myr), still above the old limit. The test uses weak crust
+  throughout; whole worlds take up about half. Replacing the limit is a decision for the owner.
 - `a_continental_margin_keeps_its_trench_where_the_ocean_floor_sinks_the_other_way` has a slightly smaller continent (x > 0.1 instead of x > 0), because a continent that holds
   half of the trench now turns it.
 
@@ -693,6 +696,8 @@ Finished worlds at Draft quality (40,962 cells), 400 Myr, tern3–6, on engine 0
 highest cell is 5.7 ± 0.5 km. The belt in kilometers itself raised the peaks at 0.3 radii further, from 14.0 to 18.3 km (14.7 to 19.0 before R9), because more of the shortening finds crust that can take it. With 4 worlds per
 column these differences are rough. Before, small planets had few high peaks because the fixed profile gave them almost no shortening.
 
+Weak gravity does the same as a small radius: at 3 m/s² the highest cell rises from 14.1 to 17.3 km (2 seeds, average over 400–800 Myr on the history mesh).
+
 ### 9.9 Together with R9
 The results in §9.4 were measured on engine 0.16.24. R9 (engine 0.16.25) then made the mantle swells smaller. Both were measured together on 16 seeds not used before (schorl1–16), judged once against limits
 written before the run. The fix for partly flat slabs (§9.8) came after this run started; it leaves worlds of Earth's radius bit-identical (3 histories of 2 Gyr and the golden hashes).
@@ -725,7 +730,9 @@ written before the run. The fix for partly flat slabs (§9.8) came after this ru
 - **Speed** was above the limit before this change, on these seeds: the change itself adds nothing measurable.
 
 ### 9.10 Open
-- **Peaks** are 1.3–1.5 km higher than Earth's on the same mesh. The probable cause is the height at which the engine lets thick crust stand: 64 km of crust stands at about 6.5 km, while Tibet, with about 70 km, stands at about 5 km. **This is not proven yet.** The change is planned right after R9 (#11) and #43, together with the gravity change (crust counted in true kilometers).
+- **Peaks** are 1.0–1.2 km higher than Earth's on the same mesh (1.3–1.5 before R9). The probable cause is the height at which the engine lets thick crust stand: 64 km of crust stands at about 6.5 km, while Tibet, with about 70 km, stands at about 5 km. **This is not proven yet.** The change is planned right after #43, together with the gravity change (crust counted in true kilometers).
+- **Cool planets lose land.** At a mantle heat of 0.5, land falls from 25.2 to 23.3 % of the globe at 400–800 Myr (−1.85 ± 0.26 points, 8 seeds) and from 20.7 to 18.3 % at 1–2 Gyr (−2.43 ± 0.08, 4 seeds). The cause is stretching behind trenches, which acts on 32 % of trenches there (14 % on 0.16.25). Not fixed yet.
+- **Long histories.** Over 4 Gyr (4 seeds, average of 2.6–4 Gyr) land is 1.0 ± 0.4 points of the globe lower than on 0.16.25 and the core share of continents 0.021 ± 0.006 lower. Both are at their limits (1.0 and 0.02).
 - **Coasts** still have more trenches than Earth's.
 - **Landmasses**, §9.4, §9.7 and §9.9.
 - **Compactness and speed** miss their limits with R9, compactness only just (§9.9).
