@@ -1349,7 +1349,12 @@ impl SimState {
                         continue;
                     }
                     let src = mat_t_vec(&st.rot[p as usize], pc);
-                    let s = rf.nearest_parcel(mesh, src, c as u32);
+                    // The parcel this cell showed last is seldom more than a cell away.
+                    let start = match st.src[c] {
+                        parcel if parcel != u32::MAX && st.plate[c] == p => parcel,
+                        _ => c as u32,
+                    };
+                    let s = rf.nearest_parcel(mesh, src, start);
                     if rf.plate[s as usize] == p {
                         found[nf] = (p, s);
                         nf += 1;
