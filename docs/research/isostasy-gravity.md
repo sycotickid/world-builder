@@ -77,7 +77,7 @@ A, B and C on #43's code and D on R9's, `slate1–6`, 200–400 Myr. For compari
 
 ## 4. Option B as built
 - **Units:** crust is true km everywhere. Gravity appears in two places (`tectonics/units.rs`): `thickness_limit` for foundering, collapse and the thickest crust, and `same_pressure` for cover that turns to rock.
-- **Foundering** is set by pressure in nature (eclogite), which would put it at 173 km at 0.3 g and at normal thickness at 2 g. That rule was tried: every figure stays within one standard error or close to it, so it follows the same rule as the other limits.
+- **Foundering** is set by pressure in nature (eclogite), which would put it at 173 km at 0.3 g and at normal thickness at 2 g. That rule was tried: no figure moves by as much as two standard errors, so it follows the same rule as the other limits.
 - **Finished terrain:** hills, ridges, mesas and rift blocks no longer grow with 1/g; ridges already follow the simulated height. The soft ceiling of 6 km goes with the highest plateau (14 km at 0.3 g).
 - **Finished stages, region detail and exports** read heights only, or compare thickness with true km (calderas need 30 km), and needed no change.
 - **Known limit:** a history frame stores thickness in one byte (up to 255 km), which only planets below about 0.08 g exceed.
