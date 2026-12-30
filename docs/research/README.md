@@ -45,6 +45,8 @@ and `tectonics/surface.rs`. These causes are reasoned from the code and have not
    Gyr. The clean-up rules are asymmetric: drowning cells with ≤ 1 continental neighbour and
    shards under 10 cells, against accreting only into deep notches. That asymmetry turns the
    noise into net loss and thin necks.
+   *Since SPEC v0.4.40 parcels keep their true position through a resample, except beside plate
+   boundaries* ([true-crust-positions.md](true-crust-positions.md)).
 4. **Rifts are too frequent and ignore cratons.** Large continents rift about every
    55–220 Myr along fresh noise-perturbed great circles straight through their interiors,
    which is 5–9 cuts per Gyr, or 20–50 over 3 Gyr. On Earth, rifting happens mostly once per

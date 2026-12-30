@@ -271,8 +271,8 @@ pub const IDENTITY: Mat3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
 /// Least time (Myr) between resamplings of the reference crust (it is also resampled after plate
 /// events); a step that does not divide it makes the time longer.
-/// Each one rounds the motion since the last to whole cells, so crust that moved under half a cell
-/// stands still: a plate at 1.5 cm/yr crosses more than a Draft cell in this time.
+/// Parcels beside a plate boundary start again at cell centers each time, which rounds their motion
+/// to whole cells: a plate at 1.5 cm/yr crosses more than a Draft cell in this time.
 const RESAMPLE_MYR: f64 = 10.0;
 /// Time (Myr) between checks for small continental pieces to drown.
 const SHARD_CHECK_MYR: f64 = 10.0;
@@ -496,16 +496,16 @@ pub struct CrustRef {
     pub stable_myr: Vec<f32>,
     pub strata: Vec<super::strata::Column>,
     pub volc: Vec<Volc>,
-    /// Where each parcel lay (unit vector) at the resample. Empty: at the cell centers.
-    pub position: Vec<Vec3>,
+    /// Where each parcel lay (unit vector, to about half a meter) at the resample. Empty: at the
+    /// cell centers.
+    pub position: Vec<[f32; 3]>,
 }
 
 impl CrustRef {
     fn parcel_position(&self, mesh: &SphereMesh, parcel: usize) -> Vec3 {
         self.position
             .get(parcel)
-            .copied()
-            .unwrap_or(mesh.points[parcel])
+            .map_or(mesh.points[parcel], |at| at.map(f64::from))
     }
 
     /// The parcel nearest to `point` (the search over the mesh starts at cell `start`).
@@ -514,7 +514,7 @@ impl CrustRef {
         if self.position.is_empty() {
             return cell;
         }
-        let closeness = |parcel: u32| math::dot(self.position[parcel as usize], point);
+        let closeness = |parcel: u32| math::dot(self.parcel_position(mesh, parcel as usize), point);
         let mut best = (closeness(cell), cell);
         for &neighbor in mesh.neighbors(cell as usize) {
             let close = closeness(neighbor);
@@ -1106,7 +1106,10 @@ impl SimState {
             self.smooth_plate_boundaries(mesh);
             let position = self.parcel_positions(mesh);
             self.resample();
-            self.reference.position = position;
+            self.reference.position = position
+                .into_iter()
+                .map(|at| at.map(|x| x as f32))
+                .collect();
         }
     }
 
@@ -1251,8 +1254,9 @@ impl SimState {
             chain.clear();
             chain.push((start, 0));
             seen_for[start] = parcel as u32;
+            let mut taker = spare[start].then_some(0);
             let mut next = 0;
-            while next < chain.len() && !spare[chain[next].0] {
+            while taker.is_none() && next < chain.len() {
                 let giver = chain[next].0;
                 let from = position[source[giver] as usize];
                 for &neighbor in mesh.neighbors(giver) {
@@ -1264,18 +1268,22 @@ impl SimState {
                     {
                         seen_for[c] = parcel as u32;
                         chain.push((c, next));
+                        if spare[c] {
+                            taker = Some(chain.len() - 1);
+                            break;
+                        }
                     }
                 }
                 next += 1;
             }
-            if next == chain.len() {
+            let Some(mut link) = taker else {
                 continue;
-            }
-            spare[chain[next].0] = false;
-            while next != 0 {
-                let previous = chain[next].1;
-                source[chain[next].0] = source[chain[previous].0];
-                next = previous;
+            };
+            spare[chain[link].0] = false;
+            while link != 0 {
+                let previous = chain[link].1;
+                source[chain[link].0] = source[chain[previous].0];
+                link = previous;
             }
             source[start] = parcel as u32;
         }
@@ -5094,11 +5102,11 @@ mod tests {
             most_lost < 0.01,
             "a resample loses {most_lost:.4} of the parcels"
         );
-        let places: BTreeSet<[u64; 3]> = st
+        let places: BTreeSet<[u32; 3]> = st
             .reference
             .position
             .iter()
-            .map(|p| p.map(f64::to_bits))
+            .map(|p| p.map(f32::to_bits))
             .collect();
         assert_eq!(places.len(), mesh.len(), "two parcels lie at one place");
     }
