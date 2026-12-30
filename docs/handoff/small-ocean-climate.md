@@ -4,7 +4,7 @@
 Engine 0.16.24 on master f44a4c0 (0.16.23), SPEC v0.4.36, goldens blessed (30 of 50 hashes differ from master: climate and later stages; tectonics and terrain are the same).
 Unless a figure names another engine, it was measured on this one, and "before" is master 0.16.23.
 
-**For the owner: the limit of 1 % for lakes.** `the_smallest_ocean_stays_a_sea_and_does_not_flood_the_land` (`tests/extreme_settings.rs`) failed with 1.15 to 1.23 % on earlier
+**The limit for lakes was 1 %; the owner raised it to 2 % with engine 0.16.26.** `the_smallest_ocean_stays_a_sea_and_does_not_flood_the_land` (`tests/extreme_settings.rs`) failed with 1.15 to 1.23 % on earlier
 versions. On the merged engine its world has other terrain and lakes cover **0.94 %** (−4.9 °C), so the unchanged test passes. That is one world: with the same settings
 three of seven worlds are over 1 % (ocean 0.05, 200 Myr):
 
@@ -27,8 +27,8 @@ After 400 Myr (Draft; 9 of our own worlds, 6 of each reviewer) lakes cover more 
 - The large inland sea of earlier versions (31 % of the lakes) is not on the merged engine's world.
 
 **The frozen-planet test would have failed as it was.** `a_frozen_planet_without_an_ocean_is_not_flooded` now gets 80 % of the sunlight. At normal sunlight its worlds are no
-longer frozen, and lakes cover **1.01 %** (60 Myr, −14.1 °C) and **1.27 %** (200 Myr, −10.2 °C), both over the limit of 1 %. Whether to add a case at normal sunlight is the
-owner's decision (open).
+longer frozen, and lakes cover **1.01 %** (60 Myr, −14.1 °C) and **1.27 %** (200 Myr, −10.2 °C), both over the limit of 1 %. The owner approved a
+case at normal sunlight with a limit of 2 %, added with engine 0.16.26.
 
 ## What
 - `climate/atmosphere.rs`: `column_foot` is the height where a standard atmosphere has its mean pressure over the ground. `Radiative::standing_at` turns it
@@ -158,8 +158,7 @@ climate only through where the first pass puts deserts and ice, or through a sta
 expose the inner state of the passes.
 
 ## Next
-1. The owner's decision on the limit of 1 % for lakes, and on a test case without an ocean at normal sunlight.
-2. The freezing of dry planets, and the quick climate at small oceans.
-3. Finishing keeps the area of a small sea and adds water to it: a separate change.
+1. The freezing of dry planets, and the quick climate at small oceans.
+2. Finishing keeps the area of a small sea and adds water to it: a separate change.
 4. Lakes and rivers on ice sheets, and the heights in biomes and population (table above).
 5. The carbon references, a preset that is dry.

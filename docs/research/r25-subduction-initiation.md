@@ -519,7 +519,7 @@ Fresh worlds quartzite1–8, 2 Gyr, after 400 Myr, logged when the start is deci
 - **Old floor.** The 99th percentile of floor age is about 220 Myr, not 180. More starts would lower it but make the plates too fast. The oldest single cell of a whole history is far older, about 596 Myr on average (530 before; 10 worlds, 2 Gyr): tiny patches that have escaped sinking so far (floor older than 300 Myr covers under 0.1 % of the globe).
 
 ## 9. Second follow-up: mountains and continents at trenches
-Branch `feature/r25-continent-jam`, engine 0.16.25-r25c.3. The first follow-up (§8) lost high ground, because fewer coasts have a trench and the crust behind
+Branch `feature/r25-continent-jam`, engine 0.16.26. The first follow-up (§8) lost high ground, because fewer coasts have a trench and the crust behind
 a trench was shortened by a fixed profile that did not know how fast the plates closed.
 
 ### 9.1 What changed
@@ -644,7 +644,7 @@ Two existing tests changed besides the one that was narrowed:
 - `an_advancing_plate_shortens_its_retroarc_at_the_calibrated_rate` had a limit of 65–95 km³ per km of trench per Myr (at 5 cm/yr). It is now
   `…_at_the_rate_of_its_trench` and asks for 0.75–1.25 times what the motion of the trench gives. On the old setup in the old units the new rule gives **376**, far outside the
   old limit. The setup is extreme: floor closes at 6 cm/yr and the plate advances at 6 cm/yr, which asks for 2.85 cm/yr of shortening beyond the 0.5 cm/yr yield where the plates meet head-on. The Andes shorten at about 0.5–1.5 cm/yr. At Andes-like speeds (4.5 and 3.5 cm/yr) the rule asks for 1.23 cm/yr beyond the yield and gives 196 in the old units (227 above a slab of 40 instead of 60 Myr), still above the old limit. The test uses weak crust
-  throughout; whole worlds take up about half. Replacing the limit is a decision for the owner.
+  throughout; whole worlds take up about half. The owner approved the replacement.
 - `a_continental_margin_keeps_its_trench_where_the_ocean_floor_sinks_the_other_way` has a slightly smaller continent (x > 0.1 instead of x > 0), because a continent that holds
   half of the trench now turns it.
 
@@ -736,5 +736,5 @@ written before the run. The fix for partly flat slabs (§9.8) came after this ru
 - **Coasts** still have more trenches than Earth's.
 - **Landmasses**, §9.4, §9.7 and §9.9.
 - **Compactness and speed** miss their limits with R9, compactness only just (§9.9).
-- **Lakes with the smallest ocean:** `the_smallest_ocean_stays_a_sea_and_does_not_flood_the_land` finds 1.47 % of the land under lakes (0.95 % on 0.16.25; before R9 1.19 %, against 0.94 % on 0.16.24); its limit is 1 %. The test is unchanged and fails; the owner decides. So does the replaced retroarc limit (§9.6).
+- **Lakes with the smallest ocean:** `the_smallest_ocean_stays_a_sea_and_does_not_flood_the_land` finds 1.47 % of the planet under lakes (0.95 % on 0.16.25; before R9 1.19 %, against 0.94 % on 0.16.24); the owner raised its limit from 1 to 2 %. `a_planet_without_an_ocean_is_not_flooded_at_normal_sunlight` is new, with the same limit: 1.02 % at 60 Myr and 1.40 % at 200 Myr.
 - **Floor that comes back** after a reversal (§8.8) is next.
