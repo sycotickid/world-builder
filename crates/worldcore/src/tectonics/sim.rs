@@ -527,8 +527,8 @@ impl CrustRef {
 }
 
 /// Farthest a parcel may lie from the center of the cell that holds it (cell spacings).
-/// Beyond it the cell starts a new parcel at its center, so lookups find every parcel among
-/// the direct neighbors of the nearest cell.
+/// Beyond it the cell starts a new parcel at its center, so lookups among the direct neighbors
+/// of the nearest cell find about 99 % of the parcels; `show_hidden_parcels` shows the rest.
 const PARCEL_REACH: f64 = 1.5;
 /// Most cells searched for one that shows a copy, to make room for a parcel no cell shows.
 const SHIFT_SEARCH_CELLS: usize = 61;
@@ -5109,6 +5109,68 @@ mod tests {
             .map(|p| p.map(f32::to_bits))
             .collect();
         assert_eq!(places.len(), mesh.len(), "two parcels lie at one place");
+    }
+
+    #[test]
+    fn a_step_shows_nearly_every_parcel_of_a_plate() {
+        let mesh = draft_mesh();
+        let params = params_with_step(2.0);
+        let mut st = turning_world(&mesh, 5.0);
+        let mut most_hidden = 0.0f64;
+        for _ in 0..8 {
+            st.step_observed(&mesh, &params, Key::from_seed("hidden"), |stage, state| {
+                if stage == StepStage::Advect {
+                    let shown: BTreeSet<u32> = state.src.iter().copied().collect();
+                    let hidden = 1.0 - shown.len() as f64 / mesh.len() as f64;
+                    most_hidden = most_hidden.max(hidden);
+                }
+            });
+        }
+        assert!(
+            most_hidden < 0.01,
+            "no cell shows {most_hidden:.4} of the parcels"
+        );
+    }
+
+    #[test]
+    fn parcels_beside_a_plate_boundary_start_again_at_cell_centers() {
+        let mesh = draft_mesh();
+        let mut st = drifting_continent(&mesh, 5.0);
+        while st.reference.position.is_empty() {
+            st.advect(&mesh, 2.0);
+            st.show_hidden_parcels(&mesh);
+            st.resample_when_due(&mesh, 2.0, false);
+        }
+        let centered = |c: usize| st.reference.position[c] == mesh.points[c].map(|x| x as f32);
+        let beside_boundary = |c: usize| {
+            let mut neighbors = mesh.neighbors(c).iter();
+            neighbors.any(|&neighbor| st.plate[neighbor as usize] != st.plate[c])
+        };
+        let (beside, inside): (Vec<usize>, Vec<usize>) =
+            (0..mesh.len()).partition(|&c| beside_boundary(c));
+        assert!(beside.len() > 100, "only {} cells", beside.len());
+        assert!(beside.iter().all(|&c| centered(c)));
+        let kept = inside.iter().filter(|&&c| !centered(c)).count();
+        assert!(kept * 10 > inside.len() * 4, "{kept} of {}", inside.len());
+    }
+
+    #[test]
+    fn a_parcel_too_far_from_its_cell_starts_again_at_the_center() {
+        let mesh = draft_mesh();
+        let mut st = turning_world(&mesh, 0.0);
+        let cell = mesh.nearest([1.0, 0.0, 0.0], None) as usize;
+        let spacings = |parcel: usize| mesh.dist(cell, parcel) / mesh.spacing;
+        let distances = [(0.5, PARCEL_REACH, true), (PARCEL_REACH, 2.5, false)];
+        for (nearer, farther, keeps_position) in distances {
+            let parcel = (0..mesh.len())
+                .find(|&parcel| spacings(parcel) > nearer && spacings(parcel) < farther)
+                .unwrap();
+            st.src.fill(u32::MAX);
+            st.src[cell] = parcel as u32;
+            let lies_at = st.parcel_positions(&mesh)[cell];
+            let expected = mesh.points[if keeps_position { parcel } else { cell }];
+            assert_eq!(lies_at, expected, "{} spacings away", spacings(parcel));
+        }
     }
 
     #[test]

@@ -13,7 +13,9 @@ copy of a neighbor, and as many parcels were lost. After 50 Myr 63 % of the parc
 
 ## 2. The change
 - `CrustRef::position` holds where each parcel really lay at the resample (`f32`, about half a meter).
-- A cell shows the nearest parcel among its nearest cell and that cell's neighbors.
+- A cell shows the nearest parcel of any plate, if it belongs to the plate in question. The search covers
+  the nearest cell and its neighbors. It misses about 0.9 % of the parcels even at their own position (357 of
+  40,962), because the cell that holds them can be two cells away.
 - When two cells show one parcel, another parcel nearby is shown by none. `show_hidden_parcels` passes
   parcels on along the shortest chain of cells from the hidden parcel to the copy. Without it, 17 % of
   the parcels of a rigid plate were lost at a resample, more than before the change.
@@ -44,15 +46,34 @@ continents and scatter too much. Both are given. ± is one standard error over s
 
 The pairs were run with positions in `f64`, the whole histories with the released `f32`.
 
-**Side effect: more single-cell shallows.** Single cells of sea inside land rise from 45 to 64 per Draft state
-(8 seeds, 200–900 Myr; per 1,000 land cells +1.8 ± 0.3), single-cell islands from 123 to 147. Not planned
-for in the criteria; found on the images. Nearly all these shallows are less than 100 m deep and lie on
-continental crust, at any distance from plate boundaries. They do not come from parcels changing places: on a
+**All same-start pairs in the table began from states made by the old scheme.** The review ran pairs from
+both kinds of state (12 other seeds, 260 and 279 windows, the released `f32`; continents in contact with
+others included):
+
+| Change in 50 Myr | start made by the old scheme | start made by the new scheme |
+|---|---|---|
+| Overlap, copying alone | +0.093 ± 0.008 | +0.052 ± 0.005 |
+| Overlap of the actual land | +0.007 ± 0.003 | +0.006 ± 0.003 |
+
+So the small gain for the actual land holds from new states too.
+
+**Long runs (review).** Two real continents on a rigid plate keep 0.94 and 0.93 of their outline after
+4,000 Myr (0.50 and 0.58 on master). In whole histories (10 seeds) the volume of the continental crust ends
+1.0 ± 0.3 % higher than on master.
+
+**Side effect: more single-cell shallows.** Single cells of sea in the land rise from 45 to 64 per Draft state
+(8 seeds, 200–900 Myr; per 1,000 land cells +1.8 ± 0.3), single-cell islands from 123 to 147. The count
+includes cells with one sea neighbor. Cells enclosed by land on all sides rise from 2.9 to 6.2 (review, 12
+other seeds). Not planned for in the criteria; found on the images. Of the 64, 88 % are less than 100 m
+deep; the deeper ones rise from 5.1 to 8.0 per state. They lie on continental crust, at any distance from
+plate boundaries. They do not come from parcels changing places: on a
 rigid plate that error is smaller than in the old scheme and hardly grows between 8 and 16 resamples.
 Copying used to wipe out such low spots in coastal plains.
 
 **Steps of 5 and 10 Myr** (6 seeds, 11 and 10 continents, same start): copying alone +0.059 ± 0.013 and
-+0.053 ± 0.010; actual land +0.003 ± 0.007 and −0.006 ± 0.006, so no gain can be shown there.
++0.053 ± 0.010; actual land +0.003 ± 0.007 and −0.006 ± 0.006, so no gain can be shown there. The
+review found no clear gain at 0.5 and 10 Myr steps either: from states made by the new scheme the actual land
+changes by −0.005 ± 0.007 and −0.007 ± 0.003 (4 seeds each).
 
 **Cost:** 600 Myr of history takes about 8 % more processor time; memory with 25 checkpoints rises from
 269 to 282 MB.
