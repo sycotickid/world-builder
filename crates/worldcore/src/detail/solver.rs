@@ -84,6 +84,9 @@ pub struct PatchInput {
     pub jitter: Vec<u32>,
     /// Successor (cell index or [`NO_NEXT`]) of each [`CHAN`] cell; empty when there are none.
     pub chan_next: Vec<u32>,
+    /// Least drainage area (m²) of each [`CHAN`] cell, 0 elsewhere: the river's own, which the
+    /// ground around its head may not supply. Empty when there are no channels.
+    pub chan_area: Vec<f32>,
     /// Today's water where it differs from `weight` and `inflow`, which shape the ground.
     pub water: Option<WaterInput>,
 }
@@ -279,8 +282,8 @@ pub struct Solved {
 /// (excluding the patch result kept afterwards, 9 bytes a cell).
 pub fn scratch_bytes(cells: usize) -> usize {
     // Inputs: target, init, weight, inflow, smax, a_crit, sigma, jitter (4 B), kind (1 B),
-    // chan_next (4 B, when trunks cross the patch), water (8 B, near ice).
-    let input = 7 * 4 + 4 + 1 + 4 + 2 * 4;
+    // chan_next and chan_area (4 B, when trunks cross the patch), water (8 B, near ice).
+    let input = 7 * 4 + 4 + 1 + 2 * 4 + 2 * 4;
     // h (8), u, smax, smin, a, hb, f1-f3, blur tmp (4 each), rcv, order, ndon, fillp,
     // donors (4 each), dir + fill's `seen` (1 each), the fill heap (≤ 16).
     let scratch = 8 + 9 * 4 + 5 * 4 + 2 + 16;
@@ -304,6 +307,14 @@ fn drain(
         if r != c as usize {
             area[r] += area[c as usize];
         }
+    }
+}
+
+/// Gives channel cells at least their river's own area. It is not passed on downstream, where
+/// it would count the ground beside the channel twice.
+fn raise(area: &mut [f32], chan_area: &[f32]) {
+    for (area, &planned) in area.iter_mut().zip(chan_area) {
+        *area = area.max(planned);
     }
 }
 
@@ -510,7 +521,8 @@ pub fn solve_interruptible(
                 hb[c] = h[c] as f32;
                 continue;
             }
-            let (ac, ar) = (f64::from(inp.a_crit[c]), f64::from(a[c]));
+            let planned = inp.chan_area.get(c).copied().unwrap_or(0.0);
+            let (ac, ar) = (f64::from(inp.a_crit[c]), f64::from(a[c].max(planned)));
             let mut s = f64::from(u[c]) * math::pow(ar.max(ac), -p.m);
             if ar < ac {
                 s *= ar / ac;
@@ -647,8 +659,10 @@ pub fn solve_interruptible(
         let mut area = vec![0.0f32; n];
         let input = (&water.weight[..], &water.inflow[..]);
         drain(&mut area, input, cell_area, &order, &rcv);
+        raise(&mut area, &inp.chan_area);
         area
     });
+    raise(&mut a, &inp.chan_area);
     Some(Solved {
         height: h,
         area: a,
@@ -787,6 +801,7 @@ mod tests {
             sigma: vec![sigma; n],
             jitter: (0..n as u64).map(|c| crate::rng::mix64(c) as u32).collect(),
             chan_next: Vec::new(),
+            chan_area: Vec::new(),
             water: None,
         }
     }
@@ -817,6 +832,38 @@ mod tests {
             }
         }
         acc / f64::from(k)
+    }
+
+    /// A river that starts inside the patch, where hardly any ground drains into it, climbs no
+    /// steeper than its own area allows. That area is not added to the ground it passes.
+    #[test]
+    fn a_river_head_without_ground_keeps_its_slope_and_area() {
+        let river = 5e10f32;
+        let mut inp = dome(0.0);
+        let row = 48 * inp.nx;
+        inp.chan_next = vec![NO_NEXT; inp.kind.len()];
+        inp.chan_area = vec![0.0; inp.kind.len()];
+        inp.weight.fill(1e-3);
+        let (head, end) = (row + 48, row + inp.nx - 1);
+        for c in head..end {
+            inp.kind[c] = CHAN;
+            inp.chan_next[c] = c as u32 + 1;
+            inp.chan_area[c] = river;
+        }
+        inp.water = Some(WaterInput {
+            weight: vec![0.0; inp.kind.len()],
+            inflow: vec![0.0; inp.kind.len()],
+        });
+        let p = params(0.0);
+        let solved = solve(&inp, &p);
+        let water = solved.water.unwrap();
+        let steepest = 4.0 * p.u0 * math::pow(f64::from(river), -p.m) * inp.dx;
+        for c in head..end {
+            let step = solved.height[c] - solved.height[c + 1];
+            assert!(step <= steepest * 1.001, "{step} m, at most {steepest}");
+            assert_eq!((solved.area[c], water[c]), (river, river));
+        }
+        assert!(solved.area[end] < 0.01 * river && water[end] == 0.0);
     }
 
     #[test]

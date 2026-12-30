@@ -906,9 +906,11 @@ pub fn solve_patch_interruptible(
     // Trunk channels: fixed heights on their paths, routed along them, with the upstream
     // area injected where they enter; floodplains keep near-zero slopes.
     let mut chan_next = Vec::new();
+    let mut chan_area = Vec::new();
     let mut smax = s.smax;
     if !chans.cells.is_empty() {
         chan_next = vec![solver::NO_NEXT; n];
+        chan_area = vec![0.0f32; n];
         let claimable = |k: u8| k != solver::BASE;
         let mut height = vec![f32::NAN; n];
         for &(c, h, _, _) in &chans.cells {
@@ -916,7 +918,7 @@ pub fn solve_patch_interruptible(
                 height[c] = h;
             }
         }
-        for &(c, h, next, _) in &chans.cells {
+        for &(c, h, next, area) in &chans.cells {
             if !claimable(kind[c]) {
                 continue;
             }
@@ -934,6 +936,7 @@ pub fn solve_patch_interruptible(
             }
             kind[c] = solver::CHAN;
             chan_next[c] = next;
+            chan_area[c] = area as f32;
             if next == trunks::NONE {
                 // Where the trunk leaves the domain it is a fixed base level: no higher than its
                 // breached profile (the rim target can sit on a valley side).
@@ -1009,6 +1012,7 @@ pub fn solve_patch_interruptible(
         sigma: s.sigma.iter().map(|&v| v * scale).collect(),
         jitter,
         chan_next,
+        chan_area,
         water,
     };
     let to_km2 = |area: &[f32]| area.iter().map(|&v| v * 1e-6).collect();

@@ -325,11 +325,12 @@ impl DetailService {
     }
 }
 
-/// Bytes one patch of `level` holds once solved (height, area, direction per cell).
+/// Most bytes one patch of `level` holds once solved (height, area, water near ice and
+/// direction per cell).
 fn patch_bytes(cascade: &Cascade, level: usize) -> usize {
     let prm = &cascade.levels[level];
     let n = (prm.patch + 2 * prm.margin) as usize;
-    n * n * 9
+    n * n * 13
 }
 
 /// Points sampling a tile on a `k × k` grid (corners included).

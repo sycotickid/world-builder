@@ -1455,8 +1455,8 @@ fn finished_worlds_have_no_running_water_on_their_ice() {
     }
 }
 
-/// The detailed ground at the ten largest meltwater rivers has no cliffs under the ice, and
-/// the water of those rivers.
+/// The detailed ground at the ten largest meltwater rivers and the ten smallest that have a
+/// channel of their own has no cliffs, under the ice or beside it, and carries their water.
 fn detailed_ground_near_ice(w: &World, coarse: &crate::detail::Coarse) {
     use crate::detail::{Cascade, CascadeCache, ensure_cascade, trunks::Q_PER_KM2};
     let hy = w.hydro.as_ref().unwrap();
@@ -1467,15 +1467,19 @@ fn detailed_ground_near_ice(w: &World, coarse: &crate::detail::Coarse) {
         .iter()
         .map(|n| n.cell as usize)
         .collect();
+    margins.retain(|&c| melt(c) > 0.0);
     margins.sort_by(|&a, &b| melt(b).total_cmp(&melt(a)));
-    margins.truncate(10);
+    let mut small = margins.split_off(10);
+    small.retain(|&c| hy.order[c] == 1);
+    small.sort_by(|&a, &b| coarse.area_m2[a].total_cmp(&coarse.area_m2[b]));
+    margins.extend(small.iter().take(10));
     let cascade = Cascade::with_top(8.0, 8.0);
     let points: Vec<_> = margins.iter().map(|&c| w.mesh.points[c]).collect();
     let mut cache = CascadeCache::default();
     ensure_cascade(w, &cascade, 0, &points, &mut cache);
     let grid = crate::detail::CubeGrid::new(w.radius_km(), 8.0);
     let mut shares = vec![0.0f64; margins.len()];
-    let (mut iced, mut cliff) = (0, 0.0f32);
+    let (mut iced, mut open) = ((0, 0.0f32), (0, 0.0f32));
     for patch in cache.sets[0].values() {
         let water = patch.water_km2();
         for k in 0..patch.height.len() {
@@ -1487,18 +1491,33 @@ fn detailed_ground_near_ice(w: &World, coarse: &crate::detail::Coarse) {
                 let river = f64::from(water[k]) * Q_PER_KM2 / f64::from(hy.discharge[c]);
                 shares[m] = shares[m].max(river);
             }
-            if hy.is_under_ice(c) && i + 1 < patch.nx && j + 1 < patch.ny {
-                iced += 1;
+            if w.is_land(c) && i + 1 < patch.nx && j + 1 < patch.ny {
+                let (cells, cliff) = if hy.is_under_ice(c) {
+                    &mut iced
+                } else {
+                    &mut open
+                };
+                *cells += 1;
                 let step = |to: usize| (patch.height[k] - patch.height[to]).abs();
-                cliff = cliff.max(step(k + 1)).max(step(k + patch.nx));
+                *cliff = cliff.max(step(k + 1)).max(step(k + patch.nx));
             }
         }
     }
-    assert!(iced > 100_000);
-    assert!(cliff < 5000.0, "a cliff of {cliff} m on 8 km under the ice");
-    for (c, share) in margins.iter().zip(&shares) {
-        assert!((0.9..1.3).contains(share), "cell {c}: {share} of its river");
+    for (cells, cliff) in [iced, open] {
+        assert!(cells > 100_000);
+        assert!(
+            cliff < 5000.0,
+            "a cliff of {cliff} m on 8 km: iced {iced:?}, open {open:?}"
+        );
     }
+    for (c, share) in margins.iter().zip(&shares) {
+        assert!(*share > 0.9, "cell {c}: {share} of its river");
+    }
+    let (large, small) = shares.split_at_mut(10);
+    assert!(large.iter().all(|&share| share < 1.3), "{large:?}");
+    // Larger rivers cross the cells of some small ones.
+    small.sort_by(f64::total_cmp);
+    assert!(small.len() == 10 && small[5] < 1.3, "{small:?}");
 }
 
 /// Cold worlds with large ice sheets: no lake or river lies on the ice, lakes stand in front

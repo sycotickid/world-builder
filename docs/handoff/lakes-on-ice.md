@@ -2,7 +2,7 @@
 
 ## Status
 
-PR against `master` ca8903b (0.16.25), engine 0.16.25-ice3, SPEC v0.4.38 (§6.7 item 7), goldens blessed.
+PR against `master` ca8903b (0.16.25), engine 0.16.25-ice4, SPEC v0.4.38 (§6.7 item 7), goldens blessed.
 
 - **Fault.** Where no month thaws, potential evapotranspiration is 0, so the water balance let all
   precipitation run off as water. Lake evaporation is 0 there too, so every low of the bed overflowed
