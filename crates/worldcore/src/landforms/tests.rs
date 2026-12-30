@@ -694,7 +694,15 @@ fn moraine_left(w: &World, cells: &[usize]) -> f32 {
 #[test]
 fn rivers_cut_glacial_dams_they_had_time_for() {
     let w = deglaciated(f32::INFINITY);
-    let rivers = rivers_by_size(&w);
+    let mut rivers = rivers_by_size(&w);
+    // Only rivers at or above the water they flow into, since that is as deep as a river cuts.
+    let sculpt = Sculpt::new(&w, w.elevation.clone(), w.hydro.clone());
+    let lies_above_its_outlet = |c: usize| {
+        sculpt
+            .rcv(c)
+            .is_some_and(|r| w.elevation[c] >= sculpt.water_surface(r))
+    };
+    rivers.retain(|&c| lies_above_its_outlet(c));
     let q = |c: usize| w.hydro.as_ref().unwrap().discharge[c];
     let cut = rivers.partition_point(|&c| q(c) > 0.0 && moraine_left(&w, &[c]) < 0.01);
     let (last, first_dammed) = (rivers[cut - 1], rivers[cut]);
