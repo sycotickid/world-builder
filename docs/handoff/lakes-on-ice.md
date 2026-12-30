@@ -2,7 +2,7 @@
 
 ## Status
 
-PR against `master` ca8903b (0.16.25), engine 0.16.25-ice4, SPEC v0.4.38 (§6.7 item 7), goldens blessed.
+PR against `master` 0a42edc (0.16.26), engine 0.16.26-ice4, SPEC v0.4.39 (§6.7 item 7), goldens blessed.
 
 - **Fault.** Where no month thaws, potential evapotranspiration is 0, so the water balance let all
   precipitation run off as water. Lake evaporation is 0 there too, so every low of the bed overflowed
@@ -63,7 +63,8 @@ Criteria, written before the code:
 ± is one standard error. Earth validation (0.16.24): land runoff 285 → 273 mm/yr (observed about 270), runoff
 ratio 0.41 → 0.39 (observed 0.30–0.40), since Antarctica's icebergs are no longer rivers.
 
-Worlds for the open decision on the 1 % lake limit (limit, seed and test unchanged):
+The owner has since raised the limit for the smallest ocean from 1 to 2 % and added the case without an ocean at
+normal sunlight with the same limit (0.16.26). These worlds, measured on 0.16.25, were the basis:
 
 | World | Before (%) | After (%) |
 |---|---|---|
@@ -84,9 +85,8 @@ percentile in brackets):
 | cobalt1, ocean 0.2 | 1.07 (1.01–1.60), 641 cells | 1.11, lowest 1.00 | 1.12, lowest 1.01 |
 | basalt6, default ocean | 1.05 (1.01–1.18), 86 cells | 1.08, lowest 0.33 | 1.18, lowest 0.85 |
 
-The two basalt6 rivers below 0.5 (1,095 and 1,207 m³/s) are first-order cells right at the ice. Some rivers
-without meltwater are low as well (4 of 40 on cobalt1 and 3 of 40 on basalt6 at 4 km); the cause was not looked
-into. The ratio is mostly above 1 because the detail neither lets lakes evaporate nor drops the 50 mm/yr it
+This table is from 0.16.25-ice3, before the fix of the river heads below, which removes the low values. The
+ratio is mostly above 1 because the detail neither lets lakes evaporate nor drops the 50 mm/yr it
 adds to every cell's runoff. Before meltwater entered in full it was 0.96 (0.37–1.80; 0.16.24, 847 cells by a
 slightly wider choice).
 
@@ -102,9 +102,61 @@ between neighboring pixels under the ice, zoom 7:
 | cobalt1, ocean 0.2 (804 m pixels) | 18,873 m | 938 m | 1,626 m |
 | basalt6, default ocean (494 m pixels) | 19,870 m | 1,111 m | 614 m |
 
-Tiles at zoom 5, 7 and 10 far from ice have the same heights as on master, bit for bit. Under and beside the
-ice they differ: the main river valleys that crossed the ice are gone, lakes are gone, and small streams fed
-by meltwater are added.
+This table is from 0.16.25-ice3. Beside and under the ice the ground differs from master: the main river valleys
+that crossed the ice are gone, lakes are gone, and small streams fed by meltwater are added.
+
+### River heads (0.16.26-ice4)
+
+A trunk channel climbs at a slope set by its drainage area. At a head only the ground around it supplied that
+area. Where the ground did not drain in, the area was almost 0 and the channel climbed at the steepest slope,
+which left a narrow wall. Master has the fault too; the meltwater rivers, many of them first-order heads with
+little ground of their own, doubled it. Now every channel cell reads the larger of the drained area and the
+river's own, for its slope and for its discharge. The excess is not passed downstream, so nothing counts twice.
+At one place (cobalt1, cell 6593) an attempt that injected the area at heads without inflow failed, because a
+rounding residue of 1e-5 m² of meltwater looked like inflow.
+
+Criteria, written before the first run: no measure of the steps on ice-free ground worse than on master, steps
+under the ice as before the fix, fewer weak rivers, and the median of large rivers moved by at most 0.05. Whole
+worlds at 4 km cells, 400 Myr, Draft, master 0.16.26 → this branch, ice-free ground:
+
+| World | Largest step (m) | Patches with a step of 5,000 m or more | Cells with a step over 3,000 m |
+|---|---|---|---|
+| cobalt1, ocean 0.2 | 11,980 → 2,422 | 10 → 0 | 232 → 0 |
+| feldspar7, ocean 0.2 | 9,716 → 2,922 | 11 → 0 | 240 → 0 |
+| frost301, ocean 0.2 | 8,499 → 4,278 | 10 → 0 | 315 → 22 |
+| basalt6, default ocean | 4,572 → 2,154 | 0 → 0 | 50 → 0 |
+| frost302, default ocean | 7,259 → 2,816 | 2 → 0 | 114 → 0 |
+
+Under the ice nothing reaches 4,000 m. Against the same code without the fix, the cells over 3,000 m go from 9 to 0 on
+cobalt1, from 36 to 39 on frost301 and from 0 to 3 on frost302 (largest step 3,470 → 2,861, 3,904 → 3,982 and
+2,110 → 3,198 m), so the second criterion is **narrowly missed on two worlds**. Master has 156, 0 and 0.
+
+Trunk rivers with less than half of the world's discharge in the detail (small: under 2,000 m³/s, large: over
+5,000 m³/s):
+
+| World | Small rivers on master | Before the fix | Now | Large on master | Now |
+|---|---|---|---|---|---|
+| cobalt1 | 17.9 % | 27.3 % | 0.5 % | 7.2 % | 0 |
+| frost301 | 17.1 % | 19.0 % | 0.6 % | 4.1 % | 0 |
+| frost302 | 21.1 % | 23.2 % | 1.6 % | 6.0 % | 0.7 % |
+| feldspar7 | 16.3 % | 18.2 % | 0.2 % | 5.0 % | 0 |
+| basalt6 | 17.1 % | 17.1 % | 0.5 % | 1.9 % | 0 |
+
+The median of large rivers moves by at most 0.04 (cobalt1 1.12 → 1.16). Of the weak ones left on frost302, 19 are
+meltwater rivers one cell long at sea level, whose course lies below the detailed coastline.
+
+**Ground without ice no longer matches master bit for bit**, since ordinary river heads change as well. On a
+fifth of the 4 km patches of basalt6, 77 of the 106 without ice upstream are still identical to the version
+without the fix; over all their land the heights differ by 21 m on average (median 4 m, 99th percentile 243 m)
+with no shift of the mean. On cobalt1 it is 28 of 50 patches and 6 m.
+
+### Ice-free land that differs in the world itself (0.16.25)
+
+On cobalt1 the elevation of 484 of 13,742 ice-free land cells differs from master before any detail. The review
+traced them to changed river discharge: 206 through cuts in moraine and sediment dams, 189 through river
+sediment and 60 through incision. Of the 498 cells it checked, 456 lie on a path that carries meltwater,
+crosses ice or passes a
+changed lake. Lakes and fjords are not the main cause.
 
 ## Left out
 
@@ -115,7 +167,6 @@ by meltwater are added.
 - Lines of small streams break into dashes where detail patches overlap, as on master. About 70 % of the line
   pieces at zoom 10 have at most three points, on ice-free ground (68 % on cobalt1, 64 % on basalt6) as at the
   ice margin (71 and 66 %).
-- The patch cache's size estimate still counts 9 bytes a cell; patches near ice take 13.
 - Lowstand incision starts only at ice-free mouths, but can still cut up to five cells upstream under
   today's ice, as on master.
 
@@ -124,7 +175,10 @@ by meltwater are added.
 - Deliberate faults in the new code: 33 from the earlier rounds and 11 of 12 for the ground, the water and the
   patch cache in this one are caught, one of them (meltwater counted as local runoff in denudation) only by
   the golden hashes. The one not caught removed `melt_mm` from the cache key, which the upstream area in the
-  key already covers; the field was dropped from the key.
+  key already covers; the field was dropped from the key. All five for the river heads are caught.
+- `finished_worlds_have_no_running_water_on_their_ice` keeps its limit of 5,000 m for a step on 8 km cells and now
+  covers ice-free ground and the ten smallest meltwater trunks too. Without the fix it fails with 5,873 m.
+- The region size check counts 13 bytes a cell, the most a patch can take.
 - The test that dams lakes (`a_dammed_lake_rises_to_its_new_spill_point`) needs more than five lakes, and
   one of the six on 0.16.25 lay on frozen ground. Its world now gets no ice and a summer thaw everywhere;
   seed and limit are unchanged.
@@ -133,4 +187,4 @@ by meltwater are added.
 - `worst_climb`, used by two tests in `hydro/tests.rs`, does not count a climb into a cell under ice.
 - `earth_climate` (ignored by default) passes. The change to `runoff_mm` moves only its runoff ratio.
 - `worst_climb` and `validate_hydro` compare the water going into the ice
-  with the water coming out, as the bed under ice may rise and fall. No limit or seed changed.
+  with the water coming out, as the bed under ice may rise and fall. This branch changes no limit or seed.

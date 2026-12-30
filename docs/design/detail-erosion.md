@@ -360,7 +360,11 @@ first, then solve around them:
    free, which keeps the route acyclic). Its height is integrated by the solver with `u` held
    within 0.25–4× `u0` by the mean constraint (free cells use the full range), so the trunk is
    a gently graded floor that still follows the coarse mean, and everything else is carved
-   above it. Where the path leaves the domain it is a fixed base
+   above it. Slope and discharge on the path read the larger of the drained area and the
+   river's own (`PatchInput::chan_area`). At a head the ground may supply almost nothing, and
+   the channel then climbed at the steepest slope into a wall kilometers high. The excess is
+   not passed downstream, where it would count the ground beside the channel twice.
+   Where the path leaves the domain it is a fixed base
    level no higher than the reference profile and the rim around it. The trunk's upstream area
    is injected where the path enters the domain; reaches of the level above that duplicate a
    trunk crossing (within 12 cells at level 0, 3 parent cells below, area within 2×) are not
