@@ -1582,13 +1582,9 @@ impl SimState {
         for h in 1..=belt_reach.max(8) {
             let mut next = Vec::new();
             for &c in &frontier {
-                let reach = if collide[c] || flat[c] >= 0.05 {
-                    8
-                } else if retro[c] > 0.0 {
-                    belt_reach.max(4)
-                } else {
-                    4
-                };
+                let stress_reach = if collide[c] || flat[c] >= 0.05 { 8 } else { 4 };
+                let shortening_reach = if retro[c] > 0.0 { belt_reach } else { 0 };
+                let reach = shortening_reach.max(stress_reach);
                 if h > reach {
                     continue;
                 }
@@ -7654,8 +7650,9 @@ mod tests {
 
     #[test]
     fn a_retroarc_takes_up_all_its_shortening_on_any_planet() {
+        const PARTLY_FLAT_MYR: f32 = 10.0;
         let mesh = draft_mesh();
-        let volume_per_km = |radius_earths: f64| {
+        let volume_per_km = |radius_earths: f64, slab_age: f32| {
             let mut config = crate::config::WorldConfig::default();
             config.planet.radius_earths = radius_earths;
             config.planet.gravity_override = Some(crate::config::PlanetConfig::default().gravity());
@@ -7663,7 +7660,7 @@ mod tests {
                 dt: 2.0,
                 ..SimParams::from_config(&config)
             };
-            let mut st = continental_margin(&mesh, 38.0, 6.0, 6.0, |st, c| st.age[c] = 60.0);
+            let mut st = continental_margin(&mesh, 38.0, 6.0, 6.0, |st, c| st.age[c] = slab_age);
             for c in 0..mesh.len() {
                 if st.plate[c] == 0 {
                     st.crust[c] = CrustType::Orogen as u8;
@@ -7672,15 +7669,22 @@ mod tests {
             for plate in &mut st.plates {
                 plate.w = math::scale(plate.w, 1.0 / radius_earths);
             }
-            let before = st.ledger.flux[super::super::ledger::RETROARC];
+            let before = st.ledger.flux;
             st.interact(&mesh, &params, Key::from_seed("slab"));
-            let added = st.ledger.flux[super::super::ledger::RETROARC] - before;
-            added * radius_earths
+            let added = |flux: usize| (st.ledger.flux[flux] - before[flux]) * radius_earths;
+            let flat_slab = added(super::super::ledger::FLAT_SLAB);
+            assert_eq!(flat_slab > 0.0, slab_age == PARTLY_FLAT_MYR, "{flat_slab}");
+            added(super::super::ledger::RETROARC)
         };
-        let earth = volume_per_km(1.0);
-        for radius_earths in [0.3, 0.5, 2.0] {
-            let ratio = volume_per_km(radius_earths) / earth;
-            assert!((0.8..1.25).contains(&ratio), "{ratio} at {radius_earths}");
+        for slab_age in [60.0, PARTLY_FLAT_MYR] {
+            let earth = volume_per_km(1.0, slab_age);
+            for radius_earths in [0.3, 0.5, 2.0] {
+                let ratio = volume_per_km(radius_earths, slab_age) / earth;
+                assert!(
+                    (0.8..1.25).contains(&ratio),
+                    "{ratio} at {radius_earths} above a slab of {slab_age} Myr"
+                );
+            }
         }
     }
 
