@@ -484,3 +484,48 @@ terraforge / alpha / kepler / beta, Standard, default config.
   218 m, all low of the 250–350 m band; land ≥ 2000 m 10.3 / 5.5 / 15.3 / 8.2 → 3.4 / 8.1 / 5.0 /
   3.9 %; peaks 7.58 / 8.58 / 7.74 / 7.31 km. Mean coast over 8 seeds 271 → 229 m. The `[final]`
   line was not run.
+
+## Mountain relief against Earth (engine tag 0.16.25-tex1)
+
+Relief here is the standard deviation (m) of cell heights around a smoothed surface (0.5 self + 0.5
+neighbors, 8 passes at Standard, 2 at Draft), by the height of that surface. Ice sheets are left out on
+Earth and on our worlds.
+
+**Earth's side.** The scorecard's 0.5° ETOPO1 grid smooths twice on the way to a cell: when it was reduced
+and when it is read between grid points. A finer grid (AWS open terrain tiles, zoom 5, 4.9 km at the
+equator) was therefore averaged over each mesh cell, which is what a cell height stands for: the relief
+inside a cell is added separately by `World::detail_at`. A single point per cell is the upper bound.
+
+| Standard mesh | 1–2 km | 2–3 km | 3–4 km | > 4 km |
+|---|---|---|---|---|
+| 0.5° grid, ice sheets included (as first compared) | 269 | 276 | 260 | 227 |
+| 0.5° grid | 280 | 442 | 396 | 227 |
+| Fine grid, mean of each cell (**target**) | 319 | 511 | 460 | 243 |
+| Fine grid, one point per cell | 420 | 673 | 628 | 364 |
+
+The coarse grid hid 7–14 % at Standard; at Draft it adds 9–14 %. The ice sheets, which are smooth, hid much more.
+
+**Result**, sorrel1–6, 400 Myr, finished worlds:
+
+| | 1–2 km | 2–3 km | 3–4 km | > 4 km |
+|---|---|---|---|---|
+| Standard: Earth | 319 | 511 | 460 | 243 |
+| Standard: before → after | 257 → 231 | 542 → 421 | 611 → 404 | 499 → 289 |
+| Draft: Earth | 231 | 364 | 328 | 202 |
+| Draft: before → after | 191 → 179 | 393 → 313 | 444 → 284 | 348 → 192 |
+| Relief inside a cell, Standard: Earth | 290 | 521 | 474 | 295 |
+| Relief inside a cell, Standard: before → after | 144 → 147 | 262 → 296 | 312 → 326 | 250 → 278 |
+
+- Between 1 and 2 km the simulated surface decides: it differs more between seed groups (232 to 436 m) than the
+  texture adds. Ground below 1 km is smoother than Earth's (156 m against 209 at 0.5–1 km); this change
+  does not touch it.
+- Highest cell, mean: 5,381 → 5,107 m (Standard), 4,902 → 4,816 m (Draft); Earth 5,736 and 5,442 m as cell means.
+  It was not a target.
+- Land above 1 / 2 / 3 / 5 km (% of land, Standard): 30.2 / 7.9 / 3.5 / 0.32 → 30.4 / 8.2 / 3.6 / 0.12.
+- Landmasses ≥ 10⁴ km² 34.0 → 34.5 (Standard), 44.8 → 44.2 (Draft). Lakes 0.68 → 0.64 % and 0.46 → 0.44 % of the planet.
+- Aggregate 0.873 → 0.872 (Standard), 0.838 → 0.836 (Draft).
+- Height steps between neighboring cells in young belts against old ones: 527 and 200 m (Standard).
+- Relief gate, seeds terraforge / alpha / kepler / beta: coast 0–100 km 183 / 197 / 195 / 194 → 187 / 201 / 195 / 188 m,
+  interior above the coast on all seeds.
+- Of the land above 2 km, 66 % (85 % before) is rugged enough between cells to get the eroded surface at close zoom
+  (Draft 83 %, 89 % before). The rest shows the detail of `World::detail_at`.
