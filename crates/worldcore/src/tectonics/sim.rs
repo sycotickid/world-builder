@@ -5020,9 +5020,43 @@ mod tests {
             .collect()
     }
 
+    /// A world of one plate with a ragged continent, turning at `speed_cm_yr`.
+    fn turning_world(mesh: &SphereMesh, speed_cm_yr: f64) -> SimState {
+        let mut st = two_plate_ocean(mesh, 0.0, 0.0);
+        st.plate.fill(0);
+        st.plates.truncate(1);
+        for (crust, p) in st.crust.iter_mut().zip(&mesh.points) {
+            let bearing = math::atan2(p[1], p[2]);
+            if p[0] > 0.85 + 0.04 * math::sin(9.0 * bearing) {
+                *crust = CrustType::Craton as u8;
+            }
+        }
+        let speed = cm_per_yr_to_rad_per_myr(speed_cm_yr, params_with_step(2.0).radius_km);
+        st.plates[0].w = math::scale(math::normalize([0.3, 0.2, 1.0]), speed);
+        st.resample();
+        st
+    }
+
+    /// Moves the crust of a turning world until it was resampled `resamples` times. Returns the
+    /// time taken (Myr) and the largest share of parcels that no cell showed at a resample.
+    fn turn(mesh: &SphereMesh, st: &mut SimState, dt: f64, resamples: u32) -> (f64, f64) {
+        let (mut myr, mut most_lost, mut done) = (0.0, 0.0f64, 0);
+        while done < resamples {
+            st.advect(mesh, dt);
+            st.show_hidden_parcels(mesh);
+            let shown: BTreeSet<u32> = st.src.iter().copied().collect();
+            st.resample_when_due(mesh, dt, false);
+            myr += dt;
+            if st.since_resample_myr == 0.0 {
+                most_lost = most_lost.max(1.0 - shown.len() as f64 / mesh.len() as f64);
+                done += 1;
+            }
+        }
+        (myr, most_lost)
+    }
+
     #[test]
     fn a_drifting_continent_keeps_its_shape_through_repeated_resampling() {
-        const RESAMPLES: u32 = 8;
         let mesh = draft_mesh();
         let area = |cells: &dyn Fn(usize) -> bool| -> f64 {
             (0..mesh.len())
@@ -5030,44 +5064,43 @@ mod tests {
                 .map(|c| mesh.area[c])
                 .sum()
         };
-        for speed_cm_yr in [2.0, 5.0, 9.0] {
-            let mut st = two_plate_ocean(&mesh, 0.0, 0.0);
-            let params = params_with_step(2.0);
-            st.plate.fill(0);
-            st.plates.truncate(1);
-            for c in 0..mesh.len() {
-                let coast = 0.85
-                    + 0.04 * math::sin(9.0 * math::atan2(mesh.points[c][1], mesh.points[c][2]));
-                if mesh.points[c][0] > coast {
-                    st.crust[c] = CrustType::Craton as u8;
-                }
-            }
-            let start: Vec<bool> = st.crust.iter().map(|&k| is_cont(k)).collect();
-            st.resample();
-            let speed = cm_per_yr_to_rad_per_myr(speed_cm_yr, params.radius_km);
-            let axis = math::normalize([0.3, 0.2, 1.0]);
-            st.plates[0].w = math::scale(axis, speed);
-            let mut resamples = 0;
-            let mut myr = 0.0;
-            while resamples < RESAMPLES {
-                st.advect(&mesh, 2.0);
-                st.show_hidden_parcels(&mesh);
-                st.resample_when_due(&mesh, 2.0, false);
-                myr += 2.0;
-                resamples += u32::from(st.since_resample_myr == 0.0);
-            }
-            st.advect(&mesh, 0.0);
+        for (speed_cm_yr, dt) in [(2.0, 2.0), (5.0, 2.0), (9.0, 2.0), (5.0, 5.0), (5.0, 10.0)] {
+            let mut st = turning_world(&mesh, speed_cm_yr);
+            let start: Vec<bool> = st.crust.iter().map(|&crust| is_cont(crust)).collect();
+            let (myr, _) = turn(&mesh, &mut st, dt, 8);
+            let speed = st.plates[0].omega();
+            let axis = math::scale(st.plates[0].w, 1.0 / speed);
             let expected = moved_rigidly(&mesh, &start, &rot_matrix(axis, speed * myr));
             let now = |c: usize| is_cont(st.crust[c]);
             let overlap = area(&|c| now(c) && expected[c]) / area(&|c| now(c) || expected[c]);
-            eprintln!("rigid drift at {speed_cm_yr} cm/yr: overlap {overlap:.3}");
+            let growth = area(&now) / area(&|c| start[c]) - 1.0;
+            eprintln!(
+                "{speed_cm_yr} cm/yr, {dt} Myr steps: overlap {overlap:.3}, area {growth:+.4}"
+            );
             assert!(
                 overlap >= 0.95,
-                "a continent drifting at {speed_cm_yr} cm/yr keeps {overlap:.3} of its shape after {RESAMPLES} resamples"
+                "at {speed_cm_yr} cm/yr and {dt} Myr steps {overlap:.3} of the shape is left"
             );
-            let growth = area(&now) / area(&|c| start[c]) - 1.0;
             assert!(growth.abs() < 0.01, "its area changes by {growth:.4}");
         }
+    }
+
+    #[test]
+    fn resampling_neither_loses_nor_doubles_the_parcels_of_a_plate() {
+        let mesh = draft_mesh();
+        let mut st = turning_world(&mesh, 5.0);
+        let (_, most_lost) = turn(&mesh, &mut st, 2.0, 8);
+        assert!(
+            most_lost < 0.01,
+            "a resample loses {most_lost:.4} of the parcels"
+        );
+        let places: BTreeSet<[u64; 3]> = st
+            .reference
+            .position
+            .iter()
+            .map(|p| p.map(f64::to_bits))
+            .collect();
+        assert_eq!(places.len(), mesh.len(), "two parcels lie at one place");
     }
 
     #[test]
