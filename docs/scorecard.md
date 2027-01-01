@@ -529,6 +529,7 @@ The coarse grid hid 7–14 % at Standard; at Draft it adds 9–14 %. The ice she
   interior above the coast on all seeds.
 - Of the land above 2 km, 66 % (85 % before) is rugged enough between cells to get the eroded surface at close zoom
   (Draft 83 %, 89 % before). The rest shows the detail of `World::detail_at`.
-- Close zoom at the same two places (sorrel1, 400 km across, 1 km per pixel): relief over 10 km 1,221 → 1,193 m and
-  1,264 → 1,424 m; highest point of the eroded surface 8.9 → 7.8 km and 7.4 → 9.5 km (9.9 km at 0.25 km per pixel). So
-  single peaks above Earth's 8.85 km can still occur there, although the highest cell is lower.
+- Highest points at close zoom (eroded surface as the map shows it, 0.25 km per pixel), linden1–4, 24 places among the
+  highest ground (some overlap), 0.16.26 → now: mean 7.9 → 7.2 km, lower at 22 of 24; above Everest's 8.85 km at 4 → 2
+  places, all in one world (linden4); highest 9.4 → 9.8 km. So such peaks are not new, and not gone.
+- sorrel1, looked at because one of its peaks was too high: 9.2 → 8.4 km at one place, 7.6 → 9.9 km at another.
