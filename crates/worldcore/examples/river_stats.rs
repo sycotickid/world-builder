@@ -264,10 +264,11 @@ fn hack(set: &PatchSet, tag: &str) {
     let mut pts: Vec<(f64, f64)> = Vec::new();
     for p in set.values() {
         let n = p.nx * p.ny;
+        let area_km2: Vec<f32> = (0..n).map(|c| p.areas.water(c)).collect();
         let mut order: Vec<usize> = (0..n).collect();
-        order.sort_by(|&a, &b| p.area_km2[a].total_cmp(&p.area_km2[b]).then(a.cmp(&b)));
+        order.sort_by(|&a, &b| area_km2[a].total_cmp(&area_km2[b]).then(a.cmp(&b)));
         let mut len = vec![0.0f64; n];
-        let cell = (f64::from(p.area_km2.iter().copied().fold(f32::INFINITY, f32::min)))
+        let cell = (f64::from(area_km2.iter().copied().fold(f32::INFINITY, f32::min)))
             .max(1e-6)
             .sqrt();
         for &c in &order {
@@ -292,7 +293,7 @@ fn hack(set: &PatchSet, tag: &str) {
         for y in m..p.ny - m {
             for x in m..p.nx - m {
                 let c = y * p.nx + x;
-                let a = f64::from(p.area_km2[c]);
+                let a = f64::from(area_km2[c]);
                 // No injected inflow (its length is outside the patch).
                 if a >= 20.0 * cell * cell && a < 5e3 && len[c] > 0.0 {
                     pts.push((math::log10(a), math::log10(len[c])));

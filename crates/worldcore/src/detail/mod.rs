@@ -12,6 +12,7 @@
 //! A patch is a pure function of `(world, PatchId, params)`, so any region, tile or export
 //! that asks for a point gets the same value no matter which patches were solved first.
 
+pub mod areas;
 pub mod solver;
 pub mod trunks;
 
@@ -27,6 +28,7 @@ use crate::render::Sampler;
 use crate::rng::Key;
 use crate::world::World;
 
+pub use areas::Areas;
 pub use solver::{SolveStats, SolverParams};
 
 /// Face frames `(normal, u axis, v axis)`.
@@ -314,11 +316,7 @@ pub struct Patch {
     pub nx: usize,
     pub ny: usize,
     pub height: Vec<f32>,
-    /// Runoff-weighted drainage area (km²) of the solution, inflow from beyond the rim
-    /// included. It shapes the ground, as if no ice lay on it.
-    pub area_km2: Vec<f32>,
-    /// The drainage area (km²) of the water that flows today, in patches with ice upstream.
-    pub water_km2: Option<Vec<f32>>,
+    pub areas: Areas,
     /// D8 receiver direction (index into [`solver::OFFS`], [`solver::NO_DIR`] at base
     /// levels): finer levels read it to inject this level's rivers at their rims.
     pub dir: Vec<u8>,
@@ -651,8 +649,8 @@ fn parent_reaches(
             );
             if inside(to.0, to.1) != inside(from.0, from.1) {
                 let upstream = Upstream {
-                    shape: f64::from(patch.area_km2[k]) * 1e6,
-                    water: f64::from(patch.water_km2()[k]) * 1e6,
+                    shape: f64::from(patch.areas.shape(k)) * 1e6,
+                    water: f64::from(patch.areas.water(k)) * 1e6,
                 };
                 out.push((from, to, upstream));
             }
@@ -1024,21 +1022,15 @@ pub fn solve_patch_interruptible(
         nx,
         ny,
         height: out.height.iter().map(|&v| v as f32).collect(),
-        area_km2: to_km2(&out.area),
-        water_km2: out.water.as_deref().map(to_km2),
+        areas: Areas::new(to_km2(&out.area), out.water.as_deref().map(to_km2)),
         dir: out.dir,
         stats: out.stats,
     })
 }
 
 impl Patch {
-    /// Runoff-weighted drainage area (km²) of the water that flows today.
-    pub fn water_km2(&self) -> &[f32] {
-        self.water_km2.as_deref().unwrap_or(&self.area_km2)
-    }
-
-    /// Bilinear sample of `field` at continuous face coordinates.
-    fn bilinear(&self, field: &[f32], x: f64, y: f64) -> f64 {
+    /// Bilinear sample of `field`, given by cell, at continuous face coordinates.
+    fn bilinear(&self, field: impl Fn(usize) -> f32, x: f64, y: f64) -> f64 {
         let lx = (x - self.i0 as f64 - 0.5).clamp(0.0, (self.nx - 1) as f64);
         let ly = (y - self.j0 as f64 - 0.5).clamp(0.0, (self.ny - 1) as f64);
         let (xi, yi) = (
@@ -1046,7 +1038,7 @@ impl Patch {
             (ly.floor() as usize).min(self.ny - 2),
         );
         let (fx, fy) = (lx - xi as f64, ly - yi as f64);
-        let at = |i: usize, j: usize| f64::from(field[j * self.nx + i]);
+        let at = |i: usize, j: usize| f64::from(field(j * self.nx + i));
         let top = at(xi, yi) * (1.0 - fx) + at(xi + 1, yi) * fx;
         let bot = at(xi, yi + 1) * (1.0 - fx) + at(xi + 1, yi + 1) * fx;
         top * (1.0 - fy) + bot * fy
@@ -1248,8 +1240,8 @@ pub fn sample(world: &World, prm: &DetailParams, patches: &PatchSet, p: Vec3) ->
     let (mut h, mut a) = (0.0, 0.0);
     for (id, w, x, y) in patch_weights(&grid, prm, p) {
         let patch = &patches[&id];
-        h += w * patch.bilinear(&patch.height, x, y);
-        a += w * patch.bilinear(patch.water_km2(), x, y);
+        h += w * patch.bilinear(|k| patch.height[k], x, y);
+        a += w * patch.bilinear(|k| patch.areas.water(k), x, y);
     }
     (h as f32, a as f32)
 }
@@ -1449,7 +1441,7 @@ pub fn try_sample(world: &World, prm: &DetailParams, patches: &PatchSet, p: Vec3
     let mut h = 0.0;
     for (id, w, x, y) in patch_weights(&grid, prm, p) {
         let patch = patches.get(&id)?;
-        h += w * patch.bilinear(&patch.height, x, y);
+        h += w * patch.bilinear(|k| patch.height[k], x, y);
     }
     Some(h as f32)
 }
@@ -1467,7 +1459,7 @@ pub fn partial_sample(
     let (mut h, mut missing) = (0.0, 0.0);
     for (id, w, x, y) in patch_weights(&grid, prm, p) {
         match patches.get(&id) {
-            Some(patch) => h += w * patch.bilinear(&patch.height, x, y),
+            Some(patch) => h += w * patch.bilinear(|k| patch.height[k], x, y),
             None => missing += w,
         }
     }
@@ -1542,9 +1534,7 @@ pub fn patches_at(world: &World, prm: &DetailParams, points: &[Vec3]) -> Vec<Pat
 impl Patch {
     /// Approximate heap size in bytes.
     pub fn bytes(&self) -> usize {
-        let water = self.water_km2.as_ref().map_or(0, Vec::capacity);
-        (self.height.capacity() + self.area_km2.capacity() + water) * std::mem::size_of::<f32>()
-            + self.dir.capacity()
+        std::mem::size_of_val(&self.height[..]) + self.areas.bytes() + self.dir.len()
     }
 }
 
@@ -1560,8 +1550,8 @@ pub fn try_sample_area(
     let (mut h, mut a) = (0.0, 0.0);
     for (id, w, x, y) in patch_weights(&grid, prm, p) {
         let patch = patches.get(&id)?;
-        h += w * patch.bilinear(&patch.height, x, y);
-        a += w * patch.bilinear(patch.water_km2(), x, y);
+        h += w * patch.bilinear(|k| patch.height[k], x, y);
+        a += w * patch.bilinear(|k| patch.areas.water(k), x, y);
     }
     Some((h as f32, a as f32))
 }
@@ -1650,16 +1640,203 @@ mod tests {
             .map(|id| solve(&world, id))
             .find(|patch| patch.stats.inflow_km2 > 0.0)
             .unwrap();
-        assert!(open.water_km2.is_none());
+        let Areas::Same(ref ground) = open.areas else {
+            panic!("two areas without ice");
+        };
         let hydro = world.hydro.as_mut().unwrap();
         hydro.under_ice = vec![true; hydro.lake.len()];
         hydro.runoff_mm.fill(0.0);
         let iced = solve(&world, open.id);
         assert_eq!(open.height, iced.height);
-        assert_eq!(open.area_km2, iced.area_km2);
+        let Areas::NearIce { shape, water } = &iced.areas else {
+            panic!("one area under ice");
+        };
+        assert!(
+            ground
+                .iter()
+                .map(|&area| areas::to_code(area))
+                .eq(shape.iter().copied())
+        );
         let land = |k: &usize| open.dir[*k] != solver::NO_DIR;
         assert!((0..open.height.len()).filter(land).count() > 500);
-        assert!(iced.water_km2().iter().all(|&area| area < 1e-6));
+        assert!(water.iter().all(|&code| areas::from_code(code) < 1e-6));
+        assert_eq!((open.bytes(), iced.bytes()), (52 * 52 * 9, 52 * 52 * 9));
+    }
+
+    fn small_world() -> World {
+        let mut world = crate::terrain::noise_world(&WorldConfig {
+            seed: "trunks".into(),
+            quality: Quality::Draft,
+            ..Default::default()
+        });
+        crate::hydro::simulate(&mut world, &crate::progress::Ctx::silent()).unwrap();
+        let hydro = world.hydro.as_mut().unwrap();
+        hydro.ground_runoff_mm = hydro.runoff_mm.clone();
+        hydro.melt_mm = vec![0.0; hydro.lake.len()];
+        hydro.under_ice = vec![false; hydro.lake.len()];
+        world
+    }
+
+    fn two_small_levels() -> Cascade {
+        let mut cascade = Cascade::with_top(40.0, 160.0);
+        for (k, l) in cascade.levels.iter_mut().enumerate() {
+            (l.patch, l.margin, l.blend) = if k == 0 { (24, 8, 6) } else { (32, 10, 8) };
+            l.solver.iterations = 8;
+        }
+        cascade
+    }
+
+    /// Coarse cells of the trunk rivers, the largest first.
+    fn trunk_cells(coarse: &Coarse) -> Vec<usize> {
+        let mut nodes: Vec<_> = coarse.trunks.nodes.iter().collect();
+        nodes.sort_by(|a, b| b.area.total_cmp(&a.area).then(a.cell.cmp(&b.cell)));
+        nodes.iter().map(|node| node.cell as usize).collect()
+    }
+
+    /// Under an ice sheet every level, and what the map and exports read, has the valleys of
+    /// the rivers of old but none of their water.
+    #[test]
+    fn no_level_takes_the_rivers_of_old_for_water() {
+        let mut world = small_world();
+        let cells = trunk_cells(&Coarse::new(&world, &ReliefModel::default()));
+        let hydro = world.hydro.as_mut().unwrap();
+        hydro.under_ice.fill(true);
+        hydro.runoff_mm.fill(0.0);
+        let points: Vec<Vec3> = cells[..6].iter().map(|&c| world.mesh.points[c]).collect();
+        let cascade = two_small_levels();
+        let mut cache = CascadeCache::default();
+        ensure_cascade(&world, &cascade, 1, &points, &mut cache);
+        for (prm, set) in cascade.levels.iter().zip(&cache.sets) {
+            let river =
+                |patch: &Arc<Patch>| (0..patch.height.len()).any(|k| patch.areas.shape(k) > 1e5);
+            assert!(set.values().any(river));
+            for patch in set.values() {
+                assert!((0..patch.height.len()).all(|k| patch.areas.water(k) < 1e-6));
+            }
+            for &p in &points {
+                let there = patches_at(&world, prm, &[p]);
+                if there.iter().all(|id| set.contains_key(id)) {
+                    assert!(sample(&world, prm, set, p).1 < 1e-6);
+                    assert!(try_sample_area(&world, prm, set, p).unwrap().1 < 1e-6);
+                }
+            }
+        }
+    }
+
+    /// Trunks carry today's water once at every level, however little ground they drain, and
+    /// a world without ice needs only one area.
+    #[test]
+    fn trunks_carry_their_water_once() {
+        let mut world = small_world();
+        let cells = trunk_cells(&Coarse::new(&world, &ReliefModel::default()));
+        let points: Vec<Vec3> = cells[..6].iter().map(|&c| world.mesh.points[c]).collect();
+        let cascade = two_small_levels();
+        let solve = |world: &World| {
+            let mut cache = CascadeCache::default();
+            ensure_cascade(world, &cascade, 1, &points, &mut cache);
+            cache
+        };
+        for set in &solve(&world).sets {
+            let one = |patch: &Arc<Patch>| matches!(patch.areas, Areas::Same(_));
+            assert!(set.values().all(one));
+        }
+        world.hydro.as_mut().unwrap().ground_runoff_mm.fill(0.0);
+        let cache = solve(&world);
+        let coarse = cache.coarse.as_ref().unwrap();
+        let largest = |areas: &[f64]| areas.iter().copied().fold(0.0, f64::max) * 1e-6;
+        let (water, shape) = (largest(&coarse.area_m2), largest(&coarse.shape_m2));
+        assert!(water > 4.0 * shape, "{water} and {shape} km²");
+        for set in &cache.sets {
+            for patch in set.values() {
+                let most = (0..patch.height.len()).map(|k| patch.areas.water(k));
+                let most = f64::from(most.fold(0.0, f32::max));
+                assert!(most < 1.3 * water, "{:?}: {most} of {water} km²", patch.id);
+            }
+        }
+    }
+
+    /// Meltwater enters a patch even where the ground upstream is too small to matter.
+    #[test]
+    fn meltwater_from_a_small_basin_enters_the_patch() {
+        let mut world = small_world();
+        let mut prm = DetailParams::new(40.0);
+        (prm.patch, prm.margin, prm.blend) = (32, 10, 8);
+        prm.rivers_first = false;
+        let grid = CubeGrid::new(world.radius_km(), prm.res_km);
+        let within = |id: PatchId, c: usize, rim: f64| {
+            let (i0, j0, nx, ny) = domain(&grid, &prm, id);
+            let at = grid.coords(id.face, world.mesh.points[c]);
+            at.is_some_and(|(x, y)| {
+                let (x, y) = (x - i0 as f64, y - j0 as f64);
+                x > rim && y > rim && x < nx as f64 - rim && y < ny as f64 - rim
+            })
+        };
+        let coarse = Coarse::new(&world, &prm.relief);
+        let least = 20.0 * (prm.res_km * 1000.0).powi(2);
+        let hydro = world.hydro.as_ref().unwrap();
+        let small = |&c: &usize| {
+            let d = hydro.flow_to[c];
+            let on_land = d != crate::hydro::NO_FLOW && world.is_land(d as usize);
+            on_land && world.is_land(c) && coarse.shape_m2[c] < 0.5 * least
+        };
+        let side = grid.patches_per_side(prm.patch);
+        let entered = |c: usize| {
+            let d = hydro.flow_to[c] as usize;
+            let mut ids = (0..6 * side * side).map(|k| PatchId {
+                face: (k / (side * side)) as u8,
+                pi: k % side,
+                pj: k / side % side,
+            });
+            ids.find(|&id| within(id, d, 3.0) && !within(id, c, 0.0))
+                .map(|id| (c, id))
+        };
+        let (c, id) = (0..world.mesh.len())
+            .filter(small)
+            .find_map(entered)
+            .unwrap();
+        let hydro = world.hydro.as_mut().unwrap();
+        hydro.under_ice.fill(true);
+        hydro.runoff_mm.fill(0.0);
+        hydro.under_ice[c] = false;
+        (hydro.runoff_mm[c], hydro.melt_mm[c]) = (8000.0, 8000.0);
+        let coarse = Coarse::new(&world, &prm.relief);
+        assert!(coarse.area_m2[c] > 2.0 * least);
+        let patch = solve_patch(&world, &coarse, &grid, &prm, None, id);
+        let water = (0..patch.height.len()).map(|k| patch.areas.water(k));
+        let most = f64::from(water.fold(0.0, f32::max)) * 1e6;
+        assert!(most > 0.9 * coarse.area_m2[c], "{most} m²");
+    }
+
+    /// A trunk that comes out from under the ice starts with the water it brings.
+    #[test]
+    fn trunks_start_with_the_water_from_under_the_ice() {
+        let mut world = small_world();
+        let cells = trunk_cells(&Coarse::new(&world, &ReliefModel::default()));
+        let hydro = world.hydro.as_mut().unwrap();
+        let below = |c: usize| hydro.flow_to[c];
+        let c = cells
+            .iter()
+            .copied()
+            .find(|&c| below(c) != crate::hydro::NO_FLOW && cells.contains(&(below(c) as usize)))
+            .unwrap();
+        let out = below(c);
+        hydro.under_ice[c] = true;
+        hydro.runoff_mm[c] = 0.0;
+        let coarse = Coarse::new(&world, &ReliefModel::default());
+        assert!(coarse.area_m2[c] > trunks::TRUNK_AREA_M2);
+        assert!(
+            coarse
+                .trunks
+                .nodes
+                .iter()
+                .all(|node| node.cell as usize != c)
+        );
+        let mut pieces = coarse
+            .trunks
+            .pieces
+            .iter()
+            .filter(|piece| piece.cell == out);
+        assert!(pieces.any(|piece| piece.lake_in >= coarse.area_m2[c]));
     }
 
     #[test]

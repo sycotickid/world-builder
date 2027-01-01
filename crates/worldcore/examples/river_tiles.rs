@@ -196,7 +196,8 @@ fn bench(world: &World, out: &std::path::Path, lat: f64, lon: f64) {
             let patch = solve_patch(world, coarse, &grid, prm, parent, id);
             let dt = t.elapsed();
             let mut raw = Vec::with_capacity(patch.bytes());
-            for v in patch.height.iter().chain(patch.area_km2.iter()) {
+            let areas = (0..patch.height.len()).map(|cell| patch.areas.water(cell));
+            for v in patch.height.iter().copied().chain(areas) {
                 raw.extend_from_slice(&v.to_le_bytes());
             }
             std::fs::write(out.join(format!("patch_{level}_{k}.bin")), &raw).unwrap();

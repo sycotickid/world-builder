@@ -1470,6 +1470,7 @@ fn detailed_ground_near_ice(w: &World, coarse: &crate::detail::Coarse) {
     margins.retain(|&c| melt(c) > 0.0);
     margins.sort_by(|&a, &b| melt(b).total_cmp(&melt(a)));
     let mut small = margins.split_off(10);
+    finest_level_near_ice(w, coarse, &margins);
     small.retain(|&c| hy.order[c] == 1);
     small.sort_by(|&a, &b| coarse.area_m2[a].total_cmp(&coarse.area_m2[b]));
     margins.extend(small.iter().take(10));
@@ -1481,14 +1482,14 @@ fn detailed_ground_near_ice(w: &World, coarse: &crate::detail::Coarse) {
     let mut shares = vec![0.0f64; margins.len()];
     let (mut iced, mut open) = ((0, 0.0f32), (0, 0.0f32));
     for patch in cache.sets[0].values() {
-        let water = patch.water_km2();
         for k in 0..patch.height.len() {
             let (i, j) = (k % patch.nx, k / patch.nx);
             let (x, y) = (patch.i0 + i as i64, patch.j0 + j as i64);
             let p = grid.point(patch.id.face, x as f64 + 0.5, y as f64 + 0.5);
             let c = w.mesh.nearest(p, None) as usize;
             if let Some(m) = margins.iter().position(|&m| m == c) {
-                let river = f64::from(water[k]) * Q_PER_KM2 / f64::from(hy.discharge[c]);
+                let river =
+                    f64::from(patch.areas.water(k)) * Q_PER_KM2 / f64::from(hy.discharge[c]);
                 shares[m] = shares[m].max(river);
             }
             if w.is_land(c) && i + 1 < patch.nx && j + 1 < patch.ny {
@@ -1518,6 +1519,63 @@ fn detailed_ground_near_ice(w: &World, coarse: &crate::detail::Coarse) {
     // Larger rivers cross the cells of some small ones.
     small.sort_by(f64::total_cmp);
     assert!(small.len() == 10 && small[5] < 1.3, "{small:?}");
+}
+
+/// The map's finest level shows the ten largest meltwater rivers `margins` with the water of
+/// the world, and none on dry ice, though a coarser level brings it the valleys there.
+fn finest_level_near_ice(w: &World, coarse: &crate::detail::Coarse, margins: &[usize]) {
+    use crate::detail::{Cascade, CascadeCache, ensure_cascade, trunks::Q_PER_KM2};
+    let hy = w.hydro.as_ref().unwrap();
+    let cascade = Cascade::with_top(8.0, 32.0);
+    let prm = cascade.finest();
+    let grid = crate::detail::CubeGrid::new(w.radius_km(), prm.res_km);
+    let around = |c: usize| -> Vec<crate::math::Vec3> {
+        let (face, i, j) = grid.cell_of(w.mesh.points[c]);
+        let cells = (-12..=12).flat_map(|y| (-12..=12).map(move |x| (x, y)));
+        let centers = cells.map(|(x, y): (i32, i32)| {
+            let (x, y) = (f64::from(x) + f64::from(i), f64::from(y) + f64::from(j));
+            grid.point(face, x + 0.5, y + 0.5)
+        });
+        let own = |&p: &crate::math::Vec3| w.mesh.nearest(p, None) as usize == c;
+        centers.filter(own).collect()
+    };
+    let points: Vec<_> = margins.iter().flat_map(|&c| around(c)).collect();
+    let mut cache = CascadeCache::default();
+    ensure_cascade(w, &cascade, 1, &points, &mut cache);
+    let set = &cache.sets[1];
+    let sampled = |p: crate::math::Vec3| crate::detail::try_sample_area(w, prm, set, p);
+    // A channel below sea level on this level's ground is drawn as sea.
+    let at_sea = |c: usize| {
+        let mut own = (0..coarse.trunks.pieces.len())
+            .filter(|&k| coarse.trunks.pieces[k].cell as usize == c)
+            .flat_map(|k| (0..=8).map(move |t| (k, f64::from(t) / 8.0)));
+        own.all(|(k, t)| sampled(coarse.trunks.axis(k, t)).is_some_and(|(h, _)| h < 0.0))
+    };
+    let on_land: Vec<usize> = margins.iter().copied().filter(|&c| !at_sea(c)).collect();
+    assert!(on_land.len() + 1 >= margins.len(), "{on_land:?}");
+    for c in on_land {
+        let areas = around(c).into_iter().map(|p| sampled(p).unwrap().1);
+        let river = f64::from(areas.fold(0.0, f32::max)) * Q_PER_KM2;
+        let share = river / f64::from(hy.discharge[c]);
+        assert!(
+            (0.9..1.3).contains(&share),
+            "cell {c}: {share} of its river"
+        );
+    }
+    let dry = |c: usize| hy.is_under_ice(c) && coarse.area_m2[c] == 0.0;
+    let inland = |&c: &usize| dry(c) && w.mesh.neighbors(c).iter().all(|&j| dry(j as usize));
+    let water: Vec<f32> = (0..w.mesh.len())
+        .filter(inland)
+        .filter_map(|c| sampled(w.mesh.points[c]))
+        .map(|(_, area)| area)
+        .collect();
+    let wet = water.iter().filter(|&&area| area > 1.0).count();
+    assert!(water.len() > 1000);
+    assert!(
+        100 * wet < 2 * water.len(),
+        "{wet} of {} dry cells of ice carry water",
+        water.len()
+    );
 }
 
 /// Cold worlds with large ice sheets: no lake or river lies on the ice, lakes stand in front

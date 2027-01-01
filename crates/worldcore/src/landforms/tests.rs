@@ -1312,6 +1312,34 @@ fn river_sediment_above_a_cut_dam_goes_down_to_the_slope_of_the_load() {
     assert!(ground_left(small, 0.0) < -9.0, "a small river cut its dam");
 }
 
+/// Hillslopes shed four times the sediment under an ice sheet, whose water runs off as ice.
+#[test]
+fn ice_sheets_wear_hillslopes_faster() {
+    let mut w = base().clone();
+    let slope = Sculpt::new(base(), w.elevation.clone(), w.hydro.clone());
+    let steep = |&c: &usize| {
+        let wet = w.hydro.as_ref().unwrap().local_runoff_mm(c) > 300.0;
+        wet && slope.e[c] > 0.0 && slope.lake(c) == 0 && slope.relief0[c] > 200.0
+    };
+    let c = (0..slope.n()).find(steep).unwrap();
+    let hydro = w.hydro.as_mut().unwrap();
+    hydro.ground_runoff_mm = (0..slope.n()).map(|j| hydro.local_runoff_mm(j)).collect();
+    let supply = |w: &World| {
+        let s = Sculpt::new(w, w.elevation.clone(), w.hydro.clone());
+        rivers::supply(&s, &Trace::new(s.n()))[c]
+    };
+    w.epoch.as_mut().unwrap().ice.fill(0.0);
+    let open = supply(&w);
+    w.epoch.as_mut().unwrap().ice[c] = 1.0;
+    let hydro = w.hydro.as_mut().unwrap();
+    hydro.under_ice.resize(slope.n(), false);
+    hydro.under_ice[c] = true;
+    (hydro.runoff_mm[c], hydro.melt_mm[c]) = (0.0, 0.0);
+    let iced = supply(&w);
+    assert!(open > 0.0);
+    assert!((iced / open - 4.0).abs() < 1e-6, "{open} to {iced} m³/yr");
+}
+
 /// River deposits (m) on the first two cells of a level reach and their bank, and the rise
 /// (m) from the second to the first cell on which it carries the load on.
 struct LevelReach {

@@ -51,15 +51,17 @@ const MAX_JOBS: usize = 48;
 
 /// Finest level of high-detail regions (62.5 m; `docs/design/region-detail.md`).
 pub const REGION_LEVEL: usize = detail_view::REGION_LEVEL;
+const WEB_REGION_MAX_KM: f64 = 100.0;
+const WEB_REGION_CAP_BYTES: usize = 192 << 20;
 /// Longest side (km) of one high-detail region.
 pub const REGION_MAX_KM: f64 = if cfg!(target_arch = "wasm32") {
-    100.0
+    WEB_REGION_MAX_KM
 } else {
     200.0
 };
 /// Memory held by all high-detail regions' own patches (levels finer than tiles solve).
 pub const REGION_CAP_BYTES: usize = if cfg!(target_arch = "wasm32") {
-    192 << 20
+    WEB_REGION_CAP_BYTES
 } else {
     640 << 20
 };
@@ -325,12 +327,11 @@ impl DetailService {
     }
 }
 
-/// Most bytes one patch of `level` holds once solved (height, area, water near ice and
-/// direction per cell).
+/// Bytes one patch of `level` holds once solved (height, drainage areas, direction per cell).
 fn patch_bytes(cascade: &Cascade, level: usize) -> usize {
     let prm = &cascade.levels[level];
     let n = (prm.patch + 2 * prm.margin) as usize;
-    n * n * 13
+    n * n * 9
 }
 
 /// Points sampling a tile on a `k × k` grid (corners included).
@@ -2131,8 +2132,7 @@ mod tests {
         a.id == b.id
             && (a.i0, a.j0, a.nx, a.ny) == (b.i0, b.j0, b.nx, b.ny)
             && bits(&a.height) == bits(&b.height)
-            && bits(&a.area_km2) == bits(&b.area_km2)
-            && a.water_km2.as_deref().map(bits) == b.water_km2.as_deref().map(bits)
+            && a.areas == b.areas
             && a.stats.lp_error_m.to_bits() == b.stats.lp_error_m.to_bits()
             && a.stats.reroute_frac.to_bits() == b.stats.reroute_frac.to_bits()
     }
@@ -2907,6 +2907,43 @@ mod tests {
             .expect_err("ninth");
         assert!(ninth.contains("Remove one first"), "{ninth}");
         assert_eq!(svc.status().regions.len(), MAX_REGIONS, "nothing evicted");
+    }
+
+    /// The largest region the web offers fits its memory everywhere, beside ice as well, and
+    /// patches near ice hold no more than the size check counts.
+    #[test]
+    fn the_largest_web_region_fits_with_and_without_ice() {
+        let mut open = World::clone(&world());
+        worldcore::hydro::simulate(&mut open, &worldcore::progress::Ctx::silent()).unwrap();
+        let mut iced = open.clone();
+        let hydro = iced.hydro.as_mut().unwrap();
+        hydro.ground_runoff_mm = hydro.runoff_mm.clone();
+        hydro.under_ice = (0..hydro.lake.len()).map(|c| c % 2 == 0).collect();
+        let relief = open.relief();
+        let sites: Vec<Vec3> = (0..open.mesh.len())
+            .filter(|&c| open.elevation[c] > 1000.0 && relief[c] > 600.0)
+            .map(|c| open.mesh.points[c])
+            .filter(|&p| math::to_lat_lon(p).0.abs() < 70.0)
+            .step_by(7)
+            .take(40)
+            .collect();
+        assert_eq!(sites.len(), 40);
+        for w in [Arc::new(open), Arc::new(iced)] {
+            let svc = DetailService::default();
+            svc.set_caps(CAP_BYTES, WEB_REGION_CAP_BYTES);
+            for &p in &sites {
+                let plan = svc.plan_region("w", &w, box_around(&w, p, 0.999 * WEB_REGION_MAX_KM));
+                assert!(plan.refused.is_none(), "{:?}", plan.refused);
+                assert!(plan.bytes > 50 << 20, "{} bytes", plan.bytes);
+            }
+            let small = small_service();
+            let bounds = box_around(&w, sites[0], 3.0);
+            let counted = small.plan_region("w", &w, bounds).bytes;
+            small.generate_region("w", &w, bounds).unwrap();
+            small.drain();
+            let held: usize = patches(&small, "w").iter().map(Patch::bytes).sum();
+            assert_eq!(held, counted);
+        }
     }
 
     /// Patch store for tests: in memory, with a hook run once by the first save of a
