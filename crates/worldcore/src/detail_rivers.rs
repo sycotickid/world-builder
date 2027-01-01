@@ -1212,7 +1212,7 @@ mod tests {
         let coarse = CoarseRivers::new(&world);
         let mut cache = CascadeCache::default();
         let (mut joined, mut lost) = (0, Vec::new());
-        for (x, y) in [(18, 13), (19, 13), (20, 13), (19, 12)] {
+        for (x, y) in (11..15).flat_map(|y| (0..32).map(move |x| (x, y))) {
             let bounds = Bounds::new(TileGrid::Globe, 5, x, y);
             let features = loop {
                 let empty = PatchSet::new();
@@ -1241,19 +1241,26 @@ mod tests {
                     continue;
                 }
                 let (face, i, j) = grid.cell_of(p);
-                let goes_on = (-2..=2)
-                    .flat_map(|y| (-2..=2).map(move |x| (x, y)))
-                    .map(|(x, y)| canon(&grid, face, i64::from(i) + x, i64::from(j) + y))
-                    .map(|c| grid.point(c.0, f64::from(c.1) + 0.5, f64::from(c.2) + 0.5))
-                    .all(|beside| in_zone(&world, beside, &mut None));
-                if goes_on {
+                let id = PatchId {
+                    face,
+                    pi: i / prm.patch,
+                    pj: j / prm.patch,
+                };
+                let patch = &cache.sets[1][&id];
+                let at = |x: u32, x0: i64| (i64::from(x) - x0) as usize;
+                let k = at(j, patch.j0) * patch.nx + at(i, patch.i0);
+                let next = solver::OFFS.get(usize::from(patch.dir[k])).map(|&(x, y)| {
+                    let (x, y) = (i64::from(i) + x as i64, j as i64 + y as i64);
+                    grid.point(face, x as f64 + 0.5, y as f64 + 0.5)
+                });
+                if next.is_some_and(|next| in_zone(&world, next, &mut None)) {
                     lost.push(end);
                 }
             }
         }
-        assert!(joined > 50, "{joined}");
+        assert!(joined > 500, "{joined}");
         assert!(
-            lost.len() * 10 <= joined,
+            lost.len() * 100 <= joined,
             "{} of {joined}: {lost:?}",
             lost.len()
         );
