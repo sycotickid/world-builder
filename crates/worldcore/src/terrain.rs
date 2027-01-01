@@ -11,6 +11,9 @@ use crate::mesh::{self, SphereMesh};
 use crate::noise;
 use crate::rng::Key;
 use crate::sealevel;
+use crate::tectonics::sim::COLLAPSE_KM;
+use crate::tectonics::units::Units;
+use crate::tectonics::{CONT_THICKNESS, DEFAULT_GRAVITY};
 use crate::world::World;
 
 /// Builds the Tier A mesh for a config (seeded, jittered, one Lloyd pass).
@@ -187,7 +190,7 @@ impl Seeds {
 
 /// One cell's elevation split into the large-scale form (`broad`, which decides where
 /// coasts fall) and fine relief (`detail`, damped near sea level so coasts stay coherent).
-/// Raw metres, already gravity-scaled.
+/// Raw metres.
 #[derive(Clone, Copy, Default)]
 struct Parts {
     broad: f32,
@@ -207,9 +210,8 @@ fn simulated_relief(
     if g.relief_m.len() == mesh.len() {
         return g.relief_m.clone();
     }
-    let g_rel = config.planet.g_rel() as f32;
     let raw: Vec<f32> = (0..mesh.len())
-        .map(|c| crate::tectonics::sim::isostasy(g.crust[c], g.thickness[c], g.crust_age[c], g_rel))
+        .map(|c| crate::tectonics::sim::isostasy(g.crust[c], g.thickness[c], g.crust_age[c]))
         .collect();
     let sl = sealevel::solve(&raw, &mesh.area, config.planet.ocean_fraction);
     raw.into_iter().map(|e| e - sl).collect()
@@ -268,7 +270,7 @@ pub fn synthesize(
     g: &crate::tectonics::Geology,
 ) -> Vec<f32> {
     let r = config.planet.radius_km();
-    let g_rel = config.planet.g_rel() as f32;
+    let ceiling = relief_ceiling(config.planet.g_rel() as f32);
     let n = mesh.len();
     let key = Key::from_seed(&config.seed).derive("terrain");
     let seeds = Seeds::new(key);
@@ -297,7 +299,7 @@ pub fn synthesize(
         .collect();
     let parts: Vec<Parts> = (0..n)
         .into_par_iter()
-        .map(|c| cell_terms(c, mesh, g, &f, &seeds, &relief, &slope, r, g_rel))
+        .map(|c| cell_terms(c, mesh, g, &f, &seeds, &relief, &slope, r, ceiling))
         .collect();
 
     // Provisional sea level on the broad form decides where fine relief must stay gentle.
@@ -317,9 +319,9 @@ pub fn synthesize(
     elev
 }
 
-/// Height (m) of the mountain texture from valley to crest at full weight, on hard rock at
-/// Earth's gravity. Set so that finished land between 1 and 5 km has the relief from cell to
-/// cell that Earth's ground has when averaged over the same cells.
+/// Height (m) of the mountain texture from valley to crest at full weight, on hard rock, at
+/// any gravity. Set so that finished land between 1 and 5 km has the relief from cell to cell
+/// that Earth's ground has when averaged over the same cells.
 const RIDGE_AMPLITUDE_M: f64 = 1500.0;
 
 /// Spacing (km) of the broadest octave of the ridged noise along a stress vector that is the
@@ -346,6 +348,18 @@ fn ridge_texture(p: Vec3, stress: [f32; 3], seed: u64, radius_km: f64, spacing_k
     noise::ridged(seed, warped, octaves, 2.05, 0.5) - RIDGE_MEAN
 }
 
+/// Height (m) above which the broad form is compressed: 6 km on the default planet, and
+/// elsewhere as much higher or lower as the highest plateau stands.
+fn relief_ceiling(g_rel: f32) -> f64 {
+    6000.0 * (1.0 / f64::from(DEFAULT_GRAVITY)) * height_of_highest_plateau(g_rel)
+}
+
+/// How high the highest lasting plateau stands, relative to the default planet.
+pub(crate) fn height_of_highest_plateau(g_rel: f32) -> f64 {
+    let height = |units: Units| f64::from(units.thickness_limit(COLLAPSE_KM) - CONT_THICKNESS);
+    height(Units::new(g_rel)) / height(Units::new(DEFAULT_GRAVITY))
+}
+
 /// Broad form and texture of cell `c`.
 #[allow(clippy::too_many_arguments)]
 fn cell_terms(
@@ -357,14 +371,14 @@ fn cell_terms(
     relief: &[f32],
     slope: &[f32],
     r: f64,
-    g_rel: f32,
+    ceiling: f64,
 ) -> Parts {
     use crate::math::smoothstep;
     use crate::tectonics::CrustType;
 
     let p = mesh.points[c];
     let crust = g.crust[c];
-    let gk = 1.0 / f64::from(g_rel);
+    let lift = 1.0 / f64::from(DEFAULT_GRAVITY);
     let d = |v: &[f32]| f64::from(v[c]);
     let b0 = f64::from(relief[c]);
     let sl = f64::from(slope[c]);
@@ -402,7 +416,7 @@ fn cell_terms(
     b += noise::fbm(s.coast, math::scale(p, r / 650.0), 3, 2.1, 0.5) * coast_amp * near_sea;
     let q = noise::warp(s.region_warp, math::scale(p, r / 900.0), 0.5, 2);
     let flat = 1.0 - smoothstep(1.5, 6.0, sl);
-    b += noise::fbm(s.region, q, 3, 2.0, 0.5) * 90.0 * gk * flat * (1.0 - near_sea);
+    b += noise::fbm(s.region, q, 3, 2.0, 0.5) * 90.0 * lift * flat * (1.0 - near_sea);
 
     // Hills: regional ruggedness, rougher on steep ground and hard rock, smoother on
     // soft sediment plains.
@@ -417,13 +431,13 @@ fn cell_terms(
     let hq = noise::warp(s.hills ^ 0x3, math::scale(p, r / 380.0), 0.4, 2);
     // Mountain texture: ridged crests where the simulated surface is high or steep. On high
     // ground it takes the place of the hills; steep low coasts and islands keep theirs.
-    let high = smoothstep(700.0 * gk, 3200.0 * gk, b0);
+    let high = smoothstep(700.0 * lift, 3200.0 * lift, b0);
     let high_w = high * (0.45 + 0.55 * steep);
     let ridge_w = (0.75 * smoothstep(3.0, 14.0, sl)).max(high_w);
-    detail += noise::fbm(s.hills, hq, 5, 2.1, 0.5) * 2.0 * rug * gk * (1.0 - high_w);
+    detail += noise::fbm(s.hills, hq, 5, 2.1, 0.5) * 2.0 * rug * lift * (1.0 - high_w);
     if ridge_w > 0.01 {
         let ridge = ridge_texture(p, g.stress_dir[c], s.mountains, r, mesh.spacing * r);
-        detail += RIDGE_AMPLITUDE_M * gk * ridge_w * ridge * (0.8 + 0.4 * (1.0 - erod));
+        detail += RIDGE_AMPLITUDE_M * lift * ridge_w * ridge * (0.8 + 0.4 * (1.0 - erod));
     }
 
     // Layered plateaus: uplifted, sediment-covered, gently sloping ground weathers into
@@ -445,26 +459,24 @@ fn cell_terms(
     };
     let plateau = layered
         * smoothstep(300.0, 1500.0, sed)
-        * smoothstep(500.0 * gk, 1300.0 * gk, b0)
+        * smoothstep(500.0 * lift, 1300.0 * lift, b0)
         * (1.0 - smoothstep(3.0, 8.0, sl))
         * (0.6 + 0.4 * smoothstep(0.0, 400.0, upl));
     if plateau > 0.02 {
         let wq = noise::warp(s.plateau, math::scale(p, r / 260.0), 0.45, 2);
         let v = noise::fbm(s.plateau ^ 0x1, wq, 3, 2.0, 0.5) * 3.0;
         let stepped = (v.floor() + smoothstep(0.75, 1.0, v - v.floor())) / 3.0;
-        detail += plateau * 420.0 * gk * stepped;
+        detail += plateau * 420.0 * lift * stepped;
     }
 
     // Rift floors: tilted fault blocks (the graben itself is in the simulated surface).
     if d(&f.rift).is_finite() && crust == CrustType::Rift as u8 {
         let blocks = noise::worley3(s.rift, math::scale(p, r / 120.0), 1.0);
-        detail += (blocks.f2 - blocks.f1) * 500.0 * gk;
+        detail += (blocks.f2 - blocks.f1) * 500.0 * lift;
     }
 
-    // Soft ceiling: the gravity-scaled relief limit.
-    let cap = 6000.0 * gk;
-    if b > cap {
-        b = cap + (b - cap) * 0.3;
+    if b > ceiling {
+        b = ceiling + (b - ceiling) * 0.3;
     }
     Parts {
         broad: b as f32,
@@ -665,10 +677,9 @@ mod tests {
     }
 
     #[test]
-    fn the_mountain_texture_has_its_set_strength_and_shrinks_with_gravity() {
+    fn the_mountain_texture_has_its_set_strength_at_any_gravity() {
         let level = added_relief(1.0, |_| 4000.0);
         let steep = added_relief(1.0, slopes);
-        let heavy = added_relief(2.0, |_| 4000.0);
         assert!(
             (165.0..205.0).contains(&level),
             "{level:.0} m on level land"
@@ -677,10 +688,124 @@ mod tests {
             (385.0..470.0).contains(&steep),
             "{steep:.0} m on steep land"
         );
-        let ratio = heavy / level;
-        assert!(
-            (ratio - 0.5).abs() < 0.03,
-            "{ratio:.2} times as much at 2 g"
-        );
+        let low_plateau = added_relief(1.0, |_| 3000.0);
+        for gravity in [0.3, 2.0] {
+            let ratio = added_relief(gravity, |_| 3000.0) / low_plateau;
+            assert!(
+                (ratio - 1.0).abs() < 0.01,
+                "{ratio:.2} times as much at {gravity} g"
+            );
+        }
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Ground {
+        Bare,
+        Covered,
+        Rifted,
+    }
+
+    /// Level land at 1,000 and 2,500 m beside an ocean: the standard deviation (m) of the
+    /// finished heights around each, and the heights. Covered land carries 2 km of sediment,
+    /// which weathers into mesas, and rifted land breaks into tilted blocks.
+    fn level_land(ground: Ground, radius_earths: f64, gravity: f64) -> ([f64; 2], Vec<f32>) {
+        let mut config = WorldConfig {
+            seed: "level".into(),
+            ..Default::default()
+        };
+        config.planet.radius_earths = radius_earths;
+        config.planet.gravity_override = Some(gravity * 9.81);
+        let mesh = SphereMesh::build(20_000, Key::from_seed("level"), 0.4, 1);
+        let n = mesh.len();
+        let height = |c: usize| match mesh.points[c][2] {
+            z if z < -0.3 => -4000.0,
+            z if z < 0.3 => 1000.0,
+            _ => 2500.0,
+        };
+        let crust = |c: usize| {
+            let land = height(c) > 0.0;
+            let kind = match ground {
+                _ if !land => CrustType::Oceanic,
+                Ground::Rifted => CrustType::Rift,
+                Ground::Bare | Ground::Covered => CrustType::Continental,
+            };
+            kind as u8
+        };
+        let sediment_m = match ground {
+            Ground::Covered => vec![2000.0; n],
+            Ground::Bare | Ground::Rifted => Vec::new(),
+        };
+        let geology = Geology {
+            sediment_m,
+            plate: vec![0; n],
+            crust: (0..n).map(crust).collect(),
+            crust_age: vec![500.0; n],
+            thickness: vec![35.0; n],
+            boundary: vec![0; n],
+            uplift: vec![0.0; n],
+            stress_dir: vec![[0.0; 3]; n],
+            relief_m: (0..n).map(|c| height(c) as f32).collect(),
+            ..Default::default()
+        };
+        let finished = synthesize(&config, &mesh, &geology);
+        let spread = [-0.15..0.15, 0.45..1.0].map(|band: std::ops::Range<f64>| {
+            let heights: Vec<f64> = (0..n)
+                .filter(|&c| band.contains(&mesh.points[c][2]))
+                .map(|c| f64::from(finished[c]))
+                .collect();
+            let mean = heights.iter().sum::<f64>() / heights.len() as f64;
+            let squares: f64 = heights.iter().map(|h| (h - mean).powi(2)).sum();
+            (squares / heights.len() as f64).sqrt()
+        });
+        (spread, finished)
+    }
+
+    #[test]
+    fn ground_is_as_rugged_at_any_gravity_and_planet_size() {
+        let (earth, _) = level_land(Ground::Bare, 1.0, 1.0);
+        for ground in [Ground::Bare, Ground::Covered, Ground::Rifted] {
+            let (_, heights) = level_land(ground, 1.0, 1.0);
+            for gravity in [0.3, 2.0] {
+                let (_, other) = level_land(ground, 1.0, gravity);
+                assert!(other == heights, "{ground:?} land changes at {gravity} g");
+            }
+        }
+        for radius_earths in [0.5, 2.0] {
+            let (spread, _) = level_land(Ground::Bare, radius_earths, 1.0);
+            for (here, there) in spread.iter().zip(earth) {
+                let ratio = here / there;
+                assert!(
+                    (0.75..1.33).contains(&ratio),
+                    "{here:.0} m against {there:.0} m at {radius_earths} radii"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn cover_weathers_into_mesas_and_rifts_break_into_blocks() {
+        let (_, bare) = level_land(Ground::Bare, 1.0, 1.0);
+        for ground in [Ground::Covered, Ground::Rifted] {
+            let (_, heights) = level_land(ground, 1.0, 1.0);
+            let highest_step = heights
+                .iter()
+                .zip(&bare)
+                .map(|(textured, plain)| (textured - plain).abs())
+                .fold(0.0, f32::max);
+            assert!(highest_step > 200.0, "{highest_step} m on {ground:?} land");
+        }
+    }
+
+    /// The ceiling is 6 km at 1 g and moves with the height of the thickest lasting plateau,
+    /// (limit − 35 km): 30 km of extra crust at 1 g, 71 km at 0.3 g and 17 km at 2 g.
+    #[test]
+    fn the_relief_ceiling_follows_the_highest_plateau() {
+        for (gravity, expected) in [(0.3, 14_190.0), (1.0, 6_000.0), (2.0, 3_440.0)] {
+            let ceiling = relief_ceiling(gravity);
+            assert!(
+                (ceiling / expected - 1.0).abs() < 0.01,
+                "{ceiling:.0} m at {gravity} g, expected {expected}"
+            );
+        }
     }
 }

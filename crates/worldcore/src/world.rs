@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock};
 
 use rayon::prelude::*;
 
-use crate::config::WorldConfig;
+use crate::config::{PlanetConfig, WorldConfig};
 use crate::math::{self, Vec3};
 use crate::mesh::SphereMesh;
 use crate::noise;
@@ -41,6 +41,7 @@ pub struct World {
     pub landforms: Option<crate::landforms::Landforms>,
     pub(crate) inputs: StageInputs,
     detail_seed: u64,
+    high_ground_m: (f64, f64),
     relief: OnceLock<Vec<f32>>,
     bathy_grad: OnceLock<Vec<[f32; 3]>>,
 }
@@ -54,8 +55,17 @@ const HIGHLAND_DETAIL_M: f64 = 350.0;
 /// size: enough for detail erosion to shape all of it.
 const HIGHLAND_RELIEF_M: f64 = 700.0;
 
+/// Heights (m) from which ground counts as high, and above which it does so in full: the same
+/// share of the highest plateau's height on every planet, 700 and 3,200 m on the default one.
+fn high_ground_m(config: &WorldConfig) -> (f64, f64) {
+    let lift = 1.0 / PlanetConfig::default().g_rel();
+    let taller = crate::terrain::height_of_highest_plateau(config.planet.g_rel() as f32);
+    (700.0 * lift * taller, 3200.0 * lift * taller)
+}
+
 impl World {
     pub fn new(config: WorldConfig, mesh: Arc<SphereMesh>, elevation: Vec<f32>) -> Self {
+        let high_ground_m = high_ground_m(&config);
         let detail_seed = Key::from_seed(&config.seed).derive("detail").0;
         Self {
             config,
@@ -71,6 +81,7 @@ impl World {
             landforms: None,
             inputs: StageInputs::default(),
             detail_seed,
+            high_ground_m,
             relief: OnceLock::new(),
             bathy_grad: OnceLock::new(),
         }
@@ -203,8 +214,7 @@ impl World {
 
     /// How much of the sub-cell relief of high ground a place at `base` m has (0–1).
     fn highland(&self, base: f32) -> f64 {
-        let gk = 1.0 / self.config.planet.g_rel();
-        math::smoothstep(700.0 * gk, 3200.0 * gk, f64::from(base))
+        math::smoothstep(self.high_ground_m.0, self.high_ground_m.1, f64::from(base))
     }
 
     /// Relief (m) that decides where detail erosion shapes the ground: the relief between
@@ -223,9 +233,9 @@ impl World {
     /// [`World::coast_warp`] instead. In mountains, ridged noise (valleys and crests) takes
     /// over from rolling fBm.
     pub fn detail_at(&self, p: Vec3, relief: f64, base: f32) -> f32 {
-        let gk = 1.0 / self.config.planet.g_rel();
         let cell = math::pow(self.mesh.spacing * self.radius_km() / 60.0, 0.4);
-        let amp = 30.0 + 0.3 * relief + HIGHLAND_DETAIL_M * gk * cell * self.highland(base);
+        let lift = 1.0 / PlanetConfig::default().g_rel();
+        let amp = 30.0 + 0.3 * relief + HIGHLAND_DETAIL_M * lift * cell * self.highland(base);
         let k = math::smoothstep(0.0, 1.2 * amp, f64::from(base).abs());
         if k <= 0.0 {
             return 0.0;
@@ -303,18 +313,18 @@ mod tests {
     }
 
     #[test]
-    fn relief_inside_cells_shrinks_with_gravity_and_with_the_cells() {
+    fn relief_inside_cells_shrinks_with_the_cells_and_not_with_gravity() {
         let draft = detail_spread(&world_at(Quality::Draft, 1.0), 4500.0);
         let heavy = detail_spread(&world_at(Quality::Draft, 2.0), 4500.0);
         let light = detail_spread(&world_at(Quality::Draft, 0.5), 9000.0);
         let standard = detail_spread(&world_at(Quality::Standard, 1.0), 4500.0);
         for (name, ratio, expected) in [
-            ("2 g", heavy / draft, 0.59),
-            ("0.5 g", light / draft, 1.83),
+            ("2 g", heavy / draft, 1.0),
+            ("0.5 g", light / draft, 1.0),
             ("half the cell spacing", standard / draft, 0.80),
         ] {
             assert!(
-                (ratio / expected - 1.0).abs() < 0.08,
+                (ratio / expected - 1.0).abs() < 0.02,
                 "{name}: {ratio:.2} times the relief, expected {expected}"
             );
         }
@@ -374,7 +384,7 @@ mod tests {
             (1.0, 1950.0, 340.0..360.0),
             (1.0, 4500.0, 699.0..701.0),
             (2.0, 1950.0, 699.0..701.0),
-            (0.5, 3200.0, 150.0..400.0),
+            (0.5, 3200.0, 330.0..345.0),
         ] {
             let relief = added(gravity, base);
             assert!(
