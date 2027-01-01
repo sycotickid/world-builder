@@ -2,7 +2,7 @@
 
 ## Status
 
-Branch on 0.16.28, engine 0.16.28-water1, SPEC v0.4.42, design in `docs/design/detail-erosion.md`.
+PR against `master` 3ed5785 (0.16.28), engine 0.16.28-water1, SPEC v0.4.42, design in `docs/design/detail-erosion.md`.
 Only the detail and the river tiles change. Golden hashes stay, so no world needs to be simulated again.
 
 ## Faults and causes
@@ -18,7 +18,8 @@ Only the detail and the river tiles change. Golden hashes stay, so no world need
 
 ## Measured
 
-Base is 90d408c (0.16.26-ice6, before the merge), with the same lines as 0.16.28. Seeds delta1 to delta4 (Standard, default
+Base is 90d408c (0.16.26-ice6), whose detail code is that of 0.16.28. The same seven worlds made on 0.16.28 differ only in the
+version they record. Seeds delta1 to delta4 (Standard, default
 settings) and rime1 (ice on 29 % of the land), not used for the design. All land at 4 km, one world per column:
 
 | | Base | Now |
