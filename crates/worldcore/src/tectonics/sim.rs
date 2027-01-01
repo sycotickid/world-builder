@@ -30,8 +30,8 @@ use super::shape;
 use super::units::Units;
 use super::volcanism::{self, Volc};
 use super::{
-    Boundary, CONT_THICKNESS, CrustType, OCEAN_THICKNESS, PlateState, cm_per_yr_to_rad_per_myr,
-    is_cont, rad_per_myr_to_cm_per_yr,
+    Boundary, CONT_THICKNESS, CrustType, DEFAULT_GRAVITY, OCEAN_THICKNESS, PlateState,
+    cm_per_yr_to_rad_per_myr, is_cont, rad_per_myr_to_cm_per_yr,
 };
 
 /// Continental collision between two plates.
@@ -399,7 +399,7 @@ fn breaks_up(crust: u8, rifted: bool, thick: f32, above_sea: bool) -> bool {
 /// Crust thicker than this (km) spreads under its own weight even while convergence goes
 /// on: the hot, weak lower crust of a doubled orogen flows out sideways (gravitational
 /// collapse, channel flow), so plateaus such as Tibet stall near 70 km.
-const COLLAPSE_KM: f32 = 65.0;
+pub(crate) const COLLAPSE_KM: f32 = 65.0;
 /// Relaxation time (Myr) of crust above `COLLAPSE_KM`.
 const COLLAPSE_MYR: f64 = 20.0;
 /// Forearc crust removed by subduction erosion (km³ per km of trench per Myr) at
@@ -511,6 +511,15 @@ const AGE_CONTRAST_MYR: f32 = 30.0;
 /// Thickest continental crust (km): doubled crust under the greatest collisional
 /// plateaus (Tibet, ≈ 75–80 km).
 pub const MAX_THICKNESS: f32 = 80.0;
+
+/// The thicknesses (km) crust can reach on a planet: the constants above, set by Earth's
+/// crust, at the planet's gravity.
+#[derive(Clone, Copy, Debug)]
+struct ThicknessLimits {
+    collapse_km: f32,
+    founder_km: f32,
+    thickest_km: f32,
+}
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct CrustRef {
@@ -693,6 +702,15 @@ pub struct SimParams {
 impl SimParams {
     pub(super) fn units(&self) -> Units {
         Units::new(self.g_rel as f32)
+    }
+
+    fn thickness_limits(&self) -> ThicknessLimits {
+        let units = self.units();
+        ThicknessLimits {
+            collapse_km: units.thickness_limit(COLLAPSE_KM),
+            founder_km: units.thickness_limit(FOUNDER_KM),
+            thickest_km: units.thickness_limit(MAX_THICKNESS),
+        }
     }
 
     pub fn from_config(cfg: &crate::config::WorldConfig) -> Self {
@@ -928,7 +946,11 @@ impl SimState {
         let nsub = ((max_w * dt) / (0.7 * mesh.spacing)).ceil().max(1.0) as u32;
         let mut volume = self.cont_volume(mesh);
         for _ in 0..nsub {
-            self.advect(mesh, dt / f64::from(nsub));
+            self.advect(
+                mesh,
+                dt / f64::from(nsub),
+                params.thickness_limits().thickest_km,
+            );
         }
         self.book(mesh, 0, &mut volume);
         observe(StepStage::Advect, self);
@@ -969,9 +991,8 @@ impl SimState {
         let dt = params.dt;
         let width_km = mesh.spacing * params.radius_km;
         let forearc_cells = f32::from(SUBDUCTION_EROSION_HOPS + 1);
-        let thin_ref = params
-            .units()
-            .load((SUBDUCTION_EROSION_KM3_PER_KM_MYR / width_km * dt) as f32);
+        let thin_ref = (SUBDUCTION_EROSION_KM3_PER_KM_MYR / width_km * dt) as f32;
+        let founder_km = params.thickness_limits().founder_km;
         let ef = (1.0 - math::exp(-dt / FOUNDER_MYR)) as f32;
         for c in 0..mesh.len() {
             let ct = CrustType::from_u8(self.crust[c]);
@@ -987,8 +1008,8 @@ impl SimState {
                 self.ledger.flux[super::ledger::SUBDUCTION_EROSION] +=
                     f64::from(th - left) * mesh.area[c];
             }
-            if matches!(ct, CrustType::VolcanicArc | CrustType::Orogen) && left > FOUNDER_KM {
-                let founder = (left - FOUNDER_KM) * ef;
+            if matches!(ct, CrustType::VolcanicArc | CrustType::Orogen) && left > founder_km {
+                let founder = (left - founder_km) * ef;
                 left -= founder;
                 self.ledger.flux[super::ledger::FOUNDERING] += f64::from(founder) * mesh.area[c];
             }
@@ -1000,7 +1021,7 @@ impl SimState {
     /// thickness `outflow` (km) leaving each cell goes to continental neighbours of the
     /// same plate that are thinner, in proportion to the thickness step, so the volume is
     /// kept and the belt's plateau widens. Crust with no thinner neighbour keeps nothing.
-    fn spread_lower_crust(&mut self, mesh: &SphereMesh, outflow: &[f32]) {
+    fn spread_lower_crust(&mut self, mesh: &SphereMesh, outflow: &[f32], thickest_km: f32) {
         let mut gain = vec![0f64; mesh.len()];
         for (c, &out) in outflow.iter().enumerate() {
             if out <= 0.0 {
@@ -1026,7 +1047,7 @@ impl SimState {
         for (c, g) in gain.into_iter().enumerate() {
             if g > 0.0 {
                 let added = (g / mesh.area[c]) as f32;
-                self.thick[c] = (self.thick[c] + added).min(MAX_THICKNESS);
+                self.thick[c] = (self.thick[c] + added).min(thickest_km);
                 self.ledger.relax_added += g;
             }
         }
@@ -1212,7 +1233,7 @@ impl SimState {
         }
     }
 
-    fn advect(&mut self, mesh: &SphereMesh, h: f64) {
+    fn advect(&mut self, mesh: &SphereMesh, h: f64, thickest_km: f32) {
         let n = mesh.len();
         if self.rot.len() < self.plates.len() {
             self.rot.resize(self.plates.len(), IDENTITY);
@@ -1226,8 +1247,8 @@ impl SimState {
                 );
             }
         }
-        // Fresh ridge crust (depth is independent of gravity at the reference thickness).
-        let ridge_surf = isostasy(CrustType::Oceanic as u8, OCEAN_THICKNESS, 0.0, 1.0);
+        // Fresh ridge crust.
+        let ridge_surf = isostasy(CrustType::Oceanic as u8, OCEAN_THICKNESS, 0.0);
         let st = &*self;
         let rf = &self.reference;
         let cells: Vec<Cell> = (0..n)
@@ -1425,7 +1446,7 @@ impl SimState {
                             }
                             // Continental collision: crust stacks at a finite rate (capped), orogen forms.
                             cell.thick =
-                                (cell.thick + 0.012 * h as f32 * rf.thick[ls]).min(MAX_THICKNESS);
+                                (cell.thick + 0.012 * h as f32 * rf.thick[ls]).min(thickest_km);
                             cell.crust = CrustType::Orogen as u8;
                         }
                         cell
@@ -1490,7 +1511,7 @@ impl SimState {
 
     fn interact(&mut self, mesh: &SphereMesh, params: &SimParams, key: Key) {
         let dt = params.dt;
-        let units = params.units();
+        let limits = params.thickness_limits();
         let n = mesh.len();
         self.track_jams(mesh, dt);
         let info = classify_boundaries(mesh, self, params.radius_km);
@@ -1613,7 +1634,7 @@ impl SimState {
         let shortening: Vec<Option<f32>> = (0..n)
             .map(|c| (hop[c] != u8::MAX && !collide[c]).then_some(retro[c] * widths_per_cm_yr))
             .collect();
-        let retroarc = self.retroarc_strain(mesh, &hop, &shortening, &belt);
+        let retroarc = self.retroarc_strain(mesh, &hop, &shortening, &belt, limits.collapse_km);
         for c in 0..n {
             if hop[c] == u8::MAX {
                 continue;
@@ -1671,20 +1692,20 @@ impl SimState {
                 [
                     (
                         super::ledger::ARC,
-                        units.load(arc * mh * mature[c] * (1.0 - 0.7 * flat[c])),
+                        arc * mh * mature[c] * (1.0 - 0.7 * flat[c]),
                     ),
                     (super::ledger::FLAT_SLAB, fs * flat[c]),
                     (super::ledger::RETROARC, ra),
                 ]
             } else if hop[c] <= 3 {
                 // Intra-oceanic arc: grows slowly, so island arcs need long-lived subduction.
-                let g = units.load([0.0, 0.10, 0.12, 0.03][hop[c] as usize] * mh * mature[c]);
+                let g = [0.0, 0.10, 0.12, 0.03][hop[c] as usize] * mh * mature[c];
                 [(super::ledger::ARC, g), (0, 0.0), (0, 0.0)]
             } else {
                 [(0, 0.0); 3]
             };
             let growth: f32 = parts.iter().map(|&(_, g)| g).sum::<f32>() * scale;
-            let grown = (self.thick[c] + growth).min(MAX_THICKNESS);
+            let grown = (self.thick[c] + growth).min(limits.thickest_km);
             if ct.is_continental() && growth > 0.0 {
                 let added = f64::from(grown - self.thick[c]) * mesh.area[c];
                 for (flux, g) in parts {
@@ -1730,11 +1751,11 @@ impl SimState {
         for (h, env) in volcanism::active_plumes(self, self.time_myr + dt) {
             let c = mesh.nearest(h, None) as usize;
             let target = if is_cont(self.crust[c]) {
-                self.thick[c] + units.load(0.05 * (dt * env.min(2.0)) as f32)
+                self.thick[c] + 0.05 * (dt * env.min(2.0)) as f32
             } else {
-                units.thickened_floor(30.0)
+                30.0
             };
-            self.thick[c] = self.thick[c].max(target).min(MAX_THICKNESS);
+            self.thick[c] = self.thick[c].max(target).min(limits.thickest_km);
         }
         // Magmatism: arcs, plumes and rifts build volcanic piles on the parcels.
         volcanism::step(self, mesh, params, &arc_rate);
@@ -1776,16 +1797,16 @@ impl SimState {
                     }
                     CrustType::Orogen | CrustType::VolcanicArc if th > tgt && hop[c] != u8::MAX => {
                         // Active belt: hot lower crust flows out sideways (above
-                        // `COLLAPSE_KM` fast, below it slowly) into thinner crust of the
+                        // `collapse_km` fast, below it slowly) into thinner crust of the
                         // same plate, so belts widen into plateaus.
-                        let collapsed = th - (th - COLLAPSE_KM).max(0.0) * ec;
+                        let collapsed = th - (th - limits.collapse_km).max(0.0) * ec;
                         let left = collapsed - (collapsed - tgt) * ek;
                         outflow[c] = (th - left) * LATERAL_FLOW_SHARE;
                         left
                     }
                     CrustType::Orogen | CrustType::VolcanicArc => {
                         if th > tgt {
-                            let th = th - (th - COLLAPSE_KM).max(0.0) * ec;
+                            let th = th - (th - limits.collapse_km).max(0.0) * ec;
                             th - (th - tgt) * ek_idle
                         } else {
                             th + (tgt - th) * ef
@@ -1827,9 +1848,9 @@ impl SimState {
             self.age[c] += dt as f32;
             let dthick = ((self.thick[c] - before[c]) / dt as f32).max(0.0);
             self.uplift[c] =
-                uplift_old * self.uplift[c] + uplift_new * dthick * 150.0 / params.g_rel as f32;
+                uplift_old * self.uplift[c] + uplift_new * dthick * 150.0 / DEFAULT_GRAVITY;
         }
-        self.spread_lower_crust(mesh, &outflow);
+        self.spread_lower_crust(mesh, &outflow, limits.thickest_km);
         self.boundary = info.kind;
         self.stabilize(&crust_before, &hop, dt);
 
@@ -2263,7 +2284,7 @@ impl SimState {
     /// Share of its width by which each cell behind a trench shortens in a step, where the plate
     /// shortens by `shortening` cell widths in all (`None` where a cell takes no part) and
     /// `shares` of it fall on the rings of cells inland ([`retroarc_shares`]). Crust takes
-    /// shortening only up to `COLLAPSE_KM`, because the weight of a plateau pushes the
+    /// shortening only up to `collapse_km`, because the weight of a plateau pushes the
     /// deformation to its edge (Molnar & Lyon-Caen 1988; England & Houseman 1986). What a cell
     /// cannot take passes to its neighbors one cell further inland (at a bend of the mesh, to
     /// those of the cells beside it), and beyond the belt the plate does not shorten.
@@ -2273,6 +2294,7 @@ impl SimState {
         hop: &[u8],
         shortening: &[Option<f32>],
         shares: &[f32],
+        collapse_km: f32,
     ) -> Vec<f32> {
         let takes_part = |c: usize| {
             shortening[c].is_some() && CrustType::from_u8(self.crust[c]).is_continental()
@@ -2291,7 +2313,7 @@ impl SimState {
                 let received = (passed[c] / mesh.area[c]) as f32;
                 let wanted = (share * shortening[c].unwrap_or(0.0) + received)
                     * self.shortening_ease(mesh, c);
-                let room = (COLLAPSE_KM / self.thick[c] - 1.0).max(0.0);
+                let room = (collapse_km / self.thick[c] - 1.0).max(0.0);
                 strain[c] = wanted.min(room);
                 let on_same_plate = |cell: usize, ring: u8| {
                     let neighbors = mesh.neighbors(cell).iter().map(|&nb| nb as usize);
@@ -3940,12 +3962,12 @@ impl SimState {
     }
 
     /// Fast isostatic elevation (m, relative to mantle reference) — before sea-level solve.
-    pub fn raw_elevation(&self, g_rel: f64) -> Vec<f32> {
+    pub fn raw_elevation(&self) -> Vec<f32> {
         if self.surf.len() == self.plate.len() {
             return self.surf.clone();
         }
         (0..self.plate.len())
-            .map(|c| isostasy(self.crust[c], self.thick[c], self.age[c], g_rel as f32))
+            .map(|c| isostasy(self.crust[c], self.thick[c], self.age[c]))
             .collect()
     }
 }
@@ -4002,8 +4024,8 @@ pub fn back_arc_basins(mesh: &SphereMesh, st: &SimState) -> BackArcBasins {
 }
 
 #[inline]
-pub fn isostasy(crust: u8, thick: f32, age: f32, g_rel: f32) -> f32 {
-    let lift = 150.0 / g_rel; // m per km of extra crust (Airy, ρc/ρm ≈ 0.85)
+pub fn isostasy(crust: u8, thick: f32, age: f32) -> f32 {
+    let lift = 150.0 / DEFAULT_GRAVITY; // m per km of extra crust (Airy, ρc/ρm ≈ 0.85)
     if is_cont(crust) {
         400.0 + (thick - CONT_THICKNESS) * lift
     } else {
@@ -4478,7 +4500,7 @@ mod tests {
             let mut st = two_plate_ocean(&mesh, pole_lat_deg, 5.0);
             let (dt, steps) = (2.0, 20);
             for step in 0..steps {
-                st.advect(&mesh, dt);
+                st.advect(&mesh, dt, MAX_THICKNESS);
                 if (step + 1) % 5 == 0 {
                     st.smooth_plate_boundaries(&mesh);
                     st.resample();
@@ -4541,10 +4563,10 @@ mod tests {
         }
     }
 
-    /// Arc magma and the crust that subduction grinds away are true volumes: the crust gains
-    /// and loses their load. Shortening thickens crust in proportion to itself.
+    /// Arc magma and the crust that subduction grinds away are true volumes, and crust is true
+    /// km, so gravity changes neither. Shortening thickens crust in proportion to itself.
     #[test]
-    fn magma_and_subduction_erosion_move_their_load() {
+    fn magma_and_subduction_erosion_move_as_much_crust_at_any_gravity() {
         use super::super::ledger::{ARC, FAR_FIELD, RETROARC, SUBDUCTION_EROSION, SUTURE};
         let config = crate::config::WorldConfig {
             seed: "gravity".into(),
@@ -4578,7 +4600,7 @@ mod tests {
             let other = fluxes(g_rel);
             for flux in [ARC, SUBDUCTION_EROSION] {
                 assert!(earth[flux] > 0.0);
-                let ratio = other[flux] / earth[flux] / (g_rel / default);
+                let ratio = other[flux] / earth[flux];
                 assert!(
                     (ratio - 1.0).abs() < 0.01,
                     "flux {flux}: {ratio} at {g_rel} g"
@@ -4592,7 +4614,7 @@ mod tests {
     }
 
     #[test]
-    fn an_island_arc_grows_by_the_load_of_its_magma_and_with_mantle_heat() {
+    fn an_island_arc_grows_as_fast_at_any_gravity_and_with_mantle_heat() {
         let mesh = SphereMesh::build(2_000, Key::from_seed("arc"), 0.5, 1);
         let gained = |g_rel: f64, mantle_heat: f64| {
             let params = SimParams {
@@ -4613,17 +4635,199 @@ mod tests {
         let earth = gained(default, 1.0);
         assert!(earth > 0.1, "no arc: {earth} km");
         for g_rel in [0.3, 2.0] {
-            let ratio = gained(g_rel, 1.0) / earth / (g_rel / default);
+            let ratio = gained(g_rel, 1.0) / earth;
             assert!((ratio - 1.0).abs() < 0.01, "{ratio} at {g_rel} g");
         }
         let ratio = gained(default, 2.0) / earth;
         assert!((ratio - 2.0).abs() < 0.02, "{ratio} at mantle heat 2");
     }
 
+    /// A push `g · (limit² − 35²)` that no planet's plates can exceed puts the three limits of
+    /// 52, 65 and 80 km here at these thicknesses (km).
+    #[test]
+    fn crust_gets_thicker_on_weak_gravity_and_thinner_on_strong() {
+        for (g_rel, founder, collapse, thickest) in
+            [(0.3, 78.5, 106.0, 135.9), (2.0, 44.3, 52.2, 61.8)]
+        {
+            let limits = params_at_gravity(g_rel).thickness_limits();
+            for (name, limit, expected) in [
+                ("founder", limits.founder_km, founder),
+                ("collapse", limits.collapse_km, collapse),
+                ("thickest", limits.thickest_km, thickest),
+            ] {
+                assert!(
+                    (limit - expected).abs() < 0.2,
+                    "{name}: {limit} km at {g_rel} g, expected {expected}"
+                );
+            }
+        }
+    }
+
+    /// Mean loss (km) over 2 Myr of a resting belt `thick` km thick: what founders, and what
+    /// spreads.
+    fn belt_losses(mesh: &SphereMesh, g_rel: f64, thick: f32) -> (f64, f64) {
+        let params = params_at_gravity(g_rel);
+        let mut st = two_plate_ocean(mesh, 0.0, 0.0);
+        st.crust.fill(CrustType::Orogen as u8);
+        st.thick.fill(thick);
+        let volume = |st: &SimState| st.cont_volume(mesh) / (4.0 * math::PI);
+        let before = volume(&st);
+        interact_for(mesh, &mut st, &params, 2.0, |_| {});
+        let foundered = st.ledger.flux[super::super::ledger::FOUNDERING] / (4.0 * math::PI);
+        (foundered, before - volume(&st) - foundered)
+    }
+
+    #[test]
+    fn a_thick_belt_founders_and_collapses_toward_the_limits_of_its_gravity() {
+        let mesh = SphereMesh::build(2_000, Key::from_seed("belt"), 0.5, 1);
+        for (g_rel, founder, collapse) in [(0.3, 78.5, 106.0), (2.0, 44.3, 52.2)] {
+            let (below, _) = belt_losses(&mesh, g_rel, founder - 1.0);
+            let (above, _) = belt_losses(&mesh, g_rel, founder + 1.0);
+            assert_eq!(below, 0.0, "crust under the limit founders at {g_rel} g");
+            assert!(above > 0.0, "crust over the limit stays at {g_rel} g");
+
+            let spread = |thick: f32| belt_losses(&mesh, g_rel, thick).1;
+            let slow = spread(collapse - 2.0) - spread(collapse - 4.0);
+            let fast = spread(collapse + 4.0) - spread(collapse + 2.0);
+            assert!(
+                fast > 3.0 * slow.abs(),
+                "2 km more crust spreads {fast:.3} km above the limit and {slow:.3} km below it at {g_rel} g"
+            );
+        }
+    }
+
+    /// Two plates of belt crust `thick` km thick that close at `closing_cm_yr`, where plate 0
+    /// does not move.
+    fn colliding_belts(mesh: &SphereMesh, thick: f32, closing_cm_yr: f64) -> SimState {
+        let mut st = two_plate_ocean(mesh, 0.0, closing_cm_yr);
+        st.crust.fill(CrustType::Orogen as u8);
+        st.thick.fill(thick);
+        st.resample();
+        st
+    }
+
+    fn thickest(st: &SimState) -> f32 {
+        st.thick.iter().copied().fold(0.0, f32::max)
+    }
+
+    /// After 120 Myr of slow and of fast collision, a belt stands a little above 65 km at 1 g,
+    /// far higher on weak gravity and lower on strong gravity. Only fast collision reaches the
+    /// greatest thickness there is at 2 g.
+    #[test]
+    fn a_collision_builds_a_belt_as_thick_as_its_gravity_lets_it_stand() {
+        let mesh = draft_mesh();
+        let cases = [
+            (0.3, 74.0..82.0, 100.0..120.0),
+            (1.0, 62.0..69.0, 72.0..80.0),
+            (2.0, 52.0..58.0, 57.0..61.76),
+        ];
+        for (g_rel, slow_peak_km, fast_mean_km) in cases {
+            let params = params_at_gravity(g_rel);
+            let limit = params.thickness_limits().thickest_km;
+            let collide = |closing_cm_yr: f64| {
+                let mut st = colliding_belts(&mesh, 40.0, closing_cm_yr);
+                interact_for(&mesh, &mut st, &params, 120.0, |st| {
+                    let peak = thickest(st);
+                    assert!(peak <= limit, "{peak} km at {g_rel} g, limit {limit}");
+                });
+                st
+            };
+            let slow = thickest(&collide(3.0));
+            assert!(slow_peak_km.contains(&slow), "{slow} km at {g_rel} g");
+
+            let st = collide(12.0);
+            let (side, _) = convergence(&mesh, &st, &params);
+            let belt = band(&mesh, &st, side, 0, 0.0..3.0);
+            let mean = belt.iter().map(|&c| st.thick[c]).sum::<f32>() / belt.len() as f32;
+            assert!(fast_mean_km.contains(&mean), "{mean} km at {g_rel} g");
+        }
+    }
+
+    #[test]
+    fn a_plateau_behind_a_trench_takes_shortening_up_to_the_limit_of_its_gravity() {
+        let mesh = draft_mesh();
+        for (g_rel, limit) in [(0.3, 106.0), (2.0, 52.2)] {
+            let shortening = |thick: f32| {
+                let mut st = continental_margin(&mesh, thick, 6.0, 6.0, |st, c| st.age[c] = 60.0);
+                for c in 0..mesh.len() {
+                    if st.plate[c] == 0 {
+                        st.crust[c] = CrustType::Orogen as u8;
+                    }
+                }
+                interact_for(&mesh, &mut st, &params_at_gravity(g_rel), 2.0, |_| {});
+                st.ledger.flux[super::super::ledger::RETROARC]
+            };
+            let below = shortening(limit - 5.0);
+            assert!(below > 0.0, "a plateau under the limit holds at {g_rel} g");
+            let above = shortening(limit + 1.0);
+            assert_eq!(above, 0.0, "a plateau over the limit shortens at {g_rel} g");
+        }
+    }
+
+    #[test]
+    fn overlapping_continents_stack_up_to_the_limit_of_their_gravity() {
+        let mesh = draft_mesh();
+        for (g_rel, limit) in [(0.3, 135.95), (2.0, 61.75)] {
+            let stacked = |thick: f32| {
+                let mut st = colliding_belts(&mesh, thick, 12.0);
+                let mut peak = 0.0;
+                let params = params_at_gravity(g_rel);
+                st.step_observed(&mesh, &params, Key::from_seed("stack"), |stage, st| {
+                    if matches!(stage, StepStage::Advect) {
+                        peak = thickest(st);
+                    }
+                });
+                peak
+            };
+            let below = stacked(limit - 5.0);
+            assert!(below > limit - 4.9, "{below} km does not grow at {g_rel} g");
+            let full = stacked(limit - 0.1);
+            assert!((full - limit).abs() < 0.01, "{full} km at {g_rel} g");
+        }
+    }
+
+    #[test]
+    fn a_plume_leaves_crust_thicker_than_earths_limit_standing_on_weak_gravity() {
+        let mesh = draft_mesh();
+        let params = params_at_gravity(0.3);
+        let mut st = colliding_belts(&mesh, 100.0, 0.0);
+        let plumes = volcanism::active_plumes(&st, params.dt);
+        assert!(!plumes.is_empty(), "no plume is active");
+        interact_for(&mesh, &mut st, &params, params.dt, |_| {});
+        for (site, _) in plumes {
+            let thick = st.thick[mesh.nearest(site, None) as usize];
+            assert!(thick > 90.0, "{thick} km above a plume");
+        }
+    }
+
+    /// Uplift is a speed of the ground, so the same thickening lifts as fast at any gravity.
+    #[test]
+    fn the_same_thickening_lifts_as_fast_at_any_gravity() {
+        let mesh = SphereMesh::build(2_000, Key::from_seed("arc"), 0.5, 1);
+        let fastest_uplift = |g_rel: f64| {
+            let params = params_at_gravity(g_rel);
+            let mut st = ocean_ocean_subduction(&mesh, 6.0);
+            let before = st.thick.clone();
+            interact_for(&mesh, &mut st, &params, params.dt, |_| {});
+            let thickened = (0..mesh.len())
+                .map(|c| st.thick[c] - before[c])
+                .fold(0.0, f32::max);
+            let uplift = st.uplift.iter().copied().fold(0.0, f32::max);
+            (f64::from(uplift), f64::from(thickened) / params.dt)
+        };
+        for g_rel in [0.3, 1.0, 2.0] {
+            let (uplift, thickening) = fastest_uplift(g_rel);
+            assert!(thickening > 0.0, "nothing thickens at {g_rel} g");
+            // One 2 Myr step takes up 0.4 of a rate of 150 m per km of new crust.
+            let ratio = uplift / (0.4 * 150.0 * thickening);
+            assert!((ratio - 1.0).abs() < 0.01, "{ratio} at {g_rel} g");
+        }
+    }
+
     /// A plume's intrusions under a continent and its root under the ocean, on plates that
     /// hold still.
     #[test]
-    fn a_plume_adds_the_load_of_its_melt() {
+    fn a_plume_adds_its_melt_at_any_gravity() {
         let mesh = SphereMesh::build(2_000, Key::from_seed("plume"), 0.5, 1);
         for crust in [CrustType::Continental, CrustType::Oceanic] {
             let gained = |g_rel: f64| {
@@ -4651,7 +4855,7 @@ mod tests {
             let earth = gained(default);
             assert!(earth > 0.01, "{crust:?}: no plume, {earth} km");
             for g_rel in [0.3, 2.0] {
-                let expected = earth * (g_rel / default) as f32;
+                let expected = earth;
                 let got = gained(g_rel);
                 assert!(
                     (got / expected - 1.0).abs() < 0.01,
@@ -5048,7 +5252,7 @@ mod tests {
             st.resample();
             for _ in 0..(200.0 / dt) as u32 {
                 st.plates[0].w = [0.0, 0.0, speed];
-                st.advect(&mesh, dt);
+                st.advect(&mesh, dt, MAX_THICKNESS);
                 st.resample_when_due(&mesh, dt, false);
             }
             let center = (0..mesh.len())
@@ -5063,11 +5267,10 @@ mod tests {
 
     #[test]
     fn thinned_ocean_crust_lies_deeper() {
-        let height =
-            |thick: f32, g_rel: f32| isostasy(CrustType::Oceanic as u8, thick, 80.0, g_rel);
+        let height = |thick: f32| isostasy(CrustType::Oceanic as u8, thick, 80.0);
         for g_rel in [0.5, 1.0, 2.0] {
-            let drop = height(OCEAN_THICKNESS, g_rel) - height(1.0, g_rel);
-            let expected = (OCEAN_THICKNESS - 1.0) * 150.0 / g_rel;
+            let drop = height(OCEAN_THICKNESS) - height(1.0);
+            let expected = (OCEAN_THICKNESS - 1.0) * 150.0 / crate::tectonics::DEFAULT_GRAVITY;
             assert!((drop - expected).abs() < 0.1, "{drop} m at {g_rel} g");
         }
     }
@@ -5109,7 +5312,7 @@ mod tests {
         let mut st = drifting_continent(&mesh, 5.0);
         let (mut carried, mut moved, mut rifts, mut new_ocean) = (0, 0, 0, 0);
         for step in 0..60 {
-            st.advect(&mesh, 2.0);
+            st.advect(&mesh, 2.0, MAX_THICKNESS);
             for c in 0..mesh.len() {
                 let clock = st.stable_myr[c];
                 let source = st.src[c];
@@ -5842,7 +6045,7 @@ mod tests {
         let moved = |plates_changed: bool| {
             let mut st = drifting_continent(&mesh, 5.0);
             st.resample();
-            st.advect(&mesh, 4.0);
+            st.advect(&mesh, 4.0, MAX_THICKNESS);
             st.resample_when_due(&mesh, 4.0, plates_changed);
             (
                 st.since_resample_myr,
@@ -7132,7 +7335,7 @@ mod tests {
         let (side, _) = convergence(mesh, &st, &params_with_step(2.0));
         let advanced_km = 5.0 * KM_PER_MYR_PER_CM_PER_YR * 20.0;
         for _ in 0..20 {
-            st.advect(mesh, 1.0);
+            st.advect(mesh, 1.0, MAX_THICKNESS);
         }
         let reach = advanced_km / params_with_step(2.0).radius_km;
         let overrun: Vec<bool> = (0..mesh.len())
@@ -7193,7 +7396,7 @@ mod tests {
             };
             let before = continent(&st);
             for _ in 0..20 {
-                st.advect(&mesh, 1.0);
+                st.advect(&mesh, 1.0, MAX_THICKNESS);
             }
             let kept = continent(&st) / before;
             assert!(
@@ -7645,7 +7848,7 @@ mod tests {
         shortening: &[Option<f32>],
     ) -> Vec<f32> {
         let shares = retroarc_shares(mesh.spacing * EARTH_RADIUS_KM);
-        st.retroarc_strain(mesh, hop, shortening, &shares)
+        st.retroarc_strain(mesh, hop, shortening, &shares, COLLAPSE_KM)
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 ## Status
 
-PR against `master` 0a42edc (0.16.26), engine 0.16.26-ice6, SPEC v0.4.39 (§6.7 item 7), goldens blessed.
+PR #44, engine 0.16.28, SPEC v0.4.40 (§6.7 item 7), goldens blessed.
 
 - **Fault.** Where no month thaws, potential evapotranspiration is 0, so the water balance let all
   precipitation run off as water. Lake evaporation is 0 there too, so every low of the bed overflowed
@@ -247,7 +247,11 @@ the trunks compare exact areas of the coarse world, and exports draw the coarse 
   3.5). Most ratios above 1.8 are not double counts: lakes upstream evaporate water that the detail does not take off.
 - Rivers under the ice follow the bed, not the pressure of the ice.
 - A river line ends where two patches have its channel in different places and the two do not meet within one
-  blend band (64 cells). Longer ways would need more patches around each tile.
+  blend band (64 cells). Longer ways would need more patches around each tile. The last review found
+  this at zooms 5 to 7 and almost never from zoom 8 on.
+- Looking that far makes map views need more patches, so rivers appear later. For three neighboring tiles, summed
+  over five worlds: +6 % at zoom 5, +2 % at zoom 7, +28 % at zoom 8 on the web's 1 km level, +24 % at zoom 10.
+- The line counts above use the 1 km level at zooms 8 and 9. The desktop map draws 250 m patches there.
 - Lowstand incision starts only at ice-free mouths, but can still cut up to five cells upstream under
   today's ice, as on master.
 
