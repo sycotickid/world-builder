@@ -90,8 +90,9 @@ pub struct Piece {
     /// a headwater piece).
     pub cell: u32,
     pub donor: u32,
-    /// Runoff-weighted area (m²) that reaches this piece's cell from lakes (lake cells are not
-    /// trunk nodes, so a trunk leaving a lake starts here); set on the node's main piece.
+    /// Runoff-weighted area (m²) that reaches this piece's cell from lakes, from under ice
+    /// (their cells are not trunk nodes, so a trunk leaving them starts here) and as
+    /// meltwater; set on the node's main piece.
     pub lake_in: f64,
     /// Downstream piece (`NONE` at a mouth) and the main upstream piece (`NONE` at a head).
     pub down: u32,
@@ -190,8 +191,9 @@ fn slerp_mid(a: Vec3, b: Vec3) -> Vec3 {
 
 impl Trunks {
     /// Builds the trunk network from the world's coarse river tree (`area_m2` is the
-    /// runoff-weighted upstream area per coarse cell, `erosion` the erosion-rate proxy m/Myr).
-    pub fn new(world: &World, area_m2: &[f64], erosion: &[f32]) -> Self {
+    /// runoff-weighted upstream area per coarse cell, `melt_m2` the part of it that enters
+    /// the cell at one point as meltwater, `erosion` the erosion-rate proxy m/Myr).
+    pub fn new(world: &World, area_m2: &[f64], melt_m2: &[f64], erosion: &[f32]) -> Self {
         let Some(hy) = world.hydro.as_ref() else {
             return Self::default();
         };
@@ -199,7 +201,8 @@ impl Trunks {
         let r_m = world.radius_km() * 1000.0;
         let pts = &world.mesh.points;
         let key = Key::from_seed(&world.config.seed).derive("trunks");
-        let land = |c: usize| world.elevation[c] >= 0.0 && hy.lake[c] == 0;
+        let open = |c: usize| hy.lake[c] == 0 && !hy.is_under_ice(c);
+        let land = |c: usize| world.elevation[c] >= 0.0 && open(c);
         let is_trunk = |c: usize| {
             land(c) && hy.flow_to[c] != crate::hydro::NO_FLOW && area_m2[c] >= TRUNK_AREA_M2
         };
@@ -296,9 +299,12 @@ impl Trunks {
                 }
             }
         }
+        for (node, &first) in nodes.iter().zip(&first_piece) {
+            pieces[first as usize].lake_in += melt_m2[node.cell as usize];
+        }
         for c in 0..n {
             let d = hy.flow_to[c];
-            if hy.lake[c] == 0 || d == crate::hydro::NO_FLOW || hy.lake[d as usize] != 0 {
+            if open(c) || d == crate::hydro::NO_FLOW || !open(d as usize) {
                 continue;
             }
             let dn = node_of[d as usize];

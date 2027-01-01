@@ -56,6 +56,65 @@ fn deterministic() {
     assert_eq!(h1.order, h2.order);
 }
 
+/// Towers need a wet climate: meltwater that arrives from an ice sheet is not enough.
+#[test]
+fn meltwater_raises_no_karst_towers() {
+    let mut w = base().clone();
+    let n = w.mesh.len();
+    let geology = w.geology.as_mut().unwrap();
+    geology
+        .lith_top
+        .fill(crate::tectonics::strata::Lith::Carbonate as u8);
+    geology.karst_myr.fill(10.0);
+    w.epoch.as_mut().unwrap().t_ann.fill(25.0);
+    let hydro = w.hydro.as_mut().unwrap();
+    hydro.runoff_mm.fill(1000.0);
+    let towers = |melt_mm: f32| {
+        let mut hydro = w.hydro.clone().unwrap();
+        hydro.melt_mm = vec![melt_mm; n];
+        let mut s = Sculpt::new(&w, w.elevation.clone(), Some(hydro));
+        let mut t = Trace::new(n);
+        layered::karst(&mut s, &mut t);
+        t.tower.iter().filter(|&&tower| tower).count()
+    };
+    assert!(towers(0.0) > 0);
+    assert_eq!(towers(400.0), 0);
+}
+
+/// A river under the ice follows its pressure, but it cannot come out above where it went in.
+#[test]
+fn water_that_leaves_the_ice_above_its_entry_is_invalid() {
+    let mut w = base().clone();
+    let n = w.mesh.len();
+    let hy = w.hydro.as_mut().unwrap();
+    let mut donors = vec![0; n];
+    for &to in hy.flow_to.iter().filter(|&&to| to != NO_FLOW) {
+        donors[to as usize] += 1;
+    }
+    let dry = |c: usize| w.elevation[c] >= 0.0 && hy.lake[c] == 0 && !hy.is_under_ice(c);
+    let near_lake = |c: usize| w.mesh.neighbors(c).iter().any(|&j| !dry(j as usize));
+    let onward = |c: usize| {
+        let next = hy.flow_to[c];
+        (next != NO_FLOW && dry(next as usize) && donors[next as usize] == 1)
+            .then_some(next as usize)
+    };
+    let way = |spring: usize| {
+        let entry = onward(spring)?;
+        let bed = onward(entry)?;
+        let exit = onward(bed)?;
+        (dry(spring) && donors[spring] == 0 && !near_lake(exit))
+            .then_some([spring, entry, bed, exit])
+    };
+    let [spring, entry, bed, exit] = (0..n).find_map(way).unwrap();
+    hy.under_ice[entry] = true;
+    hy.under_ice[bed] = true;
+    w.elevation[bed] = w.elevation[spring] + 500.0;
+    validate_hydro(&w).unwrap();
+    w.elevation[exit] = w.elevation[spring] + 100.0;
+    let error = validate_hydro(&w).unwrap_err();
+    assert!(error.contains(&format!("from {bed} to {exit}")), "{error}");
+}
+
 /// Only a planet without an ocean may have a sink that holds no lake.
 #[test]
 fn a_dry_sink_without_a_lake_is_invalid_beside_an_ocean() {
@@ -601,9 +660,28 @@ fn an_outwash_plain_needs_ground_the_rivers_left() {
     assert_eq!(plains(cells.len()), 0);
 }
 
-/// The base world with every open lake that drains into a river dammed 100 m high.
+/// The base world with its ice gone and a thaw on all ground, since no lake lies on ice.
+fn thawed() -> &'static World {
+    static W: OnceLock<World> = OnceLock::new();
+    W.get_or_init(|| {
+        let mut w = base().clone();
+        let climate = w.climate.as_mut().unwrap();
+        climate.ice_thickness.fill(0.0);
+        for months in climate
+            .temp
+            .iter_mut()
+            .filter(|m| m.iter().all(|&t| t <= 0.0))
+        {
+            months[6] = 1.0;
+        }
+        crate::hydro::route(&mut w, &Ctx::silent()).unwrap();
+        w
+    })
+}
+
+/// That world with every open lake that drains into a river dammed 100 m high.
 fn dammed() -> (Sculpt<'static>, Vec<u32>) {
-    let w = base();
+    let w = thawed();
     let mut s = Sculpt::new(w, w.elevation.clone(), w.hydro.clone());
     let hy = w.hydro.as_ref().unwrap();
     let mut dams = Vec::new();
@@ -1000,7 +1078,8 @@ fn water_may_climb_out_of_shallow_hollows_only() {
         .filter_map(|c| s.rcv(c).map(|r| (c, r)))
         .find(|&(c, r)| {
             let dry = hy.lake[c] == 0 && hy.lake[r] == 0 && w.is_land(r);
-            dry && s.donors_of(r).len() == 1
+            let open = !hy.is_under_ice(c) && !hy.is_under_ice(r);
+            dry && open && s.donors_of(r).len() == 1
         })
         .expect("a source above a river of its own");
     let mut climb = |meters: f32| {
@@ -1231,6 +1310,34 @@ fn river_sediment_above_a_cut_dam_goes_down_to_the_slope_of_the_load() {
         .min_by(|&a, &b| q_below(a).total_cmp(&q_below(b)));
     let small = small.unwrap();
     assert!(ground_left(small, 0.0) < -9.0, "a small river cut its dam");
+}
+
+/// Hillslopes shed four times the sediment under an ice sheet, whose water runs off as ice.
+#[test]
+fn ice_sheets_wear_hillslopes_faster() {
+    let mut w = base().clone();
+    let slope = Sculpt::new(base(), w.elevation.clone(), w.hydro.clone());
+    let steep = |&c: &usize| {
+        let wet = w.hydro.as_ref().unwrap().local_runoff_mm(c) > 300.0;
+        wet && slope.e[c] > 0.0 && slope.lake(c) == 0 && slope.relief0[c] > 200.0
+    };
+    let c = (0..slope.n()).find(steep).unwrap();
+    let hydro = w.hydro.as_mut().unwrap();
+    hydro.ground_runoff_mm = (0..slope.n()).map(|j| hydro.local_runoff_mm(j)).collect();
+    let supply = |w: &World| {
+        let s = Sculpt::new(w, w.elevation.clone(), w.hydro.clone());
+        rivers::supply(&s, &Trace::new(s.n()))[c]
+    };
+    w.epoch.as_mut().unwrap().ice.fill(0.0);
+    let open = supply(&w);
+    w.epoch.as_mut().unwrap().ice[c] = 1.0;
+    let hydro = w.hydro.as_mut().unwrap();
+    hydro.under_ice.resize(slope.n(), false);
+    hydro.under_ice[c] = true;
+    (hydro.runoff_mm[c], hydro.melt_mm[c]) = (0.0, 0.0);
+    let iced = supply(&w);
+    assert!(open > 0.0);
+    assert!((iced / open - 4.0).abs() < 1e-6, "{open} to {iced} m³/yr");
 }
 
 /// River deposits (m) on the first two cells of a level reach and their bank, and the rise

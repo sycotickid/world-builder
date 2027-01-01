@@ -229,16 +229,27 @@ desktop):
 
 | Level | Cells | Before | After | Scratch (after) | Result |
 |---|---|---|---|---|---|
-| 0 (4 km) | 384² | 1.11 s | 1.59 s | 17 MB | 1.3 MB |
-| 1 (1 km) | 512² | 3.30 s | 3.96 s | 30 MB | 2.4 MB |
-| 2 (250 m) | 512² | 3.21 s | 4.27 s | 30 MB | 2.4 MB |
+| 0 (4 km) | 384² | 1.11 s | 1.59 s | 19 MB | 1.3 MB |
+| 1 (1 km) | 512² | 3.30 s | 3.96 s | 34 MB | 2.4 MB |
+| 2 (250 m) | 512² | 3.21 s | 4.27 s | 34 MB | 2.4 MB |
 
 The coarse fields (`Coarse::new`: relief inputs, upstream area, sinks) take 14 ms per
 Standard world. The extra time is the relief constraint (two local-σ blurs per iteration)
 and the D∞ facet search. Memory went down: buffers are f32 except the integrated height,
 blur scratch is reused across iterations, and the D8 jitter is a u32 per cell —
-≈ 115 B/cell of peak scratch (`solver::scratch_bytes`) against ≈ 160 B/cell before (≈ 42 MB
-per 512² patch). The kept result is 9 B/cell (height, area, receiver direction).
+≈ 131 B/cell of peak scratch (`solver::scratch_bytes`) against ≈ 160 B/cell before (≈ 42 MB
+per 512² patch). The kept result is 9 B/cell (height 4, drainage area 4, receiver direction 1).
+With ice upstream, today's water has a drainage area of its own (SPEC §6.7 item 7), and each of the two areas
+takes 2 B/cell: a float with 6 bits of exponent and 10 of mantissa, which rounds by at most 0.05 %. So a
+patch is the same size with and without ice, and the largest web region (100 km, 192 MiB) fits everywhere.
+The finer levels read these areas, so the rounding reaches them. Measured around five meltwater rivers each on
+cobalt1 and frost301 (ocean 0.2) against areas kept in full: at 4 km the heights are identical and rivers
+differ by at most 0.04 %. Below that the solver is sensitive to any change of its inflow, so small valleys settle
+elsewhere: a third of the cells at 1 km and nearly all at 250 m move by more than 1 m (median 0.05 and 80 m). Random
+noise of the same size does the same, and noise of one part in a million already moves half of the cells at
+250 m by more than 1 m. Slopes and steps between patches stay as they were, and large rivers keep their water (over
+1,000 m³/s within 0.3 % and 2.6 % for 99 % of their cells at 1 km, 0.04 % at 250 m), and the mean height
+shifts by 14 m, with noise by −19 to +1 m. Ground without ice upstream keeps its area in full and is not touched.
 
 Wall-clock for whole requests is unchanged in shape: 500 km at 1 km ≈ 7–9 s, 160 km at
 250 m ≈ 11–15 s on 24 threads (level 0 must finish before level 1 starts).
@@ -293,15 +304,19 @@ tiling, merging and invalidation in the UI.
 
 1. *Zone*: cells where detail relief is shown in full (coarse relief blend `k ≥ ½`, land
    ≥ 50 m, not a coarse lake). Only these need patches, the same ones the raster tiles queue.
-2. *Area*: blended runoff-weighted drainage area at the cell centre (`detail::try_sample_area`).
+2. *Area*: runoff-weighted drainage area in the patch that has the cell in its core. A blend of
+   two patches fades a channel where the other patch has it some cells away, which used to break
+   the lines into dashes.
 3. *Channels*: area ≥ `2400 km² / 2^(z−6)` (at least 6 cells), so tributaries appear as you
    zoom in. Zooms here are 256-px raster zooms: MapLibre loads the 512-px vector tiles at
    `floor(m)` and rasters at `round(m + 1)`, so a river tile of zoom `z` uses the level of
    raster zoom `z + 2` (never coarser than the relief on screen) and the threshold of `z + 1`.
-4. *Receiver*: the 8-neighbour (across cube faces via `CubeGrid::cell_of`) with the largest
-   area above the cell's own. Area grows strictly downstream, so this cannot cycle; it follows
-   the solver's valley floors and is robust to the small pits that smoothing and the patch
-   cross-fade leave in the blended surface (steepest descent on that surface is not).
+4. *Receiver*: the cell that the solver sends the water to, in the same patch (across cube faces
+   via `CubeGrid::cell_of`). Where a channel leaves the core of its patch and the next patch has
+   its channel elsewhere, the line goes on along the first patch's route for half a blend band,
+   and then with the water of the next patch for as far again, until it meets a channel of the
+   next patch with at least 30 % of its area. Longer ways would need more patches solved
+   around each tile: twice as long needs 23 % more patches and still leaves some lines open.
 5. *Vertex*: `½·cell + ¼·receiver + ¼·main donor` (a per-cell smoothing, the same in every
    tile, so lines still meet exactly at tile edges).
 6. *Identity*: a channel cell within 0.6 mesh spacings of a coarse river polyline whose
@@ -359,7 +374,11 @@ first, then solve around them:
    free, which keeps the route acyclic). Its height is integrated by the solver with `u` held
    within 0.25–4× `u0` by the mean constraint (free cells use the full range), so the trunk is
    a gently graded floor that still follows the coarse mean, and everything else is carved
-   above it. Where the path leaves the domain it is a fixed base
+   above it. Slope and discharge on the path read the larger of the drained area and the
+   river's own (`PatchInput::chan_area`). At a head the ground may supply almost nothing, and
+   the channel then climbed at the steepest slope into a wall kilometers high. The excess is
+   not passed downstream, where it would count the ground beside the channel twice.
+   Where the path leaves the domain it is a fixed base
    level no higher than the reference profile and the rim around it. The trunk's upstream area
    is injected where the path enters the domain; reaches of the level above that duplicate a
    trunk crossing (within 12 cells at level 0, 3 parent cells below, area within 2×) are not
@@ -487,7 +506,7 @@ Implemented in `worldhost::patchcache`:
   Never part of the `.terracana` file: it would bloat a recipe-sized file by orders of
   magnitude for data that can always be recomputed.
 - Key `(engine version, world fingerprint, solver probe, level params, patch id)`. The world
-  fingerprint hashes the config, time, mesh size, elevation, runoff and lakes; the probe is a
+  fingerprint hashes the config, time, mesh size, elevation, runoff, ice and lakes; the probe is a
   3-iteration 20² solve of a real patch on that world (4 ms), so changes to the solver or its
   inputs invalidate entries even without an engine version bump.
 - Payload checksum and key hash in the header; a corrupt or foreign file is ignored and the
