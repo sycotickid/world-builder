@@ -989,7 +989,9 @@ fn border_cells(grid: &CubeGrid, prm: &DetailParams, b: &Bounds) -> Vec<Cell> {
         lat_n: b.lat_n + reach,
         lon_c: b.lon_c,
     };
-    let edge = |k: u32| k % prm.patch == 0 || (k + 1) % prm.patch == 0 || k + 1 == grid.n;
+    let edge = |k: u32| {
+        k.is_multiple_of(prm.patch) || (k + 1).is_multiple_of(prm.patch) || k + 1 == grid.n
+    };
     cells_where(grid, &around, |i, j| edge(i) || edge(j))
 }
 
