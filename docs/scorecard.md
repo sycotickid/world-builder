@@ -548,10 +548,10 @@ is interpolated across cells, and its extra strength on high ground is 350 m, as
   Draft (with heath1–3). All are within 25 % of Earth.
 - **Highest points are not lower than before, and steep steps are more common at High.** Both goals are missed on these seeds. The High
   figures rest on one world with two places. An independent review measured 11 High places in four worlds and 12 Standard places (squares of
-  160 km, 0.25 km pixels, new minus old, ± as given by the review), which do not confirm a general rise:
+  160 km, 0.25 km pixels, new minus old, ± standard error), which do not confirm a general rise:
   highest point 6,835 → 6,674 m at High (−161 ± 372) and 6,514 → 6,694 m at Standard (+180 ± 222, higher at 9 of 12 places, so a small
   rise is possible); steps over 150 / 300 / 500 m at High +327 ± 395 / +32 ± 76 / −7 ± 20 per 100,000.
-- Eroding all high ground makes more steep ground by itself (steep steps at High: 849 with the old gate, 2,508 with the new one, on
+- Eroding all high ground makes more steep ground by itself (steps over 150 m at the 11 High places: 849 per 100,000 with the old gate, 2,508 with the new one, on
   the same terrain); the calmer terrain offsets it.
 - Steps over 300 m are about seven times as common as on Earth, in 0.16.26 as well: 240–260 per 100,000 against about 35 at Earth's nine
   highest places.
