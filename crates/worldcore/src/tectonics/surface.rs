@@ -305,8 +305,9 @@ fn hotspot_swell(plumes: &[(Vec3, f64)], p: Vec3) -> f64 {
     v
 }
 
-/// Surface lift per metre of sediment on a parcel of crust type `crust`: chosen by crust type (oceanic crust is submarine) rather than by sea level,
-/// because the equilibrium is computed before this step's sea level is solved.
+/// Surface lift per metre of sediment on a parcel of crust type `crust`: chosen by crust type
+/// (oceanic crust is submarine) rather than by sea level, because the equilibrium is computed
+/// before this step's sea level is solved.
 #[inline]
 pub fn sediment_lift(crust: u8) -> f32 {
     if is_cont(crust) {
@@ -939,8 +940,8 @@ fn bury_deep_cover(sed: &mut f32, thick: &mut f32, rate: f32, units: Units) -> f
 }
 
 /// Converts continental cover deeper than `BURIAL_DEPTH_M` into crust of the same mass
-/// (step fraction `rate`); returns the metres of sediment converted. The lithified rock lifts the surface like crust rather than like loose
-/// sediment.
+/// (step fraction `rate`); returns the metres of sediment converted. The lithified rock lifts
+/// the surface like crust rather than like loose sediment.
 pub fn lithify_deep_cover(sed: &mut f32, thick: &mut f32, rate: f32) -> f32 {
     lithify_below(BURIAL_DEPTH_M, sed, thick, rate)
 }
@@ -1545,6 +1546,41 @@ mod tests {
             assert!((sed - depth - 400.0).abs() < 0.1);
             let crust = (thick - 36.0) * 1000.0;
             assert!((crust - buried * BURIED_ROCK).abs() < 0.1);
+        }
+    }
+
+    /// Cover turns to rock below 1,000 m at 1 g; the same pressure lies deeper on weak gravity.
+    #[test]
+    fn cover_turns_to_crust_deeper_on_weak_gravity() {
+        for (g, depth) in [(0.3, 3_335.0), (2.0, 500.0)] {
+            let buried = |cover: f32| {
+                let (mut sed, mut thick) = (cover, 36.0);
+                bury_deep_cover(&mut sed, &mut thick, 0.2, Units::new(g))
+            };
+            assert_eq!(buried(depth - 5.0), 0.0, "above {depth} m at {g} g");
+            let below = buried(depth + 500.0);
+            assert!((below - 100.0).abs() < 0.2, "{below} m at {g} g");
+        }
+    }
+
+    /// Cover on land stays too thin to turn to rock, the one thing that gravity decides in a step.
+    #[test]
+    fn a_step_leaves_the_same_ground_at_any_gravity() {
+        let (mesh, mut start) = young_world();
+        start.sed.fill(0.0);
+        start.strata.fill(Column::default());
+        start.water_volume *= 0.1;
+        for c in (0..mesh.len()).filter(|&c| !is_cont(start.crust[c])) {
+            start.thick[c] = UNERODED_CRUST_KM + 0.05;
+        }
+        let steps = steps_by_gravity(&start, &mesh);
+        let (_, earth) = &steps[1];
+        let worn = (0..mesh.len()).filter(|&c| start.thick[c] - earth.thick[c] > 0.04);
+        assert!(worn.count() > 1000);
+        for (g, st) in &steps {
+            assert!(st.surf == earth.surf, "another surface at {g} g");
+            assert!(st.thick == earth.thick, "other crust at {g} g");
+            assert!(st.sed == earth.sed, "other cover at {g} g");
         }
     }
 

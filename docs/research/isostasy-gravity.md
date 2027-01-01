@@ -79,6 +79,7 @@ A, B and C on #43's code and D on R9's, `slate1–6`, 200–400 Myr. For compari
 - **Units:** crust is true km everywhere. Gravity appears in two places (`tectonics/units.rs`): `thickness_limit` for foundering, collapse and the thickest crust, and `same_pressure` for cover that turns to rock.
 - **Foundering** is set by pressure in nature (eclogite), which would put it at 173 km at 0.3 g and at normal thickness at 2 g. That rule was tried: no figure moves by as much as two standard errors, so it follows the same rule as the other limits.
 - **What the limits assume:** plates push equally hard on every planet. If the push grew with gravity, as it would if slabs of the same size drove it, the limits would not depend on gravity. If the strength of rock were fixed instead, the thickness above normal crust would go with 1/g (option C). The rule used lies between.
+- **A possible counter-view, not checked:** according to a search summary, the introduction of Cowan & Abbot (2014, *Water cycling between ocean and mantle*) says that strong gravity makes ocean basins shallower. Here their depth does not depend on gravity. The paper itself was not read, so how it gets there is open.
 - **Ocean crust** stays 7 km thick at every gravity. How much melt a mantle gives under another gravity is not modeled.
 - **Finished terrain:** hills, ridges, mesas and rift blocks no longer grow with 1/g; ridges already follow the simulated height. The soft ceiling of 6 km goes with the highest plateau (14 km at 0.3 g).
 - **Finished stages, region detail and exports** read heights only, or compare thickness with true km (calderas need 30 km), and needed no change.
@@ -110,6 +111,18 @@ New seeds `walnut1–6`, history mesh, mean of 200, 300 and 400 Myr, ± one stan
 | radius 0.5 | 1.4 ± 0.4 | 3.6 ± 0.6 | 2.1 ± 0.3 |
 
 Continental crust below the median ocean floor reached 5.9 % at 0.3 g and 7.8 % at radius 0.3 in the worst world before, and at most 0.01 % after. Finished Draft worlds (two seeds) have their highest cell at 14.4 km at 0.3 g (20.8 before), 10.4 km at 0.5 g (12.5), 6.7 km at 1 g, 4.5 km at 2 g (3.3) and 10.5 km at radius 0.3 (14.9).
+
+**Worlds with strong gravity get colder and icier.** Finished Draft worlds at 400 Myr from an independent review (`opal1–2`, `beryl1–4`), before → after, with the paired change ± one standard error:
+
+| | before → after | change |
+|---|---|---|
+| 2 g, six seeds: ice (% of land) | 20.7 → 31.8 | +11 ± 5, more in 4 of 6 |
+| mean temperature (°C) | 13.2 → 11.5 | −1.7 ± 0.7 |
+| population (billion) | 11.5 → 6.5 | −5.0 ± 1.4 |
+| mean land height (m) | 466 → 775 | +308 ± 37 |
+| 3 g, two seeds: ice (% of land) | 26.8 → 44.9 and 29.1 → 48.4 | |
+
+The likely cause is that land stands higher while air cools faster with height under strong gravity. It was not isolated.
 
 **Region detail and exports** at the highest peak of one finished Standard world (`walnut1`, 400 Myr, 0.16.26 → now). No run gave a value
 that is not finite, and the exported heights agree with region detail. At 1 g the exported map is byte-identical.
