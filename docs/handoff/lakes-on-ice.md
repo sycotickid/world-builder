@@ -2,7 +2,7 @@
 
 ## Status
 
-PR against `master` 0a42edc (0.16.26), engine 0.16.26-ice5, SPEC v0.4.39 (§6.7 item 7), goldens blessed.
+PR against `master` 0a42edc (0.16.26), engine 0.16.26-ice6, SPEC v0.4.39 (§6.7 item 7), goldens blessed.
 
 - **Fault.** Where no month thaws, potential evapotranspiration is 0, so the water balance let all
   precipitation run off as water. Lake evaporation is 0 there too, so every low of the bed overflowed
@@ -174,8 +174,8 @@ The median of large rivers moves by at most 0.04 (cobalt1 1.12 → 1.16). Of the
 meltwater rivers one cell long at sea level, whose course lies below the detailed coastline.
 
 **Ground without ice no longer matches master bit for bit**, since ordinary river heads change as well. On a
-fifth of the 4 km patches of basalt6, 77 of the 106 without ice upstream are still identical to the version
-without the fix; over all their land the heights differ by 21 m on average (median 4 m, 99th percentile 243 m)
+fifth of the 4 km patches of basalt6 (0.16.26-ice4), 77 of the 106 without ice upstream are identical to
+0.16.26-ice4 without the fix; over all their land the heights differ by 21 m on average (median 4 m, 99th percentile 243 m)
 with no shift of the mean. On cobalt1 it is 28 of 50 patches and 6 m.
 
 ### Ice-free land that differs in the world itself
@@ -194,8 +194,22 @@ also far from any ice. Regions beside ice really needed that much. Now both area
 and every patch is 9 bytes a cell, as on master. The size check counts exactly what is stored.
 
 The rounding changes the finer levels near ice once, as random noise of the same size would: small valleys settle
-elsewhere, while slopes, steps between patches and large rivers stay as they were. Figures are in
+elsewhere, and rivers that are not trunks can move with them. Slopes, steps between patches and the water of the
+large rivers stay within the figures in
 `docs/design/detail-erosion.md`, "Cost".
+
+### River lines on the map (0.16.26-ice6)
+
+Up to ice5 a line went from each cell to the neighbor with the largest greater area. In two bytes, neighbors often
+share a value once a river drains some hundred cells, so its line ended there, and each piece got its own straight
+connector to the coarse river. Lines now follow the receivers the solver stores, in the patch with the cell in its
+core. Where the next patch has the channel elsewhere, a line goes on in the first patch for half a blend band and
+then with the water of the next one until it meets a channel there. This also mends the dashes that master draws
+where patches overlap. TABLE
+
+Nothing else infers a direction from areas: finer levels take the rivers of the level above along its receivers,
+the trunks compare exact areas of the coarse world, and exports draw the coarse rivers. The example
+`river_stats` sorted cells by area and now walks along the receivers.
 
 ## Left out
 
@@ -209,11 +223,11 @@ elsewhere, while slopes, steps between patches and large rivers stay as they wer
   each piece by 2.5 cells into the next one, and where that joint lies just outside the rim, the extension and the
   next piece both bring the river in. And a trunk that starts just inside the rim can enter once more from the
   coarser level, which places its start outside. On the five worlds above, 1.0 to 5.4 % of the rivers over
-  5,000 m³/s carry 1.8 to 2.3 times their water, on master 1.0 to 7.7 %; not all of them for this reason.
+  5,000 m³/s carry 1.8 to 2.3 times their water, on master 1.0 to 7.7 %, and single ones up to 3.6 times (master
+  3.5). Most ratios above 1.8 are not double counts: lakes upstream evaporate water that the detail does not take off.
 - Rivers under the ice follow the bed, not the pressure of the ice.
-- Lines of small streams break into dashes where detail patches overlap, as on master. About 70 % of the line
-  pieces at zoom 10 have at most three points, on ice-free ground (68 % on cobalt1, 64 % on basalt6) as at the
-  ice margin (71 and 66 %).
+- A river line ends where two patches have its channel in different places and the two do not meet within one
+  blend band (64 cells). Longer ways would need more patches around each tile.
 - Lowstand incision starts only at ice-free mouths, but can still cut up to five cells upstream under
   today's ice, as on master.
 
@@ -226,7 +240,9 @@ elsewhere, while slopes, steps between patches and large rivers stay as they wer
 - `finished_worlds_have_no_running_water_on_their_ice` keeps its limit of 5,000 m for a step on 8 km cells and now
   covers ice-free ground and the ten smallest meltwater trunks too. Without the fix it fails with 5,873 m.
 - The six faults of the second review (which of the two areas is read) survived the tests of ice4. Each is now
-  caught, and so are two more: the sediment supply, and a trunk that starts again below a lake without its water.
+  caught, and so are two more: the sediment supply, and a trunk that starts again below a lake without its water
+  (in ice6 by a test of its own, as the earlier ones missed one form of it). The third review found one more, a finer level
+  that takes the water of the level above for the area that shapes the ground; it is caught too.
 - `the_largest_web_region_fits_with_and_without_ice` plans regions of 99.9 km at 40 rugged sites with the
   web's limit, on a world without ice and on one with ice on every other cell, and compares the count with
   what a solved region holds.
