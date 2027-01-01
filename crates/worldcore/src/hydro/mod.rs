@@ -35,6 +35,7 @@ mod water;
 mod tests;
 
 pub use rivers::{RiverLine, river_polylines};
+pub(crate) use rivers::{coast_between, sea_in};
 
 use crate::progress::{Ctx, StageResult};
 use crate::tectonics::surface::{level_for_volume, water_volume};

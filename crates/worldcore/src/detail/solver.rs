@@ -50,6 +50,8 @@ pub const WALL: u8 = 4;
 pub const CHAN: u8 = 5;
 /// "No successor" in `PatchInput::chan_next` (the channel ends: a fixed base level).
 pub const NO_NEXT: u32 = u32::MAX;
+/// Height (m) that water falls to at the coast, whatever the depth of the sea there.
+const SEA_LEVEL: f64 = 0.0;
 /// Runoff-weighted drainage area (m²) of a major river.
 pub const BIG_RIVER_M2: f32 = 1e9;
 
@@ -550,8 +552,8 @@ pub fn solve_interruptible(
                 s *= ar / ac;
             }
             let s = s.min(f64::from(smax[c]));
-            h[c] = (h[r] + (s * dist[dir[c] as usize]).max(1e-4)).max(least(c));
-            hb[c] = hb[r];
+            h[c] = (h[r].max(SEA_LEVEL) + (s * dist[dir[c] as usize]).max(1e-4)).max(least(c));
+            hb[c] = hb[r].max(SEA_LEVEL as f32);
         }
 
         if it + 1 == iters {
@@ -611,7 +613,7 @@ pub fn solve_interruptible(
                     if xn < 0 || yn < 0 || xn as usize >= nx || yn as usize >= ny {
                         continue;
                     }
-                    s += prev[yn as usize * nx + xn as usize];
+                    s += prev[yn as usize * nx + xn as usize].max(SEA_LEVEL);
                     k += 1.0;
                 }
                 h[c] = prev[c] * 0.8 + 0.2 * s / k;
@@ -631,6 +633,7 @@ pub fn solve_interruptible(
                 continue;
             }
             let cap = f64::from(f1[c]) + 3.0 * f64::from(sig[c].max(100.0));
+            let cap = cap.max(SEA_LEVEL);
             if h[c] > cap {
                 h[c] = cap + 0.25 * (h[c] - cap);
                 stats.capped_frac += 1.0 / n as f64;

@@ -35,6 +35,7 @@
 //!
 //! Everything is sequential and built once per world (`Coarse::new`).
 
+use crate::hydro;
 use crate::math::{self, Vec3};
 use crate::render::Sampler;
 use crate::rng::Key;
@@ -52,6 +53,8 @@ pub const LAMBDA_PER_W: f64 = 11.0;
 const MIN_SLOPE: f64 = 2e-5;
 /// Profile sample spacing (m).
 const PROFILE_STEP_M: f64 = 2000.0;
+/// Spacing (m) of the samples that look for the coast along a trunk.
+const COAST_STEP_M: f64 = 250.0;
 /// "No piece / node".
 pub const NONE: u32 = u32::MAX;
 /// Braid-thread phase rates and offsets (global constants: threads continue across pieces).
@@ -116,6 +119,12 @@ pub struct Piece {
     wpsi_tab: Vec<f64>,
     /// A tributary's last piece (parameters switch to the main stem's near its end).
     pub trib: bool,
+    /// A point in the lake or the sea that the trunk ends in.
+    water: Option<Vec3>,
+    /// Arc fraction up to which the trunk runs on land, and the coast beyond its end where it
+    /// stops short of the sea. Rivers are drawn that far.
+    dry: f64,
+    coast: Option<Vec3>,
     /// Channel height (m) at uniform arc fractions.
     prof: Vec<f32>,
     pub centre: Vec3,
@@ -259,7 +268,16 @@ impl Trunks {
         for (ni, nd) in nodes.iter().enumerate() {
             let c = nd.cell as usize;
             let d = hy.flow_to[c] as usize;
-            let end = slerp_mid(pts[c], pts[d]);
+            // A trunk ends at the coast, or halfway into the next cell like lakes do.
+            let water = if world.elevation[d] < 0.0 {
+                Some(hydro::sea_in(world, d))
+            } else {
+                (hy.lake[d] != 0).then_some(pts[d])
+            };
+            let end = match water {
+                Some(sea) if world.elevation[d] < 0.0 => hydro::coast_between(world, pts[c], sea),
+                _ => slerp_mid(pts[c], pts[d]),
+            };
             first_piece[ni] = pieces.len() as u32;
             let mk = |donor: u32, b: [Vec3; 4], n0: u32| Piece {
                 cell: c as u32,
@@ -279,6 +297,9 @@ impl Trunks {
                 psi_tab: Vec::new(),
                 wpsi_tab: Vec::new(),
                 trib: false,
+                water,
+                dry: 1.0,
+                coast: None,
                 prof: Vec::new(),
                 centre: pts[c],
                 radius: 0.0,
@@ -379,6 +400,20 @@ impl Trunks {
         }
         // Profile: sampler elevation along the axis, breached downstream.
         let mut sampler = Sampler::new(world);
+        for i in 0..t.pieces.len() {
+            let Some(sea) = t.pieces[i].water.filter(|&p| sampler.elevation(p) < 0.0) else {
+                continue;
+            };
+            let steps = (t.pieces[i].len_m / COAST_STEP_M).ceil().max(2.0) as usize;
+            let at = |k: usize| k as f64 / steps as f64;
+            let land = (0..=steps)
+                .rev()
+                .find(|&k| sampler.elevation(t.axis(i, at(k))) >= 0.0);
+            t.pieces[i].dry = at(land.unwrap_or(0));
+            if land == Some(steps) {
+                t.pieces[i].coast = Some(hydro::coast_between(world, t.axis(i, 1.0), sea));
+            }
+        }
         for i in 0..t.pieces.len() {
             let m = ((t.pieces[i].len_m / PROFILE_STEP_M).ceil() as usize).max(2);
             let prof: Vec<f32> = (0..=m)
@@ -671,12 +706,20 @@ impl Trunks {
 
     /// Drawn vertices of piece `i` at pixel size `px_m`: the main channel, then braid threads
     /// (each a list of runs). Vertices sit at fixed phases of the piece, so the same in every
-    /// tile, and consecutive pieces share their end points.
+    /// tile, and consecutive pieces share their end points. A river's last piece ends at the
+    /// coast.
     pub fn polylines(&self, i: usize, px_m: f64) -> (Vec<Vec3>, Vec<Vec<Vec3>>) {
         let p = &self.pieces[i];
-        let n = self.steps(i, px_m);
-        let psi = |k: usize| p.psi0 + p.dpsi * k as f64 / n as f64;
-        let main: Vec<Vec3> = (0..=n)
+        if p.dry <= 0.0 {
+            return (Vec::new(), Vec::new());
+        }
+        let all = self.steps(i, px_m);
+        let last = self.psi_at(i, p.dry);
+        let step = |k: usize| p.psi0 + p.dpsi * k as f64 / all as f64;
+        let cut = (1..=all).find(|&k| p.dry < 1.0 && step(k) >= last);
+        let n = cut.unwrap_or(all);
+        let psi = |k: usize| if cut == Some(k) { last } else { step(k) };
+        let mut main: Vec<Vec3> = (0..=n)
             .map(|k| self.thread(i, psi(k), px_m, None).0)
             .collect();
         let mut braids = Vec::new();
@@ -701,6 +744,7 @@ impl Trunks {
                 }
             }
         }
+        main.extend(p.coast);
         (main, braids)
     }
 
@@ -774,6 +818,8 @@ pub struct PatchChannels {
     /// Area entering through the domain boundary, or from the lake or ice where a trunk begins
     /// (local index, m²).
     pub inflow: Vec<(usize, f64)>,
+    /// The way from the last cell of a trunk into the lake or the sea it ends in.
+    pub mouths: Vec<Vec<usize>>,
     /// Boundary crossings, in and out (local index, area m²).
     pub crossings: Vec<(usize, f64)>,
     /// Floodplain cells and their slope cap.
@@ -955,6 +1001,18 @@ impl Trunks {
                 }
             }
             flush(&mut run, &mut claims, &mut claim_of, &mut out, false);
+            if let Some(water) = p.water {
+                let end = self.axis(i, 1.0);
+                let steps = (math::angle(end, water) * self.radius_m / (0.25 * cell_m)).ceil();
+                let mut way: Vec<usize> = (0..=steps as usize)
+                    .map(|k| k as f64 / steps.max(1.0))
+                    .map(|f| math::add(math::scale(end, 1.0 - f), math::scale(water, f)))
+                    .map_while(|at| local(at).filter(|&(lx, ly, _, _)| inside(lx, ly)))
+                    .map(|(lx, ly, _, _)| ly as usize * nx + lx as usize)
+                    .collect();
+                way.dedup();
+                out.mouths.push(way);
+            }
         }
         // A run that stops inside the domain (the end of the short extension into the
         // downstream piece, or a gap between samples) would leave a dead end there, a fixed

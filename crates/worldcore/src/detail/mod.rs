@@ -726,6 +726,28 @@ fn march((a, b): ((f64, f64), (f64, f64)), i0: i64, j0: i64, nx: usize, ny: usiz
     out
 }
 
+/// How far along `way` a trunk that ends at its first cell goes on: to water, or to another trunk
+/// whose path does not come back to it. `None` if it goes on already or something is in between.
+fn way_on(way: &[usize], kind: &[u8], chan_next: &[u32]) -> Option<usize> {
+    let &end = way.first()?;
+    if kind[end] != solver::CHAN || chan_next[end] != solver::NO_NEXT {
+        return None;
+    }
+    let met = 1 + way[1..].iter().position(|&c| kind[c] != solver::FREE)?;
+    match kind[way[met]] {
+        solver::BASE => Some(met),
+        solver::CHAN => {
+            let next = |&c: &usize| {
+                let next = chan_next[c];
+                (kind[c] == solver::CHAN && next != solver::NO_NEXT).then_some(next as usize)
+            };
+            let mut path = std::iter::successors(Some(way[met]), next);
+            (!path.any(|c| c == end)).then_some(met)
+        }
+        _ => None,
+    }
+}
+
 /// Solves one patch. Pure function of its arguments; sequential inside.
 pub fn solve_patch(
     world: &World,
@@ -859,7 +881,7 @@ pub fn solve_patch_interruptible(
         Some(pp) => parent_reaches(world, grid, pp, id.face, box_),
     };
     // Rivers first: the trunks' fixed channel paths (applied after the rim set-up below).
-    let chans = if prm.rivers_first {
+    let mut chans = if prm.rivers_first {
         coarse
             .trunks
             .rasterize(grid, id.face, i0, j0, nx, ny, dx.min(dy))
@@ -986,14 +1008,35 @@ pub fn solve_patch_interruptible(
                 init[c] = lo;
             }
         }
+        // Trunks that stop short of the lake or the sea they end in go on to it.
+        for way in &mut chans.mouths {
+            // The water can be narrower than a cell, with its nearest one beside the way.
+            let beside = way.last().and_then(|&c| {
+                let mut cells = solver::neighbors(c, nx, n).map(|(_, beside)| beside);
+                cells.find(|&beside| kind[beside] == solver::BASE)
+            });
+            way.extend(beside);
+            let Some(shore) = way_on(way, &kind, &chan_next) else {
+                continue;
+            };
+            let end = way[0];
+            for (&c, &next) in way[..shore].iter().zip(&way[1..]) {
+                kind[c] = solver::CHAN;
+                chan_next[c] = next as u32;
+                chan_area[c] = chan_area[end];
+                if let Some(least) = least.get_mut(c).filter(|_| c != end) {
+                    *least -= OUTLET_DEPTH_M;
+                }
+            }
+        }
         for &(c, a) in &chans.inflow {
             if kind[c] != solver::BASE {
                 inflow[c] += a as f32;
                 water_inflow[c] += a as f32;
             }
         }
-        // A trunk cell whose upstream path cells all stayed out of the channel (lakes, which
-        // are sinks in the solver, or cells left free) carries the trunk's area again.
+        // A trunk cell whose upstream path cells all lie in lakes, which are sinks in the solver,
+        // carries the trunk's area again.
         let mut upstream = vec![0u8; n];
         const FROM_CHAN: u8 = 1;
         const FROM_OTHER: u8 = 2;
@@ -1926,6 +1969,132 @@ mod tests {
         assert!(
             shores > 500 && water > 500,
             "{shores} shores, {water} cells"
+        );
+    }
+
+    /// Land drains to the level of the sea and not to its floor.
+    #[test]
+    fn no_land_is_carved_below_the_sea() {
+        let world = small_world();
+        let cells = trunk_cells(&Coarse::new(&world, &ReliefModel::default()));
+        let points: Vec<Vec3> = cells.iter().map(|&c| world.mesh.points[c]).collect();
+        let mut cache = CascadeCache::default();
+        ensure_cascade(&world, &two_small_levels(40.0), 1, &points, &mut cache);
+        let patches = || cache.sets.iter().flat_map(|set| set.values());
+        let sea = |patch: &&Arc<Patch>| patch.height.iter().any(|&height| height < -100.0);
+        assert!(patches().filter(sea).count() > 3);
+        for patch in patches() {
+            for (&height, &dir) in patch.height.iter().zip(&patch.dir) {
+                assert!(dir == solver::NO_DIR || height >= 0.0, "{height} m");
+            }
+        }
+    }
+
+    /// In the patches too, a trunk ends in the lake or the sea it flows to.
+    #[test]
+    fn trunks_reach_the_water_in_every_patch() {
+        let world = small_world();
+        let hydro = world.hydro.as_ref().unwrap();
+        let coarse = Coarse::new(&world, &ReliefModel::default());
+        let pieces = coarse.trunks.pieces.iter();
+        let last = pieces.filter(|piece| piece.down == trunks::NONE);
+        let to = |cell: u32| hydro.flow_to[cell as usize] as usize;
+        let points: Vec<Vec3> = last
+            .map(|piece| to(piece.cell))
+            .filter(|&c| hydro.lake[c] != 0 || world.elevation[c] < 0.0)
+            .map(|c| world.mesh.points[c])
+            .collect();
+        let cascade = two_small_levels(20.0);
+        let mut cache = CascadeCache::default();
+        ensure_cascade(&world, &cascade, 1, &points[..40], &mut cache);
+        let (mut reached, mut short) = (0, 0);
+        for (prm, set) in cascade.levels.iter().zip(&cache.sets) {
+            let grid = CubeGrid::new(world.radius_km(), prm.res_km);
+            for patch in set.values() {
+                let (i0, j0, nx, ny) = (patch.i0, patch.j0, patch.nx, patch.ny);
+                let cell_m = prm.res_km * 1000.0;
+                let trunks = coarse
+                    .trunks
+                    .rasterize(&grid, patch.id.face, i0, j0, nx, ny, cell_m);
+                for way in trunks.mouths.iter().filter(|way| !way.is_empty()) {
+                    let (x, y) = (way[0] % nx, way[0] / nx);
+                    if x.min(y).min(nx - 1 - x).min(ny - 1 - y) < 3 {
+                        continue;
+                    }
+                    let offset = |c: usize| solver::OFFS.get(usize::from(patch.dir[c]));
+                    let next = |&c: &usize| {
+                        offset(c).map(|&(x, y)| (c as isize + y * nx as isize + x) as usize)
+                    };
+                    let end = std::iter::successors(Some(way[0]), next).last().unwrap();
+                    let (x, y) = ((end % nx) as f64, (end / nx) as f64);
+                    let p = grid.point(patch.id.face, i0 as f64 + x + 0.5, j0 as f64 + y + 0.5);
+                    let (t, w, _) = world.mesh.locate(p, None);
+                    let water = patch.height[end] < 0.0 || lake_level(hydro, t, w).is_some();
+                    let (x, y) = (end % nx, end / nx);
+                    if !water && x.min(y).min(nx - 1 - x).min(ny - 1 - y) < 1 {
+                        continue;
+                    }
+                    *(if water { &mut reached } else { &mut short }) += 1;
+                }
+            }
+        }
+        assert!(
+            reached > 200 && short * 10 < reached,
+            "{reached} reached, {short} short"
+        );
+    }
+
+    /// A trunk that flows to the sea is drawn as far as the coast and
+    /// not on into the sea.
+    #[test]
+    fn trunks_end_at_the_water() {
+        let world = small_world();
+        let hydro = world.hydro.as_ref().unwrap();
+        let coarse = Coarse::new(&world, &ReliefModel::default());
+        let mut sampler = Sampler::new(&world);
+        let trunks = &coarse.trunks;
+        let mut ends = Vec::new();
+        let (mut drawn, mut in_sea) = (0, 0);
+        for (i, piece) in trunks.pieces.iter().enumerate() {
+            let to = hydro.flow_to[piece.cell as usize] as usize;
+            if piece.down != trunks::NONE || world.elevation[to] >= 0.0 {
+                continue;
+            }
+            let (line, _) = trunks.polylines(i, 1e6);
+            let Some((&end, inland)) = line.split_last() else {
+                continue;
+            };
+            let wet = |p: Vec3, sampler: &mut Sampler| sampler.elevation(p) < 0.0;
+            let (fine, _) = trunks.polylines(i, 3000.0);
+            drawn += fine.len();
+            in_sea += fine.iter().filter(|&&p| wet(p, &mut sampler)).count();
+            let at_sea = inland.iter().filter(|&&p| wet(p, &mut sampler)).count();
+            assert!(
+                at_sea * 10 <= inland.len(),
+                "piece {i}: {at_sea} of {}",
+                inland.len()
+            );
+            let (east, north) = math::tangent_basis(end);
+            let beside = |k: u32| {
+                let angle = f64::from(k % 16) * math::PI / 8.0;
+                let way = math::add(
+                    math::scale(east, math::cos(angle)),
+                    math::scale(north, math::sin(angle)),
+                );
+                let reach = 0.05 * world.mesh.spacing * math::pow(0.5, f64::from(k / 16));
+                math::normalize(math::add(end, math::scale(way, reach)))
+            };
+            let coast = (0..128).any(|k| wet(beside(k), &mut sampler));
+            let shown = wet(crate::hydro::sea_in(&world, to), &mut sampler);
+            assert!(coast || !shown, "piece {i} ends inland");
+            ends.push(coast);
+        }
+        assert!(in_sea * 25 < drawn, "{in_sea} of {drawn} points");
+        let coasts = ends.iter().filter(|&&coast| coast).count();
+        assert!(
+            coasts > 10 && coasts * 20 >= ends.len() * 19,
+            "{coasts} of {}",
+            ends.len()
         );
     }
 
