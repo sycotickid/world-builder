@@ -229,17 +229,27 @@ desktop):
 
 | Level | Cells | Before | After | Scratch (after) | Result |
 |---|---|---|---|---|---|
-| 0 (4 km) | 384² | 1.11 s | 1.59 s | 17 MB | 1.3 MB |
-| 1 (1 km) | 512² | 3.30 s | 3.96 s | 30 MB | 2.4 MB |
-| 2 (250 m) | 512² | 3.21 s | 4.27 s | 30 MB | 2.4 MB |
+| 0 (4 km) | 384² | 1.11 s | 1.59 s | 19 MB | 1.3 MB |
+| 1 (1 km) | 512² | 3.30 s | 3.96 s | 34 MB | 2.4 MB |
+| 2 (250 m) | 512² | 3.21 s | 4.27 s | 34 MB | 2.4 MB |
 
 The coarse fields (`Coarse::new`: relief inputs, upstream area, sinks) take 14 ms per
 Standard world. The extra time is the relief constraint (two local-σ blurs per iteration)
 and the D∞ facet search. Memory went down: buffers are f32 except the integrated height,
 blur scratch is reused across iterations, and the D8 jitter is a u32 per cell —
-≈ 115 B/cell of peak scratch (`solver::scratch_bytes`) against ≈ 160 B/cell before (≈ 42 MB
-per 512² patch). The kept result is 9 B/cell (height, area, receiver direction), or 13 B/cell with ice upstream,
-where today's water has a drainage area of its own (SPEC §6.7 item 7).
+≈ 131 B/cell of peak scratch (`solver::scratch_bytes`) against ≈ 160 B/cell before (≈ 42 MB
+per 512² patch). The kept result is 9 B/cell (height 4, drainage area 4, receiver direction 1).
+With ice upstream, today's water has a drainage area of its own (SPEC §6.7 item 7), and each of the two areas
+takes 2 B/cell: a float with 6 bits of exponent and 10 of mantissa, which rounds by at most 0.05 %. So a
+patch is the same size with and without ice, and the largest web region (100 km, 192 MiB) fits everywhere.
+The finer levels read these areas, so the rounding reaches them. Measured around five meltwater rivers each on
+cobalt1 and frost301 (ocean 0.2) against areas kept in full: at 4 km the heights are identical and rivers
+differ by at most 0.04 %. Below that the solver is sensitive to any change of its inflow, so small valleys settle
+elsewhere: a third of the cells at 1 km and nearly all at 250 m move by more than 1 m (median 0.05 and 80 m). Random
+noise of the same size does the same, and noise of one part in a million already moves half of the cells at
+250 m by more than 1 m. Slopes, steps between patches and the size of large rivers stay as they were (rivers over
+1,000 m³/s within 0.3 % and 2.6 % for 99 % of their cells at 1 km, 0.04 % at 250 m), and the mean height
+shifts by 14 m, with noise by −19 to +1 m. Ground without ice upstream keeps its area in full and is not touched.
 
 Wall-clock for whole requests is unchanged in shape: 500 km at 1 km ≈ 7–9 s, 160 km at
 250 m ≈ 11–15 s on 24 threads (level 0 must finish before level 1 starts).

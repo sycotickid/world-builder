@@ -38,7 +38,7 @@ use crate::mvt::{LineFeature, Value};
 use crate::patchcache::{self, PatchStore};
 use crate::sync::{MutexExt, RwLockExt};
 
-/// Finest level served on map tiles (web stops at 1 km: ~30 MB of solver scratch per patch).
+/// Finest level served on map tiles (web stops at 1 km: ~34 MB of solver scratch per patch).
 pub const MAX_LEVEL: usize = if cfg!(target_arch = "wasm32") { 1 } else { 2 };
 /// Memory cap for cached patches across worlds.
 pub const CAP_BYTES: usize = if cfg!(target_arch = "wasm32") {
