@@ -820,7 +820,8 @@ pub fn solve_patch_interruptible(
         Default::default()
     };
     // A reach of the level above that is one of the trunks crossing the rim (same river:
-    // area within 2× of the trunk's, near its crossing) is carried by the trunk channel.
+    // area within 2× of the trunk's, near its crossing or its source just inside) is carried by
+    // the trunk channel.
     let near_r = match parent {
         None => 12.0,
         Some((pp, _)) => (3.0 * pp.res_km / prm.res_km).max(6.0),
@@ -835,7 +836,8 @@ pub fn solve_patch_interruptible(
             return false;
         };
         let (cx, cy) = ((c % nx) as f64, (c / nx) as f64);
-        chans.crossings.iter().any(|&(k, ta)| {
+        let mut known = chans.crossings.iter().chain(&chans.inflow);
+        known.any(|&(k, ta)| {
             let (kx, ky) = ((k % nx) as f64, (k / nx) as f64);
             (kx - cx).abs().max((ky - cy).abs()) <= near_r && area <= 2.0 * ta && area >= 0.5 * ta
         })
@@ -1827,19 +1829,10 @@ mod tests {
         let water = coarse.area_m2[source] * 1e-6;
         let mouth = coarse.area_m2[river[river.len() - 1]] * 1e-6;
         assert!(mouth < 1.1 * water, "{mouth} of {water} km²");
-        // Beside the rim a coarser level may place the source outside the patch.
-        let clear_of_rim = |grid: &CubeGrid, patch: &Patch| {
-            let at = grid
-                .coords(patch.id.face, world.mesh.points[source])
-                .unwrap();
-            let (x, y) = (at.0 - patch.i0 as f64, at.1 - patch.j0 as f64);
-            let (nx, ny) = (patch.nx as f64, patch.ny as f64);
-            x.min(y).min(nx - x).min(ny - y).abs() > 8.0
-        };
         for (prm, set) in cascade.levels.iter().zip(&cache.sets) {
             let grid = CubeGrid::new(world.radius_km(), prm.res_km);
             let mut entered = 0;
-            for patch in set.values().filter(|patch| clear_of_rim(&grid, patch)) {
+            for patch in set.values() {
                 let (nx, ny) = (patch.nx, patch.ny);
                 let cell_m = prm.res_km * 1000.0;
                 let (face, i0, j0) = (patch.id.face, patch.i0, patch.j0);
@@ -1856,6 +1849,97 @@ mod tests {
             }
             assert!(entered > 2, "{entered} patches at {} km", prm.res_km);
         }
+    }
+
+    /// A trunk enters a patch with the piece that crosses the rim, and not once more with the
+    /// piece before it that ends just outside.
+    #[test]
+    fn trunks_cross_the_rim_with_one_piece() {
+        let world = small_world();
+        let coarse = Coarse::new(&world, &ReliefModel::default());
+        let prm = two_small_levels(20.0).levels[1];
+        let grid = CubeGrid::new(world.radius_km(), prm.res_km);
+        let side = grid.patches_per_side(prm.patch);
+        let (mut rivers, mut twice) = (0, 0);
+        for k in 0..6 * side * side {
+            let id = PatchId {
+                face: (k / (side * side)) as u8,
+                pi: k / side % side,
+                pj: k % side,
+            };
+            let (i0, j0, nx, ny) = domain(&grid, &prm, id);
+            let cell_m = prm.res_km * 1000.0;
+            let trunks = coarse
+                .trunks
+                .rasterize(&grid, id.face, i0, j0, nx, ny, cell_m);
+            for (k, &(c, area)) in trunks.inflow.iter().enumerate() {
+                rivers += 1;
+                let again = trunks.inflow[..k].iter().any(|&(other, water)| {
+                    let apart = (c % nx)
+                        .abs_diff(other % nx)
+                        .max((c / nx).abs_diff(other / nx));
+                    apart <= 3 && (area / water - 1.0).abs() < 0.05
+                });
+                twice += usize::from(again);
+            }
+        }
+        assert!(rivers > 300 && twice * 50 < rivers, "{twice} of {rivers}");
+    }
+
+    /// The water of a lake enters a patch once where its river starts close to the rim.
+    #[test]
+    fn lakes_beside_the_rim_give_their_water_once() {
+        let world = small_world();
+        let coarse = Coarse::new(&world, &ReliefModel::default());
+        let pieces = coarse.trunks.pieces.iter().enumerate();
+        let sources: Vec<(Vec3, f64)> = pieces
+            .filter(|(_, piece)| piece.lake_in > 5e10)
+            .map(|(i, piece)| (coarse.trunks.axis(i, 0.0), piece.lake_in))
+            .collect();
+        let mut starts = 0;
+        for res_km in [16.0, 20.0] {
+            let mut cascade = two_small_levels(res_km);
+            cascade.levels.truncate(1);
+            let prm = cascade.levels[0];
+            let grid = CubeGrid::new(world.radius_km(), prm.res_km);
+            let side = grid.patches_per_side(prm.patch);
+            for k in 0..6 * side * side {
+                let id = PatchId {
+                    face: (k / (side * side)) as u8,
+                    pi: k / side % side,
+                    pj: k % side,
+                };
+                let (i0, j0, nx, ny) = domain(&grid, &prm, id);
+                let by_rim: Vec<(usize, f64)> = sources
+                    .iter()
+                    .filter_map(|&(p, water)| {
+                        let (x, y) = grid.coords(id.face, p)?;
+                        let (x, y) = (x - i0 as f64, y - j0 as f64);
+                        let rim = x.min(y).min(nx as f64 - x).min(ny as f64 - y);
+                        (1.0..3.0)
+                            .contains(&rim)
+                            .then(|| (y as usize * nx + x as usize, water))
+                    })
+                    .collect();
+                if by_rim.is_empty() {
+                    continue;
+                }
+                let middle = grid.point(
+                    id.face,
+                    f64::from(id.pi * prm.patch) + 1.0,
+                    f64::from(id.pj * prm.patch) + 1.0,
+                );
+                let mut cache = CascadeCache::default();
+                ensure_cascade(&world, &cascade, 0, &[middle], &mut cache);
+                let patch = &cache.sets[0][&id];
+                for (c, water) in by_rim {
+                    let share = f64::from(patch.areas.water(c)) * 1e6 / water;
+                    assert!(share < 1.6, "{id:?} at {res_km} km: {share} times");
+                    starts += 1;
+                }
+            }
+        }
+        assert!(starts > 5, "{starts}");
     }
 
     /// Meltwater enters a patch even where the ground upstream is too small to matter.

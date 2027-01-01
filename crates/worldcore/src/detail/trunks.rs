@@ -771,7 +771,8 @@ pub struct PatchChannels {
     /// Claimed cells (local index, sorted): reference profile height (m), next cell
     /// downstream (local index or `NONE`), runoff-weighted area (m²).
     pub cells: Vec<(usize, f32, u32, f64)>,
-    /// Area entering through the domain boundary (local index, m²).
+    /// Area entering through the domain boundary, or from the lake or ice where a trunk begins
+    /// (local index, m²).
     pub inflow: Vec<(usize, f64)>,
     /// Boundary crossings, in and out (local index, area m²).
     pub crossings: Vec<(usize, f64)>,
@@ -930,8 +931,9 @@ impl Trunks {
                         if k == 0 && p.lake_in > 0.0 {
                             out.inflow.push((ly as usize * nx + lx as usize, p.lake_in));
                         }
-                        if !prev_in && k > 0 && s > 0.0 {
-                            // Enters through the boundary: inject the upstream area.
+                        if !prev_in && k > 0 && s <= 1.0 {
+                            // Enters through the boundary: inject the upstream area (the
+                            // next piece does so for its own samples).
                             let c = ly as usize * nx + lx as usize;
                             out.inflow.push((c, a));
                             out.crossings.push((c, a));
