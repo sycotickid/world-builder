@@ -539,3 +539,88 @@ fn tidy_coasts(mesh: &SphereMesh, g: &crate::tectonics::Geology, elev: &mut [f32
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Level land at 1,000 and 2,500 m beside an ocean: the standard deviation (m) of the
+    /// finished heights around each, and the heights.
+    fn level_land(radius_earths: f64, gravity: f64) -> ([f64; 2], Vec<f32>) {
+        let mut config = WorldConfig {
+            seed: "level".into(),
+            ..Default::default()
+        };
+        config.planet.radius_earths = radius_earths;
+        config.planet.gravity_override = Some(gravity * 9.81);
+        let mesh = SphereMesh::build(20_000, Key::from_seed("level"), 0.4, 1);
+        let n = mesh.len();
+        let height = |c: usize| match mesh.points[c][2] {
+            z if z < -0.3 => -4000.0,
+            z if z < 0.3 => 1000.0,
+            _ => 2500.0,
+        };
+        let crust = |c: usize| {
+            let land = height(c) > 0.0;
+            let kind = if land {
+                crate::tectonics::CrustType::Continental
+            } else {
+                crate::tectonics::CrustType::Oceanic
+            };
+            kind as u8
+        };
+        let geology = crate::tectonics::Geology {
+            plate: vec![0; n],
+            crust: (0..n).map(crust).collect(),
+            crust_age: vec![500.0; n],
+            thickness: vec![35.0; n],
+            boundary: vec![0; n],
+            uplift: vec![0.0; n],
+            stress_dir: vec![[0.0; 3]; n],
+            relief_m: (0..n).map(|c| height(c) as f32).collect(),
+            ..Default::default()
+        };
+        let finished = synthesize(&config, &mesh, &geology);
+        let spread = [-0.15..0.15, 0.45..1.0].map(|band: std::ops::Range<f64>| {
+            let heights: Vec<f64> = (0..n)
+                .filter(|&c| band.contains(&mesh.points[c][2]))
+                .map(|c| f64::from(finished[c]))
+                .collect();
+            let mean = heights.iter().sum::<f64>() / heights.len() as f64;
+            let squares: f64 = heights.iter().map(|h| (h - mean).powi(2)).sum();
+            (squares / heights.len() as f64).sqrt()
+        });
+        (spread, finished)
+    }
+
+    #[test]
+    fn ground_is_as_rugged_at_any_gravity_and_planet_size() {
+        let (earth, heights) = level_land(1.0, 1.0);
+        for gravity in [0.3, 2.0] {
+            assert_eq!(level_land(1.0, gravity).1, heights, "{gravity} g");
+        }
+        for radius_earths in [0.5, 2.0] {
+            let (spread, _) = level_land(radius_earths, 1.0);
+            for (here, there) in spread.iter().zip(earth) {
+                let ratio = here / there;
+                assert!(
+                    (0.75..1.33).contains(&ratio),
+                    "{here:.0} m against {there:.0} m at {radius_earths} radii"
+                );
+            }
+        }
+    }
+
+    /// The ceiling is 6 km at 1 g and moves with the height of the thickest lasting plateau,
+    /// (limit − 35 km): 30 km of extra crust at 1 g, 71 km at 0.3 g and 17 km at 2 g.
+    #[test]
+    fn the_relief_ceiling_follows_the_highest_plateau() {
+        for (gravity, expected) in [(0.3, 14_190.0), (1.0, 6_000.0), (2.0, 3_440.0)] {
+            let ceiling = relief_ceiling(gravity);
+            assert!(
+                (ceiling / expected - 1.0).abs() < 0.01,
+                "{ceiling:.0} m at {gravity} g, expected {expected}"
+            );
+        }
+    }
+}

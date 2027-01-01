@@ -246,7 +246,7 @@ impl MantleField {
         Self { blobs, mean }
     }
 
-    /// Mean-zero mantle swell (m at Earth gravity) under a bare mantle at `p`, before
+    /// Mean-zero mantle swell (m) under a bare mantle at `p`, before
     /// the lithosphere filters it. Overlapping sources saturate at ±1 km, the largest
     /// residual depths measured on the ocean floor.
     pub fn swell(&self, p: Vec3) -> f64 {
@@ -262,7 +262,7 @@ impl MantleField {
     }
 }
 
-/// Largest mantle swell or sag under a bare mantle (m at Earth gravity).
+/// Largest mantle swell or sag under a bare mantle (m).
 const SWELL_MAX_M: f64 = 1000.0;
 
 /// Share of the mantle swell a column expresses at the surface. Thick, cold continental
@@ -284,14 +284,14 @@ fn hotspot_expression(crust: u8) -> f64 {
     if is_cont(crust) { 0.6 } else { 1.0 }
 }
 
-/// Height of a hotspot swell (m at Earth gravity) over a plume of present relative buoyancy
+/// Height of a hotspot swell (m) over a plume of present relative buoyancy
 /// flux `flux` (`Plume::envelope`): ≈ 1 km for Hawaii, scaling weakly with flux (Crough
 /// 1983; Sleep 1990), so the swell rises with a new plume and subsides as the plume wanes.
 fn hotspot_height(flux: f64) -> f64 {
     (900.0 * math::cbrt(flux)).min(1500.0)
 }
 
-/// Hotspot swells (m at Earth gravity) at `p`, for plumes given as (position, swell
+/// Hotspot swells (m) at `p`, for plumes given as (position, swell
 /// height).
 fn hotspot_swell(plumes: &[(Vec3, f64)], p: Vec3) -> f64 {
     const R2: f64 = 0.075 * 0.075;

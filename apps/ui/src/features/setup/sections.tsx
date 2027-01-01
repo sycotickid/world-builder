@@ -88,7 +88,7 @@ export function PlanetSection({ cfg, edit }: SectionProps) {
             step={0.01}
             value={p.gravityOverride}
             onChange={(v) => edit((c) => void (c.planet.gravityOverride = v))}
-            tip="Surface gravity. Affects isostasy (mountain height), atmospheric scale height and erosion."
+            tip="Surface gravity. Weak gravity lets crust grow thicker, so mountains stand higher. It also sets how fast air cools with height and how thick ice sheets get."
           />
         )}
         <Num

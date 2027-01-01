@@ -78,6 +78,8 @@ A, B and C on #43's code and D on R9's, `slate1–6`, 200–400 Myr. For compari
 ## 4. Option B as built
 - **Units:** crust is true km everywhere. Gravity appears in two places (`tectonics/units.rs`): `thickness_limit` for foundering, collapse and the thickest crust, and `same_pressure` for cover that turns to rock.
 - **Foundering** is set by pressure in nature (eclogite), which would put it at 173 km at 0.3 g and at normal thickness at 2 g. That rule was tried: no figure moves by as much as two standard errors, so it follows the same rule as the other limits.
+- **What the limits assume:** plates push equally hard on every planet. If the push grew with gravity, as it would if slabs of the same size drove it, the limits would not depend on gravity. If the strength of rock were fixed instead, the thickness above normal crust would go with 1/g (option C). The rule used lies between.
+- **Ocean crust** stays 7 km thick at every gravity. How much melt a mantle gives under another gravity is not modeled.
 - **Finished terrain:** hills, ridges, mesas and rift blocks no longer grow with 1/g; ridges already follow the simulated height. The soft ceiling of 6 km goes with the highest plateau (14 km at 0.3 g).
 - **Finished stages, region detail and exports** read heights only, or compare thickness with true km (calderas need 30 km), and needed no change.
 - **Known limit:** a history frame stores thickness in one byte (up to 255 km), which only planets below about 0.08 g exceed.
@@ -99,6 +101,13 @@ New seeds `walnut1–6`, history mesh, mean of 200, 300 and 400 Myr, ± one stan
 | | after | 24.3 ± 1.5 | 777 ± 66 | 7.1 ± 0.3 | 1.4 ± 0.4 | 5.0 | 2338 |
 | radius 2 | before | 22.5 ± 1.1 | 402 ± 28 | 3.5 ± 0.2 | 0 | 5.3 | 2800 |
 | | after | 24.4 ± 0.9 | 601 ± 75 | 4.0 ± 0.2 | 0 | 5.1 | 2351 |
+
+**Small planets vary by seed set.** Land above 5 km (%) after the change, ± one standard error; the other two sets come from an independent review:
+
+| | `walnut1–6` | second set | third set |
+|---|---|---|---|
+| radius 0.3 | 1.6 ± 0.9 | 3.0 ± 0.8 | 1.3 ± 0.3 |
+| radius 0.5 | 1.4 ± 0.4 | 3.6 ± 0.6 | 2.1 ± 0.3 |
 
 Continental crust below the median ocean floor reached 5.9 % at 0.3 g and 7.8 % at radius 0.3 in the worst world before, and at most 0.01 % after. Finished Draft worlds (two seeds) have their highest cell at 14.4 km at 0.3 g (20.8 before), 10.4 km at 0.5 g (12.5), 6.7 km at 1 g, 4.5 km at 2 g (3.3) and 10.5 km at radius 0.3 (14.9).
 

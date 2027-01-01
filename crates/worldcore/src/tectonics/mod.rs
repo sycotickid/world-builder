@@ -119,7 +119,7 @@ pub struct Geology {
     pub crust: Vec<u8>,
     /// Myr.
     pub crust_age: Vec<f32>,
-    /// Crust thickness (km), counted by load at the default gravity (`units`).
+    /// Crust thickness (km).
     pub thickness: Vec<f32>,
     /// `Boundary as u8`.
     pub boundary: Vec<u8>,

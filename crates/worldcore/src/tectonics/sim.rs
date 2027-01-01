@@ -4642,6 +4642,84 @@ mod tests {
         assert!((ratio - 2.0).abs() < 0.02, "{ratio} at mantle heat 2");
     }
 
+    /// A push `g · (limit² − 35²)` that no planet's plates can exceed puts the three limits of
+    /// 52, 65 and 80 km here at these thicknesses (km).
+    #[test]
+    fn crust_gets_thicker_on_weak_gravity_and_thinner_on_strong() {
+        for (g_rel, founder, collapse, thickest) in
+            [(0.3, 78.5, 106.0, 135.9), (2.0, 44.3, 52.2, 61.8)]
+        {
+            let limits = params_at_gravity(g_rel).thickness_limits();
+            for (name, limit, expected) in [
+                ("founder", limits.founder_km, founder),
+                ("collapse", limits.collapse_km, collapse),
+                ("thickest", limits.thickest_km, thickest),
+            ] {
+                assert!(
+                    (limit - expected).abs() < 0.2,
+                    "{name}: {limit} km at {g_rel} g, expected {expected}"
+                );
+            }
+        }
+    }
+
+    /// Mean loss (km) over 2 Myr of a resting belt `thick` km thick: what founders, and what
+    /// spreads.
+    fn belt_losses(mesh: &SphereMesh, g_rel: f64, thick: f32) -> (f64, f64) {
+        let params = params_at_gravity(g_rel);
+        let mut st = two_plate_ocean(mesh, 0.0, 0.0);
+        st.crust.fill(CrustType::Orogen as u8);
+        st.thick.fill(thick);
+        let volume = |st: &SimState| st.cont_volume(mesh) / (4.0 * math::PI);
+        let before = volume(&st);
+        interact_for(mesh, &mut st, &params, 2.0, |_| {});
+        let foundered = st.ledger.flux[super::super::ledger::FOUNDERING] / (4.0 * math::PI);
+        (foundered, before - volume(&st) - foundered)
+    }
+
+    #[test]
+    fn a_thick_belt_founders_and_collapses_toward_the_limits_of_its_gravity() {
+        let mesh = SphereMesh::build(2_000, Key::from_seed("belt"), 0.5, 1);
+        for (g_rel, founder, collapse) in [(0.3, 78.5, 106.0), (2.0, 44.3, 52.2)] {
+            let (below, _) = belt_losses(&mesh, g_rel, founder - 1.0);
+            let (above, _) = belt_losses(&mesh, g_rel, founder + 1.0);
+            assert_eq!(below, 0.0, "crust under the limit founders at {g_rel} g");
+            assert!(above > 0.0, "crust over the limit stays at {g_rel} g");
+
+            let spread = |thick: f32| belt_losses(&mesh, g_rel, thick).1;
+            let slow = spread(collapse - 2.0) - spread(collapse - 4.0);
+            let fast = spread(collapse + 4.0) - spread(collapse + 2.0);
+            assert!(
+                fast > 3.0 * slow.abs(),
+                "2 km more crust spreads {fast:.3} km above the limit and {slow:.3} km below it at {g_rel} g"
+            );
+        }
+    }
+
+    /// Uplift is a speed of the ground, so the same thickening lifts as fast at any gravity.
+    #[test]
+    fn the_same_thickening_lifts_as_fast_at_any_gravity() {
+        let mesh = SphereMesh::build(2_000, Key::from_seed("arc"), 0.5, 1);
+        let fastest_uplift = |g_rel: f64| {
+            let params = params_at_gravity(g_rel);
+            let mut st = ocean_ocean_subduction(&mesh, 6.0);
+            let before = st.thick.clone();
+            interact_for(&mesh, &mut st, &params, params.dt, |_| {});
+            let thickened = (0..mesh.len())
+                .map(|c| st.thick[c] - before[c])
+                .fold(0.0, f32::max);
+            let uplift = st.uplift.iter().copied().fold(0.0, f32::max);
+            (f64::from(uplift), f64::from(thickened) / params.dt)
+        };
+        for g_rel in [0.3, 1.0, 2.0] {
+            let (uplift, thickening) = fastest_uplift(g_rel);
+            assert!(thickening > 0.0, "nothing thickens at {g_rel} g");
+            // One 2 Myr step takes up 0.4 of a rate of 150 m per km of new crust.
+            let ratio = uplift / (0.4 * 150.0 * thickening);
+            assert!((ratio - 1.0).abs() < 0.01, "{ratio} at {g_rel} g");
+        }
+    }
+
     /// A plume's intrusions under a continent and its root under the ocean, on plates that
     /// hold still.
     #[test]
