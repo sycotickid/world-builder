@@ -910,26 +910,8 @@ pub fn solve_patch_interruptible(
         chan_next = vec![solver::NO_NEXT; n];
         chan_area = vec![0.0f32; n];
         let claimable = |k: u8| k != solver::BASE;
-        let mut height = vec![f32::NAN; n];
-        for &(c, h, _, _) in &chans.cells {
-            if claimable(kind[c]) {
-                height[c] = h;
-            }
-        }
         for &(c, h, next, area) in &chans.cells {
             if !claimable(kind[c]) {
-                continue;
-            }
-            let ok = next == trunks::NONE
-                || match kind[next as usize] {
-                    solver::BASE => s.base_h[next as usize] < h,
-                    _ => {
-                        let hn = height[next as usize];
-                        hn.is_nan() || hn < h
-                    }
-                };
-            if !ok {
-                // Not lower than its successor (rare, at confluences): leave it free.
                 continue;
             }
             kind[c] = solver::CHAN;
@@ -1788,6 +1770,32 @@ mod tests {
         for set in &cache.sets {
             let one = |patch: &Arc<Patch>| matches!(patch.areas, Areas::Same(_));
             assert!(set.values().all(one));
+        }
+    }
+
+    /// The water of every cell reaches an end: no channel runs in a loop.
+    #[test]
+    fn all_water_reaches_an_end() {
+        let world = small_world();
+        let cells = trunk_cells(&Coarse::new(&world, &ReliefModel::default()));
+        let points: Vec<Vec3> = cells.iter().map(|&c| world.mesh.points[c]).collect();
+        let mut cache = CascadeCache::default();
+        ensure_cascade(&world, &two_small_levels(40.0), 1, &points, &mut cache);
+        for patch in cache.sets.iter().flat_map(|set| set.values()) {
+            let next = |&c: &usize| {
+                let offset = solver::OFFS.get(usize::from(patch.dir[c]));
+                offset.map(|&(x, y)| (c as isize + y * patch.nx as isize + x) as usize)
+            };
+            let cells = patch.dir.len();
+            let mut ends = vec![false; cells];
+            for start in 0..cells {
+                let course: Vec<usize> = std::iter::successors(Some(start), next)
+                    .take_while(|&c| !ends[c])
+                    .take(cells + 1)
+                    .collect();
+                assert!(course.len() <= cells, "{:?} loops at {start}", patch.id);
+                course.into_iter().for_each(|c| ends[c] = true);
+            }
         }
     }
 

@@ -789,9 +789,10 @@ struct Claim {
 }
 
 impl Claim {
+    /// Where a river passes a cell twice, the later pass wins, so its path leads on.
     fn beats(&self, o: &Claim) -> bool {
         (self.has_next, self.area, std::cmp::Reverse(self.piece))
-            > (o.has_next, o.area, std::cmp::Reverse(o.piece))
+            >= (o.has_next, o.area, std::cmp::Reverse(o.piece))
     }
 }
 
@@ -988,6 +989,7 @@ impl Trunks {
                 cl.has_next = true;
             }
         }
+        open_loops(&claim_of, &mut claims, nx);
         for c in 0..n {
             let slot = claim_of[c];
             if slot != NONE {
@@ -999,6 +1001,100 @@ impl Trunks {
         }
         out
     }
+}
+
+/// Gives every path of claimed cells an end. Where rivers cross, each cell follows the larger
+/// river, and the paths can close into a loop. It opens at its lowest cell that touches a path
+/// leading away.
+fn open_loops(claim_of: &[u32], claims: &mut [Claim], nx: usize) {
+    const ENDS: u32 = NONE - 1;
+    let mut cell_of = vec![0usize; claims.len()];
+    for (cell, &slot) in claim_of.iter().enumerate() {
+        if slot != NONE {
+            cell_of[slot as usize] = cell;
+        }
+    }
+    let successor = |claim: &Claim| (claim.next != NONE).then(|| claim_of[claim.next as usize]);
+    // The walk that first reached each claim, or ENDS once its path is known to end.
+    let mut walk = vec![NONE; claims.len()];
+    for start in 0..claims.len() {
+        let mut path = Vec::new();
+        let mut at = start;
+        loop {
+            if walk[at] == ENDS {
+                break;
+            }
+            if walk[at] == start as u32 {
+                let first = path
+                    .iter()
+                    .position(|&slot| slot == at)
+                    .expect("on the path");
+                let (slot, way_out) = loop_exit(&path[first..], claim_of, claims, &cell_of, nx);
+                claims[slot].next = way_out;
+                claims[slot].has_next = way_out != NONE;
+                break;
+            }
+            walk[at] = start as u32;
+            path.push(at);
+            match successor(&claims[at]) {
+                Some(next) => at = next as usize,
+                None => break,
+            }
+        }
+        for slot in path {
+            walk[slot] = ENDS;
+        }
+    }
+}
+
+/// The lowest claim of a loop with a claimed neighbor whose path does not return to the loop,
+/// and the lowest such neighbor cell ([`NONE`] when the whole loop has none).
+fn loop_exit(
+    looped: &[usize],
+    claim_of: &[u32],
+    claims: &[Claim],
+    cell_of: &[usize],
+    nx: usize,
+) -> (usize, u32) {
+    let by_height = |a: usize, b: usize| {
+        let (ha, hb) = (claims[a].h, claims[b].h);
+        ha.total_cmp(&hb).then(cell_of[a].cmp(&cell_of[b]))
+    };
+    let leads_away = |mut slot: usize| {
+        for _ in 0..claims.len() {
+            if looped.contains(&slot) {
+                return false;
+            }
+            let next = claims[slot].next;
+            if next == NONE {
+                return true;
+            }
+            slot = claim_of[next as usize] as usize;
+        }
+        false
+    };
+    let mut low_first = looped.to_vec();
+    low_first.sort_by(|&a, &b| by_height(a, b));
+    for &slot in &low_first {
+        let way_out = neighbors(cell_of[slot], nx, claim_of.len())
+            .filter(|&cell| claim_of[cell] != NONE)
+            .map(|cell| claim_of[cell] as usize)
+            .filter(|&other| leads_away(other))
+            .min_by(|&a, &b| by_height(a, b));
+        if let Some(other) = way_out {
+            return (slot, cell_of[other] as u32);
+        }
+    }
+    (low_first[0], NONE)
+}
+
+fn neighbors(cell: usize, nx: usize, n: usize) -> impl Iterator<Item = usize> {
+    let (x, y) = ((cell % nx) as isize, (cell / nx) as isize);
+    super::solver::OFFS.iter().filter_map(move |&(ox, oy)| {
+        let (xn, yn) = (x + ox, y + oy);
+        let inside = xn >= 0 && yn >= 0 && xn < nx as isize && yn < (n / nx) as isize;
+        inside.then(|| yn as usize * nx + xn as usize)
+    })
 }
 
 #[cfg(test)]
@@ -1013,6 +1109,38 @@ mod tests {
             let w = omega_for_sinuosity(s);
             assert!((1.0 / bessel_j(0, w) - s).abs() < 1e-6, "{s}");
         }
+    }
+
+    /// Cells 0–3 run in a loop beside cell 4, where a path leads away.
+    #[test]
+    fn loops_open_at_their_lowest_way_out() {
+        let claim = |next: u32, h: f32| Claim {
+            has_next: next != NONE,
+            area: 1.0,
+            piece: 0,
+            next,
+            h,
+        };
+        let claim_of = [0, 1, 4, 3, 2, 5];
+        let looped = [
+            claim(1, 9.0),
+            claim(4, 8.0),
+            claim(3, 7.0),
+            claim(0, 6.0),
+            claim(5, 5.0),
+            claim(NONE, 4.0),
+        ];
+        let mut claims = looped;
+        open_loops(&claim_of, &mut claims, 3);
+        let next: Vec<u32> = claims.iter().map(|claim| claim.next).collect();
+        assert_eq!(next, [1, 4, 5, 0, 5, NONE]);
+
+        let mut closed = looped;
+        closed[4] = claim(1, 5.0);
+        closed[5] = claim(2, 4.0);
+        open_loops(&claim_of, &mut closed, 3);
+        assert_eq!(closed.iter().filter(|claim| !claim.has_next).count(), 1);
+        assert!(!closed[3].has_next, "the lowest cell of the loop ends it");
     }
 
     /// The closed-form curve has the sinuosity `1/J₀(ω)`: its length over one wavelength is
