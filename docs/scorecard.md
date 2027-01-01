@@ -485,11 +485,12 @@ terraforge / alpha / kepler / beta, Standard, default config.
   3.9 %; peaks 7.58 / 8.58 / 7.74 / 7.31 km. Mean coast over 8 seeds 271 → 229 m. The `[final]`
   line was not run.
 
-## Mountain relief against Earth (engine tag 0.16.26-tex2)
+## Mountain relief against Earth (engine 0.16.28-tex3)
 
 Relief here is the standard deviation (m) of cell heights around a smoothed surface (0.5 self + 0.5
 neighbors, 8 passes at Standard, 2 at Draft), by the height of that surface. Ice sheets are left out on
-Earth and on our worlds.
+Earth and on our worlds. Unless stated otherwise, the figures were measured on 0.16.26-tex2, before the merge with
+0.16.27 (true km) and 0.16.28 (no lakes on ice); what those change is at the end.
 
 **Earth's side.** The scorecard's 0.5° ETOPO1 grid smooths twice on the way to a cell: when it was reduced
 and when it is read between grid points. A finer grid (AWS open terrain tiles, zoom 5, 4.9 km at the
@@ -555,8 +556,43 @@ is interpolated across cells, and its extra strength on high ground is 350 m, as
   the same terrain); the calmer terrain offsets it.
 - Steps over 300 m are about seven times as common as on Earth, in 0.16.26 as well: 240–260 per 100,000 against about 35 at Earth's nine
   highest places.
-- The highest point of all, 15.7 km in poppy2, is a fault of the eroded surface: a river cell with no catchment climbs at the steepest
-  slope allowed, and the height cap of the solver leaves rivers out. 0.16.26 has such walls too (up to 7.2 km high on these seeds). With the
-  cap applied to rivers as well, the place reaches 8.7 km. Without that place, the mean at 1 km pixels falls from 7,315 to 7,040 m. These
-  walls do not explain the two misses.
+- The highest point of all, 15.7 km in poppy2, was a wall one pixel wide: a river head with no catchment climbed at the steepest
+  slope allowed. 0.16.26 has such walls too (up to 7.2 km high on these seeds). 0.16.28 fixes the river heads, and the place now
+  reaches 8.8 km (below). The walls do not explain the two misses: without that place, the mean at 1 km pixels falls from 7,315
+  to 7,040 m.
 - The solve of one place takes as long as before; slightly more land needs one.
+
+**With 0.16.28**, the highest place of three of these worlds, 0.16.26-tex2 → 0.16.28-tex3 (0.25 km pixels at 160 km, 1 km at 500 km):
+
+| | Highest point (m) | Largest step between pixels (m) | Steps over 150 / 300 / 500 m (per 100,000) |
+|---|---|---|---|
+| poppy1, all ice, 160 km | 8,439 → 8,473 | 873 → 906 | 3,945 / 129 / 9 → 3,681 / 106 / 8 |
+| poppy1, 500 km | 8,769 → 8,724 | 3,857 → 1,980 | |
+| poppy2, nearly all ice, 160 km | 8,384 → 8,981 | 776 → 971 | 1,185 / 115 / 19 → 1,201 / 102 / 20 |
+| poppy2, 500 km | 15,692 → 8,781 | 11,517 → 2,138 | |
+| poppy3, no ice, 160 km | 6,637 → 6,906 | 1,666 → 1,544 | 2,300 / 238 / 39 → 2,190 / 321 / 95 |
+| poppy3, 500 km | 6,861 → 6,782 | 2,452 → 1,952 | |
+
+None of the three worlds has a lake on ice, and a high-detail region of 99 km at each place needs 128 to 169 MiB, within the 192 MiB
+of the web. The terrain before erosion is the same at the ice-free place; the rest differs because 0.16.28 routes river heads
+differently. Steps over 500 m more than double there (39 → 95); one place does not show whether that is general.
+
+**Other gravities and sizes**, 0.16.27's true km alone → with this change. juniper1–2, Standard, 400 Myr, six places per row,
+squares of 160 km, 0.25 km pixels, mean change ± standard error. Measured before the merge with 0.16.28:
+
+| | Highest cell (m) | Highest point, mean (m) | Steps over 150 m (per 100,000) | Steps over 300 m | Relief between cells above 4 km (m) |
+|---|---|---|---|---|---|
+| 0.3 g | 13,440 → 11,700 | 14,790 → 14,890 (+102 ± 670) | 12,470 → 12,710 (+234 ± 870) | 2,300 → 2,605 (+305 ± 340) | 1,260 → 920 |
+| 0.5 g | 10,080 → 8,397 | 9,990 → 9,709 (−282 ± 390) | 5,168 → 4,192 (−977 ± 550) | 609 → 429 (−180 ± 110) | 1,042 → 650 |
+| 2 g | 5,081 → 4,096 | 4,614 → 4,612 (−2 ± 230) | 1,021 → 549 (−471 ± 410) | 98 → 42 (−56 ± 37) | no such land |
+| Radius 0.5 | 7,682 → 6,248 | 7,323 → 6,458 (−864 ± 300) | 3,444 → 1,741 (−1,700 ± 770) | 590 → 183 (−408 ± 220) | 776 → 349 |
+| Radius 2 | 5,556 → 5,143 | 4,509 → 4,741 (+232 ± 230) | 929 → 678 (−251 ± 340) | 68 → 43 (−25 ± 37) | no such land |
+
+- **Only two seeds**, so the errors describe the scatter between places and not between worlds.
+- **At radius 0.5 the highest points get lower**, by 864 ± 300 m, which was not a goal.
+- **At 0.3 g the ground stays very steep**, with or without this change: steps over 300 m are about ten times as common as on default worlds
+  (240–260).
+- Land above 1, 2, 3 and 5 km moves by at most 0.43 points.
+- *Known limit:* the mountain texture starts at the same heights on every planet (700 m, in full above 3,200 m). The heights from
+  which ground counts as high for the relief inside cells and for detail erosion go with the height of the highest plateau.
+  The two agree only at 1 g.

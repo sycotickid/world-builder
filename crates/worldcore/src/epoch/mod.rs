@@ -816,6 +816,7 @@ fn mark_pluvial_features(
             for c in 0..n {
                 if elev[c] >= 0.0
                     && h.order[c] == 0
+                    && !h.is_under_ice(c)
                     && was_wet(c)
                     && h.discharge[c] * 4.0 >= threshold
                 {

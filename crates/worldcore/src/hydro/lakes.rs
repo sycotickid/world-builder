@@ -8,11 +8,14 @@
 //! each of its lows holds its own lake, spilling into the next low only when full (`lows`).
 //! A planet without an ocean is one closed depression with no spill point, whose lows hold
 //! lakes only where water reaches them.
+//!
+//! Ice fills the lows of its bed (`ice`), so lakes are found on the bed with the ice in it.
 
 use std::collections::VecDeque;
 
 use super::flood;
 use super::flow;
+use super::ice;
 use super::lows::{self, ClosedBasin};
 use super::water::{Water, mm_to_m3s};
 use super::{Lake, MIN_LAKE_DEPTH, NO_FLOW};
@@ -21,6 +24,7 @@ use crate::world::World;
 
 const EPS: f64 = 1e-4;
 
+#[derive(Clone)]
 pub(super) struct Routed {
     pub flow_to: Vec<u32>,
     pub lake: Vec<u32>,
@@ -39,6 +43,7 @@ pub(super) struct Routed {
 }
 
 /// The depression holding a lake.
+#[derive(Clone)]
 pub(super) struct Site {
     pub members: Vec<u32>,
     /// Deepest bed cell.
@@ -86,11 +91,29 @@ pub(super) fn route_in_channels(
     let n = mesh.len();
     let ocean = |c: usize| h[c] < 0.0;
     let area_km2: Vec<f64> = (0..n).map(|c| world.cell_area_km2(c)).collect();
-    // The epsilon flood (routing) and the plain fill (spill levels) are independent.
-    let (fe, w) = rayon::join(
-        || flood::priority_flood(mesh, h, EPS),
-        || flood::priority_flood(mesh, h, 0.0).filled,
-    );
+    let oceanless = !(0..n).any(ocean);
+    let iced = water.ice.iter().any(Option::is_some);
+    let (bed, fe, w);
+    let h = if iced {
+        // Filling some cells up to their spill level leaves every other spill level as it is.
+        w = flood::priority_flood(mesh, h, 0.0).filled;
+        bed = (0..n)
+            .map(|c| match water.ice[c] {
+                None => h[c],
+                Some(_) if oceanless => ice::surface(h, water, c),
+                Some(_) => w[c],
+            })
+            .collect::<Vec<f64>>();
+        fe = flood::priority_flood(mesh, &bed, EPS);
+        &bed[..]
+    } else {
+        // The epsilon flood (routing) and the plain fill (spill levels) are independent.
+        (fe, w) = rayon::join(
+            || flood::priority_flood(mesh, h, EPS),
+            || flood::priority_flood(mesh, h, 0.0).filled,
+        );
+        h
+    };
     let mut marks = Marks::new(n);
     let mut pos = vec![u32::MAX; n];
     for (i, &c) in fe.order.iter().enumerate() {
@@ -99,7 +122,6 @@ pub(super) fn route_in_channels(
 
     // Label depressions (adjacent flooded cells always share the spill level).
     let summit = h.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let oceanless = !(0..n).any(ocean);
     let flooded: Vec<bool> = (0..n)
         .map(|c| oceanless || (!ocean(c) && w[c] > h[c]))
         .collect();
@@ -178,7 +200,7 @@ pub(super) fn route_in_channels(
             if ocean(c) {
                 0.0
             } else {
-                mm_to_m3s(f64::from(water.runoff_mm[c]), area_km2[c])
+                mm_to_m3s(f64::from(water.runoff_mm[c]), area_km2[c]) + water.melt_m3s[c]
             }
         })
         .collect();

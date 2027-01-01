@@ -312,7 +312,10 @@ pub fn validate_hydro(world: &World) -> Result<(), String> {
     if up.len() != n {
         return Err("flow graph has a cycle".into());
     }
+    // Water under the ice runs up and down with its pressure, so only what goes in and what
+    // comes out are compared.
     let surface = |c: usize| match hy.lake[c] {
+        0 if hy.is_under_ice(c) => f32::INFINITY,
         0 => world.elevation[c],
         _ => hy.lake_level[c],
     };
@@ -325,7 +328,7 @@ pub fn validate_hydro(world: &World) -> Result<(), String> {
         }
         let r = r as usize;
         let climb = surface(r) - lowest[c];
-        if climb > MAX_CLIMB {
+        if climb > MAX_CLIMB && !hy.is_under_ice(r) {
             return Err(format!("water climbs {climb} m from {c} to {r}"));
         }
         lowest[r] = lowest[r].min(lowest[c]);
@@ -388,7 +391,10 @@ pub fn validate_hydro(world: &World) -> Result<(), String> {
             let j = j as usize;
             if hy.lake[j] != lk.id
                 && lk.outlet as usize != j
-                && !(world.elevation[j] >= lk.level - 1e-3 || hy.lake[j] != 0 || lk.endorheic)
+                && !(world.elevation[j] >= lk.level - 1e-3
+                    || hy.lake[j] != 0
+                    || hy.is_under_ice(j)
+                    || lk.endorheic)
             {
                 return Err(format!("lake {} leaks to {j}", lk.id));
             }

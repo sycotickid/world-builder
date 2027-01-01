@@ -258,16 +258,41 @@ fn planform_stats(t: &Trunks) {
     );
 }
 
+/// Cells of a patch, each after all that drain into it.
+fn upstream_first(p: &worldcore::detail::Patch) -> Vec<usize> {
+    let next = |c: usize| {
+        let (ox, oy) = *solver::OFFS.get(usize::from(p.dir[c]))?;
+        let (x, y) = ((c % p.nx) as isize + ox, (c / p.nx) as isize + oy);
+        let inside = x >= 0 && y >= 0 && (x as usize) < p.nx && (y as usize) < p.ny;
+        inside.then_some(y as usize * p.nx + x as usize)
+    };
+    let cells = p.nx * p.ny;
+    let mut waiting = vec![0u8; cells];
+    (0..cells).filter_map(next).for_each(|r| waiting[r] += 1);
+    let mut order: Vec<usize> = (0..cells).filter(|&c| waiting[c] == 0).collect();
+    let mut k = 0;
+    while let Some(&c) = order.get(k) {
+        k += 1;
+        if let Some(r) = next(c) {
+            waiting[r] -= 1;
+            if waiting[r] == 0 {
+                order.push(r);
+            }
+        }
+    }
+    order
+}
+
 /// Hack's law `L ∝ A^h` on solved patches (core cells): longest upstream flow length vs
 /// drainage area, binned medians, least squares in log–log.
 fn hack(set: &PatchSet, tag: &str) {
     let mut pts: Vec<(f64, f64)> = Vec::new();
     for p in set.values() {
         let n = p.nx * p.ny;
-        let mut order: Vec<usize> = (0..n).collect();
-        order.sort_by(|&a, &b| p.area_km2[a].total_cmp(&p.area_km2[b]).then(a.cmp(&b)));
+        let area_km2: Vec<f32> = (0..n).map(|c| p.areas.water(c)).collect();
+        let order = upstream_first(p);
         let mut len = vec![0.0f64; n];
-        let cell = (f64::from(p.area_km2.iter().copied().fold(f32::INFINITY, f32::min)))
+        let cell = (f64::from(area_km2.iter().copied().fold(f32::INFINITY, f32::min)))
             .max(1e-6)
             .sqrt();
         for &c in &order {
@@ -292,7 +317,7 @@ fn hack(set: &PatchSet, tag: &str) {
         for y in m..p.ny - m {
             for x in m..p.nx - m {
                 let c = y * p.nx + x;
-                let a = f64::from(p.area_km2[c]);
+                let a = f64::from(area_km2[c]);
                 // No injected inflow (its length is outside the patch).
                 if a >= 20.0 * cell * cell && a < 5e3 && len[c] > 0.0 {
                     pts.push((math::log10(a), math::log10(len[c])));

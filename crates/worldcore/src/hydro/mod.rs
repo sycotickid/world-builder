@@ -16,6 +16,7 @@
 //!    Outlet incision (`breach`): open lakes cut their outlet down to an equilibrium depth
 //!    that only structure (glacial scour, rift grabens, subsidence) keeps large, and noise
 //!    pits are breached; then the surface is routed again.
+//!    Snow on ice sheets and never-thawing ground leaves at the ice margin (`ice`).
 //! 4. Flow routing, discharge, Strahler order and basins (`flow`).
 //!
 //! [`river_polylines`] vectorises the river network for rendering and export.
@@ -24,6 +25,7 @@ mod breach;
 mod erosion;
 mod flood;
 mod flow;
+mod ice;
 mod lakes;
 mod lows;
 mod rivers;
@@ -68,8 +70,33 @@ pub struct Hydrology {
     /// Drainage basin id: the mouth cell (last land cell before the sea) or the endorheic
     /// sink cell. Ocean cells carry their own id.
     pub basin: Vec<u32>,
-    /// Mean annual runoff (mm/yr) from the water balance (land cells).
+    /// Water each land cell gives to the rivers (mm/yr): the runoff of its water balance and
+    /// the meltwater of ice that ends there.
     pub runoff_mm: Vec<f32>,
+    /// The part of `runoff_mm` that is meltwater from an ice margin (mm/yr).
+    pub melt_mm: Vec<f32>,
+    /// Runoff (mm/yr) of each cell's own rain and snow as if no ice covered it. It shapes the
+    /// detailed ground, whose valleys rivers cut before the ice came.
+    pub ground_runoff_mm: Vec<f32>,
+    /// Cells under an ice sheet or lasting snow, where water runs beneath the ice.
+    pub under_ice: Vec<bool>,
+}
+
+impl Hydrology {
+    /// Runoff (mm/yr) of the cell's own rain and snow.
+    pub fn local_runoff_mm(&self, c: usize) -> f32 {
+        self.runoff_mm[c] - self.melt_mm.get(c).copied().unwrap_or(0.0)
+    }
+
+    /// Runoff (mm/yr) of the cell as if no ice covered it.
+    pub fn ground_runoff_mm(&self, c: usize) -> f32 {
+        let ground = self.ground_runoff_mm.get(c).copied();
+        ground.unwrap_or_else(|| self.local_runoff_mm(c))
+    }
+
+    pub fn is_under_ice(&self, c: usize) -> bool {
+        self.under_ice.get(c).copied().unwrap_or(false)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -147,7 +174,9 @@ fn run(world: &mut World, ctx: &Ctx, erode: bool) -> StageResult<()> {
     // Snap to the stored f32 surface so routing sees exactly what consumers see.
     let mut h: Vec<f64> = world.elevation.iter().map(|&e| f64::from(e)).collect();
 
-    let water = water::balance(world, &h, &ref_elev);
+    let mut water = water::balance(world, &h, &ref_elev);
+    // Rivers cut the beds of today's ice sheets before the ice came.
+    let ice = std::mem::replace(&mut water.ice, vec![None; n]);
     ctx.report("hydrology", 0.85);
     let mut routed = lakes::route_with(world, &h, &water, &nd, ctx)?;
     // Outlet incision is erosion too: none when erosion is switched off.
@@ -163,6 +192,11 @@ fn run(world: &mut World, ctx: &Ctx, erode: bool) -> StageResult<()> {
         }
         routed = lakes::route_with(world, &h, &water, &nd, ctx)?;
     }
+    if ice.iter().any(Option::is_some) {
+        water.ice = ice;
+        ice::drain(world, &h, &nd, &mut water);
+        routed = lakes::route_with(world, &h, &water, &nd, ctx)?;
+    }
     world.elevation = h.iter().map(|&e| e as f32).collect();
     world.elevation_changed();
     ctx.check()?;
@@ -170,6 +204,14 @@ fn run(world: &mut World, ctx: &Ctx, erode: bool) -> StageResult<()> {
     world.hydro = Some(finish(world, &h, water, routed, sediment));
     ctx.report("hydrology", 1.0);
     Ok(())
+}
+
+/// Water balance of a sculpted surface `h` whose climate is that of `world.elevation`, with
+/// the snow on ice moved to the ice margin.
+fn water_on_ground(world: &World, h: &[f64], nd: &[f64]) -> water::Water {
+    let mut water = water::balance(world, h, &world.elevation);
+    ice::drain(world, h, nd, &mut water);
+    water
 }
 
 /// Lakes and rivers of the sculpted `surface` (m), whose deposits are too young for lake
@@ -184,7 +226,7 @@ pub(crate) fn reroute(
 ) -> StageResult<Hydrology> {
     let nd = flow::neighbor_dists(&world.mesh, world.radius_km() * 1000.0);
     let h: Vec<f64> = surface.iter().map(|&e| f64::from(e)).collect();
-    let water = water::balance(world, &h, &world.elevation);
+    let water = water_on_ground(world, &h, &nd);
     let channels = Some(&previous.flow_to[..]);
     let routed = lakes::route_in_channels(world, &h, &water, &nd, channels, ctx)?;
     Ok(finish(world, &h, water, routed, previous.sediment))
@@ -199,7 +241,7 @@ pub(crate) fn reroute_over_sills(
 ) -> StageResult<Hydrology> {
     let nd = flow::neighbor_dists(&world.mesh, world.radius_km() * 1000.0);
     let mut h: Vec<f64> = surface.iter().map(|&e| f64::from(e)).collect();
-    let water = water::balance(world, &h, &world.elevation);
+    let water = water_on_ground(world, &h, &nd);
     let channels = Some(&previous.flow_to[..]);
     let routed = route_wearing_sills(world, &mut h, &water, &nd, channels, ctx)?;
     for (stored, &worn) in surface.iter_mut().zip(&h) {
@@ -276,10 +318,14 @@ fn finish(
     let threshold = world.config.hydrology.river_threshold_m3s as f32;
     let mut order = flow::strahler(&up, &routed.flow_to, &discharge, threshold, &is_ocean);
     for (c, o) in order.iter_mut().enumerate() {
-        if routed.lake[c] != 0 {
+        if routed.lake[c] != 0 || water.ice[c].is_some() {
             *o = 0;
         }
     }
+    let melt_mm: Vec<f32> = (0..h.len())
+        .map(|c| (water.melt_m3s[c] / water::mm_to_m3s(1.0, world.cell_area_km2(c))) as f32)
+        .collect();
+    let runoff_mm = water.runoff_mm.iter().zip(&melt_mm).map(|(a, b)| a + b);
     let basin = flow::basins(&up, &routed.flow_to, &is_ocean);
     Hydrology {
         flow_to: routed.flow_to,
@@ -290,6 +336,9 @@ fn finish(
         lakes: routed.lakes,
         sediment,
         basin,
-        runoff_mm: water.runoff_mm,
+        runoff_mm: runoff_mm.collect(),
+        melt_mm,
+        ground_runoff_mm: water.ground_runoff_mm,
+        under_ice: water.ice.iter().map(Option::is_some).collect(),
     }
 }

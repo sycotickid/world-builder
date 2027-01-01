@@ -397,11 +397,12 @@ fn lay_down(s: &mut Sculpt<'_>, t: &mut Trace, order: &[u32], mut qs: Vec<f64>, 
     }
 }
 
-/// Sediment supply (m³/yr) of each cell.
+/// Sediment supply (m³/yr) of each cell. Hillslopes wear with the runoff the ground has
+/// without ice, and four times as fast under an ice sheet.
 pub(super) fn supply(s: &Sculpt<'_>, t: &Trace) -> Vec<f64> {
     let n = s.n();
     let ep: Option<&RecentEpoch> = s.w.epoch.as_ref();
-    let runoff = |c: usize| s.hy.as_ref().map_or(300.0, |h| h.runoff_mm[c]);
+    let runoff = |c: usize| s.hy.as_ref().map_or(300.0, |h| h.ground_runoff_mm(c));
     let mut qs = vec![0.0f64; n];
     for c in 0..n {
         if s.e[c] < 0.0 || s.lake(c) != 0 {

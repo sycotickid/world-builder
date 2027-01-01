@@ -6,12 +6,11 @@
 //! detail patches and stitches it to the coarse network:
 //!
 //! - **Where detail relief is shown in full** (the "detail zone": the detail-erosion gate
-//!   [`crate::render::detail_gate`] at least ½, land, not lake) rivers are the
-//!   cells of the level's global cube grid whose blended drainage area is at least a zoom-
-//!   scaled threshold. Each channel cell flows to the neighbour with the largest drainage area
-//!   above its own (area grows strictly downstream, so this never cycles and follows the
-//!   valley floors the solver carved; it also tolerates small pits left by smoothing and patch
-//!   blending, unlike steepest descent on the blended surface).
+//!   [`crate::render::detail_gate`] at least ½, land, neither lake nor ice) rivers are the
+//!   cells of the level's global cube grid whose drainage area is at least a zoom-scaled
+//!   threshold. A cell's area and receiver are those of the patch with the cell in its core, so
+//!   channels run as the solver carved them. Where a channel leaves the core of its patch
+//!   beside the channel of the next one, it goes on in its own patch until the two meet.
 //! - **Elsewhere** the coarse polylines are drawn, clipped to the outside of the zone.
 //! - **Identity.** A channel cell within ~0.6 mesh spacings of a coarse river whose discharge it
 //!   carries a reasonable share of (≥ 25 %, from runoff-weighted drainage area) inherits that
@@ -31,9 +30,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::detail::trunks::{NONE, Trunks};
-use crate::detail::{CubeGrid, DetailParams, PatchId, PatchSet, patches_at, try_sample_area};
+use crate::detail::{CubeGrid, DetailParams, PatchId, PatchSet, solver};
 use crate::math::{self, Vec3};
-use crate::render::detail_gate;
+use crate::render::{Sampler, detail_gate};
 use crate::tile::{self, TileGrid};
 use crate::world::World;
 
@@ -47,6 +46,8 @@ const MATCH_SHARE: f64 = 0.25;
 /// Share of the coarse discharge above which a channel leaving the zone is that river's trunk
 /// and is joined to its polyline.
 const CONNECT_SHARE: f64 = 0.5;
+/// Least share of its drainage area with which a channel goes on in the next patch.
+const MET_SHARE: f32 = 0.3;
 /// Longest trunk-to-coarse connector, in mesh spacings.
 const CONNECT_SPACINGS: f64 = 0.35;
 
@@ -298,7 +299,7 @@ fn in_zone(world: &World, p: Vec3, hint: &mut Option<u32>) -> bool {
     let (t, w, c) = world.mesh.locate(world.coast_warp(p), *hint);
     *hint = Some(c);
     if let Some(h) = world.hydro.as_ref()
-        && h.lake.get(c as usize).is_some_and(|&l| l != 0)
+        && (h.lake.get(c as usize).is_some_and(|&l| l != 0) || h.is_under_ice(c as usize))
     {
         return false;
     }
@@ -387,27 +388,55 @@ impl Field<'_> {
         z
     }
 
-    /// Blended drainage area (0 outside the zone or where a patch is missing).
+    /// Whether `c` lies in the sea or in a lake, and not under ice.
+    fn open_water(&self, c: Cell) -> bool {
+        let p = self.point(c);
+        let cell = self.world.mesh.nearest(self.world.coast_warp(p), self.hint) as usize;
+        let hydro = self.world.hydro.as_ref();
+        let iced = hydro.is_some_and(|h| h.is_under_ice(cell));
+        let lake = hydro.is_some_and(|h| h.lake.get(cell).is_some_and(|&lake| lake != 0));
+        !iced && (lake || Sampler::new(self.world).elevation(p) < 0.0)
+    }
+
+    /// The patch with cell `c` in its core. Its channels are the ones drawn there: a blend of
+    /// two patches would fade a channel where the other patch has it some cells away.
+    fn owner(&self, c: Cell) -> PatchId {
+        let side = self.prm.patch;
+        let last = self.grid.patches_per_side(side) - 1;
+        PatchId {
+            face: c.0,
+            pi: (c.1 / side).min(last),
+            pj: (c.2 / side).min(last),
+        }
+    }
+
+    /// Drainage area (km²) of cell `(i, j)` of the face of patch `id`, and the cell its water
+    /// goes to in that patch. `None` outside the patch and while it is not solved.
+    fn in_patch(&mut self, id: PatchId, (i, j): (i64, i64)) -> Option<(f32, Option<(i64, i64)>)> {
+        let Some(patch) = self.set.get(&id) else {
+            let p = self.grid.point(id.face, i as f64 + 0.5, j as f64 + 0.5);
+            self.missing.entry(id).or_insert(p);
+            return None;
+        };
+        let (x, y) = (i - patch.i0, j - patch.j0);
+        if x < 0 || y < 0 || x >= patch.nx as i64 || y >= patch.ny as i64 {
+            return None;
+        }
+        let k = y as usize * patch.nx + x as usize;
+        let offset = solver::OFFS.get(usize::from(patch.dir[k]));
+        let next = offset.map(|&(ox, oy)| (i + ox as i64, j + oy as i64));
+        Some((patch.areas.water(k), next))
+    }
+
+    /// Drainage area (km²); 0 outside the zone.
     fn area(&mut self, c: Cell) -> f32 {
         if let Some(&a) = self.area.get(&c) {
             return a;
         }
-        let a = if self.zone(c) {
-            let p = self.point(c);
-            match try_sample_area(self.world, self.prm, self.set, p) {
-                Some((_, a)) => a,
-                None => {
-                    for id in patches_at(self.world, self.prm, &[p]) {
-                        if !self.set.contains_key(&id) {
-                            self.missing.entry(id).or_insert(p);
-                        }
-                    }
-                    0.0
-                }
-            }
-        } else {
-            0.0
-        };
+        let inside = self.zone(c);
+        let at = (i64::from(c.1), i64::from(c.2));
+        let solved = inside.then(|| self.in_patch(self.owner(c), at)).flatten();
+        let a = solved.map_or(0.0, |(area, _)| area);
         self.area.insert(c, a);
         a
     }
@@ -435,22 +464,85 @@ impl Field<'_> {
         t.planform(pi as usize, t.psi_at(pi as usize, s), self.px_m)
     }
 
-    /// Downstream cell: the zone neighbour with the largest area above `c`'s own.
+    /// The cell that the water of `c` goes to (`None` at an end and outside the zone).
     fn recv(&mut self, c: Cell) -> Option<Cell> {
         if let Some(&r) = self.recv.get(&c) {
             return r;
         }
-        let a0 = self.area(c);
-        let mut best: Option<(f32, Cell)> = None;
-        for nb in self.neighbours(c) {
-            let a = self.area(nb);
-            if a > a0 && best.is_none_or(|(ba, bc)| a > ba || (a == ba && nb < bc)) {
-                best = Some((a, nb));
-            }
-        }
-        let r = best.map(|b| b.1);
+        let inside = self.zone(c);
+        let at = (i64::from(c.1), i64::from(c.2));
+        let solved = inside.then(|| self.in_patch(self.owner(c), at)).flatten();
+        let next = solved.and_then(|(_, next)| next);
+        let r = next.map(|(i, j)| self.canon(c.0, i, j));
         self.recv.insert(c, r);
         r
+    }
+
+    /// Where the channel of `c` leaves the core of its patch beside the channel that the next
+    /// patch has for it: the way on until it meets a channel drawn there. It follows the patch of
+    /// `c` where that patch still shapes the ground, and then the water of the next patch.
+    fn crossing(&mut self, c: Cell) -> Option<Vec<(Cell, Vec3)>> {
+        let next = self.recv(c).filter(|_| self.channel(c))?;
+        let home = self.owner(c);
+        if self.owner(next) == home || !self.zone(next) || self.channel(next) || self.owned(next) {
+            return None;
+        }
+        let mut way = vec![(c, self.vertex(c))];
+        let mut at = (i64::from(c.1), i64::from(c.2));
+        for step in 0..way_cells(self.prm) {
+            let on = if step < self.prm.blend / 2 {
+                let on = self.in_patch(home, at).and_then(|(_, on)| on);
+                at = on.unwrap_or(at);
+                on.map(|(i, j)| self.canon(home.face, i, j))
+            } else {
+                self.recv(way[way.len() - 1].0)
+            };
+            let Some(cell) = on else {
+                break;
+            };
+            if let Some(met) = self.met(cell, home, self.area[&c]) {
+                let on_channel = if self.owned(met) {
+                    self.snap(met)
+                } else {
+                    self.vertex(met)
+                };
+                way.push((met, on_channel));
+                break;
+            }
+            if !self.zone(cell) && !self.open_water(cell) {
+                break;
+            }
+            way.push((cell, self.point(cell)));
+            if !self.zone(cell) {
+                break;
+            }
+        }
+        for k in 1..way.len() - 1 {
+            let beside = math::add(self.point(way[k - 1].0), self.point(way[k + 1].0));
+            let here = math::scale(self.point(way[k].0), 2.0);
+            way[k].1 = math::normalize(math::add(here, beside));
+        }
+        Some(way)
+    }
+
+    /// The channel at `c`, or else the largest one beside it of another patch than `home`, if it
+    /// carries a fair share of `area`.
+    fn met(&mut self, c: Cell, home: PatchId, area: f32) -> Option<Cell> {
+        if self.channel(c) || self.owned(c) {
+            return Some(c);
+        }
+        let mut best: Option<(f32, Cell)> = None;
+        for beside in self.neighbours(c) {
+            if self.owner(beside) == home || !(self.channel(beside) || self.owned(beside)) {
+                continue;
+            }
+            let a = self.area(beside);
+            let larger = best.is_none_or(|(b, cell)| a > b || (a == b && beside < cell));
+            if a >= MET_SHARE * area && larger {
+                best = Some((a, beside));
+            }
+        }
+        best.map(|(_, cell)| cell)
     }
 
     /// Channel cells flowing into `c`, largest area first.
@@ -510,7 +602,8 @@ impl Field<'_> {
     /// (a per-cell smoothing, identical in every tile).
     fn vertex(&mut self, c: Cell) -> Vec3 {
         let p = self.point(c);
-        let r = self.recv(c).map_or(p, |r| self.point(r));
+        let on = self.recv(c).filter(|&r| self.zone(r));
+        let r = on.map_or(p, |r| self.point(r));
         let d = self.donors(c).first().map_or(p, |&d| self.point(d));
         math::normalize(math::add(
             math::scale(p, 0.5),
@@ -565,11 +658,14 @@ pub fn grid_tile_rivers(
     let (cap_c, cap_r) = b.cap();
     let spacing = world.mesh.spacing;
     let match_r = MATCH_SPACINGS * spacing;
+    let way = detail.map_or(0.0, |(prm, ..)| {
+        f64::from(way_cells(prm)) * prm.res_km / world.radius_km()
+    });
     let near: Vec<u32> = coarse
         .lines
         .iter()
         .enumerate()
-        .filter(|(_, l)| math::angle(l.centre, cap_c) <= l.radius + cap_r + match_r + 0.01)
+        .filter(|(_, l)| math::angle(l.centre, cap_c) <= l.radius + cap_r + match_r + way + 0.01)
         .map(|(i, _)| i as u32)
         .collect();
     let Some((prm, set, amin)) = detail else {
@@ -594,7 +690,8 @@ pub fn grid_tile_rivers(
         (v, missing)
     };
     let owners = coarse.trunks.as_ref().map_or_else(HashMap::new, |t| {
-        build_owners(t, &grid, cap_c, cap_r, prm.res_km * 1000.0)
+        let way = f64::from(way_cells(prm)) * grid.delta;
+        build_owners(t, &grid, cap_c, cap_r + way, prm.res_km * 1000.0)
     });
     let segs: Vec<(u32, Vec3, Vec3)> = near
         .iter()
@@ -670,12 +767,12 @@ pub fn grid_tile_rivers(
         let mut cur = c;
         loop {
             match f.recv(cur) {
-                Some(r) => {
-                    if f.owned(r) {
-                        // Joins a trunk: end on its drawn channel.
-                        pts.push(f.snap(r));
-                        break;
-                    }
+                Some(r) if f.owned(r) => {
+                    // Joins a trunk: end on its drawn channel.
+                    pts.push(f.snap(r));
+                    break;
+                }
+                Some(r) if f.channel(r) => {
                     pts.push(f.vertex(r));
                     let gr = f.group(r);
                     if !in_tile.contains(&r) || gr.0 != g.0 || gr.1 != g.1 || head.contains(&r) {
@@ -683,7 +780,9 @@ pub fn grid_tile_rivers(
                     }
                     cur = r;
                 }
-                None => {
+                // Goes on in the next patch (see below).
+                Some(r) if f.zone(r) => break,
+                outlet => {
                     // Local outlet: the zone ends (or a lake / the sea). The trunk itself
                     // (not a tributary that merely matched it) joins its coarse polyline.
                     if let Some(li) = g.1
@@ -692,6 +791,8 @@ pub fn grid_tile_rivers(
                         && let Some(q) = f.connector(li, f.point(cur))
                     {
                         pts.push(q);
+                    } else if let Some(r) = outlet.filter(|&r| f.open_water(r)) {
+                        pts.push(f.point(r));
                     }
                     break;
                 }
@@ -700,6 +801,28 @@ pub fn grid_tile_rivers(
         if pts.len() >= 2 {
             let gl = f.group(cur);
             out.push(feature(&b, &pts, (g.0, g.1, gl.2.max(g.2)), true));
+        }
+    }
+    for c in border_cells(&f.grid, prm, &b) {
+        let Some(way) = f.crossing(c) else {
+            continue;
+        };
+        let group = f.group(c);
+        let here = |k: usize| in_tile_cell(&b, &f.grid, way[k].0);
+        let mut run: Vec<Vec3> = Vec::new();
+        for k in 1..way.len() {
+            if here(k - 1) || here(k) {
+                if run.is_empty() {
+                    run.push(way[k - 1].1);
+                }
+                run.push(way[k].1);
+            } else if !run.is_empty() {
+                out.push(feature(&b, &run, group, true));
+                run.clear();
+            }
+        }
+        if !run.is_empty() {
+            out.push(feature(&b, &run, group, true));
         }
     }
     if !f.missing.is_empty() {
@@ -844,8 +967,41 @@ fn feature(b: &Bounds, pts: &[Vec3], g: (u8, Option<u32>, f32), detail: bool) ->
     }
 }
 
+fn in_tile_cell(b: &Bounds, grid: &CubeGrid, c: Cell) -> bool {
+    b.contains(grid.point(c.0, f64::from(c.1) + 0.5, f64::from(c.2) + 0.5))
+}
+
+/// Most cells a line goes on over from one patch into the next (see `Field::crossing`): half of
+/// them where the two are blended, on one side of their border.
+fn way_cells(prm: &DetailParams) -> u32 {
+    prm.blend
+}
+
+/// Cells at the edge of their patch's core from which a channel can go on into the tile.
+fn border_cells(grid: &CubeGrid, prm: &DetailParams, b: &Bounds) -> Vec<Cell> {
+    let reach = (f64::from(way_cells(prm)) * grid.delta).to_degrees();
+    let lat_far = b.lat_s.abs().max(b.lat_n.abs()).min(89.0);
+    let lon_reach = reach / math::cos(lat_far.to_radians());
+    let around = Bounds {
+        lon0: b.lon0 - lon_reach,
+        lon1: b.lon1 + lon_reach,
+        lat_s: b.lat_s - reach,
+        lat_n: b.lat_n + reach,
+        lon_c: b.lon_c,
+    };
+    let edge = |k: u32| {
+        k.is_multiple_of(prm.patch) || (k + 1).is_multiple_of(prm.patch) || k + 1 == grid.n
+    };
+    cells_where(grid, &around, |i, j| edge(i) || edge(j))
+}
+
 /// Cells (canonical) whose centres lie in the tile, sorted.
 fn tile_cells(grid: &CubeGrid, b: &Bounds) -> Vec<Cell> {
+    cells_where(grid, b, |_, _| true)
+}
+
+/// Cells `(i, j)` that `wanted` picks, with their centers in the bounds.
+fn cells_where(grid: &CubeGrid, b: &Bounds, wanted: impl Fn(u32, u32) -> bool) -> Vec<Cell> {
     let k = 9;
     let mut pts = Vec::with_capacity(k * k);
     for j in 0..k {
@@ -876,6 +1032,9 @@ fn tile_cells(grid: &CubeGrid, b: &Bounds) -> Vec<Cell> {
         );
         for j in j0..j1 {
             for i in i0..i1 {
+                if !wanted(i as u32, j as u32) {
+                    continue;
+                }
                 let p = grid.point(f, i as f64 + 0.5, j as f64 + 0.5);
                 if b.contains(p) {
                     out.push((f, i as u32, j as u32));
@@ -1046,6 +1205,210 @@ mod tests {
                 a[1].iter().any(|f| f.lonlat.iter().any(|q| q == &p)),
                 "line end {p:?} not continued in the next tile"
             );
+        }
+    }
+
+    /// Where the cores of patches meet, each channel goes on into the next patch: lines end at
+    /// other lines, at the water, or where the rivers of the detail end.
+    #[test]
+    fn channels_go_on_across_patches() {
+        use crate::config::{Quality, WorldConfig};
+        use crate::detail::{Cascade, CascadeCache, ensure_cascade};
+        let world = crate::terrain::noise_world(&WorldConfig {
+            seed: "detail".into(),
+            quality: Quality::Draft,
+            ..Default::default()
+        });
+        let mut cascade = Cascade::with_top(20.0, 80.0);
+        for (k, l) in cascade.levels.iter_mut().enumerate() {
+            (l.patch, l.margin, l.blend) = if k == 0 { (24, 8, 6) } else { (32, 24, 32) };
+            l.solver.iterations = 8;
+        }
+        let prm = *cascade.finest();
+        let grid = CubeGrid::new(world.radius_km(), prm.res_km);
+        let coarse = CoarseRivers::new(&world);
+        let mut cache = CascadeCache::default();
+        let (mut joined, mut lost) = (0, Vec::new());
+        for (x, y) in (11..15).flat_map(|y| (0..32).map(move |x| (x, y))) {
+            let bounds = Bounds::new(TileGrid::Globe, 5, x, y);
+            let features = loop {
+                let empty = PatchSet::new();
+                let set = cache.sets.get(1).unwrap_or(&empty);
+                let detail = Some((&prm, set, 1e4));
+                let (features, missing) = tile_rivers(&world, detail, &coarse, 5, x, y);
+                if missing.is_empty() {
+                    break features;
+                }
+                let points: Vec<Vec3> = missing.values().copied().collect();
+                ensure_cascade(&world, &cascade, 1, &points, &mut cache);
+            };
+            let lines: Vec<_> = features.iter().filter(|f| f.detail).collect();
+            for (k, line) in lines.iter().enumerate() {
+                let end = line.lonlat[line.lonlat.len() - 1];
+                let p = math::from_lat_lon(end[1], end[0]);
+                if !bounds.contains(p) {
+                    continue;
+                }
+                let others = lines.iter().enumerate().filter(|&(other, _)| other != k);
+                if others
+                    .into_iter()
+                    .any(|(_, other)| other.lonlat.contains(&end))
+                {
+                    joined += 1;
+                    continue;
+                }
+                let (face, i, j) = grid.cell_of(p);
+                let id = PatchId {
+                    face,
+                    pi: i / prm.patch,
+                    pj: j / prm.patch,
+                };
+                let patch = &cache.sets[1][&id];
+                let at = |x: u32, x0: i64| (i64::from(x) - x0) as usize;
+                let k = at(j, patch.j0) * patch.nx + at(i, patch.i0);
+                let next = solver::OFFS.get(usize::from(patch.dir[k])).map(|&(x, y)| {
+                    let (x, y) = (i64::from(i) + x as i64, j as i64 + y as i64);
+                    grid.point(face, x as f64 + 0.5, y as f64 + 0.5)
+                });
+                if next.is_some_and(|next| in_zone(&world, next, &mut None)) {
+                    lost.push(end);
+                }
+            }
+        }
+        assert!(joined > 500, "{joined}");
+        assert!(
+            lost.len() * 100 <= joined,
+            "{} of {joined}: {lost:?}",
+            lost.len()
+        );
+    }
+
+    /// Near ice a patch keeps its areas in two bytes a cell, where neighbors along a large river
+    /// often share one value. Its lines are the same as from the full areas.
+    #[test]
+    fn packed_areas_draw_the_same_lines() {
+        use crate::config::{Quality, WorldConfig};
+        use crate::detail::{Areas, Cascade, CascadeCache, Patch, ensure_cascade};
+        let mut world = crate::terrain::noise_world(&WorldConfig {
+            seed: "detail".into(),
+            quality: Quality::Draft,
+            ..Default::default()
+        });
+        crate::hydro::simulate(&mut world, &crate::progress::Ctx::silent()).unwrap();
+        let mut cascade = Cascade::with_top(2.0, 8.0);
+        for (k, l) in cascade.levels.iter_mut().enumerate() {
+            (l.patch, l.margin, l.blend) = if k == 0 { (48, 16, 12) } else { (64, 32, 32) };
+            (l.solver.iterations, l.rivers_first) = (8, false);
+        }
+        let prm = *cascade.finest();
+        let mut coarse = CoarseRivers::new(&world);
+        coarse.trunks = None;
+        let mut cache = CascadeCache::default();
+        let cell = prm.res_km / world.radius_km();
+        let hydro = world.hydro.as_ref().unwrap();
+        let inland = |&c: &usize| {
+            let high = in_zone(&world, world.mesh.points[c], &mut None);
+            world.is_land(c) && hydro.lake[c] == 0 && high
+        };
+        let mut rivers: Vec<usize> = (0..world.mesh.len()).filter(inland).collect();
+        rivers.sort_by(|&a, &b| hydro.discharge[b].total_cmp(&hydro.discharge[a]));
+        let tiles: Vec<(u32, u32)> = rivers[..3]
+            .iter()
+            .map(|&c| {
+                let (lat, lon) = math::to_lat_lon(world.mesh.points[c]);
+                let y = math::ln(math::tan((45.0 + lat / 2.0).to_radians())) / math::PI;
+                let place = |share: f64| (256.0 * share) as u32;
+                (place((lon + 180.0) / 360.0), place((1.0 - y) / 2.0))
+            })
+            .collect();
+        let mut drawn = |packed: bool| {
+            let (mut lines, mut points, mut straight) = (0, 0, 0);
+            for &(x, y) in &tiles {
+                let features = loop {
+                    let empty = PatchSet::new();
+                    let solved = cache.sets.get(1).unwrap_or(&empty);
+                    let pack = |patch: &Patch| {
+                        let areas: Vec<f32> = (0..patch.height.len())
+                            .map(|k| patch.areas.water(k))
+                            .collect();
+                        let areas = Areas::new(areas.clone(), packed.then_some(areas));
+                        Arc::new(Patch {
+                            areas,
+                            ..patch.clone()
+                        })
+                    };
+                    let set: PatchSet = solved.iter().map(|(&id, p)| (id, pack(p))).collect();
+                    let detail = Some((&prm, &set, 500.0));
+                    let (features, missing) = tile_rivers(&world, detail, &coarse, 8, x, y);
+                    if missing.is_empty() {
+                        break features;
+                    }
+                    let places: Vec<Vec3> = missing.values().copied().collect();
+                    ensure_cascade(&world, &cascade, 1, &places, &mut cache);
+                };
+                for line in features.iter().filter(|line| line.detail) {
+                    lines += 1;
+                    points += line.lonlat.len();
+                    let at = |p: &[f64; 2]| math::from_lat_lon(p[1], p[0]);
+                    let far = |w: &&[[f64; 2]]| math::angle(at(&w[0]), at(&w[1])) > 4.0 * cell;
+                    straight += line.lonlat.windows(2).filter(far).count();
+                }
+            }
+            (lines, points, straight)
+        };
+        let (full, packed) = (drawn(false), drawn(true));
+        assert!(full.0 > 20 && full.1 > 200, "{full:?}");
+        assert_eq!(full, packed);
+    }
+
+    /// Channels stop where the ice begins and start again behind it.
+    #[test]
+    fn no_channel_is_drawn_on_ice() {
+        use crate::config::{Quality, WorldConfig};
+        use crate::detail::{Cascade, CascadeCache, ensure_cascade};
+        use std::collections::BTreeSet;
+        let mut world = crate::terrain::noise_world(&WorldConfig {
+            seed: "detail".into(),
+            quality: Quality::Draft,
+            ..Default::default()
+        });
+        crate::hydro::simulate(&mut world, &crate::progress::Ctx::silent()).unwrap();
+        let mut cascade = Cascade::with_top(40.0, 160.0);
+        for (k, l) in cascade.levels.iter_mut().enumerate() {
+            (l.patch, l.margin, l.blend) = if k == 0 { (24, 8, 6) } else { (32, 10, 8) };
+            l.solver.iterations = 8;
+        }
+        let prm = *cascade.finest();
+        let start = [math::from_lat_lon(25.0, 39.0)];
+        let near = 0.3 * world.mesh.spacing;
+        let drawn = |world: &World| -> Vec<usize> {
+            let coarse = CoarseRivers::new(world);
+            let mut cache = CascadeCache::default();
+            ensure_cascade(world, &cascade, 1, &start, &mut cache);
+            loop {
+                let detail = Some((&prm, &cache.sets[1], 2e3));
+                let (features, missing) = tile_rivers(world, detail, &coarse, 5, 19, 13);
+                if missing.is_empty() {
+                    let channels = features.iter().filter(|f| f.detail);
+                    let vertices = channels.flat_map(|f| f.lonlat.iter());
+                    break vertices
+                        .map(|p| world.coast_warp(math::from_lat_lon(p[1], p[0])))
+                        .map(|p| (p, world.mesh.nearest(p, None) as usize))
+                        .filter(|&(p, c)| math::angle(p, world.mesh.points[c]) < near)
+                        .map(|(_, c)| c)
+                        .collect();
+                }
+                let points: Vec<Vec3> = missing.values().copied().collect();
+                ensure_cascade(world, &cascade, 1, &points, &mut cache);
+            }
+        };
+        let cells: BTreeSet<usize> = drawn(&world).into_iter().collect();
+        assert!(cells.len() > 10);
+        for iced in cells {
+            let hydro = world.hydro.as_mut().unwrap();
+            hydro.under_ice = (0..hydro.lake.len()).map(|c| c == iced).collect();
+            let frozen = drawn(&world);
+            assert!(!frozen.is_empty() && !frozen.contains(&iced), "cell {iced}");
         }
     }
 

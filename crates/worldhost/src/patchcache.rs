@@ -12,19 +12,22 @@
 //!   runoff, lakes). The solver probe is the hash of a tiny real patch solve on that world, so
 //!   a change to the solver code invalidates old entries even without an engine version bump.
 //! - **Format**: header (ids, domain, stats, key and payload checksums) + byte-plane-shuffled
-//!   f32 fields, deflated. Lossless: a loaded patch is bit-identical to a recomputed one
+//!   fields, deflated. Lossless: a loaded patch is bit-identical to a recomputed one
 //!   (test `loaded_patches_are_bit_identical`).
 //! - **Store**: [`PatchStore`] is host-provided. Desktop: [`DirStore`], files in the app cache
 //!   directory with a byte cap and least-recently-used eviction (by modification time, touched
 //!   on read). Web: none yet (IndexedDB is asynchronous; see the design note).
 
-use worldcore::detail::{CubeGrid, DetailParams, Patch, PatchId, SolveStats, solve_patch};
+use worldcore::detail::{Areas, CubeGrid, DetailParams, Patch, PatchId, SolveStats, solve_patch};
 use worldcore::hashing::Fingerprint;
 use worldcore::world::World;
 
 /// Bump when the file format changes.
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 4;
 const MAGIC: &[u8; 4] = b"TCDP";
+/// Last byte of the payload: which [`Areas`] it holds.
+const ONE_AREA: u8 = 1;
+const TWO_AREAS: u8 = 2;
 
 /// Host storage for encoded patches (keys are file-name safe).
 pub trait PatchStore: Send + Sync {
@@ -48,7 +51,11 @@ pub fn world_key(world: &World, probe_prm: &DetailParams) -> u64 {
     f.bytes(&(world.mesh.len() as u64).to_le_bytes());
     f.f32s(&world.elevation);
     if let Some(h) = world.hydro.as_ref() {
-        f.f32s(&h.runoff_mm).u32s(&h.lake).f32s(&h.lake_level);
+        f.f32s(&h.runoff_mm)
+            .f32s(&h.ground_runoff_mm)
+            .u32s(&h.lake)
+            .f32s(&h.lake_level)
+            .bytes(&h.under_ice.iter().map(|&b| u8::from(b)).collect::<Vec<_>>());
     }
     if let Some(g) = world.geology.as_ref() {
         f.f32s(&g.erodibility)
@@ -61,7 +68,7 @@ pub fn world_key(world: &World, probe_prm: &DetailParams) -> u64 {
     prm.solver.iterations = 3;
     let grid = CubeGrid::new(world.radius_km(), prm.res_km);
     let coarse = worldcore::detail::Coarse::new(world, &prm.relief);
-    f.f64s(&coarse.area_m2);
+    f.f64s(&coarse.area_m2).f64s(&coarse.shape_m2);
     let probe = solve_patch(
         world,
         &coarse,
@@ -74,9 +81,13 @@ pub fn world_key(world: &World, probe_prm: &DetailParams) -> u64 {
             pj: 0,
         },
     );
-    f.f32s(&probe.height)
-        .f32s(&probe.area_km2)
-        .bytes(&probe.dir);
+    f.f32s(&probe.height).bytes(&probe.dir);
+    match &probe.areas {
+        Areas::Same(areas) => f.f32s(areas),
+        Areas::NearIce { shape, water } => f
+            .bytes(&shuffled(shape, u16::to_le_bytes))
+            .bytes(&shuffled(water, u16::to_le_bytes)),
+    };
     f.finish()
 }
 
@@ -91,31 +102,41 @@ pub fn patch_key(world_key: u64, level: usize, prm: &DetailParams, id: PatchId) 
     format!("{}-{}.tcdp", f.hex(), level)
 }
 
-fn checksum(a: &[f32], b: &[f32], d: &[u8]) -> u64 {
-    Fingerprint::default().f32s(a).f32s(b).bytes(d).finish()
+fn checksum(raw: &[u8]) -> u64 {
+    Fingerprint::default().bytes(raw).finish()
 }
 
-/// Byte-plane shuffle: all first bytes, then all second bytes, … (f32 fields compress far
+/// Byte-plane shuffle: all first bytes, then all second bytes, … (the fields compress far
 /// better this way: exponents and high mantissa bytes are smooth).
-fn shuffle(v: &[f32], out: &mut Vec<u8>) {
-    let bytes: Vec<[u8; 4]> = v.iter().map(|x| x.to_le_bytes()).collect();
-    for k in 0..4 {
-        out.extend(bytes.iter().map(|b| b[k]));
-    }
+fn shuffled<T: Copy, const N: usize>(values: &[T], to_bytes: fn(T) -> [u8; N]) -> Vec<u8> {
+    let bytes: Vec<[u8; N]> = values.iter().map(|&value| to_bytes(value)).collect();
+    (0..N)
+        .flat_map(|plane| bytes.iter().map(move |b| b[plane]))
+        .collect()
 }
 
-fn unshuffle(b: &[u8], n: usize) -> Vec<f32> {
+fn unshuffled<T, const N: usize>(bytes: &[u8], from_bytes: fn([u8; N]) -> T) -> Vec<T> {
+    let n = bytes.len() / N;
     (0..n)
-        .map(|i| f32::from_le_bytes([b[i], b[n + i], b[2 * n + i], b[3 * n + i]]))
+        .map(|k| from_bytes(std::array::from_fn(|plane| bytes[plane * n + k])))
         .collect()
 }
 
 /// Encodes a patch (lossless).
 pub fn encode(p: &Patch, key_hash: u64) -> Vec<u8> {
-    let mut raw = Vec::with_capacity(p.height.len() * 9);
-    shuffle(&p.height, &mut raw);
-    shuffle(&p.area_km2, &mut raw);
+    let mut raw = shuffled(&p.height, f32::to_le_bytes);
     raw.extend_from_slice(&p.dir);
+    match &p.areas {
+        Areas::Same(areas) => {
+            raw.extend(shuffled(areas, f32::to_le_bytes));
+            raw.push(ONE_AREA);
+        }
+        Areas::NearIce { shape, water } => {
+            raw.extend(shuffled(shape, u16::to_le_bytes));
+            raw.extend(shuffled(water, u16::to_le_bytes));
+            raw.push(TWO_AREAS);
+        }
+    }
     let body = miniz_oxide::deflate::compress_to_vec(&raw, 4);
     let mut out = Vec::with_capacity(body.len() + 80);
     out.extend_from_slice(MAGIC);
@@ -138,7 +159,7 @@ pub fn encode(p: &Patch, key_hash: u64) -> Vec<u8> {
         out.extend_from_slice(&v.to_le_bytes());
     }
     out.extend_from_slice(&key_hash.to_le_bytes());
-    out.extend_from_slice(&checksum(&p.height, &p.area_km2, &p.dir).to_le_bytes());
+    out.extend_from_slice(&checksum(&raw).to_le_bytes());
     out.extend_from_slice(&body);
     out
 }
@@ -179,16 +200,20 @@ pub fn decode(b: &[u8], key_hash: u64, id: PatchId) -> Option<Patch> {
     if (PatchId { face, pi, pj }) != id || kh != key_hash || n == 0 || n > 1 << 24 {
         return None;
     }
-    let raw = miniz_oxide::inflate::decompress_to_vec_with_limit(r.0, n * 9).ok()?;
-    if raw.len() != n * 9 {
+    let raw = miniz_oxide::inflate::decompress_to_vec_with_limit(r.0, n * 9 + 1).ok()?;
+    if checksum(&raw) != sum || raw.len() != n * 9 + 1 {
         return None;
     }
-    let height = unshuffle(&raw[..n * 4], n);
-    let area_km2 = unshuffle(&raw[n * 4..n * 8], n);
-    let dir = raw[n * 8..].to_vec();
-    if checksum(&height, &area_km2, &dir) != sum {
-        return None;
-    }
+    let height = unshuffled(&raw[..n * 4], f32::from_le_bytes);
+    let dir = raw[n * 4..n * 5].to_vec();
+    let areas = match raw[n * 9] {
+        ONE_AREA => Areas::Same(unshuffled(&raw[n * 5..n * 9], f32::from_le_bytes)),
+        TWO_AREAS => Areas::NearIce {
+            shape: unshuffled(&raw[n * 5..n * 7], u16::from_le_bytes),
+            water: unshuffled(&raw[n * 7..n * 9], u16::from_le_bytes),
+        },
+        _ => return None,
+    };
     Some(Patch {
         id,
         i0,
@@ -196,7 +221,7 @@ pub fn decode(b: &[u8], key_hash: u64, id: PatchId) -> Option<Patch> {
         nx,
         ny,
         height,
-        area_km2,
+        areas,
         dir,
         stats: SolveStats {
             lp_error_m,
@@ -212,6 +237,75 @@ pub fn decode(b: &[u8], key_hash: u64, id: PatchId) -> Option<Patch> {
 /// Hash of a key string (stored in the file to reject renamed / colliding entries).
 pub fn key_hash(key: &str) -> u64 {
     Fingerprint::default().bytes(key.as_bytes()).finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use worldcore::config::{Quality, WorldConfig};
+    use worldcore::hydro::Hydrology;
+
+    fn world() -> World {
+        let mut world = worldcore::terrain::noise_world(&WorldConfig {
+            quality: Quality::Draft,
+            ..Default::default()
+        });
+        worldcore::hydro::simulate(&mut world, &worldcore::progress::Ctx::silent()).unwrap();
+        let hydro = world.hydro.as_mut().unwrap();
+        hydro.runoff_mm.fill(5000.0);
+        hydro.melt_mm.fill(1000.0);
+        hydro.ground_runoff_mm.fill(4000.0);
+        world
+    }
+
+    /// Every field of the water balance that the detailed ground reads is part of the key.
+    #[test]
+    fn the_key_covers_water_and_ice() {
+        let mut world = world();
+        let prm = DetailParams::new(160.0);
+        let before = world_key(&world, &prm);
+        assert_eq!(before, world_key(&world, &prm));
+        let c = (0..world.mesh.len()).find(|&c| world.is_land(c)).unwrap();
+        let changes: [fn(&mut Hydrology, usize); 4] = [
+            |hydro, c| hydro.runoff_mm[c] += 1.0,
+            |hydro, c| hydro.melt_mm[c] += 1.0,
+            |hydro, c| hydro.ground_runoff_mm[c] += 1.0,
+            |hydro, c| hydro.under_ice[c] ^= true,
+        ];
+        for (k, change) in changes.into_iter().enumerate() {
+            let water = world.hydro.clone();
+            change(world.hydro.as_mut().unwrap(), c);
+            assert_ne!(world_key(&world, &prm), before, "change {k}");
+            world.hydro = water;
+        }
+    }
+
+    /// Patches near ice carry a second drainage area, which the file keeps.
+    #[test]
+    fn a_patch_near_ice_is_read_back_whole() {
+        let mut world = world();
+        let hydro = world.hydro.as_mut().unwrap();
+        hydro.under_ice.fill(true);
+        let mut prm = DetailParams::new(160.0);
+        (prm.patch, prm.margin, prm.blend) = (12, 4, 2);
+        let grid = CubeGrid::new(world.radius_km(), prm.res_km);
+        let coarse = worldcore::detail::Coarse::new(&world, &prm.relief);
+        let id = PatchId {
+            face: 0,
+            pi: 1,
+            pj: 1,
+        };
+        let patch = solve_patch(&world, &coarse, &grid, &prm, None, id);
+        let file = encode(&patch, 7);
+        let read = decode(&file, 7, id).unwrap();
+        assert!(matches!(patch.areas, Areas::NearIce { .. }));
+        assert_eq!(read.areas, patch.areas);
+        assert_eq!((read.height, read.dir), (patch.height, patch.dir));
+        let mut broken = file;
+        let last = broken.len() - 1;
+        broken[last] ^= 1;
+        assert!(decode(&broken, 7, id).is_none());
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

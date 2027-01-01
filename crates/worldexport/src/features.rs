@@ -3,7 +3,7 @@
 
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use worldcore::math::Vec3;
+use worldcore::math::{self, Vec3};
 use worldcore::vector::{self, Polyline, Ring};
 use worldcore::world::World;
 
@@ -118,8 +118,9 @@ pub fn lakes(world: &World, style: &LineStyle) -> Vec<Polyline> {
 }
 
 /// River polylines with their maximum Strahler order, traced through river cells
-/// (`hydro.order > 0`, order ≥ `min_order`). Each cell drains to the neighbour with the
-/// largest discharge exceeding its own, or into an adjacent ocean / lake cell.
+/// (`hydro.order > 0`, order ≥ `min_order`). Each cell drains to the ice-free neighbour
+/// with the largest discharge exceeding its own, or into an adjacent ocean / lake cell. Where
+/// its water flows under ice, the line ends at the edge.
 pub fn rivers(world: &World, min_order: u8, style: &LineStyle) -> Vec<(u8, Polyline)> {
     let Some(h) = &world.hydro else {
         return Vec::new();
@@ -138,7 +139,11 @@ pub fn rivers(world: &World, min_order: u8, style: &LineStyle) -> Vec<(u8, Polyl
             }
             let mut best: Option<(f32, u32)> = None;
             let mut water: Option<u32> = None;
-            for &nb in mesh.neighbors(c) {
+            let iced = |&nb: &u32| h.is_under_ice(nb as usize);
+            if let Some(entered) = h.flow_to.get(c).copied().filter(iced) {
+                return entered;
+            }
+            for &nb in mesh.neighbors(c).iter().filter(|nb| !iced(nb)) {
                 let q = h.discharge[nb as usize];
                 if q > h.discharge[c] && best.is_none_or(|(bq, bn)| q > bq || (q == bq && nb < bn))
                 {
@@ -183,6 +188,13 @@ pub fn rivers(world: &World, min_order: u8, style: &LineStyle) -> Vec<(u8, Polyl
                 break;
             }
             c = d as usize;
+            if h.is_under_ice(c) {
+                chain.push(math::normalize(math::add(
+                    chain[chain.len() - 1],
+                    mesh.points[c],
+                )));
+                break;
+            }
             if !is_river(c) {
                 chain.push(mesh.points[c]);
                 break;
@@ -237,4 +249,60 @@ pub fn elevation_bands(world: &World, breaks: &[f32]) -> Vec<(f32, f32, Vec<Vec<
         })
         .filter(|(_, _, p)| !p.is_empty())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use worldcore::config::{Quality, WorldConfig};
+    use worldcore::hydro::{Hydrology, NO_FLOW};
+
+    #[test]
+    fn a_river_ends_at_the_edge_of_the_ice() {
+        let mut world = worldcore::terrain::noise_world(&WorldConfig {
+            quality: Quality::Draft,
+            ..Default::default()
+        });
+        let n = world.mesh.len();
+        let land = |c: usize| world.is_land(c);
+        let near = |c: usize| world.mesh.neighbors(c).iter().map(|&j| j as usize);
+        let river = (0..n).find(|&c| land(c) && near(c).all(land)).unwrap();
+        let iced = near(river).next().unwrap();
+        let beside = near(river).nth(1).unwrap();
+        let mut hydro = Hydrology {
+            flow_to: vec![NO_FLOW; n],
+            discharge: vec![0.0; n],
+            order: vec![0; n],
+            lake: vec![0; n],
+            under_ice: vec![false; n],
+            ..Default::default()
+        };
+        hydro.order[river] = 2;
+        hydro.flow_to[river] = iced as u32;
+        hydro.discharge[beside] = 550.0;
+        (hydro.discharge[river], hydro.discharge[iced]) = (500.0, 600.0);
+        let length = |world: &World| {
+            let style = LineStyle {
+                simplify_deg: 0.0,
+                smooth: 0,
+            };
+            let lines = rivers(world, 1, &style);
+            assert_eq!(lines.len(), 1);
+            let points = &lines[0].1.points;
+            let ends = [0, points.len() - 1].map(|k| {
+                let [lat, lon] = points[k];
+                math::from_lat_lon(lat, lon)
+            });
+            math::angle(ends[0], ends[1])
+        };
+        world.hydro = Some(hydro);
+        let whole = length(&world);
+        let hydro = world.hydro.as_mut().unwrap();
+        hydro.under_ice[iced] = true;
+        hydro.discharge[iced] = hydro.discharge[river];
+        assert!((length(&world) - 0.5 * whole).abs() < 1e-3 * whole);
+        world.hydro.as_mut().unwrap().flow_to[river] = beside as u32;
+        let around = world.mesh.dist(river, beside);
+        assert!((length(&world) - around).abs() < 1e-3 * around);
+    }
 }
