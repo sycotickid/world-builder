@@ -7,8 +7,8 @@ import { useShallow } from "zustand/react/shallow";
 import { useStore } from "../../store";
 import { chooseOutput, runExport } from "./actions";
 import { ExportRegionDetail, exportDetailText } from "./ExportRegionDetail";
-import { crossesAntimeridian, exportParts } from "../explore/regionDetail";
-import { cropApplies, detailEstimate, EXPORT_VECTORS, isCentered, KIND_GROUPS, KINDS, kindDefaults, projectionLabel, PROJECTIONS, RESOLUTIONS } from "./kinds";
+import { coveredShare, crossesAntimeridian, exportOwnResM, exportParts } from "../explore/regionDetail";
+import { cropApplies, detailEstimate, exportPixelKm, EXPORT_VECTORS, isCentered, KIND_GROUPS, KINDS, kindDefaults, projectionLabel, PROJECTIONS, RESOLUTIONS } from "./kinds";
 
 export function ExportPanel() {
   const d = useStore((s) => s.exportDraft);
@@ -25,6 +25,9 @@ export function ExportPanel() {
   const isHistory = has("history");
   const needsFinished = !isHistory && d.kind !== "worldFile";
   const cropOn = cropApplies(d);
+  const regions = useStore((s) => s.detailRegions);
+  const solved = world ? regions.filter((r) => r.worldId === world.id && r.state === "ready" && r.resM <= exportOwnResM(exportPixelKm(d, world.radiusKm))) : [];
+  const solvedShare = cropOn && d.crop ? coveredShare(solved, d.crop) : 0;
   const crossing = cropOn && !!d.crop && crossesAntimeridian(d.crop);
 
   return (
@@ -239,7 +242,7 @@ export function ExportPanel() {
                 onChange={(detailErosion) => set({ detailErosion })}
                 tip="Ridge-and-spur mountains with dendritic valleys from a stream-power erosion solve (≤ 2 km per pixel only). Much slower than a plain export."
               />
-              {d.detailErosion && world && <p className="hint">{detailEstimate(d, engineKind === "wasm", world.radiusKm).text}</p>}
+              {d.detailErosion && world && <p className="hint">{detailEstimate(d, engineKind === "wasm", world.radiusKm, solvedShare).text}</p>}
             </>
           )}
         </Section>

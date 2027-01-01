@@ -7,11 +7,11 @@
 //! once its patches exist, because every patch is a pure function of
 //! `(world, cascade, PatchId)` (see `docs/design/detail-erosion.md`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, RwLock};
 
 use crate::detail::{
-    Cascade, CascadeCache, DetailParams, PatchId, PatchSet, ensure_cascade, partial_sample,
+    Cascade, CascadeCache, DetailParams, Patch, PatchId, PatchSet, ensure_cascade, partial_sample,
     patches_at, try_sample,
 };
 use crate::math::{self, Vec3};
@@ -199,6 +199,14 @@ impl ElevationDetail for RegionSource<'_> {
     }
 }
 
+/// Reads patches a host keeps outside memory, for exports that load them as they go.
+pub trait PatchLoader: Send + Sync {
+    fn load(&self, level: usize, id: PatchId) -> Option<Patch>;
+}
+
+/// Ids per level of the patches a [`PatchLoader`] has.
+pub type StoredPatches = (Vec<BTreeSet<PatchId>>, std::sync::Arc<dyn PatchLoader>);
+
 /// Patches a host already holds, handed to an export so it neither re-solves them nor
 /// misses the high-detail regions the user generated: levels up to the export's level seed
 /// its cache, and finer levels are blended in where they exist (see [`blend_finer`]).
@@ -208,6 +216,8 @@ pub struct KnownPatches {
     pub cascade: Cascade,
     /// Solved patches by level (index = level of `cascade`).
     pub sets: Vec<PatchSet>,
+    /// Patches of areas too large to hold, loaded when the export reaches them.
+    pub stored: Option<StoredPatches>,
 }
 
 impl KnownPatches {
@@ -215,7 +225,9 @@ impl KnownPatches {
     pub fn finer_levels(&self, level: usize, max_level: usize) -> Vec<usize> {
         (level + 1..self.sets.len().min(max_level + 1))
             .rev()
-            .filter(|&l| !self.sets[l].is_empty())
+            .filter(|&l| {
+                !self.sets[l].is_empty() || self.stored.as_ref().is_some_and(|s| !s.0[l].is_empty())
+            })
             .collect()
     }
 }
@@ -261,9 +273,14 @@ pub struct StreamingDetail {
     missing: Missing,
     /// Chunk counter and last chunk each patch was used in.
     stamps: Mutex<Stamps>,
-    /// Finer levels' already-solved patches (high-detail regions) blended over `level`:
-    /// their levels, finest first, and the patches.
-    finer: Option<(Vec<usize>, std::sync::Arc<KnownPatches>)>,
+    /// Finer levels with patches of high-detail regions, blended over `level` (finest first).
+    finer: Vec<usize>,
+    /// Patches the host can load, by level.
+    stored: Option<StoredPatches>,
+    /// Stored patches of finer levels the last pass missed.
+    missing_stored: Mutex<BTreeSet<(usize, PatchId)>>,
+    /// Stored patches that could not be read: their place keeps the next coarser level.
+    unreadable: RwLock<BTreeSet<(usize, PatchId)>>,
 }
 
 impl StreamingDetail {
@@ -277,7 +294,10 @@ impl StreamingDetail {
             cache: RwLock::new(CascadeCache::default()),
             missing: Missing::default(),
             stamps: Mutex::new((0, BTreeMap::new())),
-            finer: None,
+            finer: Vec::new(),
+            stored: None,
+            missing_stored: Mutex::default(),
+            unreadable: RwLock::default(),
         }
     }
 
@@ -289,27 +309,25 @@ impl StreamingDetail {
         if known.cascade.levels.len() == self.cascade.levels.len() {
             self.cascade = known.cascade.clone();
         }
-        {
-            let c = self.cache.get_mut().expect("lock");
-            if c.sets.len() < self.cascade.levels.len() {
-                c.sets.resize_with(self.cascade.levels.len(), PatchSet::new);
-            }
-            for (l, set) in known.sets.iter().enumerate().take(self.level + 1) {
-                for (id, p) in set {
-                    c.sets[l].entry(*id).or_insert_with(|| p.clone());
-                }
-            }
-        }
-        let levels: Vec<usize> = finer
+        self.finer = finer
             .iter()
             .copied()
-            .filter(|&f| {
-                f > self.level
-                    && f < self.cascade.levels.len()
-                    && known.sets.get(f).is_some_and(|s| !s.is_empty())
-            })
+            .filter(|&f| f > self.level && f < self.cascade.levels.len())
+            .filter(|f| known.finer_levels(self.level, *f).contains(f))
             .collect();
-        self.finer = (!levels.is_empty()).then_some((levels, known));
+        let c = self.cache.get_mut().expect("lock");
+        if c.sets.len() < self.cascade.levels.len() {
+            c.sets.resize_with(self.cascade.levels.len(), PatchSet::new);
+        }
+        for (l, set) in known.sets.iter().enumerate() {
+            if l > self.level && !self.finer.contains(&l) {
+                continue;
+            }
+            for (id, p) in set {
+                c.sets[l].entry(*id).or_insert_with(|| p.clone());
+            }
+        }
+        self.stored.clone_from(&known.stored);
         self
     }
 
@@ -322,18 +340,53 @@ impl StreamingDetail {
         self.cascade.levels[self.level].res_km
     }
 
-    fn finer_levels(&self) -> impl Iterator<Item = FinerLevel<'_>> + '_ {
-        self.finer.iter().flat_map(|(levels, known)| {
-            levels
-                .iter()
-                .map(|&f| (&self.cascade.levels[f], &known.sets[f]))
-        })
+    fn finer_levels<'a>(
+        &'a self,
+        cache: &'a CascadeCache,
+    ) -> impl Iterator<Item = FinerLevel<'a>> + 'a {
+        self.finer
+            .iter()
+            .map(|&f| (&self.cascade.levels[f], &cache.sets[f]))
+    }
+
+    /// Whether the host can still load patch `id` of level `l`.
+    fn loadable(&self, l: usize, id: PatchId) -> bool {
+        self.stored
+            .as_ref()
+            .is_some_and(|(ids, _)| ids.get(l).is_some_and(|set| set.contains(&id)))
+            && !self.unreadable.read().expect("lock").contains(&(l, id))
+    }
+
+    /// Loads stored patches into the cache as used by the current chunk.
+    fn load_stored(&self, wanted: Vec<(usize, PatchId)>) {
+        use rayon::prelude::*;
+        let Some((_, loader)) = &self.stored else {
+            return;
+        };
+        let loaded: Vec<Option<Patch>> = wanted
+            .par_iter()
+            .map(|&(l, id)| loader.load(l, id))
+            .collect();
+        let mut c = self.cache.write().expect("lock");
+        let mut st = self.stamps.lock().expect("lock");
+        let now = st.0;
+        for ((l, id), patch) in wanted.into_iter().zip(loaded) {
+            match patch {
+                Some(p) => {
+                    c.sets[l].insert(id, std::sync::Arc::new(p));
+                    st.1.insert((l, id), now);
+                }
+                None => {
+                    self.unreadable.write().expect("lock").insert((l, id));
+                }
+            }
+        }
     }
 
     /// Classes of [`StreamingDetail::tally`]: the levels (finest region level first, the
     /// source's own level last), then the plain surface.
     pub fn tally_classes(&self) -> usize {
-        self.finer_levels().count() + 2
+        self.finer.len() + 2
     }
 
     /// Adds, for each point, its detail-erosion weight (the gate of
@@ -341,7 +394,8 @@ impl StreamingDetail {
     /// to the plain surface, so `sums` measures how much of the image's relief is eroded at
     /// each level (see [`DetailCoverage`]).
     pub fn tally(&self, world: &World, points: impl IntoIterator<Item = Vec3>, sums: &mut [f64]) {
-        let finer: Vec<FinerLevel<'_>> = self.finer_levels().collect();
+        let cache = self.cache.read().expect("lock");
+        let finer: Vec<FinerLevel<'_>> = self.finer_levels(&cache).collect();
         let plain = finer.len() + 1;
         let mut sampler = crate::render::Sampler::new(world);
         for p in points {
@@ -358,8 +412,9 @@ impl StreamingDetail {
         let plain = sums.len() - 1;
         let n = sums.iter().sum::<f64>().max(f64::MIN_POSITIVE);
         let levels: Vec<(f64, f64)> = self
-            .finer_levels()
-            .map(|(prm, _)| prm.res_km)
+            .finer
+            .iter()
+            .map(|&f| self.cascade.levels[f].res_km)
             .chain(std::iter::once(self.res_km()))
             .zip(sums.iter().copied())
             .filter(|&(_, c)| c > 0.0)
@@ -390,6 +445,17 @@ impl StreamingDetail {
         }
         let prm = &self.cascade.levels[self.level];
         let ids = patches_at(world, prm, points);
+        let wanted: Vec<(usize, PatchId)> = {
+            let c = self.cache.read().expect("lock");
+            ids.iter()
+                .filter(|id| !c.sets.get(self.level).is_some_and(|s| s.contains_key(id)))
+                .filter(|&&id| self.loadable(self.level, id))
+                .map(|&id| (self.level, id))
+                .collect()
+        };
+        if !wanted.is_empty() {
+            self.load_stored(wanted);
+        }
         {
             let mut st = self.stamps.lock().expect("lock");
             let now = st.0;
@@ -423,20 +489,31 @@ impl StreamingDetail {
         }
     }
 
-    /// Starts a chunk: solves the patches under `points` (a sparse sample of the chunk),
-    /// then evicts old patches above the memory cap.
+    /// Starts a chunk: solves the patches under those of `points` (a sparse sample of the
+    /// chunk) that detail erosion changes, then evicts old patches above the memory cap.
     pub fn prepare(&self, world: &World, points: &[Vec3]) {
         self.stamps.lock().expect("lock").0 += 1;
-        self.ensure(world, points);
+        let mut sampler = crate::render::Sampler::new(world);
+        let rugged: Vec<Vec3> = points
+            .iter()
+            .copied()
+            .filter(|&p| sampler.detail_gate(p) > 0.0)
+            .collect();
+        self.ensure(world, &rugged);
         self.evict();
     }
 
     /// Solves the patches missed by the last pass; returns how many were missing.
     pub fn resolve(&self, world: &World) -> usize {
+        let stored = std::mem::take(&mut *self.missing_stored.lock().expect("lock"));
+        let missed = stored.len();
+        if missed > 0 {
+            self.load_stored(stored.into_iter().collect());
+        }
         let miss = self.missing.take();
         let pts: Vec<Vec3> = miss.values().copied().collect();
         self.ensure(world, &pts);
-        miss.len()
+        missed + miss.len()
     }
 
     /// Runs `render` until a pass has no missing patch (at most a few passes: a pass
@@ -460,11 +537,15 @@ impl StreamingDetail {
 
     fn evict(&self) {
         let mut c = self.cache.write().expect("lock");
+        // Patches of finer levels that only the host's memory has cannot come back.
+        let kept = |l: usize, id: PatchId| l > self.level && !self.loadable(l, id);
         let mut bytes: usize = c
             .sets
             .iter()
-            .flat_map(|s| s.values())
-            .map(|p| p.bytes())
+            .enumerate()
+            .flat_map(|(l, s)| s.iter().map(move |(id, p)| (l, *id, p)))
+            .filter(|&(l, id, _)| !kept(l, id))
+            .map(|(_, _, p)| p.bytes())
             .sum();
         if bytes <= self.cap_bytes {
             return;
@@ -475,6 +556,7 @@ impl StreamingDetail {
         for lvl in (0..c.sets.len()).rev() {
             let mut cands: Vec<(u64, PatchId)> = c.sets[lvl]
                 .keys()
+                .filter(|&&id| !kept(lvl, id))
                 .map(|&id| (st.1.get(&(lvl, id)).copied().unwrap_or(0), id))
                 .filter(|&(t, _)| t < now)
                 .collect();
@@ -494,25 +576,44 @@ impl StreamingDetail {
 
 impl ElevationDetail for StreamingDetail {
     fn eroded(&self, world: &World, p: Vec3) -> Option<f32> {
-        if self.finer.is_none() {
-            return self.base_eroded(world, p);
+        let cache = self.cache.read().expect("lock");
+        if self.finer.is_empty() {
+            return self.base_eroded(&cache, world, p);
         }
-        blend_finer(world, self.finer_levels(), p, || self.base_eroded(world, p))
+        if self.stored.is_some() && self.misses_stored(&cache, world, p) {
+            return None;
+        }
+        blend_finer(world, self.finer_levels(&cache), p, || {
+            self.base_eroded(&cache, world, p)
+        })
     }
 }
 
 impl StreamingDetail {
-    fn base_eroded(&self, world: &World, p: Vec3) -> Option<f32> {
+    /// Records the stored patches of finer levels that `p` needs and the cache lacks.
+    fn misses_stored(&self, cache: &CascadeCache, world: &World, p: Vec3) -> bool {
+        for &f in &self.finer {
+            let mut absent = patches_at(world, &self.cascade.levels[f], &[p]);
+            absent.retain(|id| !cache.sets[f].contains_key(id));
+            if absent.is_empty() {
+                return false;
+            }
+            absent.retain(|&id| self.loadable(f, id));
+            if !absent.is_empty() {
+                let mut missing = self.missing_stored.lock().expect("lock");
+                missing.extend(absent.into_iter().map(|id| (f, id)));
+                return true;
+            }
+        }
+        false
+    }
+
+    fn base_eroded(&self, cache: &CascadeCache, world: &World, p: Vec3) -> Option<f32> {
         let prm = &self.cascade.levels[self.level];
-        let h = {
-            let c = self.cache.read().expect("lock");
-            c.sets
-                .get(self.level)
-                .and_then(|s| try_sample(world, prm, s, p))
-        };
+        let set = cache.sets.get(self.level);
+        let h = set.and_then(|s| try_sample(world, prm, s, p));
         if h.is_none() {
-            let c = self.cache.read().expect("lock");
-            self.missing.record(world, prm, c.sets.get(self.level), p);
+            self.missing.record(world, prm, set, p);
         }
         h
     }

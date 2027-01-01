@@ -1,20 +1,19 @@
 import { useShallow } from "zustand/react/shallow";
 import { ProgressBar } from "../../components/controls";
-import { engineKind } from "../../engine";
 import { useStore } from "../../store";
 import type { Bounds } from "../../store/types";
-import { areaDetail, benefitText, LOW_BENEFIT, boxSizeKm, coveredShare, crossesAntimeridian, exportParts, exportRegion, generateRegion, planSummary, regionExportSize, regionsSupported, removeRegion, resolutionText } from "../explore/regionDetail";
+import { areaDetail, benefitText, LOW_BENEFIT, boxSizeKm, coveredShare, crossesAntimeridian, exportOwnResM, exportParts, exportRegion, formatKm, generateRegion, maxPixelKm, planSummary, regionExportSize, regionsSupported, removeRegion, resolutionText } from "../explore/regionDetail";
 import { cropApplies, exportPixelKm, exportUsesRelief, KINDS, REGION_MAX_PIXEL_KM } from "./kinds";
 
 const sameBounds = (a: Bounds | null | undefined, b: Bounds | null | undefined) => !!a && !!b && a.every((v, i) => v === b[i]);
 
-/** Resolution exports solve themselves outside high-detail areas (the web stops at 1 km). */
-export function baseDetailText(): string {
-  return engineKind === "wasm" ? "1 km" : "250 m";
-}
+/** Largest image side (px) offered for a crop that high detail covers less than half of: exporting just the area is better. */
+const MOSTLY_PLAIN_MAX_SIDE = 8192;
+
+const meters = (resM: number) => resolutionText(resM / 1000);
 
 /**
- * Export dialog row for high-detail areas: whether the export's crop gets the 62.5 m relief and,
+ * Export dialog row for high-detail areas: whether the export's crop gets their relief and,
  * when it would not, why (detail erosion off, pixels too coarse, a kind without detail relief,
  * still solving) with the one-click fix; or a button to generate high detail for the crop.
  */
@@ -34,7 +33,6 @@ export function ExportRegionDetail() {
   const meta = KINDS[d.kind];
   const area: Bounds | null = cropApplies(d) && d.crop ? d.crop : null;
   const ready = s.regions.filter((r) => r.worldId === s.worldId && r.state === "ready");
-  const base = baseDetailText();
 
   if (!area) {
     if (!ready.length) return null;
@@ -48,7 +46,7 @@ export function ExportRegionDetail() {
             return (
               <button key={`${r.id}${part.label}`} className="small" onClick={() => exportRegion(r, part.bounds)}>
                 Export high-detail area {index + 1}
-                {part.label && ` ${part.label}`} ({Math.round(widthKm)} × {Math.round(heightKm)} km)
+                {part.label && ` ${part.label}`} ({formatKm(widthKm)} × {formatKm(heightKm)} km)
               </button>
             );
           }),
@@ -58,9 +56,15 @@ export function ExportRegionDetail() {
   }
 
   if (crossesAntimeridian(area)) return null;
-  const { ready: share, solving } = areaDetail(s.regions, s.worldId, area);
+  const over = ready.filter((r) => coveredShare([r], area) > 0);
+  const finest = Math.min(...over.map((r) => r.resM));
+  const covering = over.filter((r) => r.resM === finest);
+  const share = coveredShare(covering, area);
+  const { solving } = areaDetail(s.regions, s.worldId, area);
   const usesDetail = meta.opts.includes("detail");
   const px = exportPixelKm(d, radiusKm);
+  const ownResM = exportOwnResM(px);
+  const base = meters(ownResM);
 
   if (share > 0 && !usesDetail) return <NoDetailRelief label={meta.label} />;
   if (!usesDetail) return null;
@@ -91,44 +95,49 @@ export function ExportRegionDetail() {
     );
   }
 
+  const sharper = px <= REGION_MAX_PIXEL_KM && (share === 0 || maxPixelKm(finest) > REGION_MAX_PIXEL_KM);
+  if (sharper)
+    return <GenerateOffer area={area} text={`${share > 0 ? `The high-detail area here has ${meters(finest)} detail` : "This area has no high detail"}: it is exported from ${meters(Math.min(ownResM, finest))} relief, interpolated. Generate high detail first for a sharp export.`} />;
+
   if (share > 0) {
-    const size = regionExportSize(area, radiusKm);
-    const sizeReaches = exportPixelKm({ ...d, ...size }, radiusKm) <= REGION_MAX_PIXEL_KM;
-    const covering = ready.filter((r) => coveredShare([r], area) > 0);
+    const detail = meters(finest);
+    const needed = maxPixelKm(finest);
+    const size = share < 0.5 ? regionExportSize(area, radiusKm, finest, MOSTLY_PLAIN_MAX_SIDE) : regionExportSize(area, radiusKm, finest);
+    const sizeReaches = exportPixelKm({ ...d, ...size }, radiusKm) <= needed;
     if (!d.detailErosion)
       return (
         <div className="region-export">
           <p className="hint warn" role="status">
-            This area has 62.5 m high detail, but Detail erosion is off: the file would be interpolated from the plain terrain.
+            This area has {detail} high detail, but Detail erosion is off: the file would be interpolated from the plain terrain.
           </p>
-          <button className="small" onClick={() => s.setExport({ detailErosion: true, ...(px > REGION_MAX_PIXEL_KM ? size : {}) })}>
+          <button className="small" onClick={() => s.setExport({ detailErosion: true, ...(px > needed ? size : {}) })}>
             Use high detail
           </button>
         </div>
       );
-    if (px > REGION_MAX_PIXEL_KM && sizeReaches)
+    if (px > needed && sizeReaches)
       return (
         <div className="region-export">
           <p className="hint warn" role="status">
-            At {Math.round(px * 1000)} m per pixel the 62.5 m detail is not used (it needs ≤ {REGION_MAX_PIXEL_KM * 1000} m per pixel).
+            At {Math.round(px * 1000)} m per pixel the {detail} detail is not used (it needs ≤ {Math.round(needed * 10_000) / 10} m per pixel).
           </p>
           <button className="small" onClick={() => s.setExport(size)}>
             Set {size.width} × {size.height} px
           </button>
         </div>
       );
-    if (px > REGION_MAX_PIXEL_KM)
+    if (px > needed)
       return (
         <div className="region-export">
           <p className="hint warn" role="status">
-            At {Math.round(px * 1000)} m per pixel the 62.5 m detail is not used, and this crop is too wide for ≤ {REGION_MAX_PIXEL_KM * 1000} m per pixel within {size.width} × {size.height} px. Export just the high-detail area instead.
+            At {Math.round(px * 1000)} m per pixel the {detail} detail is not used, and this crop is too wide for ≤ {Math.round(needed * 10_000) / 10} m per pixel within {size.width} × {size.height} px. Export just the high-detail area instead.
           </p>
           {covering.flatMap((r) =>
             exportParts(r.bounds).map((part) => {
               const { widthKm, heightKm } = boxSizeKm(part.bounds, radiusKm);
               return (
                 <button key={`${r.id}${part.label}`} className="small" onClick={() => exportRegion(r, part.bounds)}>
-                  Export just the high-detail area{part.label && ` ${part.label}`} ({Math.round(widthKm)} × {Math.round(heightKm)} km)
+                  Export just the high-detail area{part.label && ` ${part.label}`} ({formatKm(widthKm)} × {formatKm(heightKm)} km)
                 </button>
               );
             }),
@@ -140,14 +149,13 @@ export function ExportRegionDetail() {
     if (pct >= 100)
       return (
         <p className="hint" role="status">
-          The high-detail area covers the whole image: 62.5 m detail erosion.{rugged} The export result says exactly what the file contains.
+          The high-detail area covers the whole image: {detail} detail erosion.{rugged} The export result says exactly what the file contains.
         </p>
       );
-    return <GenerateOffer area={area} text={`The high-detail area covers about ${pct}% of the image (62.5 m detail erosion); the rest gets ${base}.${rugged} Generate high detail for the whole crop for a sharp export.`} />;
+    return <GenerateOffer area={area} text={`The high-detail area covers about ${pct}% of the image (${detail} detail erosion); the rest gets ${base}.${rugged} Generate high detail for the whole crop for a sharp export.`} />;
   }
 
-  if (px > REGION_MAX_PIXEL_KM) return null;
-  return <GenerateOffer area={area} text={`This area has no high detail: it is exported from ${base} relief, interpolated. Generate high detail first for a sharp export.`} />;
+  return null;
 }
 
 function NoDetailRelief({ label }: { label: string }) {
@@ -170,7 +178,7 @@ function GenerateOffer({ area, text }: { area: Bounds; text: string }) {
         Generate high detail for this area
       </button>
       {c?.plan && !c.plan.refused && <p className={c.plan.benefit < LOW_BENEFIT ? "hint warn" : "hint"}>{planSummary(c.plan)}</p>}
-      {problem && <p className="hint error">{problem}</p>}
+      {problem && <p className={c?.plan?.flat ? "hint" : "hint error"}>{problem}</p>}
     </div>
   );
 }

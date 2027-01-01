@@ -1,18 +1,48 @@
-import type { DetailRegion, DetailRegionPlan, ExportKind } from "@terraforge/engine-api";
-import { engine } from "../../engine";
+import type { DetailAreaOption, DetailRegion, DetailRegionPlan, ExportKind } from "@terraforge/engine-api";
+import { engine, engineKind } from "../../engine";
+import { fitBounds } from "../../map/instance";
 import { errorText } from "../../lib/errors";
 import { store } from "../../store";
-import type { Bounds } from "../../store/types";
-import { exportUsesRelief, KINDS } from "../export/kinds";
+import type { Bounds, RegionCandidate } from "../../store/types";
+import { exportUsesRelief, KINDS, REGION_MAX_PIXEL_KM } from "../export/kinds";
 
 /** Finest resolution of a high-detail area (km), `worldcore::detail_view::REGION_FINEST_KM`. */
 export const REGION_KM = 0.0625;
-/** Largest export side (px) "Export this area" presets. */
-const EXPORT_MAX_SIDE = 8192;
+/** Largest export side (px) "Export this area" presets (the web build holds the file in memory). */
+const exportMaxSide = () => (engineKind === "wasm" ? 16384 : 65536);
+
+/** Per cascade level: its resolution (m), the coarsest export pixel (km) that uses it, and the pixel "Export this area" presets. */
+const LEVELS = [
+  { resM: 4000, maxPixelKm: 2.6, presetPixelKm: 2.5 },
+  { resM: 1000, maxPixelKm: 0.9, presetPixelKm: 0.8 },
+  { resM: 250, maxPixelKm: 0.35, presetPixelKm: 0.25 },
+  { resM: 62.5, maxPixelKm: REGION_MAX_PIXEL_KM, presetPixelKm: REGION_KM },
+];
+
+/** The level a resolution (m) belongs to. */
+function levelOf(resM: number) {
+  return LEVELS.find((level) => resM >= level.resM * 0.75) ?? LEVELS[LEVELS.length - 1]!;
+}
+
+/** The coarsest export pixel (km) that uses detail of a resolution (m). */
+export function maxPixelKm(resM: number): number {
+  return levelOf(resM).maxPixelKm;
+}
+
+/** Resolution (m) an export solves by itself at a pixel size, outside high-detail areas (the web stops at 1 km). */
+export function exportOwnResM(pixelKm: number): number {
+  const own = LEVELS.slice(0, engineKind === "wasm" ? 2 : 3);
+  return (own.filter((level) => pixelKm <= level.maxPixelKm).pop() ?? own[0]!).resM;
+}
 
 /** Whether the engine can generate high-detail regions. */
 export function regionsSupported(): boolean {
   return typeof engine.detailRegionGenerate === "function" && typeof engine.detailRegionPlan === "function";
+}
+
+/** Whether the engine can pause high-detail regions. */
+export function regionPauseSupported(): boolean {
+  return typeof engine.detailRegionPause === "function";
 }
 
 /** Longitude in [-180, 180). */
@@ -117,14 +147,15 @@ export async function generateCandidate(): Promise<DetailRegion | null> {
   if (!candidate || candidate.generating || !worldId || !engine.detailRegionGenerate) return null;
   s.setMap({ regionCandidate: { ...candidate, generating: true } });
   try {
-    const region = await engine.detailRegionGenerate(worldId, candidate.bounds);
+    const level = chosenOption(candidate)?.level;
+    const region = await (level === undefined ? engine.detailRegionGenerate(worldId, candidate.bounds) : engine.detailRegionGenerate(worldId, candidate.bounds, level));
     const now = store();
     now.setMap({
       regionCandidate: null,
       detailRegions: [...now.detailRegions.filter((r) => r.id !== region.id), region],
     });
     void refreshRegions();
-    for (const old of now.detailRegions.filter((r) => r.state === "failed" && r.worldId === worldId && sameBounds(r.bounds, candidate.bounds))) void removeRegion(old.id);
+    for (const old of now.detailRegions.filter((r) => (r.state === "failed" || r.state === "outdated") && r.worldId === worldId && sameBounds(r.bounds, candidate.bounds))) void removeRegion(old.id);
     return region;
   } catch (e) {
     store().setMap({ regionCandidate: { ...candidate, generating: false, error: errorText(e) } });
@@ -142,9 +173,37 @@ export async function generateRegion(bounds: Bounds): Promise<DetailRegion | nul
 
 const sameBounds = (a: Bounds, b: Bounds) => a.every((v, i) => v === b[i]);
 
-/** Plans a failed or dropped area again over the same bounds; generating it replaces the failed row. */
+/** The option the proposed area would be generated with. */
+export function chosenOption(candidate: RegionCandidate): DetailAreaOption | undefined {
+  const level = candidate.level ?? candidate.plan?.level;
+  return candidate.plan?.options.find((option) => option.level === level);
+}
+
+export function chooseLevel(level: number): void {
+  const s = store();
+  if (s.regionCandidate) s.setMap({ regionCandidate: { ...s.regionCandidate, level } });
+}
+
+/** Proposes the rugged land closest to a flat area instead, and shows it. */
+export function proposeNearest(plan: DetailRegionPlan): void {
+  if (!plan.nearest) return;
+  fitBounds(plan.nearest.bounds);
+  void proposeRegion(plan.nearest.bounds);
+}
+
+/** Plans a failed, outdated or dropped area again over the same bounds; generating it replaces the failed row. */
 export function generateAgain(region: DetailRegion): Promise<void> {
   return proposeRegion(region.bounds);
+}
+
+/** Pauses or resumes an area. */
+export async function pauseRegion(id: number, paused: boolean): Promise<void> {
+  try {
+    await engine.detailRegionPause?.(id, paused);
+  } catch (e) {
+    store().pushToast("error", `Couldn't ${paused ? "pause" : "resume"} the high-detail area: ${errorText(e)}`);
+  }
+  await refreshRegions();
 }
 
 /** Cancels (if still solving) and removes a region. */
@@ -176,15 +235,16 @@ export function setRegions(regions: DetailRegion[]): void {
 }
 
 /**
- * Export size (px) that puts one pixel on one 62.5 m cell of `bounds` at its centre (where the
- * export dialog measures pixel size), capped at 8192 per side.
+ * Export size (px) that shows all detail of a resolution (m) over `bounds`, measured at its center
+ * like the export dialog's pixel size, and capped at the largest side.
  */
-export function regionExportSize([w, s, e, n]: Bounds, radiusKm: number): { width: number; height: number } {
+export function regionExportSize([w, s, e, n]: Bounds, radiusKm: number, resM = REGION_KM * 1000, maxSide = exportMaxSide()): { width: number; height: number } {
   const kmPerDeg = (Math.PI * radiusKm) / 180;
   const span = e < w ? e + 360 - w : e - w;
-  const widthPx = (span * kmPerDeg * Math.cos((((s + n) / 2) * Math.PI) / 180)) / REGION_KM;
-  const heightPx = ((n - s) * kmPerDeg) / REGION_KM;
-  const scale = Math.min(1, EXPORT_MAX_SIDE / Math.max(widthPx, heightPx));
+  const pixelKm = levelOf(resM).presetPixelKm;
+  const widthPx = (span * kmPerDeg * Math.cos((((s + n) / 2) * Math.PI) / 180)) / pixelKm;
+  const heightPx = ((n - s) * kmPerDeg) / pixelKm;
+  const scale = Math.min(1, maxSide / Math.max(widthPx, heightPx));
   return { width: Math.max(16, Math.ceil(widthPx * scale)), height: Math.max(16, Math.ceil(heightPx * scale)) };
 }
 
@@ -196,8 +256,8 @@ export function worldRadiusKm(): number {
 }
 
 /**
- * "Export this area": the Export tab with the area as the crop, detail erosion on and one pixel per
- * 62.5 m cell. Keeps the chosen kind if it uses detail relief, else a 16-bit PNG heightmap.
+ * "Export this area": the Export tab with the area as the crop, detail erosion on and pixels that suit
+ * the area's resolution. Keeps the chosen kind if it uses detail relief, else a 16-bit PNG heightmap.
  */
 export function exportRegion(region: DetailRegion, bounds: Bounds = region.bounds): void {
   const s = store();
@@ -210,7 +270,7 @@ export function exportRegion(region: DetailRegion, bounds: Bounds = region.bound
     crop: bounds,
     detailErosion: true,
     ...(exportUsesRelief({ ...s.exportDraft, kind }) ? {} : { hillshade: true }),
-    ...regionExportSize(bounds, worldRadiusKm()),
+    ...regionExportSize(bounds, worldRadiusKm(), region.resM),
     outPath: kind === current ? s.exportDraft.outPath : "",
   });
   s.setExportResult(null);
@@ -236,17 +296,33 @@ export function exportParts(bounds: Bounds): { label: string; bounds: Bounds }[]
 export function formatDuration(seconds: number): string {
   if (seconds < 90) return `${Math.max(1, Math.round(seconds))} s`;
   if (seconds < 5400) return `${Math.round(seconds / 60)} min`;
-  return `${(seconds / 3600).toFixed(1)} h`;
+  if (seconds < 36_000) return `${(seconds / 3600).toFixed(1)} h`;
+  if (seconds < 172_800) return `${Math.round(seconds / 3600)} h`;
+  return `${(seconds / 86_400).toFixed(1)} days`;
 }
 
-/** One-line summary of a plan for the confirmation row. */
-export function planSummary(plan: DetailRegionPlan): string {
-  const size = `${Math.round(plan.widthKm)} × ${Math.round(plan.heightKm)} km at ${plan.resM} m`;
-  const solve = plan.patches.reduce((a, b) => a + b, 0);
+/** A distance or side in whole kilometers, with thousands separators. */
+export const formatKm = (km: number) => Math.round(km).toLocaleString("en-US");
+
+export function formatBytes(bytes: number): string {
+  const mb = bytes / (1 << 20);
+  return mb < 1000 ? `${Math.round(mb)} MB` : `${(mb / 1024).toFixed(1)} GB`;
+}
+
+/** What generating one resolution takes ("about 2.1 h, 3.7 GB on disk"). */
+export function optionCost(option: Pick<DetailAreaOption, "patches" | "estimateSeconds" | "bytes" | "stored">): string {
+  const place = option.stored && engineKind !== "wasm" ? " on disk" : "";
+  const solve = option.patches.reduce((a, b) => a + b, 0);
+  return `${solve === 0 ? "already solved" : `about ${formatDuration(option.estimateSeconds)}`}, ${formatBytes(option.bytes)}${place}`;
+}
+
+/** One-line summary of a plan (at one of its options; default: the suggested one) for the confirmation row. */
+export function planSummary(plan: DetailRegionPlan, option: Pick<DetailAreaOption, "resM" | "patches" | "estimateSeconds" | "bytes" | "stored"> = plan): string {
+  const size = `${formatKm(plan.widthKm)} × ${formatKm(plan.heightKm)} km at ${resolutionText(option.resM / 1000)}`;
+  const solve = option.patches.reduce((a, b) => a + b, 0);
   const benefit = ` ${benefitText(plan.benefit)}`;
   if (solve === 0) return `${size}: already solved, ready at once.${benefit}`;
-  const mb = Math.round(plan.bytes / (1 << 20));
-  return `${size}: ${solve} patch${solve === 1 ? "" : "es"} to solve, about ${formatDuration(plan.estimateSeconds)}, ${mb} MB.${benefit}`;
+  return `${size}: ${solve} patch${solve === 1 ? "" : "es"} to solve, ${optionCost(option)}.${benefit}`;
 }
 
 /** Share of an area below which its plan warns that high detail changes little of it. */
@@ -257,10 +333,10 @@ export const LOW_BENEFIT = 0.3;
  * weight over the area (`RegionPlan.benefit`, the measure export reports use too).
  */
 export function benefitText(benefit: number, subject = "it"): string {
-  const pct = Math.max(1, Math.round(benefit * 100));
+  const pct = benefit < 0.005 ? "less than 1" : `about ${Math.round(benefit * 100)}`;
   if (benefit >= 0.995) return `Detail erosion reshapes all of ${subject}: it is rugged land throughout.`;
-  if (benefit < LOW_BENEFIT) return `Detail erosion reshapes only about ${pct}% of ${subject}: it changes rugged land only, and low land and water keep their plain surface.`;
-  return `Detail erosion reshapes about ${pct}% of ${subject}; low land and water keep their plain surface.`;
+  if (benefit < LOW_BENEFIT) return `Detail erosion reshapes only ${pct}% of ${subject}: it changes rugged land only, and low land and water keep their plain surface.`;
+  return `Detail erosion reshapes ${pct}% of ${subject}; low land and water keep their plain surface.`;
 }
 
 /** Text for a resolution in km ("62.5 m", "250 m", "1 km"). */

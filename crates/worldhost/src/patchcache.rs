@@ -22,6 +22,8 @@ use worldcore::detail::{Areas, CubeGrid, DetailParams, Patch, PatchId, SolveStat
 use worldcore::hashing::Fingerprint;
 use worldcore::world::World;
 
+use crate::areafiles::AreaStore;
+
 /// Bump when the file format changes.
 const FORMAT: u32 = 4;
 const MAGIC: &[u8; 4] = b"TCDP";
@@ -36,6 +38,12 @@ pub trait PatchStore: Send + Sync {
     /// Whether an entry exists (for estimates; a later `load` may still miss).
     fn contains(&self, key: &str) -> bool {
         self.load(key).is_some()
+    }
+    /// Evicts what is over the cap, if the host's store has one.
+    fn prune(&self) {}
+    /// The same store as a keeper of whole areas, if it can be one.
+    fn areas(&self) -> Option<&dyn AreaStore> {
+        None
     }
 }
 
@@ -319,25 +327,81 @@ mod dir {
     use std::time::SystemTime;
 
     use super::PatchStore;
+    use crate::areafiles::{AREA_DISK_BYTES, AreaStore, DISK_RESERVE_BYTES, Protected};
+    use crate::sync::MutexExt;
 
-    /// Files in one directory, capped at `cap_bytes` (least recently used evicted).
+    /// Folder of the areas' records, and the extension of records and notes.
+    const RECORDS: &str = "areas";
+    const JSON: &str = "json";
+
+    /// Files in one directory, capped at `cap_bytes` (least recently used evicted). Patches of
+    /// areas ([`AreaStore`]) are never evicted and do not count towards that cap.
     pub struct DirStore {
         dir: PathBuf,
         cap_bytes: u64,
         writes: AtomicU64,
         prune: Mutex<()>,
+        protected: Mutex<Protected>,
+        /// Free disk space (bytes) where the files are; tests replace it.
+        free: Box<dyn Fn() -> u64 + Send + Sync>,
     }
 
     impl DirStore {
         pub fn new(dir: PathBuf, cap_bytes: u64) -> Self {
+            let root = dir.clone();
+            let free = Box::new(move || free_bytes(&root));
+            Self::with_free_space(dir, cap_bytes, free)
+        }
+
+        /// [`DirStore::new`] with another measure of the free disk space (bytes).
+        pub fn with_free_space(
+            dir: PathBuf,
+            cap_bytes: u64,
+            free: Box<dyn Fn() -> u64 + Send + Sync>,
+        ) -> Self {
             let s = Self {
                 dir,
                 cap_bytes,
                 writes: AtomicU64::new(0),
                 prune: Mutex::new(()),
+                protected: Mutex::default(),
+                free,
             };
-            s.prune();
+            // With saved areas, the first eviction waits until their patches are protected.
+            if s.record_paths().is_empty() {
+                s.prune();
+            }
             s
+        }
+
+        fn record_paths(&self) -> Vec<PathBuf> {
+            let Ok(entries) = std::fs::read_dir(self.dir.join(RECORDS)) else {
+                return Vec::new();
+            };
+            entries
+                .filter_map(Result::ok)
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x == JSON))
+                .collect()
+        }
+
+        /// Writes then renames, so readers never see a partial file.
+        fn write(&self, path: &std::path::Path, bytes: &[u8]) -> bool {
+            let Some(parent) = path.parent() else {
+                return false;
+            };
+            if std::fs::create_dir_all(parent).is_err() {
+                return false;
+            }
+            let mut temporary = path.as_os_str().to_owned();
+            temporary.push(".tmp");
+            let temporary = PathBuf::from(temporary);
+            let done = std::fs::write(&temporary, bytes).is_ok()
+                && std::fs::rename(&temporary, path).is_ok();
+            if !done {
+                let _ = std::fs::remove_file(&temporary);
+            }
+            done
         }
 
         /// (entries, bytes) currently stored.
@@ -386,6 +450,15 @@ mod dir {
             };
             self.remove_stale_tmp();
             let mut e = self.entries();
+            {
+                let protected = self.protected.lck();
+                e.retain(|(_, _, path)| {
+                    !path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| protected.contains(name))
+                });
+            }
             let mut total: u64 = e.iter().map(|x| x.1).sum();
             if total <= self.cap_bytes {
                 return;
@@ -419,19 +492,101 @@ mod dir {
         }
 
         fn save(&self, key: &str, bytes: &[u8]) {
-            if std::fs::create_dir_all(&self.dir).is_err() {
-                return;
-            }
-            // Write then rename, so readers never see a partial file.
-            let tmp = self.dir.join(format!("{key}.tmp"));
-            if std::fs::write(&tmp, bytes).is_ok()
-                && std::fs::rename(&tmp, self.dir.join(key)).is_err()
-            {
-                let _ = std::fs::remove_file(&tmp);
+            if self.write(&self.dir.join(key), bytes) {
+                self.protected.lck().stored(key, bytes.len() as u64);
             }
             if self.writes.fetch_add(1, Ordering::Relaxed) % 16 == 15 {
                 self.prune();
             }
         }
+
+        fn prune(&self) {
+            DirStore::prune(self);
+        }
+
+        fn areas(&self) -> Option<&dyn AreaStore> {
+            Some(self)
+        }
+    }
+
+    impl AreaStore for DirStore {
+        fn room(&self) -> u64 {
+            AREA_DISK_BYTES
+                .saturating_sub(self.protected.lck().total())
+                .min((self.free)().saturating_sub(DISK_RESERVE_BYTES))
+        }
+
+        fn protect(&self, area: &str, files: Vec<String>) {
+            let size = |key: &str| {
+                std::fs::metadata(self.dir.join(key)).map_or(0, |metadata| metadata.len())
+            };
+            self.protected.lck().add(area, files, size);
+        }
+
+        fn keep(&self, key: &str, bytes: &[u8]) -> bool {
+            let kept = self.write(&self.dir.join(key), bytes);
+            if kept {
+                self.protected.lck().stored(key, bytes.len() as u64);
+            }
+            kept
+        }
+
+        fn discard(&self, key: &str) {
+            let _ = std::fs::remove_file(self.dir.join(key));
+            self.protected.lck().stored(key, 0);
+        }
+
+        fn release(&self, area: &str) {
+            let free = self.protected.lck().remove(area);
+            for key in free {
+                let _ = std::fs::remove_file(self.dir.join(key));
+            }
+            let _ = std::fs::remove_file(self.record_path(area));
+        }
+
+        fn held(&self, area: &str) -> u64 {
+            self.protected.lck().held(area)
+        }
+
+        fn persists(&self) -> bool {
+            true
+        }
+
+        fn write_record(&self, area: &str, json: &[u8]) {
+            self.write(&self.record_path(area), json);
+        }
+
+        fn records(&self) -> Vec<(String, Vec<u8>)> {
+            self.record_paths()
+                .into_iter()
+                .filter_map(|path| {
+                    let name = path.file_stem()?.to_str()?.to_string();
+                    Some((name, std::fs::read(&path).ok()?))
+                })
+                .collect()
+        }
+
+        fn write_note(&self, name: &str, json: &[u8]) {
+            self.write(&self.dir.join(name).with_extension(JSON), json);
+        }
+
+        fn read_note(&self, name: &str) -> Option<Vec<u8>> {
+            std::fs::read(self.dir.join(name).with_extension(JSON)).ok()
+        }
+    }
+
+    impl DirStore {
+        fn record_path(&self, area: &str) -> PathBuf {
+            self.dir.join(RECORDS).join(area).with_extension(JSON)
+        }
+    }
+
+    /// Free bytes on the disk holding `dir` (or its closest existing parent); all there can be
+    /// where the system does not say, as a failed write pauses an area too.
+    fn free_bytes(dir: &std::path::Path) -> u64 {
+        dir.ancestors()
+            .find(|path| path.exists())
+            .and_then(|path| fs4::available_space(path).ok())
+            .unwrap_or(u64::MAX)
     }
 }

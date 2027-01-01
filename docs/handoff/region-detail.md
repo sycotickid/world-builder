@@ -57,3 +57,13 @@ are unchanged.
 - Saving regions with the project; IndexedDB patch cache on the web.
 - Export crops across the antimeridian (existing export limitation): areas across it export as
   their two sides, and Export is off for such a crop.
+
+## Update: areas of any size (`feature/region-size`, engine 0.16.28-region1, SPEC v0.4.43)
+
+The 200 / 100 km limit and the "only a small part is rugged" refusal are gone: both made every
+ordinary view fail at once. Areas that do not fit in memory are stored on disk with a record of
+their own, and the resolution is chosen per area (4 km to 62.5 m). See "Areas of any size" in
+`docs/design/region-detail.md`. `pnpm test:e2e` checks the flow in the web build.
+
+Left: flat land gets no detail; no export crop across the 180° meridian; web areas end with the
+session.

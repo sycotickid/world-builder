@@ -296,11 +296,13 @@ impl AppState {
             exact,
         };
         self.touch(&e);
+        let (world, finished) = (Arc::clone(&e.world), e.meta.finished);
         // Drop whatever was cached for a previous world under this id (re-finish); its
         // failed high-detail areas stay listed for "Generate again".
         self.chronicles.lck().remove(&id);
         self.detail.replace_world(&id);
-        self.worlds.wr().insert(id, e);
+        self.worlds.wr().insert(id.clone(), e);
+        self.detail.attach_world(&id, &world, finished);
     }
 
     /// Drops per-world caches (chronicle, detail patches) of a world id.

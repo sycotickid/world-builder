@@ -31,9 +31,17 @@ use worldhost::export::UiExportRequest;
 use worldhost::state::AppState;
 
 thread_local! {
-    static STATE: AppState = AppState::default();
+    static STATE: AppState = new_state();
     static CANCEL: RefCell<Option<Int32Array>> = const { RefCell::new(None) };
     static PROGRESS: RefCell<Option<Function>> = const { RefCell::new(None) };
+}
+
+fn new_state() -> AppState {
+    let state = AppState::default();
+    state.detail.set_clock(|| js_sys::Date::now() / 1000.0);
+    let store = worldhost::areafiles::MemoryStore::new(worldhost::areafiles::AREA_MEMORY_BYTES);
+    state.detail.set_store(Some(std::sync::Arc::new(store)));
+    state
 }
 
 fn with_state<T>(f: impl FnOnce(&AppState) -> T) -> T {
@@ -426,11 +434,21 @@ pub fn detail_region_plan(world_id: &str, bounds: &str) -> Result<String, JsErro
 
 /// Queues a high-detail region (JSON `RegionStatus`); the worker solves it between calls.
 #[wasm_bindgen]
-pub fn detail_region_generate(world_id: &str, bounds: &str) -> Result<String, JsError> {
+pub fn detail_region_generate(
+    world_id: &str,
+    bounds: &str,
+    level: Option<u32>,
+) -> Result<String, JsError> {
     let bounds: [f64; 4] = parse(bounds, "region bounds")?;
     ok_json(with_state(|s| {
-        api::detail_region_generate(s, world_id, bounds)
+        api::detail_region_generate(s, world_id, bounds, level.map(|l| l as usize))
     }))
+}
+
+/// Pauses or resumes solving a high-detail region.
+#[wasm_bindgen]
+pub fn detail_region_pause(region_id: f64, paused: bool) -> bool {
+    with_state(|s| api::detail_region_pause(s, region_id as u64, paused))
 }
 
 /// Cancels and removes a high-detail region.

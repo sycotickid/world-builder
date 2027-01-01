@@ -342,8 +342,25 @@ pub async fn detail_region_generate(
     app: AppHandle,
     world_id: String,
     bounds: [f64; 4],
+    level: Option<usize>,
 ) -> R<worldhost::detail::RegionStatus> {
-    blocking(move || api::detail_region_generate(&app.state::<AppState>(), &world_id, bounds)).await
+    blocking(move || {
+        api::detail_region_generate(&app.state::<AppState>(), &world_id, bounds, level)
+    })
+    .await
+}
+
+/// Pauses or resumes solving a high-detail region.
+#[tauri::command]
+pub async fn detail_region_pause(app: AppHandle, region_id: u64, paused: bool) -> R<bool> {
+    blocking(move || {
+        Ok(api::detail_region_pause(
+            &app.state::<AppState>(),
+            region_id,
+            paused,
+        ))
+    })
+    .await
 }
 
 /// Cancels and removes a high-detail region.
@@ -668,6 +685,15 @@ pub async fn pick_directory(app: AppHandle) -> R<Option<String>> {
     .await
 }
 
+/// The finished worlds a project file lists (none when it cannot be read).
+fn finished_worlds_of(path: &Path) -> Vec<(WorldConfig, f64)> {
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<ProjectFile>(&bytes).ok())
+        .map(|file| api::finished_worlds(&file))
+        .unwrap_or_default()
+}
+
 #[tauri::command]
 pub async fn delete_project(app: AppHandle, path: String) -> R<()> {
     blocking(move || {
@@ -681,7 +707,21 @@ pub async fn delete_project(app: AppHandle, path: String) -> R<()> {
         if p.parent() != Some(dir.as_path()) || !store::is_project_file(&p) {
             return Err("refusing to delete a file outside the project library".into());
         }
-        std::fs::remove_file(p).map_err(|e| e.to_string())
+        let gone = finished_worlds_of(&p);
+        std::fs::remove_file(&p).map_err(|e| e.to_string())?;
+        // Its worlds' high-detail areas go too, unless a copy of the project is left.
+        if !gone.is_empty() {
+            let kept: Vec<_> = std::fs::read_dir(&dir)
+                .into_iter()
+                .flatten()
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .filter(|path| store::is_project_file(path))
+                .flat_map(|path| finished_worlds_of(&path))
+                .collect();
+            app.state::<AppState>().detail.forget_worlds(&gone, &kept);
+        }
+        Ok(())
     })
     .await
 }

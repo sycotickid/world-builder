@@ -10,7 +10,7 @@ import { useStore } from "../../store";
 import { flush, summary, TestEngine } from "../../test/fakeEngine";
 import { ExportPanel } from "../export/ExportPanel";
 import { ExportRegionDetail } from "../export/ExportRegionDetail";
-import { exportPixelKm, REGION_MAX_PIXEL_KM } from "../export/kinds";
+import { detailEstimate, exportPixelKm, REGION_MAX_PIXEL_KM } from "../export/kinds";
 import { areaDetail, boundsOf, boxSizeKm, coveredShare, exportRegion, normalizeBounds, planSummary, regionExportSize } from "./regionDetail";
 import { RegionDetailControls } from "./RegionDetailControls";
 
@@ -19,11 +19,11 @@ import { RegionDetailControls } from "./RegionDetailControls";
 const view: [number, number, number, number] = [146.6, 47.5, 147.8, 48.3];
 
 function plan(over: Partial<DetailRegionPlan> = {}): DetailRegionPlan {
-  return { widthKm: 90, heightKm: 89, maxKm: 200, resM: 62.5, patches: [0, 1, 6, 30], cached: 2, estimateSeconds: 125, bytes: 30 * 2359296, benefit: 1, refused: null, ...over };
+  return { widthKm: 90, heightKm: 89, level: 3, resM: 62.5, options: [], stored: false, flat: false, patches: [0, 1, 6, 30], cached: 2, estimateSeconds: 125, bytes: 30 * 2359296, benefit: 1, refused: null, ...over };
 }
 
 function region(over: Partial<DetailRegion> = {}): DetailRegion {
-  return { id: 7, worldId: "w1", bounds: view, resM: 62.5, state: "solving", total: 37, done: 0, widthKm: 90, heightKm: 89, benefit: 1, ...over };
+  return { id: 7, worldId: "w1", bounds: view, level: 3, resM: 62.5, stored: false, storedBytes: 0, state: "solving", total: 37, done: 0, widthKm: 90, heightKm: 89, benefit: 1, ...over };
 }
 
 class RegionEngine extends TestEngine {
@@ -127,6 +127,83 @@ describe("high-detail area flow", () => {
     expect(button("Generate").disabled).toBe(true);
     await click("Discard");
     expect(useStore.getState().regionCandidate).toBeNull();
+  });
+
+  const gb = 1 << 30;
+  const continent = plan({
+    widthKm: 5000,
+    heightKm: 4000,
+    level: 1,
+    resM: 1000,
+    patches: [42, 212, 0, 0],
+    estimateSeconds: 553,
+    bytes: 0.36 * gb,
+    stored: true,
+    benefit: 0.23,
+    options: [
+      { level: 0, resM: 4000, patches: [36, 0, 0, 0], cached: 0, estimateSeconds: 40, bytes: 30 << 20, stored: true },
+      { level: 1, resM: 1000, patches: [42, 212, 0, 0], cached: 0, estimateSeconds: 553, bytes: 0.36 * gb, stored: true },
+      { level: 2, resM: 250, patches: [46, 231, 2279, 0], cached: 0, estimateSeconds: 6838, bytes: 3.7 * gb, stored: true },
+      { level: 3, resM: 62.5, patches: [0, 0, 0, 31299], cached: 0, estimateSeconds: 90000, bytes: 48 * gb, stored: true, refused: "Needs about 48.0 GB of disk; 12.1 GB is available for detailed areas." },
+    ],
+  });
+
+  it("offers a continent at every resolution that fits, and generates the picked one", async () => {
+    eng.detailRegionPlan.mockResolvedValueOnce(continent);
+    act(() => root.render(<RegionDetailControls />));
+    await click("Generate high detail for this area");
+    expect(container.textContent).toContain("5,000 × 4,000 km at 1 km: 254 patches to solve, about 9 min, 369 MB on disk.");
+    expect(container.textContent).toContain("reshapes only about 23% of it");
+    expect(container.textContent).toContain("250 m: about 1.9 h, 3.7 GB on disk");
+    expect(container.textContent).toContain("62.5 m: Needs about 48.0 GB of disk");
+    const radios = [...container.querySelectorAll<HTMLInputElement>('input[type="radio"]')];
+    expect(radios.map((radio) => [radio.checked, radio.disabled])).toEqual([
+      [false, false],
+      [true, false],
+      [false, false],
+      [false, true],
+    ]);
+    await act(async () => radios[2]!.click());
+    expect(container.textContent).toContain("5,000 × 4,000 km at 250 m: 2556 patches to solve, about 1.9 h, 3.7 GB on disk.");
+    await click("Generate");
+    expect(eng.detailRegionGenerate).toHaveBeenCalledWith("w1", view, 2);
+  });
+
+  it("leads from flat land to the nearest rugged land", async () => {
+    const nearest: [number, number, number, number] = [100, 20, 102, 21];
+    eng.detailRegionPlan.mockResolvedValueOnce(plan({ flat: true, refused: "None of this area is rugged land", benefit: 0, nearest: { bounds: nearest, distanceKm: 1234 } }));
+    act(() => root.render(<RegionDetailControls />));
+    await click("Generate high detail for this area");
+    expect(container.textContent).toContain("too flat or under water");
+    expect(container.querySelector(".region-candidate .error")).toBeNull();
+    expect(() => button("Generate")).toThrow();
+    await click("Go to the nearest rugged land (1,234 km away)");
+    expect(eng.detailRegionPlan).toHaveBeenLastCalledWith("w1", nearest);
+    expect(button("Generate").disabled).toBe(false);
+  });
+
+  it("pauses, explains a full disk, and resumes", async () => {
+    const pause = vi.fn(async (_id: number, _paused: boolean) => true);
+    (eng as { detailRegionPause?: typeof pause }).detailRegionPause = pause;
+    eng.regions = [region({ state: "paused", done: 5, error: "The disk is too full to go on." })];
+    useStore.setState({ detailRegions: [region({ done: 5 })] });
+    act(() => root.render(<RegionDetailControls />));
+    await click("Pause");
+    expect(pause).toHaveBeenCalledWith(7, true);
+    expect(container.textContent).toContain("Paused 5/37");
+    expect(container.textContent).toContain("The disk is too full to go on.");
+    await click("Resume");
+    expect(pause).toHaveBeenCalledWith(7, false);
+  });
+
+  it("asks to generate areas of another version again, and shows the space areas use", async () => {
+    useStore.setState({ detailRegions: [region({ state: "outdated" }), region({ id: 8, worldId: "", state: "saved", resM: 1000, storedBytes: 2 * gb })] });
+    act(() => root.render(<RegionDetailControls />));
+    expect(container.textContent).toContain("Made by another version of the app: generate it again");
+    expect(container.textContent).toContain("Another world: High detail saved · 1 km · 90 × 89 km · 2.0 GB");
+    await click("Generate again");
+    await click("Generate");
+    expect(eng.detailRegionRemove).toHaveBeenCalledWith(7);
   });
 
   it("lists other worlds' regions, which share the memory budget, so they can be removed", async () => {
@@ -257,6 +334,34 @@ describe("export dialog high-detail row", () => {
     expect(container.textContent).toContain("Relief in the file: 62.5 m detail erosion over 60%, no detail erosion (low relief or water) over 40%.");
     act(() => useStore.setState({ exportResult: { files: ["h.png"], millis: 10, detail: { km: null, levels: [{ km: null, share: 1 }] } } }));
     expect(container.textContent).toContain("Relief in the file: no detail erosion (low relief or water).");
+  });
+
+  it("sizes the export of an area by its resolution", () => {
+    const box: [number, number, number, number] = [-25, -18, 20, 18];
+    const pixel = (resM: number) => exportPixelKm({ projection: "equirectangular", crop: box, ...regionExportSize(box, 6371, resM) }, 6371);
+    expect(pixel(4000)).toBeCloseTo(2.5, 2);
+    expect(pixel(1000)).toBeCloseTo(0.8, 2);
+    expect(pixel(250)).toBeCloseTo(0.25, 2);
+    expect(regionExportSize(box, 6371, 62.5).width).toBe(65536);
+    expect(pixel(62.5)).toBeLessThanOrEqual(REGION_MAX_PIXEL_KM);
+    useStore.setState({ detailRegions: [region({ state: "ready", resM: 1000, level: 1, bounds: box })] });
+    useStore.getState().setExport({ ...fine, crop: box, width: 4096, height: 3277 });
+    act(() => root.render(<ExportRegionDetail />));
+    expect(container.textContent).toContain("the 1 km detail is not used (it needs ≤ 900 m per pixel)");
+  });
+
+  it("does not count what an area has solved in the export's time", () => {
+    const at = (share: number) => detailEstimate({ projection: "equirectangular", crop: [0, 0, 40, 40], width: 5000, height: 5000 }, false, 6371, share).text;
+    expect(at(0)).toContain("up to ~");
+    expect(at(1)).toContain("already solved by the high-detail area");
+  });
+
+  it("offers finer detail where a coarser area covers a sharp export", () => {
+    useStore.setState({ detailRegions: [region({ state: "ready", resM: 1000, level: 1 })] });
+    useStore.getState().setExport(fine);
+    act(() => root.render(<ExportRegionDetail />));
+    expect(container.textContent).toContain("has 1 km detail: it is exported from 250 m relief, interpolated");
+    expect(button("Generate high detail for this area")).toBeTruthy();
   });
 
   it("states partial coverage, offers to generate the whole crop, and names kinds that ignore detail relief", async () => {

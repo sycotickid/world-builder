@@ -560,14 +560,41 @@ pub fn detail_region_plan(
     Ok(state.detail.plan_region(world_id, &w, bounds))
 }
 
-/// Starts solving a high-detail region; progress is in `detail_status().regions`.
+/// Starts solving a high-detail region at a cascade level (`None` = the suggested one);
+/// progress is in `detail_status().regions`.
 pub fn detail_region_generate(
     state: &AppState,
     world_id: &str,
     bounds: [f64; 4],
+    level: Option<usize>,
 ) -> R<crate::detail::RegionStatus> {
     let w = state.get(world_id).ok_or("unknown world")?;
-    state.detail.generate_region(world_id, &w, bounds)
+    state.detail.generate_region_at(world_id, &w, bounds, level)
+}
+
+/// Pauses or resumes solving a high-detail region. Returns whether that changed anything.
+pub fn detail_region_pause(state: &AppState, region_id: u64, paused: bool) -> bool {
+    if paused {
+        state.detail.pause_region(region_id)
+    } else {
+        state.detail.resume_region(region_id)
+    }
+}
+
+/// The finished worlds of a project file, as [`crate::detail::DetailService::forget_worlds`]
+/// knows them.
+pub fn finished_worlds(file: &ProjectFile) -> Vec<(WorldConfig, f64)> {
+    file.finished
+        .iter()
+        .filter_map(|f| {
+            let branch = || file.branches.iter().find(|b| b.id == f.branch);
+            let config = f
+                .config
+                .clone()
+                .or_else(|| branch().map(|b| b.config.clone()))?;
+            Some((config.sanitized(), f.time_myr))
+        })
+        .collect()
 }
 
 /// Cancels and removes a high-detail region. Returns whether it existed.
