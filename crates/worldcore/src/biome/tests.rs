@@ -217,6 +217,95 @@ fn deterministic_and_satellite() {
     );
 }
 
+/// A world with the same hot climate everywhere, its annual rain set to reach `aridity`.
+fn uniformly_dry_world(aridity: f32) -> World {
+    let mut w = draft_world();
+    let n = w.mesh.len();
+    let temp = [26.0; 12];
+    w.climate = Some(crate::climate::Climate {
+        temp: vec![temp; n],
+        precip: (0..n)
+            .map(|c| {
+                let lat = climate_input::lat_deg(w.mesh.points[c]);
+                let demand: f32 = pet_thornthwaite(&temp, lat, 23.44).iter().sum();
+                [demand * aridity / 12.0; 12]
+            })
+            .collect(),
+        ..Default::default()
+    });
+    w.life = Some(classify(&w, &Ctx::silent()).unwrap());
+    w
+}
+
+fn inland_lowland(w: &World) -> usize {
+    (0..w.mesh.len())
+        .find(|&c| {
+            let near = |&j: &u32| w.elevation[j as usize] > 50.0;
+            w.elevation[c] < 600.0
+                && w.relief()[c] < 120.0
+                && near(&(c as u32))
+                && w.mesh.neighbors(c).iter().all(near)
+        })
+        .unwrap()
+}
+
+fn brightness(w: &World, c: usize) -> f32 {
+    let color = satellite_color(w, w.mesh.points[c], c, w.elevation[c]);
+    color.iter().map(|&v| f32::from(v)).sum::<f32>() / 3.0
+}
+
+#[test]
+fn a_desert_edge_has_no_color_step() {
+    let (dry, less_dry) = (uniformly_dry_world(0.195), uniformly_dry_world(0.205));
+    let c = inland_lowland(&dry);
+    let biome = |w: &World| w.life.as_ref().unwrap().biome[c];
+    assert_eq!(
+        (biome(&dry), biome(&less_dry)),
+        (id::HOT_DESERT, id::XERIC_SHRUBLAND)
+    );
+    let step = (brightness(&dry, c) - brightness(&less_dry, c)).abs();
+    assert!(step < 5.0, "{step}");
+}
+
+#[test]
+fn land_darkens_gradually_from_desert_to_forest() {
+    let levels = [0.03, 0.1, 0.2, 0.35, 0.6, 1.0, 1.8].map(|aridity| {
+        let w = uniformly_dry_world(aridity);
+        brightness(&w, inland_lowland(&w))
+    });
+    assert!(levels.windows(2).all(|l| l[0] > l[1]), "{levels:?}");
+    assert!(levels[0] - levels[6] > 80.0, "{levels:?}");
+}
+
+#[test]
+fn desert_ground_shows_its_rock_and_rivers_green_it() {
+    use crate::tectonics::strata::Lith;
+    let mut w = uniformly_dry_world(0.03);
+    let c = inland_lowland(&w);
+    let n = w.mesh.len();
+    let mut with_rock = |rock: Lith| {
+        let g = w.geology.as_mut().unwrap();
+        g.lith_top = vec![rock as u8; n];
+        g.lith_top_m = vec![200.0; n];
+        brightness(&w, c)
+    };
+    let (sand, basalt) = (with_rock(Lith::Sand), with_rock(Lith::Basalt));
+    assert!(sand > basalt + 40.0, "sand {sand}, basalt {basalt}");
+
+    with_rock(Lith::Sand);
+    let mut hydro = crate::hydro::Hydrology {
+        flow_to: vec![crate::hydro::NO_FLOW; n],
+        discharge: vec![0.0; n],
+        lake: vec![0; n],
+        sediment: vec![0.0; n],
+        ..Default::default()
+    };
+    hydro.flow_to[c] = w.mesh.neighbors(c)[0];
+    hydro.discharge[c] = 3000.0;
+    w.hydro = Some(hydro);
+    assert!(brightness(&w, c) < sand - 40.0);
+}
+
 #[test]
 fn perf_standard() {
     if cfg!(debug_assertions) {

@@ -7,6 +7,7 @@
 
 pub mod climate_input;
 pub mod koppen;
+mod landscape;
 mod satellite;
 
 use rayon::prelude::*;
@@ -37,6 +38,10 @@ pub struct Life {
     pub soil: Vec<f32>,
     /// Elevation (m) of the permanent snow line at the cell (warmest month at 0 °C).
     pub snowline_m: Vec<f32>,
+    /// Aridity index (P/PET) that the classification used.
+    pub aridity: Vec<f32>,
+    /// Annual mean temperature (°C).
+    pub annual_temp: Vec<f32>,
 }
 
 /// Biome ids.
@@ -327,13 +332,13 @@ pub fn classify(world: &World, ctx: &Ctx) -> StageResult<Life> {
     ctx.check()?;
     ctx.report("biomes", 0.4);
 
-    type Row = (u8, u8, f32, f32, f32);
+    type Row = (u8, u8, f32, f32, f32, f32, f32);
     let rows: Vec<Row> = (0..n)
         .into_par_iter()
         .map(|c| {
             let elev = world.elevation[c];
             if elev < 0.0 {
-                return (id::OCEAN, KOPPEN_OCEAN, 0.0, 0.0, f32::MAX);
+                return (id::OCEAN, KOPPEN_OCEAN, 0.0, 0.0, f32::MAX, 0.0, 0.0);
             }
             let (t, p) = (&clim.temp[c], &clim.precip[c]);
             let lat = climate_input::lat_deg(mesh.points[c]);
@@ -379,7 +384,7 @@ pub fn classify(world: &World, ctx: &Ctx) -> StageResult<Life> {
             };
             let soil = soil_fertility(b, &st, ai, &src);
             let snowline = elev + st.t_max / climate_input::LAPSE;
-            (b, k, npp, soil, snowline)
+            (b, k, npp, soil, snowline, ai, st.t_ann)
         })
         .collect();
     ctx.report("biomes", 0.9);
@@ -391,13 +396,17 @@ pub fn classify(world: &World, ctx: &Ctx) -> StageResult<Life> {
         npp: Vec::with_capacity(n),
         soil: Vec::with_capacity(n),
         snowline_m: Vec::with_capacity(n),
+        aridity: Vec::with_capacity(n),
+        annual_temp: Vec::with_capacity(n),
     };
-    for (b, k, npp, soil, sl) in rows {
+    for (b, k, npp, soil, sl, aridity, annual_temp) in rows {
         life.biome.push(b);
         life.koppen.push(k);
         life.npp.push(npp);
         life.soil.push(soil);
         life.snowline_m.push(sl);
+        life.aridity.push(aridity);
+        life.annual_temp.push(annual_temp);
     }
     ctx.report("biomes", 1.0);
     Ok(life)

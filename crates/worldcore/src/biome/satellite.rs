@@ -1,18 +1,19 @@
 //! Satellite (true-colour) rendering, styled after Blue Marble mosaics.
 //!
-//! Every pixel is a pure function of the world and the position. Ground colour comes from
-//! the biome of the surrounding cells (blended across noise-warped borders), varied by
-//! NPP, soil/rock hue and geology; bare rock and snow follow relief and the snow line; sea
+//! Every pixel is a pure function of the world and the position. Ground and vegetation
+//! color follow aridity, temperature and geology without class boundaries (`landscape`);
+//! bare rock and snow follow relief and the snow line; sea
 //! colour follows depth, with a coherent pack-ice edge and a soft marginal ice zone.
 //! Relief is shaded smoothly from per-vertex elevation gradients interpolated across the
 //! Delaunay triangle (no faceting), plus a light texture.
 
-use super::{Life, id};
+use super::climate_input::LAPSE;
+use super::id;
+use super::landscape::Spot;
 use crate::hydro::Hydrology;
 use crate::math::{self, Vec3};
 use crate::noise;
 use crate::palette::{self, Ramp, Rgb};
-use crate::tectonics::CrustType;
 use crate::world::World;
 
 const SAT_SEED: u64 = 0x5A7E_111E_C010_0125;
@@ -30,29 +31,6 @@ const SEA: Ramp = Ramp(&[
     (0.0, [96, 178, 170]),
 ]);
 
-/// Base tones per biome (vegetated biomes; deserts and ice are handled separately).
-const SAT_COLORS: [Rgb; id::COUNT] = [
-    [12, 44, 96],    // ocean
-    [28, 58, 84],    // lake
-    [240, 243, 248], // ice
-    [116, 112, 88],  // tundra
-    [122, 114, 100], // alpine
-    [30, 52, 36],    // boreal forest
-    [36, 62, 38],    // temperate conifer
-    [58, 88, 42],    // temperate broadleaf
-    [28, 62, 38],    // temperate rainforest
-    [142, 140, 84],  // temperate grassland
-    [100, 104, 62],  // mediterranean
-    [178, 160, 128], // cold desert
-    [168, 142, 100], // xeric shrubland
-    [214, 182, 132], // hot desert
-    [138, 130, 70],  // tropical savanna
-    [74, 94, 44],    // tropical dry forest
-    [22, 56, 24],    // tropical rainforest
-    [50, 76, 52],    // wetland
-    [32, 64, 40],    // mangrove
-];
-
 const LAKE_RGB: [f32; 3] = [24.0, 52.0, 78.0];
 const PLAYA_RGB: [f32; 3] = [220.0, 210.0, 188.0];
 const SNOW_RGB: [f32; 3] = [244.0, 246.0, 250.0];
@@ -60,24 +38,15 @@ const PACK_ICE_RGB: [f32; 3] = [226.0, 233.0, 240.0];
 const FLOE_RGB: [f32; 3] = [196.0, 210.0, 224.0];
 /// Annual-mean sea-ice fraction at the consolidated pack edge.
 const ICE_EDGE: f32 = 0.45;
-/// Desert hues as seen from orbit: mostly pale sand and light ochre; iron-red sand (Red
-/// Centre, Namib) is a regional exception; grey hamada and gravel, dark volcanic fields.
-const SAND_RGB: [f32; 3] = [218.0, 198.0, 156.0];
-const OCHRE_RGB: [f32; 3] = [202.0, 168.0, 118.0];
-const RED_RGB: [f32; 3] = [184.0, 124.0, 84.0];
-const GREY_RGB: [f32; 3] = [158.0, 150.0, 134.0];
-const BASALT_RGB: [f32; 3] = [96.0, 88.0, 82.0];
-/// Open landscapes, dry → lush: steppe khaki to grassland olive; dry savanna olive-brown
-/// to wet savanna green; shrub canopy over bare soil.
-const STEPPE_DRY_RGB: [f32; 3] = [164.0, 152.0, 110.0];
-const STEPPE_LUSH_RGB: [f32; 3] = [98.0, 112.0, 62.0];
-const SAVANNA_DRY_RGB: [f32; 3] = [156.0, 140.0, 94.0];
-const SAVANNA_WET_RGB: [f32; 3] = [88.0, 100.0, 52.0];
-const SCRUB_RGB: [f32; 3] = [122.0, 114.0, 80.0];
 /// Tundra: grey-brown polar desert (frost-shattered ground, lichen) to brownish-olive
 /// shrub and sedge tundra.
 const POLAR_BARE_RGB: [f32; 3] = [124.0, 118.0, 104.0];
 const TUNDRA_RGB: [f32; 3] = [96.0, 94.0, 68.0];
+const ALPINE_RGB: [f32; 3] = [122.0, 114.0, 100.0];
+/// Water-logged and frozen ground, which aridity and temperature do not describe.
+const ICE_RGB: [f32; 3] = [240.0, 243.0, 248.0];
+const WETLAND_RGB: [f32; 3] = [50.0, 76.0, 52.0];
+const MANGROVE_RGB: [f32; 3] = [32.0, 64.0, 40.0];
 /// Bare rock: light limestone/granite and dark grey-brown.
 const ROCK_LIGHT_RGB: [f32; 3] = [146.0, 136.0, 122.0];
 const ROCK_DARK_RGB: [f32; 3] = [98.0, 90.0, 82.0];
@@ -92,7 +61,7 @@ fn f3(c: Rgb) -> [f32; 3] {
 }
 
 #[inline]
-fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+pub(super) fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     let t = t.clamp(0.0, 1.0);
     [
         a[0] + (b[0] - a[0]) * t,
@@ -102,7 +71,7 @@ fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
 }
 
 #[inline]
-fn scale3(a: [f32; 3], k: f32) -> [f32; 3] {
+pub(super) fn scale3(a: [f32; 3], k: f32) -> [f32; 3] {
     [a[0] * k, a[1] * k, a[2] * k]
 }
 
@@ -116,7 +85,7 @@ fn to_rgb(c: [f32; 3]) -> Rgb {
 }
 
 #[inline]
-fn sm(a: f32, b: f32, x: f32) -> f32 {
+pub(super) fn sm(a: f32, b: f32, x: f32) -> f32 {
     math::smoothstep(f64::from(a), f64::from(b), f64::from(x)) as f32
 }
 
@@ -141,82 +110,46 @@ struct Tone {
     fine: f32,
 }
 
-/// Desert ground colour: mostly pale sand and light ochre by soil hue; iron-red sand only
-/// where the regional hue and an old craton agree; grey gravel on cold ground, dark near
-/// volcanic arcs.
-fn desert_rgb(world: &World, v: usize, cold: bool, t: &Tone) -> [f32; 3] {
-    let mut c = mix(SAND_RGB, OCHRE_RGB, sm(-0.5, 0.7, t.hue + 0.15 * t.hue2));
-    let (mut red, mut basalt) = (sm(0.35, 0.85, -t.hue + 0.1 * t.hue2), 0.0);
-    if let Some(g) = world.geology.as_ref().filter(|g| g.crust.len() > v) {
-        match CrustType::from_u8(g.crust[v]) {
-            CrustType::Craton => red += 0.2,
-            CrustType::VolcanicArc => basalt = 0.55,
-            CrustType::Rift => basalt = 0.3,
-            CrustType::Orogen => red -= 0.15,
-            _ => {}
-        }
+/// Color of cells whose look also depends on standing water or ice, and the share of the
+/// cell it fills: a mangrove fringe is a few kilometers wide, a floodplain wider.
+fn water_logged_or_frozen(biome: u8) -> Option<([f32; 3], f32)> {
+    match biome {
+        id::ICE => Some((ICE_RGB, 1.0)),
+        id::WETLAND => Some((WETLAND_RGB, 0.5)),
+        id::MANGROVE => Some((MANGROVE_RGB, 0.25)),
+        _ => None,
     }
-    c = mix(c, RED_RGB, if cold { 0.2 } else { 0.6 } * red);
-    if cold {
-        // Cold deserts (Gobi, Altiplano): grey-brown gravel plains.
-        c = mix(c, GREY_RGB, 0.55 + 0.25 * t.hue2);
-    }
-    mix(c, BASALT_RGB, basalt)
 }
 
-/// Ground colour of land vertex `v`.
-fn ground_rgb(world: &World, life: &Life, v: usize, t: &Tone) -> [f32; 3] {
-    use id::*;
-    let b = life.biome[v];
-    let base = f3(SAT_COLORS
-        .get(b as usize)
-        .copied()
-        .unwrap_or([120, 120, 100]));
-    let npp = (life.npp[v] / 2000.0).clamp(0.0, 1.0);
-    // Regional variation of open landscapes (a little drier/greener in patches).
-    let patch = 0.08 * t.hue + 0.05 * t.hue2;
-    match b {
-        HOT_DESERT => desert_rgb(world, v, false, t),
-        COLD_DESERT => desert_rgb(world, v, true, t),
-        XERIC_SHRUBLAND => {
-            // Sparse scrub over bare soil: the soil shows through, darkened and greyed.
-            let soil = desert_rgb(world, v, false, t);
-            mix(soil, SCRUB_RGB, 0.3 + 0.5 * sm(0.08, 0.4, npp + patch))
-        }
-        TEMPERATE_GRASSLAND => {
-            // Steppe khaki → prairie olive with productivity.
-            mix(STEPPE_DRY_RGB, STEPPE_LUSH_RGB, sm(0.18, 0.6, npp + patch))
-        }
-        MEDITERRANEAN => mix(
-            STEPPE_DRY_RGB,
-            base,
-            0.45 + 0.55 * sm(0.25, 0.6, npp + patch),
-        ),
-        TROPICAL_SAVANNA => mix(
-            SAVANNA_DRY_RGB,
-            SAVANNA_WET_RGB,
-            sm(0.35, 0.85, npp + patch),
-        ),
-        TUNDRA => {
-            // Polar desert grey-brown → shrub/sedge tundra brownish olive.
-            let c = mix(
-                POLAR_BARE_RGB,
-                TUNDRA_RGB,
-                sm(0.02, 0.14, npp + 0.5 * patch),
-            );
-            mix(c, scale3(c, 1.1), 0.5 + 0.5 * t.hue2)
-        }
-        ALPINE => mix(base, TUNDRA_RGB, 0.6 * sm(0.05, 0.3, npp)),
-        BOREAL_FOREST | TEMPERATE_CONIFER | TEMPERATE_BROADLEAF | TEMPERATE_RAINFOREST
-        | TROPICAL_DRY_FOREST | TROPICAL_RAINFOREST | MANGROVE | WETLAND => {
-            // Denser, more productive canopy is darker and more saturated.
-            let k = 1.12 - 0.22 * sm(0.3, 0.9, npp);
-            let c = scale3(base, k);
-            // Patchy canopy: a little olive/bluish variation.
-            mix(c, scale3(c, 1.18), 0.5 + 0.5 * t.hue2)
-        }
-        _ => base,
+/// The cells that describe the land inside a triangle: where a corner lies in the sea, the
+/// land corner nearest to the spot stands in for it, or else a land neighbor of cell `c`.
+fn land_cells(world: &World, triangle: [u32; 3], weights: [f64; 3], c: usize) -> [u32; 3] {
+    let is_land = |&v: &u32| world.elevation[v as usize] >= 0.0;
+    if triangle.iter().all(is_land) {
+        return triangle;
     }
+    let mut nearest = None;
+    for k in 0..3 {
+        if is_land(&triangle[k]) && nearest.is_none_or(|n: usize| weights[k] > weights[n]) {
+            nearest = Some(k);
+        }
+    }
+    let stand_in = nearest
+        .map(|k| triangle[k])
+        .or_else(|| world.mesh.neighbors(c).iter().copied().find(is_land))
+        .unwrap_or(c as u32);
+    triangle.map(|v| if is_land(&v) { v } else { stand_in })
+}
+
+/// Ground beyond the tree line: polar desert to shrub and sedge tundra with productivity,
+/// stonier on high mountains.
+fn treeless_ground(npp: f32, elevation: f32, t: &Tone) -> [f32; 3] {
+    let npp = (npp / 2000.0).clamp(0.0, 1.0);
+    let patch = 0.5 * (0.08 * t.hue + 0.05 * t.hue2);
+    let tundra = mix(POLAR_BARE_RGB, TUNDRA_RGB, sm(0.02, 0.14, npp + patch));
+    let tundra = mix(tundra, scale3(tundra, 1.1), 0.5 + 0.5 * t.hue2);
+    let alpine = mix(ALPINE_RGB, TUNDRA_RGB, 0.6 * sm(0.05, 0.3, npp));
+    mix(tundra, alpine, sm(1200.0, 1800.0, elevation))
 }
 
 /// Least-squares elevation gradient at a mesh vertex as a tangent vector (m per m).
@@ -342,7 +275,7 @@ pub fn satellite_color_with(
     along: Option<f32>,
 ) -> Rgb {
     let n = world.mesh.len();
-    let Some(life) = world.life.as_ref().filter(|l| l.biome.len() == n) else {
+    let Some(life) = world.life.as_ref().filter(|l| l.aridity.len() == n) else {
         return palette::elevation(elevation);
     };
     let mesh = &world.mesh;
@@ -392,38 +325,65 @@ pub fn satellite_color_with(
         ww[i] = x * x;
         wsum += ww[i];
     }
-    let mut col = [0f32; 3];
-    let mut snowline = 0f32;
-    let mut relief = 0f32;
-    let mut ice = 0f32;
+    let patch_weights = ww.map(|x| {
+        if wsum > 0.0 {
+            (x / wsum) as f32
+        } else {
+            1.0 / 3.0
+        }
+    });
+    let land = land_cells(world, tri, w, c);
+    let (mut snowline, mut relief, mut ice) = (0f32, 0f32, 0f32);
+    let (mut base_height, mut npp) = (0f32, 0f32);
     let relief_field = world.relief();
     let epoch = world.epoch.as_ref().filter(|e| e.ice.len() == n);
     for i in 0..3 {
-        let v = tri[i] as usize;
-        // Ocean vertices borrow the colour of the nearest (land) cell.
-        let src = if world.elevation[v] < 0.0 { c } else { v };
-        let g = if wsum > 0.0 {
-            (ww[i] / wsum) as f32
-        } else {
-            1.0 / 3.0
-        };
-        let rgb = ground_rgb(world, life, src, &tone);
-        col[0] += rgb[0] * g;
-        col[1] += rgb[1] * g;
-        col[2] += rgb[2] * g;
+        let (v, src) = (tri[i] as usize, land[i] as usize);
         let wi = w[i] as f32;
         snowline += life.snowline_m[src] * wi;
+        base_height += world.elevation[src] * wi;
+        npp += life.npp[src] * wi;
         relief += relief_field[v] * wi;
         if let Some(e) = epoch {
             ice += e.ice[src] * wi;
+        }
+    }
+    let warmest_month = (snowline - base_height) * LAPSE;
+    let treeless = sm(11.5, 8.5, warmest_month);
+    let mut climate_ground = [0f32; 3];
+    if treeless < 1.0 {
+        climate_ground = Spot {
+            world,
+            life,
+            position: p,
+            triangle: land,
+            weights: w,
+            local_height: elevation - base_height,
+            hue: tone.hue + 0.15 * tone.hue2,
+            local_tone: tone.hue2,
+        }
+        .color();
+    }
+    if treeless > 0.0 {
+        let bare = treeless_ground(npp, elevation, &tone);
+        climate_ground = mix(climate_ground, bare, treeless);
+    }
+    let mut col = [0f32; 3];
+    for i in 0..3 {
+        let rgb = water_logged_or_frozen(life.biome[land[i] as usize])
+            .map_or(climate_ground, |(color, share)| {
+                mix(climate_ground, color, share)
+            });
+        for (sum, value) in col.iter_mut().zip(rgb) {
+            *sum += value * patch_weights[i];
         }
     }
     let fine = tone.fine;
 
     // Salt pans.
     if playa_w > 0.0 {
-        let k = sm(0.25, 0.6, playa_w as f32 + 0.12 * warp as f32);
-        col = mix(col, scale3(PLAYA_RGB, 0.97 + 0.03 * fine), 0.55 * k);
+        let k = sm(0.15, 1.0, playa_w as f32 + 0.15 * warp as f32 + 0.1 * fine);
+        col = mix(col, scale3(PLAYA_RGB, 0.97 + 0.03 * fine), 0.6 * k);
     }
 
     // Bare rock on steep, high terrain: grey-brown, lighter or darker by lithology.
