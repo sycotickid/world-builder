@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::detail::trunks::{NONE, Trunks};
-use crate::detail::{CubeGrid, DetailParams, PatchId, PatchSet, solver};
+use crate::detail::{CubeGrid, DetailParams, PatchId, PatchSet, lake_level, solver};
 use crate::math::{self, Vec3};
 use crate::render::{Sampler, detail_gate};
 use crate::tile::{self, TileGrid};
@@ -294,12 +294,19 @@ impl Bounds {
     }
 }
 
+/// Whether the detail has a lake at `p`.
+fn in_lake(world: &World, p: Vec3, hint: Option<u32>) -> bool {
+    let (t, w, _) = world.mesh.locate(p, hint);
+    let hydro = world.hydro.as_ref();
+    hydro.is_some_and(|h| lake_level(h, t, w).is_some())
+}
+
 /// Whether detail relief is shown in full at `p` (see the module docs).
 fn in_zone(world: &World, p: Vec3, hint: &mut Option<u32>) -> bool {
     let (t, w, c) = world.mesh.locate(world.coast_warp(p), *hint);
     *hint = Some(c);
     if let Some(h) = world.hydro.as_ref()
-        && (h.lake.get(c as usize).is_some_and(|&l| l != 0) || h.is_under_ice(c as usize))
+        && (h.is_under_ice(c as usize) || in_lake(world, p, *hint))
     {
         return false;
     }
@@ -394,7 +401,7 @@ impl Field<'_> {
         let cell = self.world.mesh.nearest(self.world.coast_warp(p), self.hint) as usize;
         let hydro = self.world.hydro.as_ref();
         let iced = hydro.is_some_and(|h| h.is_under_ice(cell));
-        let lake = hydro.is_some_and(|h| h.lake.get(cell).is_some_and(|&lake| lake != 0));
+        let lake = in_lake(self.world, p, self.hint);
         !iced && (lake || Sampler::new(self.world).elevation(p) < 0.0)
     }
 

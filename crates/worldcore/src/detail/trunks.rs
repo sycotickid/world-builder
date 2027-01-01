@@ -1078,9 +1078,9 @@ fn loop_exit(
     let mut low_first = looped.to_vec();
     low_first.sort_by(|&a, &b| by_height(a, b));
     for &slot in &low_first {
-        let way_out = neighbors(cell_of[slot], nx, claim_of.len())
-            .filter(|&cell| claim_of[cell] != NONE)
-            .map(|cell| claim_of[cell] as usize)
+        let way_out = super::solver::neighbors(cell_of[slot], nx, claim_of.len())
+            .filter(|&(_, cell)| claim_of[cell] != NONE)
+            .map(|(_, cell)| claim_of[cell] as usize)
             .filter(|&other| leads_away(other))
             .min_by(|&a, &b| by_height(a, b));
         if let Some(other) = way_out {
@@ -1088,15 +1088,6 @@ fn loop_exit(
         }
     }
     (low_first[0], NONE)
-}
-
-fn neighbors(cell: usize, nx: usize, n: usize) -> impl Iterator<Item = usize> {
-    let (x, y) = ((cell % nx) as isize, (cell / nx) as isize);
-    super::solver::OFFS.iter().filter_map(move |&(ox, oy)| {
-        let (xn, yn) = (x + ox, y + oy);
-        let inside = xn >= 0 && yn >= 0 && xn < nx as isize && yn < (n / nx) as isize;
-        inside.then(|| yn as usize * nx + xn as usize)
-    })
 }
 
 #[cfg(test)]
