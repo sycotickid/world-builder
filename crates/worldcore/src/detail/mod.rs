@@ -1677,8 +1677,8 @@ mod tests {
         world
     }
 
-    fn two_small_levels() -> Cascade {
-        let mut cascade = Cascade::with_top(40.0, 160.0);
+    fn two_small_levels(res_km: f64) -> Cascade {
+        let mut cascade = Cascade::with_top(res_km, 4.0 * res_km);
         for (k, l) in cascade.levels.iter_mut().enumerate() {
             (l.patch, l.margin, l.blend) = if k == 0 { (24, 8, 6) } else { (32, 10, 8) };
             l.solver.iterations = 8;
@@ -1703,7 +1703,7 @@ mod tests {
         hydro.under_ice.fill(true);
         hydro.runoff_mm.fill(0.0);
         let points: Vec<Vec3> = cells[..6].iter().map(|&c| world.mesh.points[c]).collect();
-        let cascade = two_small_levels();
+        let cascade = two_small_levels(40.0);
         let mut cache = CascadeCache::default();
         ensure_cascade(&world, &cascade, 1, &points, &mut cache);
         for (prm, set) in cascade.levels.iter().zip(&cache.sets) {
@@ -1730,7 +1730,7 @@ mod tests {
         let cells = trunk_cells(&Coarse::new(&world, &ReliefModel::default()));
         let points: Vec<Vec3> = cells.iter().map(|&c| world.mesh.points[c]).collect();
         let mut cache = CascadeCache::default();
-        ensure_cascade(&world, &two_small_levels(), 1, &points, &mut cache);
+        ensure_cascade(&world, &two_small_levels(40.0), 1, &points, &mut cache);
         for set in &cache.sets {
             let one = |patch: &Arc<Patch>| matches!(patch.areas, Areas::Same(_));
             assert!(set.values().all(one));
@@ -1738,9 +1738,9 @@ mod tests {
     }
 
     /// A river that gets nearly all its water from one source, much more than its ground
-    /// gives, has that water once at every level.
+    /// gives, is known as its trunk at every level: the level above adds no water to it.
     #[test]
-    fn trunks_carry_their_water_once() {
+    fn trunks_get_no_water_from_the_level_above() {
         let mut world = small_world();
         let cells = trunk_cells(&Coarse::new(&world, &ReliefModel::default()));
         let hydro = world.hydro.as_mut().unwrap();
@@ -1758,43 +1758,41 @@ mod tests {
         let source = river[0];
         (hydro.runoff_mm[source], hydro.melt_mm[source]) = (1e6, 1e6);
         let points: Vec<Vec3> = river.iter().map(|&c| world.mesh.points[c]).collect();
+        let cascade = two_small_levels(10.0);
         let mut cache = CascadeCache::default();
-        ensure_cascade(&world, &two_small_levels(), 1, &points, &mut cache);
+        ensure_cascade(&world, &cascade, 1, &points, &mut cache);
         let coarse = cache.coarse.as_ref().unwrap();
         let water = coarse.area_m2[source] * 1e-6;
         let mouth = coarse.area_m2[river[river.len() - 1]] * 1e-6;
         assert!(mouth < 1.1 * water, "{mouth} of {water} km²");
         // Beside the rim a coarser level may place the source outside the patch.
-        let clear_of_rim = |grid: &CubeGrid, patch: &Patch, least: f64| {
+        let clear_of_rim = |grid: &CubeGrid, patch: &Patch| {
             let at = grid
                 .coords(patch.id.face, world.mesh.points[source])
                 .unwrap();
             let (x, y) = (at.0 - patch.i0 as f64, at.1 - patch.j0 as f64);
             let (nx, ny) = (patch.nx as f64, patch.ny as f64);
-            let to_rim = x.min(y).min(nx - x).min(ny - y);
-            to_rim.abs() > least
+            x.min(y).min(nx - x).min(ny - y).abs() > 8.0
         };
-        for ((prm, set), least) in two_small_levels()
-            .levels
-            .iter()
-            .zip(&cache.sets)
-            .zip([0.0, 8.0])
-        {
+        for (prm, set) in cascade.levels.iter().zip(&cache.sets) {
             let grid = CubeGrid::new(world.radius_km(), prm.res_km);
-            let clear: Vec<_> = set
-                .values()
-                .filter(|p| clear_of_rim(&grid, p, least))
-                .collect();
-            assert!(clear.len() > 1);
-            for patch in clear {
-                let areas = (0..patch.height.len()).map(|k| patch.areas.water(k));
-                let share = f64::from(areas.fold(0.0, f32::max)) / water;
+            let mut entered = 0;
+            for patch in set.values().filter(|patch| clear_of_rim(&grid, patch)) {
+                let (nx, ny) = (patch.nx, patch.ny);
+                let cell_m = prm.res_km * 1000.0;
+                let (face, i0, j0) = (patch.id.face, patch.i0, patch.j0);
+                let trunks = coarse.trunks.rasterize(&grid, face, i0, j0, nx, ny, cell_m);
+                let brought = trunks.inflow.iter().map(|&(_, a)| a * 1e-6).sum::<f64>();
+                let areas = (0..nx * ny).map(|k| patch.areas.water(k));
+                let most = f64::from(areas.fold(0.0, f32::max));
                 assert!(
-                    (0.95..1.2).contains(&share),
-                    "{:?}: {share} of {water} km²",
+                    most < 1.2 * brought.max(0.1 * water),
+                    "{:?}: {most} of {brought} km²",
                     patch.id
                 );
+                entered += usize::from(most > 0.9 * water && brought < 1.2 * water);
             }
+            assert!(entered > 2, "{entered} patches at {} km", prm.res_km);
         }
     }
 
