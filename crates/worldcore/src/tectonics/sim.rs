@@ -4696,6 +4696,110 @@ mod tests {
         }
     }
 
+    /// Two plates of belt crust `thick` km thick that close at `closing_cm_yr`, where plate 0
+    /// does not move.
+    fn colliding_belts(mesh: &SphereMesh, thick: f32, closing_cm_yr: f64) -> SimState {
+        let mut st = two_plate_ocean(mesh, 0.0, closing_cm_yr);
+        st.crust.fill(CrustType::Orogen as u8);
+        st.thick.fill(thick);
+        st.resample();
+        st
+    }
+
+    fn thickest(st: &SimState) -> f32 {
+        st.thick.iter().copied().fold(0.0, f32::max)
+    }
+
+    /// After 120 Myr of slow and of fast collision, a belt stands a little above 65 km at 1 g,
+    /// far higher on weak gravity and lower on strong gravity. Only fast collision reaches the
+    /// greatest thickness there is at 2 g.
+    #[test]
+    fn a_collision_builds_a_belt_as_thick_as_its_gravity_lets_it_stand() {
+        let mesh = draft_mesh();
+        let cases = [
+            (0.3, 74.0..82.0, 100.0..120.0),
+            (1.0, 62.0..69.0, 72.0..80.0),
+            (2.0, 52.0..58.0, 57.0..61.76),
+        ];
+        for (g_rel, slow_peak_km, fast_mean_km) in cases {
+            let params = params_at_gravity(g_rel);
+            let limit = params.thickness_limits().thickest_km;
+            let collide = |closing_cm_yr: f64| {
+                let mut st = colliding_belts(&mesh, 40.0, closing_cm_yr);
+                interact_for(&mesh, &mut st, &params, 120.0, |st| {
+                    let peak = thickest(st);
+                    assert!(peak <= limit, "{peak} km at {g_rel} g, limit {limit}");
+                });
+                st
+            };
+            let slow = thickest(&collide(3.0));
+            assert!(slow_peak_km.contains(&slow), "{slow} km at {g_rel} g");
+
+            let st = collide(12.0);
+            let (side, _) = convergence(&mesh, &st, &params);
+            let belt = band(&mesh, &st, side, 0, 0.0..3.0);
+            let mean = belt.iter().map(|&c| st.thick[c]).sum::<f32>() / belt.len() as f32;
+            assert!(fast_mean_km.contains(&mean), "{mean} km at {g_rel} g");
+        }
+    }
+
+    #[test]
+    fn a_plateau_behind_a_trench_takes_shortening_up_to_the_limit_of_its_gravity() {
+        let mesh = draft_mesh();
+        for (g_rel, limit) in [(0.3, 106.0), (2.0, 52.2)] {
+            let shortening = |thick: f32| {
+                let mut st = continental_margin(&mesh, thick, 6.0, 6.0, |st, c| st.age[c] = 60.0);
+                for c in 0..mesh.len() {
+                    if st.plate[c] == 0 {
+                        st.crust[c] = CrustType::Orogen as u8;
+                    }
+                }
+                interact_for(&mesh, &mut st, &params_at_gravity(g_rel), 2.0, |_| {});
+                st.ledger.flux[super::super::ledger::RETROARC]
+            };
+            let below = shortening(limit - 5.0);
+            assert!(below > 0.0, "a plateau under the limit holds at {g_rel} g");
+            let above = shortening(limit + 1.0);
+            assert_eq!(above, 0.0, "a plateau over the limit shortens at {g_rel} g");
+        }
+    }
+
+    #[test]
+    fn overlapping_continents_stack_up_to_the_limit_of_their_gravity() {
+        let mesh = draft_mesh();
+        for (g_rel, limit) in [(0.3, 135.95), (2.0, 61.75)] {
+            let stacked = |thick: f32| {
+                let mut st = colliding_belts(&mesh, thick, 12.0);
+                let mut peak = 0.0;
+                let params = params_at_gravity(g_rel);
+                st.step_observed(&mesh, &params, Key::from_seed("stack"), |stage, st| {
+                    if matches!(stage, StepStage::Advect) {
+                        peak = thickest(st);
+                    }
+                });
+                peak
+            };
+            let below = stacked(limit - 5.0);
+            assert!(below > limit - 4.9, "{below} km does not grow at {g_rel} g");
+            let full = stacked(limit - 0.1);
+            assert!((full - limit).abs() < 0.01, "{full} km at {g_rel} g");
+        }
+    }
+
+    #[test]
+    fn a_plume_leaves_crust_thicker_than_earths_limit_standing_on_weak_gravity() {
+        let mesh = draft_mesh();
+        let params = params_at_gravity(0.3);
+        let mut st = colliding_belts(&mesh, 100.0, 0.0);
+        let plumes = volcanism::active_plumes(&st, params.dt);
+        assert!(!plumes.is_empty(), "no plume is active");
+        interact_for(&mesh, &mut st, &params, params.dt, |_| {});
+        for (site, _) in plumes {
+            let thick = st.thick[mesh.nearest(site, None) as usize];
+            assert!(thick > 90.0, "{thick} km above a plume");
+        }
+    }
+
     /// Uplift is a speed of the ground, so the same thickening lifts as fast at any gravity.
     #[test]
     fn the_same_thickening_lifts_as_fast_at_any_gravity() {

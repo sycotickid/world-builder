@@ -544,9 +544,17 @@ fn tidy_coasts(mesh: &SphereMesh, g: &crate::tectonics::Geology, elev: &mut [f32
 mod tests {
     use super::*;
 
+    #[derive(Clone, Copy, Debug)]
+    enum Ground {
+        Bare,
+        Covered,
+        Rifted,
+    }
+
     /// Level land at 1,000 and 2,500 m beside an ocean: the standard deviation (m) of the
-    /// finished heights around each, and the heights.
-    fn level_land(radius_earths: f64, gravity: f64) -> ([f64; 2], Vec<f32>) {
+    /// finished heights around each, and the heights. Covered land carries 2 km of sediment,
+    /// which weathers into mesas, and rifted land breaks into tilted blocks.
+    fn level_land(ground: Ground, radius_earths: f64, gravity: f64) -> ([f64; 2], Vec<f32>) {
         let mut config = WorldConfig {
             seed: "level".into(),
             ..Default::default()
@@ -562,14 +570,19 @@ mod tests {
         };
         let crust = |c: usize| {
             let land = height(c) > 0.0;
-            let kind = if land {
-                crate::tectonics::CrustType::Continental
-            } else {
-                crate::tectonics::CrustType::Oceanic
+            let kind = match ground {
+                _ if !land => crate::tectonics::CrustType::Oceanic,
+                Ground::Rifted => crate::tectonics::CrustType::Rift,
+                Ground::Bare | Ground::Covered => crate::tectonics::CrustType::Continental,
             };
             kind as u8
         };
+        let sediment_m = match ground {
+            Ground::Covered => vec![2000.0; n],
+            Ground::Bare | Ground::Rifted => Vec::new(),
+        };
         let geology = crate::tectonics::Geology {
+            sediment_m,
             plate: vec![0; n],
             crust: (0..n).map(crust).collect(),
             crust_age: vec![500.0; n],
@@ -595,12 +608,16 @@ mod tests {
 
     #[test]
     fn ground_is_as_rugged_at_any_gravity_and_planet_size() {
-        let (earth, heights) = level_land(1.0, 1.0);
-        for gravity in [0.3, 2.0] {
-            assert_eq!(level_land(1.0, gravity).1, heights, "{gravity} g");
+        let (earth, _) = level_land(Ground::Bare, 1.0, 1.0);
+        for ground in [Ground::Bare, Ground::Covered, Ground::Rifted] {
+            let (_, heights) = level_land(ground, 1.0, 1.0);
+            for gravity in [0.3, 2.0] {
+                let (_, other) = level_land(ground, 1.0, gravity);
+                assert!(other == heights, "{ground:?} land changes at {gravity} g");
+            }
         }
         for radius_earths in [0.5, 2.0] {
-            let (spread, _) = level_land(radius_earths, 1.0);
+            let (spread, _) = level_land(Ground::Bare, radius_earths, 1.0);
             for (here, there) in spread.iter().zip(earth) {
                 let ratio = here / there;
                 assert!(
@@ -608,6 +625,20 @@ mod tests {
                     "{here:.0} m against {there:.0} m at {radius_earths} radii"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn cover_weathers_into_mesas_and_rifts_break_into_blocks() {
+        let (_, bare) = level_land(Ground::Bare, 1.0, 1.0);
+        for ground in [Ground::Covered, Ground::Rifted] {
+            let (_, heights) = level_land(ground, 1.0, 1.0);
+            let highest_step = heights
+                .iter()
+                .zip(&bare)
+                .map(|(textured, plain)| (textured - plain).abs())
+                .fold(0.0, f32::max);
+            assert!(highest_step > 200.0, "{highest_step} m on {ground:?} land");
         }
     }
 
