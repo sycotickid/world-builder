@@ -4563,10 +4563,10 @@ mod tests {
         }
     }
 
-    /// Arc magma and the crust that subduction grinds away are true volumes: the crust gains
-    /// and loses their load. Shortening thickens crust in proportion to itself.
+    /// Arc magma and the crust that subduction grinds away are true volumes, and crust is true
+    /// km, so gravity changes neither. Shortening thickens crust in proportion to itself.
     #[test]
-    fn magma_and_subduction_erosion_move_their_load() {
+    fn magma_and_subduction_erosion_move_as_much_crust_at_any_gravity() {
         use super::super::ledger::{ARC, FAR_FIELD, RETROARC, SUBDUCTION_EROSION, SUTURE};
         let config = crate::config::WorldConfig {
             seed: "gravity".into(),
@@ -4600,7 +4600,7 @@ mod tests {
             let other = fluxes(g_rel);
             for flux in [ARC, SUBDUCTION_EROSION] {
                 assert!(earth[flux] > 0.0);
-                let ratio = other[flux] / earth[flux] / (g_rel / default);
+                let ratio = other[flux] / earth[flux];
                 assert!(
                     (ratio - 1.0).abs() < 0.01,
                     "flux {flux}: {ratio} at {g_rel} g"
@@ -4614,7 +4614,7 @@ mod tests {
     }
 
     #[test]
-    fn an_island_arc_grows_by_the_load_of_its_magma_and_with_mantle_heat() {
+    fn an_island_arc_grows_as_fast_at_any_gravity_and_with_mantle_heat() {
         let mesh = SphereMesh::build(2_000, Key::from_seed("arc"), 0.5, 1);
         let gained = |g_rel: f64, mantle_heat: f64| {
             let params = SimParams {
@@ -4635,7 +4635,7 @@ mod tests {
         let earth = gained(default, 1.0);
         assert!(earth > 0.1, "no arc: {earth} km");
         for g_rel in [0.3, 2.0] {
-            let ratio = gained(g_rel, 1.0) / earth / (g_rel / default);
+            let ratio = gained(g_rel, 1.0) / earth;
             assert!((ratio - 1.0).abs() < 0.01, "{ratio} at {g_rel} g");
         }
         let ratio = gained(default, 2.0) / earth;
@@ -4645,7 +4645,7 @@ mod tests {
     /// A plume's intrusions under a continent and its root under the ocean, on plates that
     /// hold still.
     #[test]
-    fn a_plume_adds_the_load_of_its_melt() {
+    fn a_plume_adds_its_melt_at_any_gravity() {
         let mesh = SphereMesh::build(2_000, Key::from_seed("plume"), 0.5, 1);
         for crust in [CrustType::Continental, CrustType::Oceanic] {
             let gained = |g_rel: f64| {
@@ -4673,7 +4673,7 @@ mod tests {
             let earth = gained(default);
             assert!(earth > 0.01, "{crust:?}: no plume, {earth} km");
             for g_rel in [0.3, 2.0] {
-                let expected = earth * (g_rel / default) as f32;
+                let expected = earth;
                 let got = gained(g_rel);
                 assert!(
                     (got / expected - 1.0).abs() < 0.01,
@@ -5088,7 +5088,7 @@ mod tests {
         let height = |thick: f32| isostasy(CrustType::Oceanic as u8, thick, 80.0);
         for g_rel in [0.5, 1.0, 2.0] {
             let drop = height(OCEAN_THICKNESS) - height(1.0);
-            let expected = (OCEAN_THICKNESS - 1.0) * 150.0 / g_rel;
+            let expected = (OCEAN_THICKNESS - 1.0) * 150.0 / crate::tectonics::DEFAULT_GRAVITY;
             assert!((drop - expected).abs() < 0.1, "{drop} m at {g_rel} g");
         }
     }

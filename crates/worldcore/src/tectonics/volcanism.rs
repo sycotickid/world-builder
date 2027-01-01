@@ -811,10 +811,9 @@ mod tests {
         }
     }
 
-    /// Melt is a true thickness, so the crust gains its load, up to ceilings that are true
-    /// thicknesses too.
+    /// Melt and crust are both true thicknesses, so gravity does not change what the crust gains.
     #[test]
-    fn plume_melt_thickens_ocean_crust_by_its_load() {
+    fn plume_melt_thickens_ocean_crust_as_much_at_any_gravity() {
         let h = History::new(&cfg());
         let magma = |g_rel: f64| {
             let mut st = h.branches[0].head.clone();
@@ -837,7 +836,7 @@ mod tests {
         for g_rel in [0.3, 2.0] {
             let other = magma(g_rel);
             for &c in &ocean {
-                let expected = excess(&earth, c) * (g_rel / default) as f32;
+                let expected = excess(&earth, c);
                 let got = excess(&other, c);
                 assert!(
                     (got - expected).abs() < 1e-3,
@@ -848,7 +847,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pile_that_turns_to_crust_adds_its_load() {
+    fn a_pile_that_turns_to_crust_adds_its_thickness_at_any_gravity() {
         let h = History::new(&cfg());
         let start = &h.branches[0].head;
         let gained = |g_rel: f64| {
@@ -874,7 +873,7 @@ mod tests {
         let earth = gained(default);
         assert!(earth > 10.0, "{earth} m");
         for g_rel in [0.3, 2.0] {
-            let expected = earth * (g_rel / default) as f32;
+            let expected = earth;
             assert!((gained(g_rel) - expected).abs() < 0.1, "at {g_rel} g");
         }
     }

@@ -1135,9 +1135,9 @@ mod tests {
     fn sediment_lift_by_crust_type() {
         let ocean = sediment_lift(CrustType::Oceanic as u8);
         let cont = sediment_lift(CrustType::Continental as u8);
-        assert!((ocean - 0.44).abs() < 1e-6);
-        assert!((cont - 0.30).abs() < 1e-6);
-        assert!((sediment_lift(CrustType::Oceanic as u8) - 0.22).abs() < 1e-6);
+        assert!((ocean - 0.44 / DEFAULT_GRAVITY).abs() < 1e-6);
+        assert!((cont - 0.30 / DEFAULT_GRAVITY).abs() < 1e-6);
+        assert!((sediment_lift(CrustType::Oceanic as u8) - 0.44 / DEFAULT_GRAVITY).abs() < 1e-6);
     }
 
     #[test]
@@ -1336,14 +1336,13 @@ mod tests {
         }
     }
 
-    /// Eroded rock is a true thickness: the crust loses its load.
+    /// Eroded rock and crust are both true thicknesses: the crust loses what is worn off.
     #[test]
-    fn eroded_rock_takes_its_load_off_the_crust() {
+    fn eroded_rock_leaves_the_crust_at_any_gravity() {
         let (mesh, mut start) = young_world();
         start.sed.fill(0.0);
         start.strata.fill(Column::default());
         for (g, st) in steps_by_gravity(&start, &mesh) {
-            let units = Units::new(g as f32);
             let worn = |c: &usize| st.exhum[*c] - start.exhum[*c] > 20.0;
             let cells: Vec<usize> = (0..mesh.len())
                 .filter(|&c| is_cont(st.crust[c]))
@@ -1351,7 +1350,7 @@ mod tests {
                 .collect();
             assert!(cells.len() > 20);
             for c in cells {
-                let rock = units.load(st.exhum[c] - start.exhum[c]);
+                let rock = st.exhum[c] - start.exhum[c];
                 let lost = (start.thick[c] - st.thick[c]) * 1000.0;
                 assert!((lost - rock).abs() < 0.1, "{lost} of {rock} m at {g} g");
             }
@@ -1372,9 +1371,8 @@ mod tests {
         let (mesh, start) = grown_with(&config);
         let mut worn = 0;
         for (g, st) in steps_by_gravity(&start, &mesh) {
-            let units = Units::new(g as f32);
             for c in (0..mesh.len()).filter(|&c| !is_cont(st.crust[c])) {
-                let rock = units.load(st.exhum[c] - start.exhum[c]);
+                let rock = st.exhum[c] - start.exhum[c];
                 let lost = (start.thick[c] - st.thick[c]) * 1000.0;
                 assert!((lost - rock).abs() < 0.1, "{lost} of {rock} m at {g} g");
                 worn += usize::from(rock > 20.0);
@@ -1546,7 +1544,7 @@ mod tests {
             assert!((buried - 100.0).abs() < 0.1, "{buried} m at {g} g");
             assert!((sed - depth - 400.0).abs() < 0.1);
             let crust = (thick - 36.0) * 1000.0;
-            assert!((crust - units.load(buried * BURIED_ROCK)).abs() < 0.1);
+            assert!((crust - buried * BURIED_ROCK).abs() < 0.1);
         }
     }
 
@@ -1755,7 +1753,10 @@ mod tests {
             let (bare, warmed) = (height(0.0), height(1.0));
             for (low, high) in bare.iter().zip(&warmed) {
                 let lift = high - low;
-                assert!((lift - 450.0 / g).abs() < 0.1, "{lift:.1} m at {g} g");
+                assert!(
+                    (lift - 450.0 / DEFAULT_GRAVITY).abs() < 0.1,
+                    "{lift:.1} m at {g} g"
+                );
             }
         }
     }
