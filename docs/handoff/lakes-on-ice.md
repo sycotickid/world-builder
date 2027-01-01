@@ -215,6 +215,17 @@ where patches overlap. Lines of ten tiles per zoom near ice (straight: single se
 | finch2 | 8 | 308 / 394 / 180 | 31 / 48 / 22 % | 5 / 66 / 0 |
 | finch2 | 9 | 144 / 230 / 155 | 33 / 44 / 29 % | 0 / 38 / 0 |
 | finch2 | 10 | 115 / 305 / 79 | 54 / 63 / 30 % | 0 / 0 / 0 |
+| cobalt1 | 8 | 344 / 462 / 255 | 28 / 37 / 13 % | 9 / 49 / 0 |
+| cobalt1 | 9 | 115 / 195 / 99 | 52 / 52 / 32 % | 4 / 34 / 0 |
+| cobalt1 | 10 | 413 / 666 / 110 | 75 / 74 / 33 % | 5 / 0 / 0 |
+| larch1 | 8 | 166 / 400 / 133 | 36 / 63 / 23 % | 3 / 70 / 0 |
+| larch1 | 9 | 119 / 250 / 110 | 50 / 59 / 34 % | 0 / 42 / 1 |
+| larch1 | 10 | 283 / 1,007 / 66 | 66 / 87 / 44 % | 0 / 397 / 0 |
+| larch2 | 8 | 531 / 368 / 239 | 39 / 36 / 14 % | 2 / 3 / 0 |
+| larch2 | 9 | 108 / 118 / 102 | 42 / 43 / 36 % | 5 / 2 / 0 |
+| larch2 | 10 | 212 / 433 / 72 | 68 / 81 / 32 % | 0 / 83 / 0 |
+
+rook8, cobalt1 and larch1 have ocean 0.2, finch2 and larch2 the default (Draft, 200 to 400 Myr).
 
 Nothing else infers a direction from areas: finer levels take the rivers of the level above along its receivers,
 the trunks compare exact areas of the coarse world, and exports draw the coarse rivers. The example
