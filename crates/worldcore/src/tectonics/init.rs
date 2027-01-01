@@ -482,12 +482,7 @@ pub fn initial_state(config: &WorldConfig, mesh: &SphereMesh, key: Key) -> SimSt
         slab_dipole: [0.0; 3],
         overturn: [0.0; 3],
     };
-    super::surface::init(
-        &mut st,
-        mesh,
-        config.planet.g_rel(),
-        config.planet.ocean_fraction,
-    );
+    super::surface::init(&mut st, mesh, config.planet.ocean_fraction);
     st.resample();
     st
 }
