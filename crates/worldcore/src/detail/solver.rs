@@ -324,6 +324,12 @@ fn drain(
     }
 }
 
+/// Whether the land on all sides of channel cell `c` is lower than the river.
+fn above_its_banks(h: &[f64], kind: &[u8], nx: usize, c: usize) -> bool {
+    let mut banks = neighbors(c, nx, h.len()).filter(|&(_, beside)| kind[beside] != CHAN);
+    banks.all(|(_, beside)| h[beside] < h[c])
+}
+
 /// Gives channel cells at least their river's own area. It is not passed on downstream, where
 /// it would count the ground beside the channel twice.
 fn raise(area: &mut [f32], chan_area: &[f32]) {
@@ -571,10 +577,13 @@ pub fn solve_interruptible(
             bl.run(&f3, &mut f2, nx, ny, p.blur, 3);
             for c in 0..n {
                 // Trunk channels follow the constraint within a narrow band (a few times
-                // `u0`): graded, never steeper than the valleys they drain.
+                // `u0`): graded, never steeper than the valleys they drain. Where the land on
+                // all sides stays below the river, the river flattens until it lies in a valley.
+                let embanked = inp.kind[c] == CHAN && above_its_banks(&h, &inp.kind, nx, c);
                 let (lo, hi) = match inp.kind[c] {
                     FREE => (1e-3, 1e5),
-                    CHAN => (0.25 * p.u0, 4.0 * p.u0),
+                    CHAN if embanked => (1e-3, 0.5 * f64::from(u[c]).max(2e-3)),
+                    CHAN => ((0.25 * p.u0).min(f64::from(u[c])), 4.0 * p.u0),
                     _ => continue,
                 };
                 let ratio =
@@ -893,6 +902,31 @@ mod tests {
             assert_eq!((solved.area[c], water[c]), (river, river));
         }
         assert!(solved.area[end] < 0.01 * river && water[end] == 0.0);
+    }
+
+    /// A river through a plain that can't rise with it lies in the plain and not on a dam.
+    #[test]
+    fn rivers_stay_below_their_banks() {
+        let mut inp = dome(0.0);
+        let cells = inp.kind.len();
+        let row = 48 * inp.nx;
+        inp.chan_next = vec![NO_NEXT; cells];
+        inp.chan_area = vec![0.0; cells];
+        inp.smax.fill(3e-4);
+        for c in row + 10..row + inp.nx - 1 {
+            inp.kind[c] = CHAN;
+            inp.smax[c] = 0.8;
+            inp.chan_next[c] = c as u32 + 1;
+            inp.chan_area[c] = 2e11;
+        }
+        let solved = solve(&inp, &params(0.0));
+        let dam = |c: usize| {
+            let land = neighbors(c, inp.nx, cells).filter(|&(_, beside)| inp.kind[beside] == FREE);
+            let highest = land.map(|(_, beside)| solved.height[beside]);
+            solved.height[c] - highest.fold(f64::NEG_INFINITY, f64::max)
+        };
+        let worst = (row + 11..row + 90).map(dam).fold(0.0, f64::max);
+        assert!(worst < 40.0, "{worst} m");
     }
 
     #[test]
