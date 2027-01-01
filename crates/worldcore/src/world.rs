@@ -45,10 +45,14 @@ pub struct World {
     bathy_grad: OnceLock<Vec<[f32; 3]>>,
 }
 
-/// Extra amplitude (m) of the sub-cell detail on high ground, for cells 60 km apart. At the
-/// same relief between cells, Earth's ground above 3 km has about 200 m more relief (standard
-/// deviation) within a cell than lower ground.
-const HIGHLAND_DETAIL_M: f64 = 700.0;
+/// Extra amplitude (m) of the sub-cell detail on high ground, for cells 60 km apart. Earth's
+/// ground above 3 km would need about twice as much, but noise that strong covers plateaus
+/// with a uniform pattern; the eroded surface brings the rest at close zoom.
+const HIGHLAND_DETAIL_M: f64 = 350.0;
+
+/// Relief (m) that high ground has over a few tens of km wherever it lies, at every cell
+/// size: enough for detail erosion to shape all of it.
+const HIGHLAND_RELIEF_M: f64 = 700.0;
 
 impl World {
     pub fn new(config: WorldConfig, mesh: Arc<SphereMesh>, elevation: Vec<f32>) -> Self {
@@ -193,32 +197,35 @@ impl World {
             r += w[i] * f64::from(relief[k]);
         }
         let base = v as f32;
-        let e = base + self.detail_with_relief(p, r, base);
+        let e = base + self.detail_at(p, r, base);
         (e.min(-0.5), c)
     }
 
-    /// Sub-cell procedural elevation detail at `p` near cell `c` (SPEC §3.2 Tier B, §7.4).
-    /// Deterministic and independent of zoom, so tiles and exports agree.
-    pub fn detail(&self, p: Vec3, c: usize) -> f32 {
-        self.detail_at(p, c, self.elevation[c])
+    /// How much of the sub-cell relief of high ground a place at `base` m has (0–1).
+    fn highland(&self, base: f32) -> f64 {
+        let gk = 1.0 / self.config.planet.g_rel();
+        math::smoothstep(700.0 * gk, 3200.0 * gk, f64::from(base))
     }
 
-    /// [`World::detail`] for a point whose interpolated base elevation is `base` (m).
+    /// Relief (m) that decides where detail erosion shapes the ground: the relief between
+    /// cells, and what high ground has inside them however level it is from cell to cell.
+    /// `relief` and `base` are the coarse relief and elevation there.
+    pub fn erodible_relief(&self, relief: f64, base: f32) -> f64 {
+        relief + HIGHLAND_RELIEF_M * self.highland(base)
+    }
+
+    /// Sub-cell procedural elevation detail at `p` (SPEC §3.2 Tier B, §7.4), where the
+    /// interpolated coarse relief and elevation are `relief` and `base` (m). Deterministic
+    /// and independent of zoom, so tiles and exports agree.
     ///
     /// Detail fades out toward sea level, so it never scatters single-pixel islets and
     /// ponds along coasts; coastline shape at sub-cell scale comes from
     /// [`World::coast_warp`] instead. In mountains, ridged noise (valleys and crests) takes
     /// over from rolling fBm.
-    pub fn detail_at(&self, p: Vec3, c: usize, base: f32) -> f32 {
-        self.detail_with_relief(p, f64::from(self.relief()[c]), base)
-    }
-
-    /// [`World::detail_at`] with the local relief (m) given by the caller.
-    fn detail_with_relief(&self, p: Vec3, relief: f64, base: f32) -> f32 {
+    pub fn detail_at(&self, p: Vec3, relief: f64, base: f32) -> f32 {
         let gk = 1.0 / self.config.planet.g_rel();
-        let high = math::smoothstep(700.0 * gk, 3200.0 * gk, f64::from(base));
         let cell = math::pow(self.mesh.spacing * self.radius_km() / 60.0, 0.4);
-        let amp = 30.0 + 0.3 * relief + HIGHLAND_DETAIL_M * gk * cell * high;
+        let amp = 30.0 + 0.3 * relief + HIGHLAND_DETAIL_M * gk * cell * self.highland(base);
         let k = math::smoothstep(0.0, 1.2 * amp, f64::from(base).abs());
         if k <= 0.0 {
             return 0.0;
@@ -270,23 +277,80 @@ mod tests {
     fn detail_spread(world: &World, base: f32) -> f64 {
         let values: Vec<f64> = (0..5000)
             .map(|index| math::from_lat_lon(f64::from(index % 97) - 48.0, f64::from(index) * 0.07))
-            .map(|point| f64::from(world.detail_with_relief(point, 200.0, base)))
+            .map(|point| f64::from(world.detail_at(point, 200.0, base)))
             .collect();
         let mean = values.iter().sum::<f64>() / values.len() as f64;
         let squares: f64 = values.iter().map(|v| (v - mean).powi(2)).sum();
         (squares / values.len() as f64).sqrt()
     }
 
-    #[test]
-    fn high_ground_keeps_relief_inside_its_cells() {
-        let config = WorldConfig {
-            quality: Quality::Draft,
+    fn world_at(quality: Quality, gravity: f64) -> World {
+        let mut config = WorldConfig {
+            quality,
             ..Default::default()
         };
-        let world = crate::terrain::noise_world(&config);
+        config.planet.gravity_override = Some(9.81 * gravity);
+        crate::terrain::noise_world(&config)
+    }
+
+    #[test]
+    fn high_ground_keeps_relief_inside_its_cells() {
+        let world = world_at(Quality::Draft, 1.0);
         let low = detail_spread(&world, 600.0);
         let high = detail_spread(&world, 4500.0);
         assert!(low < 40.0, "{low:.0} m on low ground");
-        assert!((150.0..400.0).contains(&high), "{high:.0} m on high ground");
+        assert!((105.0..145.0).contains(&high), "{high:.0} m on high ground");
+    }
+
+    #[test]
+    fn relief_inside_cells_shrinks_with_gravity_and_with_the_cells() {
+        let draft = detail_spread(&world_at(Quality::Draft, 1.0), 4500.0);
+        let heavy = detail_spread(&world_at(Quality::Draft, 2.0), 4500.0);
+        let light = detail_spread(&world_at(Quality::Draft, 0.5), 9000.0);
+        let standard = detail_spread(&world_at(Quality::Standard, 1.0), 4500.0);
+        for (name, ratio, expected) in [
+            ("2 g", heavy / draft, 0.59),
+            ("0.5 g", light / draft, 1.83),
+            ("half the cell spacing", standard / draft, 0.80),
+        ] {
+            assert!(
+                (ratio / expected - 1.0).abs() < 0.08,
+                "{name}: {ratio:.2} times the relief, expected {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn detail_erosion_shapes_level_high_ground_and_leaves_level_low_ground() {
+        for quality in [Quality::Draft, Quality::Standard] {
+            let world = world_at(quality, 1.0);
+            let gate = |base: f32| crate::render::detail_gate(&world, base, base, 0.0);
+            assert_eq!(gate(600.0), 0.0);
+            assert_eq!(gate(3500.0), 1.0);
+        }
+    }
+
+    /// Points a few meters apart, on both sides of every cell border of a strip of the globe.
+    #[test]
+    fn the_surface_has_no_step_where_cells_meet() {
+        let world = world_at(Quality::Draft, 1.0);
+        let mut sampler = crate::render::Sampler::new(&world);
+        let mut hint = None;
+        let (mut borders, mut highest) = (0, 0.0f32);
+        let mut previous: Option<(Vec3, u32, f32)> = None;
+        for index in 0..400_000 {
+            let point = math::from_lat_lon(12.0, f64::from(index) * 0.0009 - 180.0);
+            let cell = world.mesh.locate(world.coast_warp(point), hint).2;
+            hint = Some(cell);
+            let height = sampler.elevation(point);
+            if let Some((_, other, before)) = previous.replace((point, cell, height))
+                && other != cell
+            {
+                borders += 1;
+                highest = highest.max((height - before).abs());
+            }
+        }
+        assert!(borders > 200, "only {borders} borders");
+        assert!(highest < 20.0, "a step of {highest:.0} m within 100 m");
     }
 }

@@ -255,7 +255,7 @@ fn smooth_flats(mesh: &SphereMesh, relief: Vec<f32>, r: f64) -> Vec<f32> {
 /// isostasy, flexure, mantle swells, erosion and sediment routing during the history,
 /// not from placement rules. A gentle low-frequency coast noise bends shorelines into
 /// bays and headlands. Rule-based relief is kept only as sub-cell texture, scaled by the
-/// simulated surface: anisotropic ridged crests across the convergence direction where
+/// simulated surface: ridged crests where
 /// the surface is high and steep, hills whose ruggedness follows local slope and rock
 /// erodibility, terraced mesas on uplifted sediment-covered plateaus, volcanic cones,
 /// rift fault blocks, trenches and abyssal hills. Detail fades near sea level, so
@@ -322,17 +322,19 @@ pub fn synthesize(
 /// cell that Earth's ground has when averaged over the same cells.
 const RIDGE_AMPLITUDE_M: f64 = 1500.0;
 
-/// Width (km) of the broadest ridges of the mountain texture, along the convergence vector.
+/// Spacing (km) of the broadest octave of the ridged noise along a stress vector that is the
+/// same everywhere, and `1 + RIDGE_STRETCH` times that across it. In a world each cell has its
+/// own vector, tangent to the ground there, so along it the noise is stretched like across it.
 const RIDGE_WAVELENGTH_KM: f64 = 240.0;
 
-/// How much longer than wide the ridges are, less one.
+/// How much farther the noise is stretched across a constant stress vector than along it.
 const RIDGE_STRETCH: f64 = 1.8;
 
 /// Mean of the ridged noise with the few octaves used here.
 const RIDGE_MEAN: f64 = 0.45;
 
-/// Ridged noise around 0 at `p`, stretched across the convergence vector `stress`. Its
-/// octaves stop at two cells of `spacing_km`: narrower ridges belong to the sub-cell detail.
+/// Ridged noise around 0 at `p`, where the convergence vector is `stress`. The farther apart
+/// the cells (`spacing_km`), the fewer octaves: narrow ridges belong to the sub-cell detail.
 fn ridge_texture(p: Vec3, stress: [f32; 3], seed: u64, radius_km: f64, spacing_km: f64) -> f64 {
     let stress = stress.map(f64::from);
     let across = 1.0 + RIDGE_STRETCH;
@@ -413,9 +415,8 @@ fn cell_terms(
     let rock = 1.15 - 0.6 * smoothstep(0.45, 0.95, erod);
     let rug = (50.0 + 380.0 * rug_n + 520.0 * steep) * rock;
     let hq = noise::warp(s.hills ^ 0x3, math::scale(p, r / 380.0), 0.4, 2);
-    // Mountain texture: ridged crests across the convergence vector, where the simulated
-    // surface is high or steep. On high ground it takes the place of the hills; steep low
-    // coasts and islands keep theirs.
+    // Mountain texture: ridged crests where the simulated surface is high or steep. On high
+    // ground it takes the place of the hills; steep low coasts and islands keep theirs.
     let high = smoothstep(700.0 * gk, 3200.0 * gk, b0);
     let high_w = high * (0.45 + 0.55 * steep);
     let ridge_w = (0.75 * smoothstep(3.0, 14.0, sl)).max(high_w);
@@ -558,40 +559,104 @@ fn tidy_coasts(mesh: &SphereMesh, g: &crate::tectonics::Geology, elev: &mut [f32
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tectonics::{CONT_THICKNESS, CrustType, Geology, OCEAN_THICKNESS};
 
-    fn textures(spacing_km: f64) -> Vec<(f64, f64, f64)> {
-        let radius_km = 6371.0;
+    fn spread(values: &[f64]) -> f64 {
+        let mean = values.iter().sum::<f64>() / values.len() as f64;
+        let squares: f64 = values.iter().map(|v| (v - mean).powi(2)).sum();
+        (squares / values.len() as f64).sqrt()
+    }
+
+    fn texture(spacing_km: f64) -> Vec<f64> {
         (0..4000)
             .map(|index| {
                 let latitude = f64::from(index % 61) - 30.0;
                 let place = math::from_lat_lon(latitude, f64::from(index) * 0.09);
-                let (east, north) = math::tangent_basis(place);
-                let stress = east.map(|x| x as f32);
-                let at = |point| ridge_texture(point, stress, 7, radius_km, spacing_km);
-                let shifted = |direction| {
-                    let step = math::scale(direction, 40.0 / radius_km);
-                    at(math::normalize(math::add(place, step)))
-                };
-                let here = at(place);
-                (here, shifted(east) - here, shifted(north) - here)
+                ridge_texture(place, [0.0; 3], 7, 6371.0, spacing_km)
             })
             .collect()
     }
 
-    fn rms(values: impl Iterator<Item = f64>) -> f64 {
-        let (sum, count) = values.fold((0.0, 0.0), |(s, n), v| (s + v * v, n + 1.0));
-        (sum / count).sqrt()
+    #[test]
+    fn ridges_do_not_raise_the_land() {
+        for spacing_km in [112.0, 56.0, 28.0] {
+            let values = texture(spacing_km);
+            let mean = values.iter().sum::<f64>() / values.len() as f64;
+            assert!(mean.abs() < 0.05, "mean {mean:.3} at {spacing_km} km");
+        }
+    }
+
+    /// What the finished terrain adds (standard deviation, m) to land of height `height(z)`,
+    /// where `z` is the sine of the latitude, above an ocean in the far south.
+    fn added_relief(gravity: f64, height: impl Fn(f64) -> f64) -> f64 {
+        let mut config = WorldConfig {
+            seed: "plateau".into(),
+            quality: crate::config::Quality::Draft,
+            ..Default::default()
+        };
+        config.planet.gravity_override = Some(gravity * 9.81);
+        let mesh = build_mesh(&config);
+        let cells = mesh.len();
+        let land: Vec<bool> = mesh.points.iter().map(|p| p[2] > -0.6).collect();
+        let relief: Vec<f32> = (0..cells)
+            .map(|c| {
+                if land[c] {
+                    height(mesh.points[c][2]) as f32
+                } else {
+                    -4000.0
+                }
+            })
+            .collect();
+        let pick = |on_land: u8, at_sea: u8| -> Vec<u8> {
+            land.iter()
+                .map(|&l| if l { on_land } else { at_sea })
+                .collect()
+        };
+        let geology = Geology {
+            plate: vec![0; cells],
+            crust: pick(CrustType::Orogen as u8, CrustType::Oceanic as u8),
+            crust_age: vec![300.0; cells],
+            thickness: land
+                .iter()
+                .map(|&l| if l { CONT_THICKNESS } else { OCEAN_THICKNESS })
+                .collect(),
+            boundary: vec![0; cells],
+            uplift: vec![0.0; cells],
+            stress_dir: vec![[0.0; 3]; cells],
+            relief_m: relief.clone(),
+            ..Default::default()
+        };
+        let finished = synthesize(&config, &mesh, &geology);
+        let added: Vec<f64> = (0..cells)
+            .filter(|&c| mesh.points[c][2] > -0.4)
+            .map(|c| f64::from(finished[c] - relief[c]))
+            .collect();
+        spread(&added)
+    }
+
+    /// Land that rises and falls by 8 m per km between 3,300 and 4,700 m.
+    fn slopes(z: f64) -> f64 {
+        let phase = (math::asin(z) * 6371.0 / 180.0).rem_euclid(2.0);
+        3300.0 + 1400.0 * (1.0 - (phase - 1.0).abs())
     }
 
     #[test]
-    fn ridges_run_across_the_convergence_vector_and_do_not_raise_the_land() {
-        for spacing_km in [112.0, 56.0] {
-            let samples = textures(spacing_km);
-            let mean = samples.iter().map(|s| s.0).sum::<f64>() / samples.len() as f64;
-            assert!(mean.abs() < 0.05, "mean {mean:.3} at {spacing_km} km");
-            let along = rms(samples.iter().map(|s| s.1));
-            let across = rms(samples.iter().map(|s| s.2));
-            assert!(along > 1.6 * across, "{along:.3} along, {across:.3} across");
-        }
+    fn the_mountain_texture_has_its_set_strength_and_shrinks_with_gravity() {
+        let level = added_relief(1.0, |_| 4000.0);
+        let steep = added_relief(1.0, slopes);
+        let heavy = added_relief(2.0, |_| 4000.0);
+        assert!(
+            (165.0..205.0).contains(&level),
+            "{level:.0} m on level land"
+        );
+        assert!(
+            (385.0..470.0).contains(&steep),
+            "{steep:.0} m on steep land"
+        );
+        let ratio = heavy / level;
+        assert!(
+            (ratio - 0.5).abs() < 0.03,
+            "{ratio:.2} times as much at 2 g"
+        );
     }
 }

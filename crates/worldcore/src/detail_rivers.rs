@@ -304,7 +304,7 @@ fn in_zone(world: &World, p: Vec3, hint: &mut Option<u32>) -> bool {
     }
     let interp = |f: &[f32]| -> f64 { (0..3).map(|k| f64::from(f[t[k] as usize]) * w[k]).sum() };
     let base = interp(&world.elevation) as f32;
-    detail_gate(base, base, interp(world.relief())) >= 0.5
+    detail_gate(world, base, base, interp(world.relief())) >= 0.5
 }
 
 /// Squared chord distance from `p` to segment `ab` (unit vectors; ≈ angle² when short),

@@ -485,7 +485,7 @@ terraforge / alpha / kepler / beta, Standard, default config.
   3.9 %; peaks 7.58 / 8.58 / 7.74 / 7.31 km. Mean coast over 8 seeds 271 → 229 m. The `[final]`
   line was not run.
 
-## Mountain relief against Earth (engine tag 0.16.26-tex1)
+## Mountain relief against Earth (engine tag 0.16.26-tex2)
 
 Relief here is the standard deviation (m) of cell heights around a smoothed surface (0.5 self + 0.5
 neighbors, 8 passes at Standard, 2 at Draft), by the height of that surface. Ice sheets are left out on
@@ -513,23 +513,41 @@ The coarse grid hid 7–14 % at Standard; at Draft it adds 9–14 %. The ice she
 | Standard: before → after | 257 → 231 | 542 → 421 | 611 → 404 | 499 → 289 |
 | Draft: Earth | 231 | 364 | 328 | 202 |
 | Draft: before → after | 191 → 179 | 393 → 313 | 444 → 284 | 348 → 192 |
-| Relief inside a cell, Standard: Earth | 290 | 521 | 474 | 295 |
-| Relief inside a cell, Standard: before → after | 144 → 147 | 262 → 296 | 312 → 326 | 250 → 278 |
 
 - Between 1 and 2 km the simulated surface decides: it differs more between seed groups (232 to 436 m) than the
   texture adds. Ground below 1 km is smoother than Earth's (156 m against 209 at 0.5–1 km); this change
   does not touch it.
-- Highest cell, mean: 5,381 → 5,107 m (Standard), 4,902 → 4,816 m (Draft); Earth 5,736 and 5,442 m as cell means.
-  It was not a target.
+- Highest cell of all, mean: 6,709 → 5,554 m (Standard), 6,304 → 5,325 m (Draft). Highest ice-free cell: 5,381 → 5,107 m and
+  4,902 → 4,816 m; Earth 5,736 and 5,442 m as cell means. It was not a target.
+- On other seeds (an independent review, cold1–4) relief above 4 km at Standard is 335 m. Ground above 2 km under ice sheets,
+  left out above, gets rougher inside its cells: 188 → 280 m in that review, with twice the sub-cell strength used now.
 - Land above 1 / 2 / 3 / 5 km (% of land, Standard): 30.2 / 7.9 / 3.5 / 0.32 → 30.4 / 8.2 / 3.6 / 0.12.
 - Landmasses ≥ 10⁴ km² 34.0 → 34.5 (Standard), 44.8 → 44.2 (Draft). Lakes 0.68 → 0.64 % and 0.46 → 0.44 % of the planet.
 - Aggregate 0.873 → 0.872 (Standard), 0.838 → 0.836 (Draft).
 - Height steps between neighboring cells in young belts against old ones: 527 and 200 m (Standard).
 - Relief gate, seeds terraforge / alpha / kepler / beta: coast 0–100 km 183 / 197 / 195 / 194 → 187 / 201 / 195 / 188 m,
   interior above the coast on all seeds.
-- Of the land above 2 km, 66 % (85 % before) is rugged enough between cells to get the eroded surface at close zoom
-  (Draft 83 %, 89 % before). The rest shows the detail of `World::detail_at`.
-- Highest points at close zoom (eroded surface as the map shows it, 0.25 km per pixel), linden1–4, 24 places among the
-  highest ground (some overlap), 0.16.26 → now: mean 7.9 → 7.2 km, lower at 22 of 24; above Everest's 8.85 km at 4 → 2
-  places, all in one world (linden4); highest 9.4 → 9.8 km. So such peaks are not new, and not gone.
-- sorrel1, looked at because one of its peaks was too high: 9.2 → 8.4 km at one place, 7.6 → 9.9 km at another.
+
+**Close zoom**, 0.16.26 → now. poppy1–5 (Standard, 15 places) and heath1 (High, 2 places), 400 Myr. The places are the highest of the
+simulated surface, at least 900 km apart. Detail erosion now covers all high ground (`World::erodible_relief`), the sub-cell noise
+is interpolated across cells, and its extra strength on high ground is 350 m, as more looked like a uniform pattern on plateaus.
+
+| | Standard | High |
+|---|---|---|
+| Ice-free cells without detail erosion, 2–3 / 3–4 / > 4 km (%) | 3.5 / 2.1 / 1.1 → 0 / 0 / 0 | 14.8 / 1.2 / 1.1 → 0.3 / 0 / 0 |
+| Steps over 150 m between 0.25 km pixels, not eroded (per 100,000) | 62 → 5 | 270 → 3 |
+| The same where the pixels lie in different cells | 7,266 → 11 | 7,087 → 4 |
+| Steps over 150 / 300 / 500 m, as shown | 1,842 / 145 / 21 → 1,740 / 156 / 21 | 1,937 / 180 / 18 → 2,654 / 260 / 30 |
+| Steps over 150 / 300 / 500 m between 1 km pixels, as shown | 21,547 / 4,348 / 358 → 20,379 / 4,022 / 300 | 32,053 / 6,435 / 420 → 34,579 / 7,806 / 593 |
+| Relief in squares of 16 km, 0.25 km pixels (m), not eroded | 120 → 118 | 192 → 114 |
+| The same, as shown | 269 → 272 | 269 → 360 |
+| Highest point, 0.25 km pixels, mean (m) | 6,241 → 6,518 | 6,671 → 7,798 |
+| Highest point, 1 km pixels, mean (m) | 7,421 → 7,617 | 7,800 → 8,238 |
+
+- Relief between cells on these seeds, 1–2 / 2–3 / 3–4 / > 4 km: 365 / 473 / 407 / 264 m at Standard, 237 / 339 / 274 / 192 m at
+  Draft (with heath1–3). All are within 25 % of Earth.
+- **Highest points are not lower than before.** One of them, 15.7 km in poppy2, is a fault of the eroded surface: a river cell with no
+  catchment climbs at the steepest slope allowed, and the height cap of the solver leaves rivers out. 0.16.26 has such walls
+  too (up to 7.2 km high on these seeds). With the cap applied to rivers as well, the place reaches 8.7 km. Without that
+  place, the mean at 1 km pixels falls from 7,315 to 7,040 m.
+- The solve of one place takes as long as before; slightly more land needs one.

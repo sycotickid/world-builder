@@ -91,8 +91,8 @@ fn hash_all(w: &World, reqs: &[ExportRequest]) -> Vec<u64> {
 }
 
 /// Hashes of these exports without detail erosion: they change only when the terrain itself or its
-/// rendering does, not with the option. Last recorded when high ground got more relief within a cell.
-const BASELINE: [u64; 3] = [0x4bef672fd6d4190a, 0x6af37dcde16ce3f0, 0x4366894ee5f1bfeb];
+/// rendering does, not with the option. Last recorded when the relief within cells got stronger on high ground and smooth across borders.
+const BASELINE: [u64; 3] = [0x7a99404658b1eda3, 0xf48d92cd983973a6, 0x34dc19bd07936a93];
 
 #[test]
 fn default_and_disabled_exports_are_byte_identical() {
@@ -185,6 +185,6 @@ fn default_tiles_unchanged() {
         .collect();
     assert_eq!(
         hashes,
-        [0xefc4e56d25f14ec1, 0x14557c321bcf53b0, 0x9c735bed0a722325]
+        [0xd5b911bdc6c359d1, 0x96029338ebe068fb, 0x9c735bed0a722325]
     );
 }

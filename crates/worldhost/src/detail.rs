@@ -828,7 +828,8 @@ impl DetailService {
         let points: Vec<Vec3> = (0..world.mesh.len())
             .filter(|&c| {
                 world.elevation[c] > 50.0
-                    && f64::from(relief[c]) >= render::DETAIL_RELIEF_M.0
+                    && world.erodible_relief(f64::from(relief[c]), world.elevation[c])
+                        >= render::DETAIL_RELIEF_M.0
                     && math::angle(world.mesh.points[c], centre) <= max_angle
             })
             .map(|c| world.mesh.points[c])
@@ -1586,8 +1587,8 @@ impl DetailService {
     fn benefit_refusal(benefit: f64) -> Option<String> {
         if benefit <= 0.0 {
             return Some(format!(
-                "None of this area is rugged land: detail erosion changes only land with more \
-                 than {:.0} m of local relief, so high detail would change nothing here.",
+                "None of this area is rugged land: detail erosion changes only high land and land \
+                 with more than {:.0} m of local relief, so high detail would change nothing here.",
                 render::DETAIL_RELIEF_M.0
             ));
         }
