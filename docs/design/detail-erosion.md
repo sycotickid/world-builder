@@ -63,9 +63,14 @@ The surface is pit-free by construction: every cell sits above its receiver.
 
 **Base levels** are the sea (`target < 0`), coarse lakes, dry endorheic sinks and the patch
 rim (fixed at the target):
-- Lakes are fixed at `lake_level` where the *interpolated* coarse bed lies below the water
-  level, so shorelines follow a smooth contour instead of the hexagonal outline of the
-  lake's mesh cells.
+- Lakes are fixed at `lake_level` inside the outline the maps draw: the contour halfway between
+  the lake's mesh cells and those beside it. In the target their water surface stands in for
+  the bed, or the mean constraint would push the land beside a deep lake down to make up for it.
+- Cells beside a lake have a least height (`PatchInput::least`): the shore reaches the water level
+  (1 m less for a river that leaves the lake), and the ground behind it falls at most 1 in 10 for
+  16 cells. The bound is applied while heights are integrated upstream, so all water still
+  runs downhill.
+- Land drains to sea level, whatever the depth of the sea floor beside it.
 - Dry endorheic sinks (land cells with no outflow and no lake) are fixed on a ≈ 2 km disc,
   so closed basins drain to their own floor (radial playa drainage) instead of being cut
   through to the patch rim.
@@ -344,6 +349,17 @@ detail line that exits the zone unmatched just ends; tiny gaps can appear at the
 where the coarse polyline is far from the carved valley.
 
 ## Rivers first: trunk channels and meanders (R14)
+
+**Ends and crossings.** A trunk into the sea ends at the coast and is drawn no farther. In a patch
+its path goes on to the first lake or sea cell. Where trunks cross, each cell follows the larger
+river; a loop that this closes opens at its lowest cell with a way out (`open_loops`), so every
+path ends and the solver reaches every cell. Water enters a patch once per river: with the piece
+that crosses the rim, or at a source (lake, ice) inside it.
+
+**No dams.** The mean constraint steepens a trunk to reach the target height, while the slopes of the land beside it
+are bounded by the relief constraint. In plains the river then climbed above its own valley, on a dam one cell
+wide and up to 224 m high. Now a trunk cell with lower land on all sides halves its erosion drive in each
+iteration until it lies in a valley (`above_its_banks`).
 
 Code: `crates/worldcore/src/detail/trunks.rs` (network, planform, rasterisation), `solver::CHAN`
 (fixed route in the solver), `detail_rivers` (drawing). Validation:
