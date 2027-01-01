@@ -42,7 +42,8 @@ Around the eight highest places of a world (1 km / 250 m), the highest river wal
 
 ## Missed and open
 
-- @@WALL@@
+- Five river cells on all worlds at 4 km still count as more than 300 m above their surroundings (delta1 3, delta4 1, rime1 1). The four on
+  delta1 and delta4 are mouths 1 to 10 m above the sea beside a steep sea floor, which the measure takes for land; rime1 was not looked at.
 - Small lines that end at nothing: 0 to 0.4 % on four worlds, 4.6 % on delta2 (9 of 196; the limit was 2 %). Their channels lie in
   different places in two patches and do not meet within 64 cells. Twice the way leaves 2.5 % but asks for 23 % more patches.
 - At the 1 km and 250 m sites, single worlds miss the seam limit (5 %) or the drainage limit (0.1 points), others improve by as
