@@ -205,7 +205,16 @@ share a value once a river drains some hundred cells, so its line ended there, a
 connector to the coarse river. Lines now follow the receivers the solver stores, in the patch with the cell in its
 core. Where the next patch has the channel elsewhere, a line goes on in the first patch for half a blend band and
 then with the water of the next one until it meets a channel there. This also mends the dashes that master draws
-where patches overlap. TABLE
+where patches overlap. Lines of ten tiles per zoom near ice (straight: single segments over six cells):
+
+| World | Zoom | Lines master / ice5 / ice6 | Of at most three points | Straight |
+|---|---|---|---|---|
+| rook8 | 8 | 398 / 652 / 183 | 35 / 61 / 15 % | 16 / 130 / 1 |
+| rook8 | 9 | 121 / 247 / 119 | 36 / 54 / 33 % | 6 / 24 / 0 |
+| rook8 | 10 | 420 / 1,132 / 117 | 65 / 83 / 31 % | 14 / 111 / 0 |
+| finch2 | 8 | 308 / 394 / 180 | 31 / 48 / 22 % | 5 / 66 / 0 |
+| finch2 | 9 | 144 / 230 / 155 | 33 / 44 / 29 % | 0 / 38 / 0 |
+| finch2 | 10 | 115 / 305 / 79 | 54 / 63 / 30 % | 0 / 0 / 0 |
 
 Nothing else infers a direction from areas: finer levels take the rivers of the level above along its receivers,
 the trunks compare exact areas of the coarse world, and exports draw the coarse rivers. The example
