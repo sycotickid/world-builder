@@ -22,9 +22,9 @@
 //! Determinism and seams: everything about a cell (area, zone, receiver, order, vertex) is a
 //! pure function of the world, the level and the global cell, never of the tile or of which
 //! patches were solved first. A tile draws every segment that starts or ends in it, so lines
-//! continue exactly across tile edges (the renderer clips each tile). A tile with any missing
-//! patch draws the coarse network instead and reports the missing patches, so a tile is
-//! either fully detailed or fully coarse.
+//! continue exactly across tile edges (the renderer clips each tile). Until all patches under a
+//! tile are solved it draws the coarse network and reports the missing patches. Once they are,
+//! it draws the detail, and then reports the patches beside it that lines still come in from.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -635,8 +635,9 @@ impl Field<'_> {
 ///
 /// With `detail = Some((level params, solved patches, channel area km²))` the detail network
 /// (channels: blended drainage area ≥ the threshold, see [`min_area_km2`]) is traced inside the
-/// detail zone. Returns the features and the patches that were missing (when any is missing,
-/// the features are the plain coarse network of the tile).
+/// detail zone. Returns the features and the patches that were missing. When one of them lies
+/// under the tile, the features are its plain coarse network; otherwise only the parts of lines
+/// that come from the missing patches beside the tile are left out.
 pub fn tile_rivers(
     world: &World,
     detail: Option<(&DetailParams, &PatchSet, f64)>,
@@ -832,11 +833,6 @@ pub fn grid_tile_rivers(
             out.push(feature(&b, &run, group, true));
         }
     }
-    if !f.missing.is_empty() {
-        // A cell just outside the tile needed a patch that is not solved yet.
-        let missing = std::mem::take(&mut f.missing);
-        return fallback(missing);
-    }
     // Coarse network outside the zone.
     let mut hint = None;
     let mut zone_at = |p: Vec3| in_zone(world, p, &mut hint);
@@ -850,7 +846,7 @@ pub fn grid_tile_rivers(
         mask,
         Some(0.5 * spacing),
     ));
-    (out, BTreeMap::new())
+    (out, f.missing)
 }
 
 /// Ground size (m) of one pixel of a 512-px vector tile at zoom `z` (equator).
@@ -1273,6 +1269,264 @@ mod tests {
             "{} of {joined}: {lost:?}",
             lost.len()
         );
+    }
+
+    /// A noise world with the given cascade, its solved patches, and the river tiles drawn from
+    /// them.
+    struct Drawn {
+        world: World,
+        cascade: crate::detail::Cascade,
+        cache: crate::detail::CascadeCache,
+        coarse: CoarseRivers,
+    }
+
+    impl Drawn {
+        fn new() -> Self {
+            use crate::config::{Quality, WorldConfig};
+            let world = crate::terrain::noise_world(&WorldConfig {
+                seed: "detail".into(),
+                quality: Quality::Draft,
+                ..Default::default()
+            });
+            let mut cascade = crate::detail::Cascade::with_top(20.0, 80.0);
+            for (k, l) in cascade.levels.iter_mut().enumerate() {
+                (l.patch, l.margin, l.blend) = if k == 0 { (24, 8, 6) } else { (32, 24, 32) };
+                l.solver.iterations = 8;
+            }
+            let coarse = CoarseRivers::new(&world);
+            let cache = crate::detail::CascadeCache::default();
+            Self {
+                world,
+                cascade,
+                cache,
+                coarse,
+            }
+        }
+
+        fn once(&self, z: u8, x: u32, y: u32) -> (Vec<RiverFeature>, BTreeMap<PatchId, Vec3>) {
+            let empty = PatchSet::new();
+            let set = self.cache.sets.get(1).unwrap_or(&empty);
+            let detail = Some((self.cascade.finest(), set, 1e4));
+            tile_rivers(&self.world, detail, &self.coarse, z, x, y)
+        }
+
+        fn solve(&mut self, missing: &BTreeMap<PatchId, Vec3>) {
+            let points: Vec<Vec3> = missing.values().copied().collect();
+            let cache = &mut self.cache;
+            crate::detail::ensure_cascade(&self.world, &self.cascade, 1, &points, cache);
+        }
+
+        fn tile(&mut self, z: u8, x: u32, y: u32) -> Vec<RiverFeature> {
+            loop {
+                let (features, missing) = self.once(z, x, y);
+                if missing.is_empty() {
+                    return features;
+                }
+                self.solve(&missing);
+            }
+        }
+    }
+
+    /// The parts of the detail lines of a tile, each from one vertex to the next.
+    fn parts(features: &[RiverFeature]) -> Vec<[[f64; 2]; 2]> {
+        let lines = features.iter().filter(|f| f.detail);
+        lines
+            .flat_map(|f| f.lonlat.windows(2).map(|w| [w[0], w[1]]))
+            .collect()
+    }
+
+    /// Two tiles side by side both draw each part of a line that crosses their shared edge, as
+    /// does the tile of the next zoom out that holds them.
+    #[test]
+    fn tiles_agree_on_their_shared_edges() {
+        let mut drawn = Drawn::new();
+        let key = |p: [f64; 2]| p.map(|v| (v * 1e7).round() as i64);
+        let mut crossing = 0;
+        for (x, y) in (5..8).flat_map(|y| (0..16).map(move |x| (x, y))) {
+            let parent = parts(&drawn.tile(4, x, y));
+            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                let (x, y) = (2 * x + dx, 2 * y + dy);
+                let bounds = Bounds::new(TileGrid::Globe, 5, x, y);
+                let inner = f64::to_degrees(20.0 / drawn.world.radius_km());
+                let inside = |p: [f64; 2]| {
+                    let wide = inner / math::cos(p[1].to_radians());
+                    let lon = (bounds.lon0 + wide..bounds.lon1 - wide).contains(&p[0]);
+                    lon && (bounds.lat_s + inner..bounds.lat_n - inner).contains(&p[1])
+                };
+                let own = parts(&drawn.tile(5, x, y));
+                let own: HashSet<_> = own.iter().map(|part| part.map(key)).collect();
+                for part in &parent {
+                    let ends = part.map(inside);
+                    if ends[0] || ends[1] {
+                        crossing += usize::from(ends[0] != ends[1]);
+                        assert!(own.contains(&part.map(key)), "{part:?} in 5/{x}/{y}");
+                    }
+                }
+            }
+        }
+        assert!(crossing > 50, "{crossing}");
+    }
+
+    /// A tile draws its rivers once the patches under it are solved, and does not wait for those
+    /// beside it.
+    #[test]
+    fn tiles_show_their_rivers_before_the_patches_beside_them() {
+        let mut drawn = Drawn::new();
+        let (mut tiles, mut early) = (0, 0);
+        for x in 0..32 {
+            let mut before = None;
+            let whole = loop {
+                let (features, missing) = drawn.once(5, x, 12);
+                if missing.is_empty() {
+                    break parts(&features);
+                }
+                if features.iter().any(|f| f.detail) {
+                    before = Some(parts(&features));
+                }
+                drawn.solve(&missing);
+            };
+            if let Some(before) = before {
+                tiles += 1;
+                early += usize::from(before.len() * 2 > whole.len());
+            }
+        }
+        assert!(tiles > 3 && early == tiles, "{early} of {tiles}");
+    }
+
+    /// Cells of a face that the detail lines pass, with `iced` mesh cells under ice, for a river
+    /// of patch `(2, 3)` that reaches its border at cell (95, 110). Its own patch takes it on
+    /// diagonally for eight cells and then south for good. The next patch takes water north near
+    /// the border, and east to a large river behind. A brook of that patch lies beside the way.
+    fn river_over_a_border(iced: Option<(u32, u32)>) -> (World, HashSet<(u32, u32)>) {
+        use crate::config::{Quality, WorldConfig};
+        use crate::detail::{Areas, Cascade, Patch};
+        let mut world = crate::terrain::noise_world(&WorldConfig {
+            seed: "border".into(),
+            quality: Quality::Draft,
+            ..Default::default()
+        });
+        for (c, e) in world.elevation.iter_mut().enumerate() {
+            *e = 2000.0 + 3000.0 * crate::rng::to_unit(crate::rng::mix64(c as u64)) as f32;
+        }
+        world.elevation_changed();
+        let mut prm = *Cascade::with_top(40.0, 40.0).finest();
+        (prm.patch, prm.margin, prm.blend) = (32, 16, 16);
+        let grid = CubeGrid::new(world.radius_km(), prm.res_km);
+        let point = |(i, j): (u32, u32)| grid.point(0, f64::from(i) + 0.5, f64::from(j) + 0.5);
+        let cells = world.mesh.len();
+        let mut hydro = crate::hydro::Hydrology {
+            lake: vec![0; cells],
+            under_ice: vec![false; cells],
+            ..Default::default()
+        };
+        if let Some(c) = iced {
+            hydro.under_ice[world.mesh.nearest(world.coast_warp(point(c)), None) as usize] = true;
+        }
+        let way = |east: isize, south: isize| {
+            solver::OFFS
+                .iter()
+                .position(|&o| o == (east, south))
+                .unwrap() as u8
+        };
+        let cell = |id: PatchId, i: i64, j: i64| match (id.pi, id.pj) {
+            (2, 3) if i < 95 && j == 110 => (100.0, way(1, 0)),
+            (2, 3) if (95..103).contains(&i) && j == i + 15 => (100.0, way(1, 1)),
+            (2, 3) => (0.0, way(0, 1)),
+            (3, 3) if i == 108 && j == 125 => (200.0, solver::NO_DIR),
+            (3, 3) if i == 108 && (112..125).contains(&j) => (200.0, way(0, 1)),
+            (3, 3) if (i, j) == (100, 114) => (12.0, solver::NO_DIR),
+            (3, 3) if i >= 103 => (0.0, way(1, 0)),
+            (3, 3) => (0.0, way(0, -1)),
+            _ => (0.0, solver::NO_DIR),
+        };
+        let side = grid.patches_per_side(prm.patch);
+        let ids = (0..6).flat_map(|face| {
+            (0..side).flat_map(move |pj| (0..side).map(move |pi| PatchId { face, pi, pj }))
+        });
+        let patch = |id: PatchId| {
+            let (i0, j0) = (i64::from(id.pi) * 32 - 16, i64::from(id.pj) * 32 - 16);
+            let (nx, ny) = (96, 96);
+            let solved = (0..ny as i64).flat_map(|y| (0..nx as i64).map(move |x| (x, y)));
+            let solved = solved.map(|(x, y)| {
+                if id.face == 0 {
+                    cell(id, i0 + x, j0 + y)
+                } else {
+                    (0.0, solver::NO_DIR)
+                }
+            });
+            let (areas, dir) = solved.unzip();
+            Patch {
+                id,
+                i0,
+                j0,
+                nx,
+                ny,
+                height: vec![1000.0; nx * ny],
+                areas: Areas::new(areas, None),
+                dir,
+                stats: Default::default(),
+            }
+        };
+        let set: PatchSet = ids.map(|id| (id, Arc::new(patch(id)))).collect();
+        let row = 110.5 - 0.3 * world.mesh.spacing / grid.delta;
+        let pts = vec![grid.point(0, 84.5, row), grid.point(0, 95.5, row)];
+        let centre = math::normalize(math::add(pts[0], pts[1]));
+        let coarse = CoarseRivers {
+            lines: vec![CoarseLine {
+                radius: math::angle(pts[0], centre),
+                pts,
+                order: 1,
+                discharge: (100.0 * Q_PER_KM2) as f32,
+                centre,
+            }],
+            order_q: vec![0.0],
+            trunks: None,
+            piece_line: Vec::new(),
+            line_pieces: Vec::new(),
+        };
+        world.hydro = Some(hydro);
+        let mut passed = HashSet::new();
+        for (x, y) in (0..16).flat_map(|y| (0..16).map(move |x| (x, y))) {
+            let detail = Some((&prm, &set, 10.0));
+            let (features, missing) = tile_rivers(&world, detail, &coarse, 4, x, y);
+            assert!(missing.is_empty());
+            let lines = features.iter().filter(|f| f.detail);
+            passed.extend(lines.flat_map(|f| &f.lonlat).map(|p| {
+                let (face, i, j) = grid.cell_of(math::from_lat_lon(p[1], p[0]));
+                assert_eq!(face, 0);
+                (i, j)
+            }));
+        }
+        (world, passed)
+    }
+
+    /// Over a border a river follows its own patch first and then the next one, past a brook, to
+    /// a river of its size. It has no other line from the border.
+    #[test]
+    fn rivers_cross_borders_to_a_river_of_their_size() {
+        let (_, passed) = river_over_a_border(None);
+        let row = (64..=95).map(|i| (i, 110));
+        let own = (96..=103).map(|i| (i, i + 15));
+        let next = (104..=106).map(|i| (i, 118));
+        let large = (112..=125).map(|j| (108, j));
+        let expected: HashSet<_> = row.chain(own).chain(next).chain(large).collect();
+        let mut wrong: Vec<_> = passed.symmetric_difference(&expected).collect();
+        wrong.sort_unstable();
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
+    /// The way over a border ends where the ice begins.
+    #[test]
+    fn rivers_cross_borders_up_to_the_ice_only() {
+        let (world, passed) = river_over_a_border(Some((102, 117)));
+        let grid = CubeGrid::new(world.radius_km(), 40.0);
+        let hydro = world.hydro.as_ref().unwrap();
+        assert!(passed.contains(&(96, 111)));
+        for (i, j) in passed {
+            let p = grid.point(0, f64::from(i) + 0.5, f64::from(j) + 0.5);
+            let c = world.mesh.nearest(world.coast_warp(p), None) as usize;
+            assert!(!hydro.is_under_ice(c), "cell {i}, {j}");
+        }
     }
 
     /// Near ice a patch keeps its areas in two bytes a cell, where neighbors along a large river
