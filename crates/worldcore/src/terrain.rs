@@ -725,9 +725,9 @@ mod tests {
         let crust = |c: usize| {
             let land = height(c) > 0.0;
             let kind = match ground {
-                _ if !land => CrustType::Oceanic,
-                Ground::Rifted => CrustType::Rift,
-                Ground::Bare | Ground::Covered => CrustType::Continental,
+                _ if !land => crate::tectonics::CrustType::Oceanic,
+                Ground::Rifted => crate::tectonics::CrustType::Rift,
+                Ground::Bare | Ground::Covered => crate::tectonics::CrustType::Continental,
             };
             kind as u8
         };
@@ -735,7 +735,7 @@ mod tests {
             Ground::Covered => vec![2000.0; n],
             Ground::Bare | Ground::Rifted => Vec::new(),
         };
-        let geology = Geology {
+        let geology = crate::tectonics::Geology {
             sediment_m,
             plate: vec![0; n],
             crust: (0..n).map(crust).collect(),
