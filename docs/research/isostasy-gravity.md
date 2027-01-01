@@ -71,7 +71,7 @@ A, B and C on #43's code and D on R9's, `slate1–6`, 200–400 Myr. For compari
 - **It needs #43 first.** On R9's code, B's highest cell is 4.4 km at 0.3 g and 2.7 km at radius 0.3, against 4.5 km on Earth. Convergence there builds too little crust to reach the limit.
 - **Small planets lose most of their high land.** With #43 at radius 0.3, the highest cell falls from 14.1 to 5.7 km and land above 5 km from 11.8 to 0.6 %. The owner should see that before deciding.
 - **Heavy planets get higher land:** at 2 g, land above 2.5 km rises from 0.3 to 4.1 %.
-- **Tests that encode load units would fail** and need the owner's decision: groups in `sim.rs`, `volcanism.rs`, `units.rs` and `surface.rs`.
+- **Tests that encode load units would fail** and need the owner's decision: groups in `sim.rs`, `volcanism.rs`, `units.rs` and `surface.rs`. (Done: 11 tests have new expected values, approved by the owner.)
 - **`terrain.rs` still assumes heights go with 1/g.** I did not change or test that, nor any finished world.
 - **Earth gravity:** the scratch versions of B and C matched A in every printed figure, but on one seed at 200 Myr. The golden tests were not run.
 
@@ -101,6 +101,16 @@ New seeds `walnut1–6`, history mesh, mean of 200, 300 and 400 Myr, ± one stan
 | | after | 24.4 ± 0.9 | 601 ± 75 | 4.0 ± 0.2 | 0 | 5.1 | 2351 |
 
 Continental crust below the median ocean floor reached 5.9 % at 0.3 g and 7.8 % at radius 0.3 in the worst world before, and at most 0.01 % after. Finished Draft worlds (two seeds) have their highest cell at 14.4 km at 0.3 g (20.8 before), 10.4 km at 0.5 g (12.5), 6.7 km at 1 g, 4.5 km at 2 g (3.3) and 10.5 km at radius 0.3 (14.9).
+
+**Region detail and exports** at the highest peak of one finished Standard world (`walnut1`, 400 Myr, 0.16.26 → now). No run gave a value
+that is not finite, and the exported heights agree with region detail. At 1 g the exported map is byte-identical.
+
+| | highest cell (m) | highest point, 1 km per pixel (m) | the same at 0.25 km (m) | relief over 10 km (m) | deepest and highest value of a world heightmap (m) |
+|---|---|---|---|---|---|
+| 0.3 g | 20,451 → 13,511 | 22,979 → 15,192 | 23,769 → 14,050 | 2,481 → 2,182 | −11,508, 20,024 → −10,512, 13,582 |
+| 2 g | 3,300 → 4,422 | 4,050 → 5,321 | 4,075 → 5,504 | 758 → 1,005 | −10,785, 3,236 → −10,962, 4,403 |
+
+On the exported map at 0.3 g the slopes at the peak were cut off by straight cliffs before; now they show ridges and valleys.
 
 ## 5. Does very thick crust stand too high?
 **No. The peaks above 6 km come from the mountain texture of the finished terrain, not from the crust.** The engine's isostasy stays as it is.
