@@ -1723,6 +1723,60 @@ mod tests {
         }
     }
 
+    /// The rivers of the level above reach a finer patch with both areas: under ice the one that
+    /// shaped their valley, and no water.
+    #[test]
+    fn finer_levels_take_over_both_areas() {
+        let mut world = small_world();
+        let cells = trunk_cells(&Coarse::new(&world, &ReliefModel::default()));
+        let hydro = world.hydro.as_mut().unwrap();
+        hydro.under_ice.fill(true);
+        hydro.runoff_mm.fill(0.0);
+        let cascade = two_small_levels(40.0);
+        let mut cache = CascadeCache::default();
+        let points = [world.mesh.points[cells[0]]];
+        ensure_cascade(&world, &cascade, 1, &points, &mut cache);
+        let fine = &cascade.levels[1];
+        let grid = CubeGrid::new(world.radius_km(), fine.res_km);
+        let mut largest: f64 = 0.0;
+        for &id in cache.sets[1].keys() {
+            let (i0, j0, nx, ny) = domain(&grid, fine, id);
+            let across = (i0 as f64, (i0 + nx as i64) as f64);
+            let down = (j0 as f64, (j0 + ny as i64) as f64);
+            let parent = (&cascade.levels[0], &cache.sets[0]);
+            let sides = (across.0, across.1, down.0, down.1);
+            for (_, _, upstream) in parent_reaches(&world, &grid, parent, id.face, sides) {
+                largest = largest.max(upstream.shape);
+                assert!(upstream.water < 1.0, "{} m² of water", upstream.water);
+            }
+        }
+        assert!(largest > 1e11, "{largest} m²");
+    }
+
+    /// A trunk that starts again below a lake or at the ice has the water from there.
+    #[test]
+    fn trunks_start_again_with_the_water_of_their_lake() {
+        let world = small_world();
+        let hydro = world.hydro.as_ref().unwrap();
+        let coarse = Coarse::new(&world, &ReliefModel::default());
+        let pieces = &coarse.trunks.pieces;
+        let trunk = trunk_cells(&coarse);
+        let mut below_lakes = 0;
+        for &cell in &trunk {
+            let lakes = (0..world.mesh.len())
+                .filter(|&c| hydro.lake[c] != 0 && hydro.flow_to[c] as usize == cell);
+            let given: f64 = lakes.map(|c| coarse.area_m2[c]).sum();
+            let own = pieces.iter().filter(|piece| piece.cell as usize == cell);
+            let brought: f64 = own.map(|piece| piece.lake_in).sum();
+            assert!(
+                (brought - given).abs() <= 1e-9 * given,
+                "cell {cell}: {brought} of {given} m²"
+            );
+            below_lakes += usize::from(given > 0.0);
+        }
+        assert!(below_lakes > 5, "{below_lakes}");
+    }
+
     /// A world without ice needs only one area, with its trunk rivers too.
     #[test]
     fn trunks_without_ice_need_one_area() {
