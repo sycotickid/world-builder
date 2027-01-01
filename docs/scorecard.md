@@ -546,8 +546,17 @@ is interpolated across cells, and its extra strength on high ground is 350 m, as
 
 - Relief between cells on these seeds, 1–2 / 2–3 / 3–4 / > 4 km: 365 / 473 / 407 / 264 m at Standard, 237 / 339 / 274 / 192 m at
   Draft (with heath1–3). All are within 25 % of Earth.
-- **Highest points are not lower than before.** One of them, 15.7 km in poppy2, is a fault of the eroded surface: a river cell with no
-  catchment climbs at the steepest slope allowed, and the height cap of the solver leaves rivers out. 0.16.26 has such walls
-  too (up to 7.2 km high on these seeds). With the cap applied to rivers as well, the place reaches 8.7 km. Without that
-  place, the mean at 1 km pixels falls from 7,315 to 7,040 m.
+- **Highest points are not lower than before, and steep steps are more common at High.** Both goals are missed on these seeds. The High
+  figures rest on one world with two places. An independent review measured 11 High places in four worlds and 12 Standard places (squares of
+  160 km, 0.25 km pixels, new minus old, ± as given by the review), which do not confirm a general rise:
+  highest point 6,835 → 6,674 m at High (−161 ± 372) and 6,514 → 6,694 m at Standard (+180 ± 222, higher at 9 of 12 places, so a small
+  rise is possible); steps over 150 / 300 / 500 m at High +327 ± 395 / +32 ± 76 / −7 ± 20 per 100,000.
+- Eroding all high ground makes more steep ground by itself (steep steps at High: 849 with the old gate, 2,508 with the new one, on
+  the same terrain); the calmer terrain offsets it.
+- Steps over 300 m are about seven times as common as on Earth, in 0.16.26 as well: 240–260 per 100,000 against about 35 at Earth's nine
+  highest places.
+- The highest point of all, 15.7 km in poppy2, is a fault of the eroded surface: a river cell with no catchment climbs at the steepest
+  slope allowed, and the height cap of the solver leaves rivers out. 0.16.26 has such walls too (up to 7.2 km high on these seeds). With the
+  cap applied to rivers as well, the place reaches 8.7 km. Without that place, the mean at 1 km pixels falls from 7,315 to 7,040 m. These
+  walls do not explain the two misses.
 - The solve of one place takes as long as before; slightly more land needs one.

@@ -330,6 +330,60 @@ mod tests {
         }
     }
 
+    /// A world of land at `height` everywhere, without relief between its cells.
+    fn level_world(gravity: f64, height: f32) -> World {
+        let mut config = WorldConfig {
+            quality: Quality::Draft,
+            ..Default::default()
+        };
+        config.planet.gravity_override = Some(9.81 * gravity);
+        let mesh = crate::terrain::build_mesh(&config);
+        let heights = vec![height; mesh.len()];
+        World::new(config, Arc::new(mesh), heights)
+    }
+
+    struct FlatRoof;
+
+    impl crate::render::ElevationDetail for FlatRoof {
+        fn eroded(&self, _: &World, _: Vec3) -> Option<f32> {
+            Some(9000.0)
+        }
+    }
+
+    #[test]
+    fn level_high_ground_shows_the_eroded_surface_and_its_shading() {
+        for (height, eroded) in [(3500.0, true), (600.0, false)] {
+            let world = level_world(1.0, height);
+            let mut sampler = crate::render::Sampler::with_detail(&world, Some(&FlatRoof));
+            for cell in (0..world.mesh.len()).step_by(997) {
+                let shown = sampler.elevation(world.mesh.points[cell]);
+                assert_eq!(shown == 9000.0, eroded, "{shown} m on land at {height} m");
+                assert_eq!(crate::biome::wants_detail_shading(&world, cell), eroded);
+            }
+        }
+    }
+
+    #[test]
+    fn high_ground_counts_as_700_m_of_relief_from_heights_that_gravity_sets() {
+        let added = |gravity: f64, base: f32| {
+            let world = level_world(gravity, base);
+            world.erodible_relief(200.0, base) - 200.0
+        };
+        for (gravity, base, expected) in [
+            (1.0, 600.0, 0.0..1.0),
+            (1.0, 1950.0, 340.0..360.0),
+            (1.0, 4500.0, 699.0..701.0),
+            (2.0, 1950.0, 699.0..701.0),
+            (0.5, 3200.0, 150.0..400.0),
+        ] {
+            let relief = added(gravity, base);
+            assert!(
+                expected.contains(&relief),
+                "{relief:.0} m at {base} m and {gravity} g"
+            );
+        }
+    }
+
     /// Points a few meters apart, on both sides of every cell border of a strip of the globe.
     #[test]
     fn the_surface_has_no_step_where_cells_meet() {

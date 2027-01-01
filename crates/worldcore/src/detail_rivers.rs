@@ -954,6 +954,21 @@ mod tests {
         assert_eq!(min_area_km2(16, 1.0), 6.0);
     }
 
+    #[test]
+    fn rivers_follow_the_eroded_surface_on_level_high_ground() {
+        for (height, eroded) in [(3500.0, true), (600.0, false)] {
+            let config = crate::config::WorldConfig {
+                quality: crate::config::Quality::Draft,
+                ..Default::default()
+            };
+            let mesh = crate::terrain::build_mesh(&config);
+            let heights = vec![height; mesh.len()];
+            let world = World::new(config, std::sync::Arc::new(mesh), heights);
+            let place = world.mesh.points[1000];
+            assert_eq!(in_zone(&world, place, &mut None), eroded, "at {height} m");
+        }
+    }
+
     /// River tiles depend only on the solved patches, not on the order they were solved in,
     /// and lines are continuous across tile edges.
     #[test]

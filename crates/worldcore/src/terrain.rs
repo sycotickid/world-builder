@@ -586,6 +586,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn closer_cells_show_narrower_ridges() {
+        let roughness = |spacing_km: f64| {
+            let ridges = |degrees_east: f64| -> Vec<f64> {
+                (0..4000)
+                    .map(|index| {
+                        let latitude = f64::from(index % 61) - 30.0;
+                        let longitude = f64::from(index) * 0.09 + degrees_east;
+                        let place = math::from_lat_lon(latitude, longitude);
+                        ridge_texture(place, [0.0; 3], 7, 6371.0, spacing_km)
+                    })
+                    .collect()
+            };
+            let here = ridges(0.0);
+            let steps: Vec<f64> = here.iter().zip(ridges(0.2)).map(|(a, b)| b - a).collect();
+            spread(&steps) / spread(&here)
+        };
+        let [draft, standard, high] = [112.0, 56.0, 28.0].map(roughness);
+        assert!(
+            standard > 1.03 * draft && high > 1.03 * standard,
+            "{draft:.3}, {standard:.3} and {high:.3} of the relief within 0.2 degrees"
+        );
+    }
+
     /// What the finished terrain adds (standard deviation, m) to land of height `height(z)`,
     /// where `z` is the sine of the latitude, above an ocean in the far south.
     fn added_relief(gravity: f64, height: impl Fn(f64) -> f64) -> f64 {
