@@ -840,7 +840,9 @@ impl Trunks {
                 }
             }
         }
-        (main, braids)
+        let longest = DRAWN_STEP_PX * px_m.max(1.0) / self.radius_m;
+        let braids = braids.iter().map(|line| subdivided(line, longest));
+        (subdivided(&main, longest), braids.collect())
     }
 
     /// Pieces whose cap may reach within `margin` (rad) of the cap `(centre, radius)`.
@@ -1021,7 +1023,7 @@ impl Trunks {
                         self.axis(d, s),
                         self.height(d, s),
                         self.params(d, s).area,
-                        Place { piece: p.down, s },
+                        Place { piece: pi, s: 1.0 },
                     ));
                 }
             }
@@ -1197,6 +1199,26 @@ impl Trunks {
         }
         out
     }
+}
+
+/// Longest step (pixels) of a drawn river. It is shorter than the margin of a map tile, so each
+/// tile has both ends of every step that it shows.
+const DRAWN_STEP_PX: f64 = 32.0;
+
+/// `line` with points added on its steps longer than `longest` (radians).
+fn subdivided(line: &[Vec3], longest: f64) -> Vec<Vec3> {
+    let mut out: Vec<Vec3> = line.first().copied().into_iter().collect();
+    for step in line.windows(2) {
+        let (from, to) = (step[0], step[1]);
+        let parts = (math::angle(from, to) / longest).ceil().max(1.0) as u32;
+        for k in 1..parts {
+            let f = f64::from(k) / f64::from(parts);
+            let between = math::add(math::scale(from, 1.0 - f), math::scale(to, f));
+            out.push(math::normalize(between));
+        }
+        out.push(to);
+    }
+    out
 }
 
 impl Trunks {

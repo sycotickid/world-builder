@@ -892,7 +892,8 @@ pub fn solve_patch_interruptible(
     };
     // A reach of the level above that is one of the trunks crossing the rim (same river:
     // area within 2× of the trunk's, near its crossing or its source just inside) is carried by
-    // the trunk channel.
+    // the trunk channel. So is a reach as large as a trunk beside any part of one: the straight
+    // line between two cells can cross the rim where the trunk runs along it.
     let near_r = match parent {
         None => 12.0,
         Some((pp, _)) => (3.0 * pp.res_km / prm.res_km).max(6.0),
@@ -907,8 +908,10 @@ pub fn solve_patch_interruptible(
             return false;
         };
         let (cx, cy) = ((c % nx) as f64, (c / nx) as f64);
-        let mut known = chans.crossings.iter().chain(&chans.inflow);
-        known.any(|&(k, ta)| {
+        let beside = chans.cells.iter().map(|&(k, _, _, ta)| (k, ta));
+        let beside = beside.filter(|_| area >= trunks::TRUNK_AREA_M2);
+        let known = chans.crossings.iter().chain(&chans.inflow).copied();
+        known.chain(beside).any(|(k, ta)| {
             let (kx, ky) = ((k % nx) as f64, (k / nx) as f64);
             (kx - cx).abs().max((ky - cy).abs()) <= near_r && area <= 2.0 * ta && area >= 0.5 * ta
         })
@@ -2214,6 +2217,49 @@ mod tests {
         assert!(rivers > 300 && twice * 50 < rivers, "{twice} of {rivers}");
     }
 
+    /// A river that runs along the edge of a patch gets its water once, also where the straight
+    /// line between its mesh cells crosses that edge.
+    #[test]
+    fn rivers_beside_the_rim_carry_their_water_once() {
+        let world = small_world();
+        let coarse = Coarse::new(&world, &ReliefModel::default());
+        let (mut cells, mut twice) = (0, 0);
+        for res_km in [7.0, 8.0, 9.0, 10.0] {
+            let prm = two_small_levels(res_km).levels[0];
+            let grid = CubeGrid::new(world.radius_km(), prm.res_km);
+            let side = grid.patches_per_side(prm.patch);
+            for k in 0..6 * side * side {
+                let id = PatchId {
+                    face: (k / (side * side)) as u8,
+                    pi: k / side % side,
+                    pj: k % side,
+                };
+                let patch = solve_patch(&world, &coarse, &grid, &prm, None, id);
+                let (i0, j0, nx, ny) = (patch.i0, patch.j0, patch.nx, patch.ny);
+                let cell_m = prm.res_km * 1000.0;
+                let trunks = &coarse.trunks;
+                let chans = trunks.rasterize(&grid, id.face, i0, j0, nx, ny, cell_m);
+                let on: BTreeMap<usize, (u32, f64)> = chans
+                    .cells
+                    .iter()
+                    .map(|&(c, _, next, area)| (c, (next, area)))
+                    .collect();
+                for (&c, _) in on.iter().filter(|(_, river)| river.1 > 2e11) {
+                    let next = |c: &usize| on.contains_key(c).then(|| on[c].0 as usize);
+                    let past_confluence = std::iter::successors(Some(c), next).take(4);
+                    let river: Vec<_> = past_confluence.filter_map(|c| on.get(&c)).collect();
+                    if river.len() < 4 {
+                        continue;
+                    }
+                    let area = river.iter().map(|river| river.1).fold(0.0, f64::max);
+                    cells += 1;
+                    twice += usize::from(f64::from(patch.areas.water(c)) * 1e6 > 1.7 * area);
+                }
+            }
+        }
+        assert!(cells > 1000 && twice == 0, "{twice} of {cells}");
+    }
+
     /// The water of a lake enters a patch once where its river starts close to the rim.
     #[test]
     fn lakes_beside_the_rim_give_their_water_once() {
@@ -2489,6 +2535,22 @@ mod tests {
                 .iter()
                 .all(|&height| height == f32::NEG_INFINITY)
         );
+    }
+
+    /// A tile has every step of a river that it shows, with both ends inside its margin.
+    #[test]
+    fn drawn_rivers_fit_the_margin_of_a_tile() {
+        let world = small_world();
+        let trunks = Coarse::new(&world, &ReliefModel::default()).trunks;
+        for zoom in 5..=12 {
+            let px_m = crate::detail_rivers::vector_pixel_m(world.radius_km(), zoom);
+            for i in 0..trunks.pieces.len() {
+                let (line, _) = trunks.polylines(i, px_m);
+                let steps = line.windows(2).map(|w| math::angle(w[0], w[1]));
+                let longest = steps.fold(0.0, f64::max) * trunks.radius_m() / px_m;
+                assert!(longest < 0.08 * 512.0, "zoom {zoom}: {longest} pixels");
+            }
+        }
     }
 
     /// Near the sea a river is drawn with points as close as elsewhere, so every map tile that it
