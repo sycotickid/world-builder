@@ -136,7 +136,7 @@ export function ExportRegionDetail() {
         </div>
       );
     const pct = Math.round(share * 100);
-    const rugged = covering.length === 1 ? ` ${benefitText(covering[0]!.benefit, "that area")}` : " Only rugged land gets it; low land and water keep their plain surface.";
+    const rugged = covering.length === 1 ? ` ${benefitText(covering[0]!.benefit, "that area")}` : " Only rugged and high land gets it; low land and water keep their plain surface.";
     if (pct >= 100)
       return (
         <p className="hint" role="status">

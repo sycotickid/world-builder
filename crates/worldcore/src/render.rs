@@ -239,8 +239,9 @@ pub trait ElevationDetail: Sync {
     fn eroded(&self, world: &World, p: Vec3) -> Option<f32>;
 }
 
-/// Coarse local relief (m) below which detail erosion is not used, and above which it is
-/// used in full (smooth ramp in between). Flat land keeps the cheaper noise detail.
+/// Relief ([`World::erodible_relief`], m) below which detail erosion is not used, and above
+/// which it is used in full (smooth ramp in between). Flat low land keeps the cheaper noise
+/// detail.
 pub const DETAIL_RELIEF_M: (f64, f64) = (350.0, 650.0);
 
 /// Coarse elevation (m) below which detail erosion is not used, and above which it is used
@@ -250,19 +251,13 @@ pub const DETAIL_BASE_M: (f64, f64) = (50.0, 250.0);
 /// The detail-erosion gate: how much of the eroded surface a point gets (0–1), from its
 /// plain detailed elevation `e`, its coarse elevation `base` and coarse relief (all m).
 /// Rendering, region planning and export reports all use this one function.
-pub fn detail_gate(e: f32, base: f32, relief: f64) -> f64 {
+pub fn detail_gate(world: &World, e: f32, base: f32, relief: f64) -> f64 {
     if e <= 0.0 || f64::from(base) < DETAIL_BASE_M.0 {
         return 0.0;
     }
+    let relief = world.erodible_relief(relief, base);
     math::smoothstep(DETAIL_RELIEF_M.0, DETAIL_RELIEF_M.1, relief)
         * math::smoothstep(DETAIL_BASE_M.0, DETAIL_BASE_M.1, f64::from(base))
-}
-
-/// Whether [`detail_gate`] can be above 0 anywhere a coarse surface reaches at most
-/// `max_base` elevation and `max_relief` relief (m): the gate's bound for inputs that are
-/// interpolated between mesh cells (an interpolated value never exceeds its largest corner).
-pub fn detail_gate_possible(max_base: f32, max_relief: f32) -> bool {
-    f64::from(max_relief) > DETAIL_RELIEF_M.0 && f64::from(max_base) > DETAIL_BASE_M.0
 }
 
 /// [`detail_gate`] at `p`, from a fresh sampler (planning and reports).
@@ -322,32 +317,29 @@ impl<'w> Sampler<'w> {
             + f64::from(f(t[2] as usize)) * w[2]) as f32
     }
 
+    /// Coarse elevation and coarse relief at `p`, and the elevation with sub-cell detail (m).
+    fn plain(&mut self, p: Vec3) -> (f32, f64, f32) {
+        let (t, w, _) = self.locate(self.world.coast_warp(p));
+        let base = self.interp(t, w, |i| self.world.elevation[i]);
+        let cells = self.world.relief();
+        let relief = f64::from(self.interp(t, w, |i| cells[i]));
+        (base, relief, base + self.world.detail_at(p, relief, base))
+    }
+
     /// Elevation with sub-cell procedural detail (deterministic, zoom-independent).
     pub fn elevation(&mut self, p: Vec3) -> f32 {
-        let (t, w, c) = self.locate(self.world.coast_warp(p));
-        let base = self.interp(t, w, |i| self.world.elevation[i]);
-        let e = base + self.world.detail_at(p, c as usize, base);
+        let (base, relief, e) = self.plain(p);
         match self.detail {
             None => e,
-            Some(d) => self.blend_detail(d, p, t, w, base, e),
+            Some(d) => self.blend_detail(d, p, relief, base, e),
         }
     }
 
     /// [`detail_gate`] at `p`: how much of the eroded surface this sampler's elevation
     /// would take there.
     pub fn detail_gate(&mut self, p: Vec3) -> f64 {
-        let (t, w, c) = self.locate(self.world.coast_warp(p));
-        let base = self.interp(t, w, |i| self.world.elevation[i]);
-        let e = base + self.world.detail_at(p, c as usize, base);
-        self.gate(t, w, base, e)
-    }
-
-    fn gate(&self, t: [u32; 3], w: [f64; 3], base: f32, e: f32) -> f64 {
-        if e <= 0.0 || f64::from(base) < DETAIL_BASE_M.0 {
-            return 0.0;
-        }
-        let relief = self.world.relief();
-        detail_gate(e, base, f64::from(self.interp(t, w, |i| relief[i])))
+        let (base, relief, e) = self.plain(p);
+        detail_gate(self.world, e, base, relief)
     }
 
     /// Cross-fades the plain detailed elevation `e` towards the eroded surface where the
@@ -358,12 +350,11 @@ impl<'w> Sampler<'w> {
         &self,
         d: &dyn ElevationDetail,
         p: Vec3,
-        t: [u32; 3],
-        w: [f64; 3],
+        relief: f64,
         base: f32,
         e: f32,
     ) -> f32 {
-        let k = self.gate(t, w, base, e);
+        let k = detail_gate(self.world, e, base, relief);
         if k <= 0.0 {
             return e;
         }
