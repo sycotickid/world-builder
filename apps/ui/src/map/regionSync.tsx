@@ -1,3 +1,4 @@
+import type { DetailRegion } from "@terraforge/engine-api";
 import type { Map as MlMap } from "maplibre-gl";
 import { useEffect } from "react";
 import { boundsOf, proposeRegion, refreshRegions } from "../features/explore/regionDetail";
@@ -22,6 +23,11 @@ export function boxRing(b: Bounds, steps = 16): [number, number][] {
 
 function outline(b: Bounds, kind: string): GeoJSON.Feature {
   return { type: "Feature", properties: { kind }, geometry: { type: "LineString", coordinates: boxRing(b) } };
+}
+
+function outlineKind(state: DetailRegion["state"]): "ready" | "failed" | "solving" {
+  if (state === "ready") return "ready";
+  return state === "failed" || state === "outdated" ? "failed" : "solving";
 }
 
 /** Status poll while a region is solving (independent of the detail-relief setting and zoom). */
@@ -100,7 +106,7 @@ export function RegionSync({ map }: { map: MlMap }) {
   }, [map]);
 
   useEffect(() => {
-    const features: GeoJSON.Feature[] = regions.filter((r) => r.worldId === worldId).map((r) => outline(r.bounds, r.state === "ready" || r.state === "failed" ? r.state : "solving"));
+    const features: GeoJSON.Feature[] = regions.filter((r) => r.worldId === worldId).map((r) => outline(r.bounds, outlineKind(r.state)));
     if (candidate) features.push(outline(candidate.bounds, "candidate"));
     if (drag) features.push(outline(drag, "candidate"));
     setGeoJson(map, SOURCE, { type: "FeatureCollection", features });
@@ -126,8 +132,8 @@ export function RegionSync({ map }: { map: MlMap }) {
   useEffect(() => {
     const s = store();
     if (s.regionCandidate) s.setMap({ regionCandidate: null });
-    // Opening or finishing a world can unload another one and drop its areas.
-    if (worldId && s.detailRegions.length) void refreshRegions();
+    // Opening or finishing a world brings its saved areas back, and can unload another one.
+    if (worldId) void refreshRegions();
   }, [worldId]);
 
   useEffect(() => {

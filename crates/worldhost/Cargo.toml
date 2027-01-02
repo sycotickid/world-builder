@@ -18,3 +18,6 @@ terraforge-worldcore = { path = "../worldcore" }
 terraforge-worldexport = { path = "../worldexport" }
 miniz_oxide = "0.8"
 zip = { version = "9.0.5", default-features = false }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+fs4 = "1"

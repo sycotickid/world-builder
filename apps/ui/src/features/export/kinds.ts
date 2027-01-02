@@ -131,13 +131,15 @@ export function exportPixelKm(d: { projection: ProjectionId; width: number; crop
 
 /**
  * Detail-erosion hint for an export: whether it applies, the cascade resolution used and a rough
- * upper-bound time (whole raster area treated as rugged land; measured on a 24-thread desktop,
- * expect 2–3× on 8 cores and much more on the web).
+ * upper-bound time (whole raster area treated as rugged or high land; measured on a 24-thread desktop,
+ * expect 2–3× on 8 cores and much more on the web), less the share that high-detail areas have
+ * already solved.
  */
 export function detailEstimate(
   d: { projection: ProjectionId; width: number; height: number; crop?: [number, number, number, number]; radiusDeg?: number },
   web: boolean,
   radiusKm: number,
+  solvedShare = 0,
 ): { ok: boolean; text: string } {
   const px = exportPixelKm(d, radiusKm);
   if (px > DETAIL_MAX_PIXEL_KM) return { ok: false, text: `${px.toFixed(1)} km/px is too coarse: crop to a region or raise the resolution to ≤ 2 km/px.` };
@@ -146,11 +148,12 @@ export function detailEstimate(
   const res = ["4 km", "1 km", "250 m"][level]!;
   const secPerMkm2 = [6, 12, 140][level]! * (web ? 4 : 1);
   const areaMkm2 = (d.width * px * d.height * px) / 1e6;
-  const s = areaMkm2 * secPerMkm2;
+  const s = areaMkm2 * secPerMkm2 * (1 - solvedShare);
   const fmt = (t: number) => (t < 90 ? `${Math.max(1, Math.round(t))} s` : `${Math.round(t / 60)} min`);
+  const time = solvedShare >= 0.995 ? "already solved by the high-detail area" : `up to ~${fmt(s)}–${fmt(3 * s)}`;
   const fine = px <= REGION_MAX_PIXEL_KM;
   const finer = fine ? " Inside generated high-detail areas: 62.5 m." : "";
-  return { ok: true, text: `${px.toFixed(2)} km/px → ${res} erosion${fine ? " outside high-detail areas" : ""}; up to ~${fmt(s)}–${fmt(3 * s)} (only rugged and high land is eroded).${finer}` };
+  return { ok: true, text: `${px.toFixed(2)} km/px → ${res} erosion${fine ? " outside high-detail areas" : ""}; ${time} (only rugged and high land is eroded).${finer}` };
 }
 
 /** Export pixels at or below this size (km) use the 62.5 m level inside high-detail areas. */

@@ -79,6 +79,7 @@ pub fn run() {
             commands::detail_clear,
             commands::detail_region_plan,
             commands::detail_region_generate,
+            commands::detail_region_pause,
             commands::detail_region_remove,
             commands::inspect,
             commands::vectors,

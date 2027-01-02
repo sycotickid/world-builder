@@ -506,11 +506,13 @@ export interface EngineAPI {
    */
   detailRegionPlan?(worldId: string, bounds: [number, number, number, number]): Promise<DetailRegionPlan>;
   /**
-   * Optional: starts solving terrain at the finest detail level (62.5 m) for one area. Progress
-   * is in `detailStatus().regions`; tiles (z ≥ 11) and detail-erosion exports at ≤ ~90 m/px use
-   * it as patches land. Rejects with the plan's refusal reason.
+   * Optional: starts solving an area's terrain at one of the plan's levels (default: the one it
+   * suggests). Progress is in `detailStatus().regions`; tiles and detail-erosion exports use it as
+   * patches land. Rejects with the plan's refusal reason.
    */
-  detailRegionGenerate?(worldId: string, bounds: [number, number, number, number]): Promise<DetailRegion>;
+  detailRegionGenerate?(worldId: string, bounds: [number, number, number, number], level?: number): Promise<DetailRegion>;
+  /** Optional: pauses (keeping what is solved) or resumes an area. Returns whether that changed anything. */
+  detailRegionPause?(regionId: number, paused: boolean): Promise<boolean>;
   /** Optional: cancels (if still solving) and removes a high-detail region. */
   detailRegionRemove?(regionId: number): Promise<boolean>;
   /**
@@ -564,27 +566,54 @@ export interface DetailRegion {
   worldId: string;
   /** `[west, south, east, north]` degrees, as requested. */
   bounds: [number, number, number, number];
-  /** Finest resolution inside the region (m). */
+  /** Finest cascade level (0–3) and resolution (m) solved inside the region. */
+  level: number;
   resM: number;
-  state: "queued" | "solving" | "ready" | "failed";
+  /**
+   * `paused`: stopped by the user or for lack of space (`error`), solved patches kept. `saved`: on
+   * disk, for a world that is not open. `outdated`: of another engine version, to be generated again.
+   */
+  state: "queued" | "solving" | "ready" | "failed" | "paused" | "saved" | "outdated";
   /** Patches to solve over all levels, and how many are done. */
   total: number;
   done: number;
-  /** Why solving failed (state `failed`). */
+  /** Why solving failed or paused. */
   error?: string;
+  /** What an unfinished region waits for, in the user's words. */
+  waiting?: string;
+  /** What the world of a stored region is recognized by (its seed and time). */
+  worldLabel?: string;
   /** Ground size (km) on the region's own world: width along its widest parallel, and height. */
   widthKm: number;
   heightKm: number;
   /** How much of the area's relief detail erosion reshapes: the mean detail-erosion weight, 0–1. */
   benefit: number;
+  /** Whether its patches are kept outside the patch cache (on disk; on the web compressed in memory), and the bytes it holds. */
+  stored: boolean;
+  storedBytes: number;
+}
+
+/** One resolution an area can be solved at (`worldhost::detail::AreaOption`). */
+export interface DetailAreaOption {
+  level: number;
+  resM: number;
+  /** Patches still to solve per cascade level, and patches already there. */
+  patches: number[];
+  cached: number;
+  estimateSeconds: number;
+  /** Bytes it takes in memory or, when `stored`, in the area store. */
+  bytes: number;
+  stored: boolean;
+  /** Why this resolution is not available (absent or null = it is). */
+  refused?: string | null;
 }
 
 /** What generating a high-detail region would take (`worldhost::detail::RegionPlan`). */
 export interface DetailRegionPlan {
   widthKm: number;
   heightKm: number;
-  /** Longest side allowed (km). */
-  maxKm: number;
+  /** The suggested level and its resolution (m); patches, time and bytes below are this level's. */
+  level: number;
   resM: number;
   /** Patches still to solve per cascade level (4 km, 1 km, 250 m, 62.5 m). */
   patches: number[];
@@ -596,10 +625,15 @@ export interface DetailRegionPlan {
   /**
    * How much of the area's relief detail erosion reshapes (0–1): the mean detail-erosion weight,
    * which is 1 on high land and on land above 250 m with more than 650 m of local relief, fades
-   * to 0 at 50 m and 350 m, and is 0 on water. The export report uses the same measure. Plans under 1% are
-   * refused.
+   * to 0 at 50 m and 350 m, and is 0 on water. The export report uses the same measure.
    */
   benefit: number;
+  /** Every resolution, coarsest first. */
+  options: DetailAreaOption[];
+  stored: boolean;
+  /** Detail erosion would change nothing here, and the closest land where it would. */
+  flat: boolean;
+  nearest?: { bounds: [number, number, number, number]; distanceKm: number } | null;
   /** Why the region cannot be generated (absent or null = it can). */
   refused?: string | null;
 }

@@ -324,8 +324,11 @@ export class WasmEngine implements EngineAPI {
   detailRegionPlan(worldId: string, bounds: [number, number, number, number]): Promise<DetailRegionPlan> {
     return this.json("detail_region_plan", [worldId, JSON.stringify(bounds)]);
   }
-  detailRegionGenerate(worldId: string, bounds: [number, number, number, number]): Promise<DetailRegion> {
-    return this.json("detail_region_generate", [worldId, JSON.stringify(bounds)]);
+  detailRegionGenerate(worldId: string, bounds: [number, number, number, number], level?: number): Promise<DetailRegion> {
+    return this.json("detail_region_generate", [worldId, JSON.stringify(bounds), level]);
+  }
+  detailRegionPause(regionId: number, paused: boolean): Promise<boolean> {
+    return this.call<boolean>("detail_region_pause", [regionId, paused]);
   }
   detailRegionRemove(regionId: number): Promise<boolean> {
     return this.call<boolean>("detail_region_remove", [regionId]);

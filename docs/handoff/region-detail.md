@@ -57,3 +57,22 @@ are unchanged.
 - Saving regions with the project; IndexedDB patch cache on the web.
 - Export crops across the antimeridian (existing export limitation): areas across it export as
   their two sides, and Export is off for such a crop.
+
+## Update: areas of any size (`feature/region-size`, engine 0.16.29-region1, SPEC v0.4.43)
+
+The 200 / 100 km limit and the "only a small part is rugged" refusal are gone: both made every
+ordinary view fail at once. Areas that do not fit in memory are stored on disk with a record of
+their own, and the resolution is chosen per area (4 km to 62.5 m). See "Areas of any size" in
+`docs/design/region-detail.md`. `pnpm test:e2e` checks the flow in the web build.
+
+Review round 1: every area has a record of its own (`areas` folder in the patch cache, never
+evicted), desktop areas of any size survive a restart, tiles and areas take turns, and areas can
+be paused or removed while they are planned. Failure cases have tests in
+`crates/worldhost/src/detail/areas/stored_tests.rs`.
+
+Level high ground counts as land that detail erosion changes, in plans, estimates and the search
+for the nearest such land (`level_high_ground_is_planned_found_and_solved`).
+
+Left: flat land gets no detail; settings with 16 or 17 digit fractions that Rust code sets itself get
+another key after reopening (see the design doc); no export crop across the 180° meridian; web areas end with the
+session.

@@ -446,14 +446,31 @@ fn run_inner(
         _ => {
             // High-detail regions the user generated (and the patches under them) feed
             // detail-erosion rasters; exports without detail never read them.
-            let known = req
-                .detail_erosion
-                .unwrap_or(false)
+            let detailed = req.detail_erosion.unwrap_or(false);
+            if detailed && state.detail.solve_lost_files(world_id) > 0 {
+                return Err(
+                    "A high-detail area had missing or damaged files, which are being solved \
+                     again. Export again when the area is ready."
+                        .into(),
+                );
+            }
+            let known = detailed
                 .then(|| state.detail.known_patches(world_id))
                 .flatten();
-            let (files, report) = worldexport::raster::with_known_patches(known, || {
+            let (files, report) = worldexport::raster::with_known_patches(known.clone(), || {
                 worldexport::run_export_to(&w, &er, &out, &progress)
             });
+            let gaps = known
+                .and_then(|k| k.stored.as_ref().map(|(_, loader)| loader.gaps()))
+                .unwrap_or(0);
+            if gaps > 0 && files.is_ok() {
+                state.detail.solve_lost_files(world_id);
+                return Err(format!(
+                    "{gaps} files of a high-detail area could not be read, so the exported image \
+                     shows less detail there. They are being solved again: export again when the \
+                     area is ready."
+                ));
+            }
             *detail = report;
             files.map_err(s)?
         }

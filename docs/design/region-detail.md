@@ -89,17 +89,118 @@ solver threads (web: one thread, × 2.8 for wasm, `WASM_SLOWDOWN`).
 
 ## Limits per platform
 
+These are the limits of areas held in memory, on the web. All others are stored: see "Areas of any size".
+
 | | Desktop | Web |
 |---|---|---|
-| Longest side | 200 km (~150–200 L3 patches, ~470 MB, ~5 min on 4 threads) | 100 km (~51 L3 patches + 17 coarser, ~10–20 min in the worker) |
+| Longest side in memory | 200 km (~150–200 L3 patches, ~470 MB, ~5 min on 4 threads) | 100 km (~51 L3 patches + 17 coarser, ~10–20 min in the worker) |
 | Memory for all regions' patches (every level, overlaps once) | 640 MB | 192 MB |
-| Regions kept | 8 (a ninth is refused) | 8 |
+| Regions of open worlds | 8 (a ninth is refused) | 8 |
 | Solver | the background detail thread (half the cores) | one patch per idle tick of the engine worker |
 | Persistence | 62.5 m patches go to the disk patch cache like other levels; regenerating a region after reopening the project reads them back | none (as for other levels) |
 | Levels shown in a region | 62.5 m from z11 | 250 m from z9 and 62.5 m from z11 (the web's own tiles stop at 1 km) |
 
-`plan_region` refuses larger areas ("Zoom in further") and areas that would push the regions'
-memory over the cap ("Remove a region first").
+
+## Areas of any size
+
+Until engine 0.16.28 an area could be at most 200 km wide (100 km on the web), and areas with
+under 1% rugged land were refused too. Every ordinary view of a world is larger than that, so
+"Generate high detail for this area" always answered with an error at once. Views centered on
+land were refused as not rugged at 25, 50, 100 and 190 km in 44 to 73% of cases (four worlds).
+Now an area of any size works, and the size decides which resolutions are practical.
+
+**Which resolution.** `RegionPlan.options` lists all four levels. Patches needed for the
+window of its size with the largest reshaped share (36.3, 24.2 and 13.9% of the three windows, land
+and sea), the time at the built-in speed in core-hours, and disk space (engine 0.16.29):
+
+| Area (world "terraforge") | 1 km | 250 m | 62.5 m |
+|---|---|---|---|
+| 5,000 × 4,000 km | 224, 0.28 h, 0.32 GB | 2,467, 3.7 h, 3.6 GB | 33,942, 52 h, 48 GB |
+| 10,000 × 7,000 km | 707, 0.90 h, 1.0 GB | 7,139, 10.7 h, 10.3 GB | 119 GB |
+| 20,000 × 10,000 km | 1,046, 1.3 h, 1.5 GB | 10,440, 15.7 h, 15.1 GB | 175 GB |
+| Whole planet | 1,749, 2.2 h, 2.5 GB | 15,794, 23.6 h, 22.8 GB | 248 GB |
+| 5,000 × 4,000 km, 4 worlds | 198–269, 0.25–0.35 h, 0.28–0.38 GB | 1,884–3,050, 2.8–4.6 h, 2.7–4.4 GB | 37–62 h, 34–57 GB |
+| Whole planet, 4 worlds | 1,749–2,042, 2.2–2.6 h, 2.5–2.9 GB | 15,794–18,497, 23.6–27.7 h, 22.8–26.7 GB | 248–295 GB |
+
+Divide the times by the solver threads (half the cores). Whatever takes over 32 GB is refused, so
+62.5 m is for smaller areas. The preselected level is
+the finest that takes at most 30 minutes and 4 GB, else the coarsest available.
+
+**Planning.** `worldcore::detail::cover::DetailCover` walks the mesh once per world and maps where
+the gate is open at all, so a whole planet is planned in seconds instead of sampling every
+kilometer. It only leaves out patches without any detail-erosion weight. Nothing in it knows
+what detail is made of: if flat land gets detail too, only the gate changes.
+
+**Storage (`worldhost::areafiles`, `patchcache::DirStore`).** Patches keep the format and the keys
+of the patch cache. On the desktop an area of any size is stored, so it is there after a restart.
+Its patches and its record are in the folder `areas` inside the patch cache. Eviction only looks
+at the files beside that folder, so neither this app, a second running one nor an older version
+can evict them. The solver reads a batch's parents back from the store, so memory does not grow
+with the area. The web uses `MemoryStore`, for areas that do not fit in the patch cache only.
+
+- *Names.* Every area has a name of its own, so two areas over the same ground have two records.
+  A file is deleted when no record on disk names it, records of other running apps included.
+  Names read from a record count only if they have exactly the form the app gives patches.
+- *Space.* At most `AREA_DISK_BYTES`, and `DISK_RESERVE_BYTES` of the disk stay free. Every write
+  checks this, also when a map tile solves the patch. A plan also leaves out what unfinished
+  areas were promised.
+- *Order.* The record is written first, then patches. An area whose record cannot be written is
+  refused. Files are written beside their place, synced and renamed. Files no record names (after
+  a crash) go back to the evictable ones at the next start.
+- *Damage.* When a world opens, and before an export, each file's header (format and key) is
+  checked; missing or emptied files are solved again, and the export asks to wait. A file damaged
+  behind its header is found when it is read: coarser parents are solved again, and an export
+  that had to leave out a finer patch ends with an error that says so.
+
+**Turns.** Tiles and areas alternate, one batch each (one patch on the web), so an area goes on
+while the user looks around; the 4 km prefetch waits for both. The list says when an area waits
+for another one or shares its time with the map. An area can be paused or removed at any moment,
+also while it is planned or its world is opening.
+
+**When files go.** Removing an area; deleting its project, unless another project in the library
+has a world with the same settings and time; an engine update (at the first start, and the area
+is listed as *generate it again*). Worlds that are only closed keep their areas. If any project in
+the library cannot be read, deleting a project deletes no areas. Projects kept outside the
+library are not looked at: if one has the same world, its areas have to be generated again.
+
+**Exports and tiles.** `detail_view::PatchLoader` lets `StreamingDetail` read stored patches
+when a chunk of rows reaches them, own level, parents and finer levels alike. A patch that
+cannot be read is solved (own level) or reported (finer levels, see *Damage*).
+
+**Measured** with engine 0.16.28, before high ground counted as rugged, and not repeated since
+(`area_bench`; 4 cores shared with other work, so wall times are upper bounds):
+
+| World "terraforge", 5,000 × 4,000 km | 1 km, whole area | 250 m, first 18% (stopped) |
+|---|---|---|
+| Patches | 240 | 447 of 2,532 (176 at 250 m) |
+| Estimated | 553 s on 2 free cores (1,106 core-seconds), 0.34 GB | 6,838 s on 2 free cores, 3.66 GB |
+| Solver time per patch | 4.6 core-seconds (estimate 4.6) | 5.1 core-seconds at 250 m (estimate 5.5) |
+| Wall time | 1,848 s (the machine gave it 0.65 cores; load 14–21) | 3,862 s (0.55 cores) |
+| Disk | 0.35 GB | 0.67 GB, 1.5 MB per patch |
+| Peak memory of the process | 1.07 GB | 1.29 GB, level after about 300 patches |
+
+After the 1 km run the measured times replaced the built-in ones, and the same area was planned
+at 1,662 s on the same busy machine. Reopened, the area was ready with nothing solved again. Its
+export at 0.8 km (6,017 × 5,000 px, 16-bit PNG heightmap) took 189 s and 41 MB with no patch
+solved, and stayed under the solve's peak memory; 32% of it is reshaped.
+
+Plans take 3–4 s the first time in a world with its map and 0.5–1.2 s after, up to the whole planet.
+Larger areas than 5,000 × 4,000 km were planned but not solved to the end natively. In the web
+build a whole Draft planet at 4 km (227 patches, 178 MB) was solved in about 26 minutes.
+
+**Flat land.** Detail erosion reshapes 20.7 / 24.6 / 33.5 / 21.4% of the land by mean weight on the
+worlds terraforge / alpha / kepler / beta (the gate is open on 27.9 / 31.0 / 42.1 / 29.3%; with
+engine 0.16.28 it was 17.7 / 22.9 / 31.0 / 20.2% and 24.8 / 29.7 / 39.8 / 28.0%). The
+rest of a continent looks the same with and without high detail. The plan states the share for
+its area. Detail for flat land is separate work.
+
+**Settings with long fractions.** An area finds its world again by a key over the settings. Reading
+a number with 16 or 17 digits from JSON can change its last digit: a continent clicked at
+longitude 12.246913578000001 is read as 12.246913578. In the app this does no harm, because
+settings reach the engine as JSON, and a value that was read once is read the same ever after (20
+million random values). Code that puts such a number into `WorldConfig` itself, for example a mantle
+heat of `7.0 * 0.2` = 1.4000000000000001, gets a world that reopens with 1.4 and another key, so
+its areas stay listed but do not attach.
 
 ## Determinism and caching
 
@@ -147,14 +248,14 @@ memory over the cap ("Remove a region first").
   A region whose world was released or replaced under its id is removed (a failed one stays
   through a replace), and a panicking solve marks the region `failed` with the reason.
 
-## Only rugged land gets detail erosion
+## Only rugged and high land gets detail erosion
 
 Detail erosion changes a pixel only where the gate in `render::detail_gate` opens: relief above
 350 m (full at 650 m) and base elevation above 50 m (full at 250 m), on land. The relief is the
 interpolated coarse relief, plus up to 700 m on high ground (`World::erodible_relief`), which is
 rugged inside its cells even where it is level from cell to cell.
 Rendering, planning and reporting share that one function (`render::detail_gate`,
-`detail_gate_at`), so they cannot drift apart:
+`detail_gate_possible`, `detail_gate_at`), so they cannot drift apart:
 
 One measure says how much detail erosion changes an area, in the plan and in the report: the
 **mean detail-erosion weight**, the gate's value (0 to 1) averaged over the area. A pixel where
@@ -164,10 +265,9 @@ would say "30% rugged" while its relief changed by under 5%.
 
 - **Plan.** `RegionPlan.benefit` is the mean weight over 64 × 64 samples of the box. The dialog
   shows it before Generate ("Detail erosion reshapes about 12% of it…") and warns under 30%.
-  At 0 the plan is refused ("None of this area is rugged land…"); above 0 but under 1% it is
-  refused with "Only a small part of this area is rugged land… Zoom in on the rugged part or
-  draw a smaller area around it." A flat or sea box therefore cannot be generated. Every
-  level-3 patch with weight anywhere in the box is solved.
+  At 0 nothing would change: the plan is `flat`, names the nearest rugged or high land, and the dialog
+  offers to go there. Every patch with weight anywhere in the box is solved. For boxes over
+  the memory limit the mean is taken over `DetailCover`'s map instead.
 - **Report.** The export adds up the weight per level (`DetailView::tally`), so `detailLevels`
   gives each level the mean weight of the pixels it covers and `{km: null, share}` the rest
   ("no detail erosion (low relief or water)"); `detailErosionKm` is the coarsest level with any
@@ -266,7 +366,8 @@ fixed paths at 62.5 m. Drawing channels from the region level is a follow-up.
   off; the click the browser sends after a mouse drag is swallowed (for 300 ms) so it does not
   inspect the point and leave the Layers panel.
 - **Export this area** opens the Export tab with the area as crop, *Detail erosion* on and one
-  pixel per 62.5 m cell at the centre (at most 8192 px a side). It keeps the chosen kind if it
+  pixel per 62.5 m cell at the center, or 250 m, 0.8 km or 2.5 km for coarser areas (at most
+  65,536 px a side; 16,384 on the web). It keeps the chosen kind if it
   uses detail relief (heightmaps, colour map, normal map), else picks a 16-bit PNG heightmap,
   and switches to equirectangular unless the projection is already Mercator. A colour map of a
   layer without relief gets *Blend hillshade*, so the file shows the relief. An area across the
@@ -289,8 +390,7 @@ fixed paths at 62.5 m. Drawing channels from the region level is a follow-up.
 - Progress comes from `EngineAPI.detailStatus().regions`: the existing detail poll, plus a 1 s
   poll while any region is queued or solving, whatever the detail-relief setting or zoom (one
   request at a time).
-  Regions live for the session (per world id); they are not saved in the project file. On
-  desktop, regenerating one after reopening reads its patches back from the disk cache.
+  Areas held in memory live for the session; stored ones come back with their world.
 
 ## Web vs desktop
 
@@ -314,7 +414,7 @@ The web's base level stays 1 km; inside a region it shows the region's 250 m pat
 
 - Alluvial fans and debris-flow channels at the region level (deposition at mountain fronts).
 - River vector tiles from the region level.
-- Saving regions with the project (the box list is tiny; patches stay a cache).
-- An IndexedDB patch cache on the web (see detail-erosion.md).
+- Areas that outlive the session on the web (IndexedDB).
+- Detail on flat land: two thirds of the land and more stay plain (see "Areas of any size").
 - Export crops across the antimeridian (an existing export limitation: such a crop maps to the
   full width). Regions across it work on the map and export as their two sides.

@@ -15,6 +15,7 @@
     "web:build": "node scripts/build-wasm.mjs && pnpm --filter @terraforge/ui build:web",
     "web:preview": "pnpm --filter @terraforge/ui preview:web",
     "test:wasm-parity": "node scripts/build-wasm.mjs --node && node scripts/wasm-parity.mjs",
+    "test:e2e": "node scripts/e2e-region.mjs",
     "test:ui": "pnpm --filter @terraforge/ui test"
   }
 }

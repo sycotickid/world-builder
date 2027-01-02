@@ -6,6 +6,7 @@
 #![deny(clippy::disallowed_methods)]
 
 pub mod api;
+pub mod areafiles;
 pub mod chronicle;
 pub(crate) mod chronicle_keys;
 pub mod detail;

@@ -13,6 +13,7 @@
 //! that asks for a point gets the same value no matter which patches were solved first.
 
 pub mod areas;
+pub mod cover;
 pub mod solver;
 pub mod trunks;
 

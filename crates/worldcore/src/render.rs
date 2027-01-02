@@ -260,6 +260,14 @@ pub fn detail_gate(world: &World, e: f32, base: f32, relief: f64) -> f64 {
         * math::smoothstep(DETAIL_BASE_M.0, DETAIL_BASE_M.1, f64::from(base))
 }
 
+/// Whether [`detail_gate`] can be above 0 anywhere a coarse surface reaches at most `max_base`
+/// elevation and `max_relief` relief (m): the gate's bound for inputs that are interpolated
+/// between mesh cells. It holds because the gate never falls as either of them grows, and an
+/// interpolated value never exceeds its largest corner.
+pub fn detail_gate_possible(world: &World, max_base: f32, max_relief: f32) -> bool {
+    detail_gate(world, max_base, max_base, f64::from(max_relief)) > 0.0
+}
+
 /// [`detail_gate`] at `p`, from a fresh sampler (planning and reports).
 pub fn detail_gate_at(world: &World, p: Vec3) -> f64 {
     Sampler::new(world).detail_gate(p)

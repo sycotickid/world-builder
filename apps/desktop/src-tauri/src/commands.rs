@@ -342,8 +342,25 @@ pub async fn detail_region_generate(
     app: AppHandle,
     world_id: String,
     bounds: [f64; 4],
+    level: Option<usize>,
 ) -> R<worldhost::detail::RegionStatus> {
-    blocking(move || api::detail_region_generate(&app.state::<AppState>(), &world_id, bounds)).await
+    blocking(move || {
+        api::detail_region_generate(&app.state::<AppState>(), &world_id, bounds, level)
+    })
+    .await
+}
+
+/// Pauses or resumes solving a high-detail region.
+#[tauri::command]
+pub async fn detail_region_pause(app: AppHandle, region_id: u64, paused: bool) -> R<bool> {
+    blocking(move || {
+        Ok(api::detail_region_pause(
+            &app.state::<AppState>(),
+            region_id,
+            paused,
+        ))
+    })
+    .await
 }
 
 /// Cancels and removes a high-detail region.
@@ -681,7 +698,14 @@ pub async fn delete_project(app: AppHandle, path: String) -> R<()> {
         if p.parent() != Some(dir.as_path()) || !store::is_project_file(&p) {
             return Err("refusing to delete a file outside the project library".into());
         }
-        std::fs::remove_file(p).map_err(|e| e.to_string())
+        let gone = api::finished_worlds_of(&p);
+        std::fs::remove_file(&p).map_err(|e| e.to_string())?;
+        // Its worlds' high-detail areas go too, unless a project that is left has the world.
+        match gone.and_then(|gone| Ok((gone, api::finished_worlds_in(&dir)?))) {
+            Ok((gone, kept)) => app.state::<AppState>().detail.forget_worlds(&gone, &kept),
+            Err(error) => eprintln!("All high-detail areas are kept. {error}"),
+        }
+        Ok(())
     })
     .await
 }

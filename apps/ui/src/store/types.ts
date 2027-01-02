@@ -38,6 +38,8 @@ export interface RegionCandidate {
   /** The engine's plan (`null` while it is being computed or after an error). */
   plan: DetailRegionPlan | null;
   error: string | null;
+  /** The level picked from the plan's options (default: the suggested one). */
+  level?: number;
   /** The engine is starting it (Generate pressed). */
   generating?: boolean;
 }

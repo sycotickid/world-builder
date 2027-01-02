@@ -180,8 +180,11 @@ export class NativeEngine implements EngineAPI {
   detailRegionPlan(worldId: string, bounds: [number, number, number, number]): Promise<DetailRegionPlan> {
     return invoke("detail_region_plan", { worldId, bounds });
   }
-  detailRegionGenerate(worldId: string, bounds: [number, number, number, number]): Promise<DetailRegion> {
-    return invoke("detail_region_generate", { worldId, bounds });
+  detailRegionGenerate(worldId: string, bounds: [number, number, number, number], level?: number): Promise<DetailRegion> {
+    return invoke("detail_region_generate", { worldId, bounds, level });
+  }
+  detailRegionPause(regionId: number, paused: boolean): Promise<boolean> {
+    return invoke("detail_region_pause", { regionId, paused });
   }
   detailRegionRemove(regionId: number): Promise<boolean> {
     return invoke("detail_region_remove", { regionId });
