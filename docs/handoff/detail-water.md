@@ -2,7 +2,7 @@
 
 ## Status
 
-PR against `master` 3ed5785 (0.16.28), engine 0.16.28-water1, SPEC v0.4.42, design in `docs/design/detail-erosion.md`.
+PR against `master` 3ed5785 (0.16.28), engine 0.16.28-water2, SPEC v0.4.42, design in `docs/design/detail-erosion.md`.
 Only the detail and the river tiles change. Golden hashes stay, so no world needs to be simulated again.
 
 ## Faults and causes
@@ -11,7 +11,7 @@ Only the detail and the river tiles change. Golden hashes stay, so no world need
 |---|---|---|
 | Lakes end in cliffs | a cell was pinned to the lake level where its mesh triangle touched a lake and the coarse bed was lower, which is also true of slopes that fall away outside | the lake ends halfway between its mesh cells and the others, as on the maps; the shore has a least height (`lake_level`, `lake_rims`) |
 | Looped channels | where trunks cross, cells were claimed in turn and could point back at each other; the solver skips a loop with all land upstream | the larger river owns a crossing, and a loop opens at its lowest cell with a way out (`open_loops`) |
-| Rivers counted twice | pieces were lengthened past their joints, so two of them crossed the rim; trunks starting just inside also got the water of the level above | only a piece that itself crosses the rim brings water (`s <= 1`) |
+| Rivers counted twice | pieces were lengthened past their joints, so two of them crossed the rim; trunks starting just inside also got the water of the level above | only a piece that itself crosses the rim brings water, and only its own (`Trunks::carried`, `Trunks::added`) |
 | Rivers in the sea | trunks ran to the middle of the mesh cell they end in, and land beside the sea drained to the depth of the sea floor | trunks end at the coast (`coast_between`), and the base level is the sea level |
 | Dashes | fixed with the river lines of 0.16.28 | tiles now also show their rivers before the patches beside them are solved |
 | River walls | 1. a river head had no planned area and so the steepest slope allowed (fixed in 0.16.28). 2. in plains the mean constraint steepened the river while the land beside it could not follow | a river with lower land on all sides flattens until it lies in a valley (`above_its_banks`) |
@@ -29,7 +29,7 @@ settings) and rime1 (ice on 29 % of the land), not used for the design. All land
 | Lake area, share of the coarse lakes | 0.75 / 0.70 / 0.80 / 0.74 / 0.65 | 0.96 / 0.94 / 0.94 / 0.95 / 0.91 |
 | Lakes missing | 8 / 11 / 9 / 1 / 9 | 0 |
 | Patches with a loop (%) | 12 / 20 / 17 / 17 / 14 | 0 |
-| Largest climb along a channel (m) | 397 / 445 / 377 / 379 / 289 | 0 |
+| Largest climb along a fixed trunk channel (m) | 397 / 445 / 377 / 379 / 289 | 0 |
 | Cells of rivers over 5,000 m³/s with 1.8 to 2.3 times their water (%) | 1.2 / 2.8 / 2.2 / 5.1 / 0.4 | 0.03 / 0 / 0.03 / 0 / 0.01 |
 | Trunk length drawn in the sea (%) | 1.8 / 1.9 / 2.1 / 1.9 / 2.6 | 0.10 / 0.09 / 0.07 / 0.10 / 0.10 |
 | Trunks that end on land beside water | 185 / 150 / 167 / 159 / 119 | 9 / 1 / 7 / 5 / 3 |
@@ -41,6 +41,27 @@ Around the eight highest places of a world (1 km / 250 m), the highest river wal
 (poppy3) and 101 to 3 m (delta1). Highest peaks: poppy2 8.95 / 9.50 to 8.45 / 8.71 km, delta1 9.01 / 9.03 to 8.86 / 8.98 km, rime1
 9.22 / 9.31 to 9.02 / 9.23 km. No highest point is a river.
 
+### After the first review (0.16.28-water2)
+
+Three more worlds, whole land at 4 km: ochre7 and quillon3 (default settings), hoarfrost2 (solar constant 1,300, ice on 22 % of
+the land). Base is 0.16.28.
+
+| | | ochre7 | quillon3 | hoarfrost2 |
+|---|---|---|---|---|
+| Cells of rivers over 5,000 m³/s with about twice their water (%) | base / water1 / water2 | 6.2 / 1.13 / 0 | 3.4 / 0.01 / 0.01 | 4.9 / 0.04 / 0 |
+| Distance from a lake to its river (km, median) | water1 / water2 | 31 / 0 | about 1 in water2 | 0 in water2 |
+| Longest last step of a drawn river into the sea at the scale of the whole world (km) | water1 / water2 | 14.4 / 5.2 | 12.0 / 5.3 | 9.5 / 3.3 |
+| Lake edge with land over 300 m higher in the next cell (%) | base / water1 / water2 | 0.30 / 1.90 / 1.94 | 0.49 / 2.61 / 2.72 | 1.58 / 6.53 / 6.95 |
+| Mean height of land (m) | base / water1 / water2 | 971 / 964 / 964 | 1,013 / 1,005 / 1,004 | 717 / 705 / 705 |
+| Largest climb of a river outside the fixed channels (m) | base / water1 / water2 | 553 / 72 / 71 | 467 / 29 / 29 | 605 / 34 / 33 |
+| River cells over 100 m above the land around them | base / water1 / water2 | 225 / 78 / 85 | 205 / 2 / 57 | 1,063 / 0 / 47 |
+
+- The double water had three causes. At a confluence near the rim every tributary brought the area of the main river. A straight reach
+  of the coarse mesh that crossed the rim beside a trunk came on top of it. Rivers that leave a patch and come back added all their
+  water again; the three worlds have no such case in their real patches, but a patch edge laid along a river makes them.
+- Two sources on one river whose channels join after 10 to 324 steps are separate lakes or melting ice: the area of each node is the
+  sum of both and the ground between. They stay.
+
 ## Missed and open
 
 - Five river cells on all worlds at 4 km still count as more than 300 m above their surroundings (delta1 3, delta4 1, rime1 1). The four on
@@ -49,9 +70,19 @@ Around the eight highest places of a world (1 km / 250 m), the highest river wal
   different places in two patches and do not meet within 64 cells. Twice the way leaves 2.5 % but asks for 23 % more patches.
 - At the 1 km and 250 m sites, single worlds miss the seam limit (5 %) or the drainage limit (0.1 points), others improve by as
   much. Over all five worlds the mean step between patches goes from 19.2 to 19.4 m at 1 km and from 29.0 to 27.2 m at 250 m.
-- Land at 4 km is 1.1 to 1.7 % lower on average (1 % was expected).
-- More shores stand under steep land: 2.4 to 5.3 % of the lake edge has land over 300 m higher in the next 4 km cell (base 0.3 to 1.4 %).
-  Ordinary land cells have such steps at 4.3 to 6.7 %.
+- Land at 4 km is 0.8 to 1.7 % lower on average (1 % was expected), most on icy worlds.
+- More shores stand under steep land: 2.4 to 5.3 % of the lake edge has land over 300 m higher in the next 4 km cell (base 0.3 to 1.4 %),
+  and 7.0 % on the icy hoarfrost2 (base 1.6 %; 9.3 % and 1.9 % in the third of its patches that the review measured, where
+  ordinary neighbors have 5.0 %). Ordinary land cells have such steps at 4.3 to 6.7 %.
+- No cell of the fixed trunk channels climbs. Other rivers climb by up to 71 m in single cells (base 605 m).
+- Where a lake lies on the edge of high ground, its river begins on a bank that falls away to both sides. The first cell can stand
+  up to 400 m above the land 8 to 12 km beside it. Rivers between two lakes stay at the level of the lower one and can stand over
+  100 m above lower ground beside them (also in water1).
+- A lake whose own river is smaller than a main river and joins one in the next mesh cell has no drawn outlet: 6 of 83, 8 of 99 and
+  10 of 141 lakes on the three worlds.
+- Some main rivers end in a pool, about 55 km from the sea for the largest one of quillon3. The cause is probably the coarse
+  world; not looked into.
+- Drainage divides can have square cliff rims, as before these changes.
 - Lakes keep the straight outline of the map polygons.
 - The water of two rivers that come over a border close together can be drawn twice for a short stretch, and a few lines end in open
   ground at zoom 5 to 7.
