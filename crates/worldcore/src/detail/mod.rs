@@ -2323,6 +2323,39 @@ mod tests {
         );
     }
 
+    /// Rivers that cross the edge of a patch just before they meet bring their own water each, and
+    /// not the water of the river they make together.
+    #[test]
+    fn rivers_that_meet_at_the_rim_bring_their_own_water() {
+        let world = small_world();
+        let coarse = Coarse::new(&world, &ReliefModel::default());
+        let trunks = &coarse.trunks;
+        let prm = two_small_levels(20.0).levels[1];
+        let grid = CubeGrid::new(world.radius_km(), prm.res_km);
+        let (mut met, mut most) = (0, 0.0f64);
+        for (i, piece) in trunks.pieces.iter().enumerate().filter(|(_, p)| p.trib) {
+            let (face, x, y) = grid.cell_of(trunks.axis(i, 0.97));
+            for (left, below) in [(0, 20), (39, 20), (20, 0), (20, 39)] {
+                let (i0, j0) = (i64::from(x) - left, i64::from(y) - below);
+                let chans = trunks.rasterize(&grid, face, i0, j0, 40, 40, 20_000.0);
+                let siblings: Vec<f64> = chans
+                    .entries
+                    .iter()
+                    .filter(|entry| !entry.extra)
+                    .filter(|entry| trunks.pieces[entry.place.piece as usize].n1 == piece.n1)
+                    .map(|entry| entry.area)
+                    .collect();
+                if siblings.len() == 2 {
+                    met += 1;
+                    let together = trunks.nodes[piece.n1 as usize].area;
+                    most = most.max(siblings.iter().sum::<f64>() / together);
+                }
+            }
+        }
+        assert!(met > 20, "{met} pairs");
+        assert!(most < 1.01, "{most} times the water");
+    }
+
     /// A river that leaves a lake starts at its shore and stays below its water.
     #[test]
     fn rivers_leave_lakes_at_the_shore() {

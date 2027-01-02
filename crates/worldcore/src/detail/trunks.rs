@@ -907,8 +907,8 @@ fn quad(a: Vec3, q: Vec3, b: Vec3, tail: f64) -> [Vec3; 4] {
 /// A point of the trunk network: a piece and an arc fraction of it.
 #[derive(Clone, Copy, Debug)]
 pub struct Place {
-    piece: u32,
-    s: f64,
+    pub piece: u32,
+    pub s: f64,
 }
 
 /// Water that enters the channels of a patch.
