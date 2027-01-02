@@ -24,15 +24,15 @@ const DAY: f64 = 86_400.0;
 pub const DAYS_PER_MONTH: f64 = 365.25 / 12.0;
 const DT: f64 = 8.0 * 3600.0;
 /// Eddy moisture diffusivity (m²/s): background and storm-track increment.
-const EDDY_K0: f64 = 7.8e6;
-const EDDY_K1: f64 = 5.4e6;
+const EDDY_K0: f64 = 7.9e6;
+const EDDY_K1: f64 = 3.6e6;
 /// Share of the background eddy diffusivity left in the deep tropics.
-const TROPICAL_EDDY: f64 = 0.73;
+const TROPICAL_EDDY: f64 = 0.51;
 /// Ocean evaporation scale (mm/day at 20 °C SST and calm-ish wind).
-const E_OCEAN: f64 = 3.0;
+const E_OCEAN: f64 = 2.7;
 /// Share of recent rainfall returned by evapotranspiration (land), and the soil-moisture
 /// memory time scale.
-const RECYCLE: f64 = 0.79;
+const RECYCLE: f64 = 0.7;
 const SOIL_TAU: f64 = 40.0 * DAY;
 /// Mean gust speed (m/s): monthly mean winds miss the weather, which keeps the sea evaporating
 /// where they are weak (Beljaars 1995).
@@ -40,20 +40,19 @@ const GUST: f64 = 2.2;
 /// Ceiling of the evaporation gain over very dry air, relative to air at 60 % humidity.
 const DRY_AIR_LIMIT: f64 = 1.2;
 /// Column relative humidity at which the humidity factor is 1.
-const R_REF: f64 = 0.8;
+const R_REF: f64 = 0.85;
 /// Ceiling of the humidity factor.
 const HUMIDITY_LIMIT: f64 = 1.9;
 /// Background convection rates (per day): everywhere, at the ITCZ, and over warm ground.
-const CONVECTION_BASE: f64 = 0.26;
-const CONVECTION_ITCZ: f64 = 0.8;
-const CONVECTION_WARM: f64 = 0.76;
+const CONVECTION_BASE: f64 = 0.17;
+const CONVECTION_ITCZ: f64 = 0.11;
+const CONVECTION_WARM: f64 = 0.35;
 /// Fall of convection per K of surface coldness against the zonal mean.
 const COLD_STABILITY: f64 = 0.39;
-/// Rain rate per unit of large-scale convergence, and the share of convergence (and of
-/// divergence) that changes the column's vapor.
-const CONVERGENCE_RAIN: f64 = 0.37;
-const CONVERGENCE_MOISTENS: f64 = 0.18;
-const DIVERGENCE_DRIES: f64 = 0.29;
+/// Rain rate per unit of large-scale convergence, and the share of the column's vapor that
+/// converges or diverges with the flow. The share is the same both ways, as mass is conserved.
+const CONVERGENCE_RAIN: f64 = 0.65;
+const CONVERGING_SHARE: f64 = 0.28;
 /// Rain rate per unit of upslope ascent over the vapor scale height, and the descent (m/s)
 /// over which a lee slope cuts rain by a factor of e.
 const OROGRAPHIC_RAIN: f64 = 0.6;
@@ -63,13 +62,13 @@ const LEE_DESCENT: f64 = 0.08;
 const WARM_ADV_K: f64 = 0.25;
 /// Share of the lift-driven rate that does not need a humid column (dry air must be lifted
 /// to saturation before it rains).
-const DYN_FLOOR: f64 = 0.35;
+const DYN_FLOOR: f64 = 0.5;
 /// Divergence (s⁻¹) at which subsidence (the trade inversion) halves background convection.
 const SUBSIDENCE_DIV: f64 = 3e-6;
 /// Front precipitation rate (per day) at storm-track factor 1.
-const FRONT_K: f64 = 1.2;
+const FRONT_K: f64 = 1.3;
 /// Ceiling (per day) of the shared slantwise-ascent budget of fronts and warm advection.
-const SLANT_MAX: f64 = 1.0;
+const SLANT_MAX: f64 = 0.5;
 /// Eddy-mixing barrier: terrain this far (m) above the lower end of a mixing path starts to
 /// insulate, with this e-folding height (m) (Boos & Kuang 2010).
 const BARRIER_Z0: f64 = 300.0;
@@ -329,14 +328,7 @@ pub fn simulate(inp: &MoistureInput) -> MoistureOutput {
                     e_ocean,
                     pet,
                     wsat: w_sat(t),
-                    cont: (1.0
-                        - if div > 0.0 {
-                            DIVERGENCE_DRIES
-                        } else {
-                            CONVERGENCE_MOISTENS
-                        } * div
-                            * DT)
-                        .clamp(0.3, 2.0),
+                    cont: (1.0 - CONVERGING_SHARE * div * DT).clamp(0.3, 2.0),
                     dep_w,
                     inv_src,
                     inv_keep: math::exp(-u_speed * DT / INV_FADE_M),
