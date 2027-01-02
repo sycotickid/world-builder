@@ -70,6 +70,9 @@ rim (fixed at the target):
   (1 m less for a river that leaves the lake), and the ground behind it falls at most 1 in 10 for
   16 cells. The bound is applied while heights are integrated upstream, so all water still
   runs downhill.
+- A main river that leaves a lake starts at its shore. Its channel also has a greatest height
+  (`PatchInput::most`), half a meter below the water and falling from there. A lake whose river is
+  smaller than a main river, and joins one in the next mesh cell, has no drawn outlet.
 - Land drains to sea level, whatever the depth of the sea floor beside it.
 - Dry endorheic sinks (land cells with no outflow and no lake) are fixed on a ≈ 2 km disc,
   so closed basins drain to their own floor (radial playa drainage) instead of being cut
@@ -353,8 +356,15 @@ where the coarse polyline is far from the carved valley.
 **Ends and crossings.** A trunk into the sea ends at the coast and is drawn no farther. In a patch
 its path goes on to the first lake or sea cell. Where trunks cross, each cell follows the larger
 river; a loop that this closes opens at its lowest cell with a way out (`open_loops`), so every
-path ends and the solver reaches every cell. Water enters a patch once per river: with the piece
-that crosses the rim, or at a source (lake, ice) inside it.
+path ends and the solver reaches every cell. The wander fades out towards a shore, so that a river
+starts and ends exactly there.
+
+**Water.** Water enters a patch with each piece that crosses the rim, and at sources (lake, ice)
+inside it (`PatchChannels::entries`). A piece brings its own water: a tributary that crosses the
+rim just before its confluence does not bring that of the main river. Where the same river comes in
+again further down, `Trunks::added` takes off what its channels already carry to that cell. Sources
+add to the river and are never reduced. A reach of the level above that is as large as a trunk and
+crosses the rim beside one is the trunk, also where the trunk itself does not cross.
 
 **No dams.** The mean constraint steepens a trunk to reach the target height, while the slopes of the land beside it
 are bounded by the relief constraint. In plains the river then climbed above its own valley, on a dam one cell
@@ -415,7 +425,7 @@ first, then solve around them:
    main-stem wavelengths), and the phase is integrated with the local wavelength from hashed
    phases at each mouth, so the planform is continuous through confluences, patches and tiles.
 4. **Drawing.** At detail zooms, river tiles draw trunk pieces along their planform (vertices
-   at fixed phases per piece and zoom; meanders fade out below 4–10 px per wavelength, where the
+   at fixed phases per piece and zoom, and no step longer than 32 pixels, less than a tile's margin; meanders fade out below 4–10 px per wavelength, where the
    formula reduces to the axis). It does not depend on patches, so trunks do not jump when
    patches land. Detail channel cells within two cells of a trunk axis carrying ≥ 30 % of its
    area are the trunk's own and are not drawn; tributaries reaching one end on the drawn
@@ -459,9 +469,9 @@ high along the channel (site 0 fell to 25 % at 1 km and 0 % at 250 m):
    downstream piece's own path skipped (a diagonal corner). That cell had no successor, so it
    became a fixed base level in mid-patch swallowing the trunk. Now a run that stops inside the
    domain links to its lowest claimed neighbour below it.
-2. Lake cells are not trunk nodes, so a trunk leaving a coarse lake starts as a head piece,
-   while the lake is a sink in the solver. The area draining from lake cells into a trunk node
-   (`Piece::lake_in`) is now injected where that piece starts inside a patch.
+2. Lake cells are not trunk nodes, so a trunk leaving a coarse lake starts at the shore with a
+   piece of its own, while the lake is a sink in the solver. The area draining from lake cells into
+   a trunk node (`Piece::lake_in`) is now injected where that piece starts inside a patch.
 3. A trunk cell whose upstream path cells all stayed out of the channel (detail lake cells, or
    cells left free because a lake level sits above the profile) gets the trunk's area again.
 
