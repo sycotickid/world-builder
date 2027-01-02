@@ -2251,6 +2251,26 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn prefetch_covers_level_high_ground() {
+        for (height, prefetched) in [(3500.0, true), (600.0, false)] {
+            let config = worldcore::config::WorldConfig {
+                quality: worldcore::config::Quality::Draft,
+                ..Default::default()
+            };
+            let mesh = worldcore::terrain::build_mesh(&config);
+            let heights = vec![height; mesh.len()];
+            let world = Arc::new(World::new(config, Arc::new(mesh), heights));
+            let service = small_service();
+            let detail = service.world_detail("w1", &world);
+            let place = world.mesh.points[1000];
+            service.bake_once("w1", &world, &detail, place);
+            let queue = service.shared.queue.lck();
+            let covers = |job: &Job| job.points.contains(&place);
+            assert_eq!(queue.bake.iter().any(covers), prefetched, "at {height} m");
+        }
+    }
+
     /// Web steps (UI2-11): starting a job is a step of its own, an interrupted solve keeps
     /// its patch queued, and the patches finally solved equal an uninterrupted drain.
     #[test]

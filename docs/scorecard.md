@@ -575,7 +575,23 @@ is interpolated across cells, and its extra strength on high ground is 350 m, as
 
 None of the three worlds has a lake on ice, and a high-detail region of 99 km at each place needs 128 to 169 MiB, within the 192 MiB
 of the web. The terrain before erosion is the same at the ice-free place; the rest differs because 0.16.28 routes river heads
-differently. Steps over 500 m more than double there (39 → 95); one place does not show whether that is general.
+differently. Steps over 500 m more than double there (39 → 95), but that is not general. An independent review compared 16 ice-free
+places in four worlds before and after the merge: 38.0 → 34.2 per 100,000 (−3.8 ± 2.5, one standard error), more at 5 places
+and fewer at 11. It did not reproduce the 39 → 95 exactly. Single places move either way, probably because rivers take
+other routes; that is likely, not proven.
+
+**Cliffs beside lakes (known limit).** Detail erosion can cut the ground beside a lake far below its water, because the solver
+holds the lake at its level but does not hold up the shore. Example: marlinspike (Standard, 400 Myr), 15.763° S, 7.417° W, a lake at
+3,365 m with a drop of 1,867 m from one 0.25 km pixel to the next; 0.16.28 has no cliff there. Shores of the largest
+ice-free lakes above 2 km in three worlds (marlinspike, ostrava3, quillwort; 12 lakes per column), from the same review:
+
+| Shore pixels below the lake by | 0.16.28 | This change, with the old gate of detail erosion | This change |
+|---|---|---|---|
+| over 100 m (%) | 2.9 | 4.5 | 7.7 |
+| over 300 m (%) | 0.9 | 1.2 | 2.0 |
+
+So such cliffs are more common per length of shore with this change, while there are about half as many lakes above 2 km (436 → 220 over
+eight worlds). PR #48 is meant to remove them; it has not been checked together with this change yet.
 
 **Other gravities and sizes**, 0.16.27's true km alone → with this change. juniper1–2, Standard, 400 Myr, six places per row,
 squares of 160 km, 0.25 km pixels, mean change ± standard error. Measured before the merge with 0.16.28:
@@ -589,7 +605,8 @@ squares of 160 km, 0.25 km pixels, mean change ± standard error. Measured befor
 | Radius 2 | 5,556 → 5,143 | 4,509 → 4,741 (+232 ± 230) | 929 → 678 (−251 ± 340) | 68 → 43 (−25 ± 37) | no such land |
 
 - **Only two seeds**, so the errors describe the scatter between places and not between worlds.
-- **At radius 0.5 the highest points get lower**, by 864 ± 300 m, which was not a goal.
+- **At radius 0.5 the highest points get lower**, by 864 ± 300 m on these two seeds, which was not a goal. The drop is not general: three places of
+  a third seed (tamarack9, from the review) go from 8,001 to 7,733 m, from 5,560 to 7,338 m and from 4,676 to 5,363 m.
 - **At 0.3 g the ground stays very steep**, with or without this change: steps over 300 m are about ten times as common as on default worlds
   (240–260).
 - Land above 1, 2, 3 and 5 km moves by at most 0.43 points.
