@@ -71,7 +71,8 @@ rim (fixed at the target):
   16 cells. The bound is applied while heights are integrated upstream, so all water still
   runs downhill.
 - A main river that leaves a lake starts at its shore. Its channel also has a greatest height
-  (`PatchInput::most`), half a meter below the water and falling from there. A lake whose river is
+  (`PatchInput::most`), half a meter below the water and falling from there. Behind the shore it may
+  fall 1 in 5, twice as steep as the ground, so it runs in a ravine and not on a ridge. A lake whose river is
   smaller than a main river, and joins one in the next mesh cell, has no drawn outlet.
 - Land drains to sea level, whatever the depth of the sea floor beside it.
 - Dry endorheic sinks (land cells with no outflow and no lake) are fixed on a ≈ 2 km disc,

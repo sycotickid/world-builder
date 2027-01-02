@@ -552,6 +552,9 @@ const SHORE_CELLS: u32 = 16;
 const OUTLET_DEPTH_M: f32 = 1.0;
 /// Least fall (m) per cell of that channel further down.
 const OUTLET_FALL_M: f64 = 1e-3;
+/// Steepest fall (rise / run) of that channel through the ground behind the shore. It is steeper
+/// than the ground, so that the river runs in a ravine and not on a ridge.
+const RAVINE_SLOPE: f64 = 2.0 * SHORE_SLOPE;
 
 /// Least height (m) of each cell that keeps the water in the lakes: the shore reaches the water
 /// level, and the ground behind it falls no steeper than [`SHORE_SLOPE`]. Empty without lakes.
@@ -1066,11 +1069,25 @@ pub fn solve_patch_interruptible(
             let Some(level) = levels.map(|c| init[c]).min_by(f32::total_cmp) else {
                 continue;
             };
-            let level = f64::from(level - 0.5 * OUTLET_DEPTH_M);
+            let (mut run, mut before) = (0.0, head);
             for (k, c) in std::iter::successors(Some(head), |&c| next(c)).enumerate() {
-                let height = level - OUTLET_FALL_M * k as f64;
+                let height = f64::from(level - 0.5 * OUTLET_DEPTH_M) - OUTLET_FALL_M * k as f64;
                 let bound: &mut f64 = most.entry(c).or_insert(height);
                 *bound = bound.min(height);
+                let on_shore = solver::neighbors(c, nx, n)
+                    .any(|(_, beside)| s.lakes.binary_search(&beside).is_ok());
+                let across = (c % nx).abs_diff(before % nx) as f64 * dx;
+                let along = (c / nx).abs_diff(before / nx) as f64 * dy;
+                run = if on_shore {
+                    0.0
+                } else {
+                    run + math::sqrt(across * across + along * along)
+                };
+                before = c;
+                if run > 0.0 && run < f64::from(SHORE_CELLS) * dx.max(dy) {
+                    let lowest = f64::from(level - OUTLET_DEPTH_M) - RAVINE_SLOPE * run;
+                    least[c] = least[c].min(lowest as f32);
+                }
             }
         }
         for (&(c, ..), &place) in chans.cells.iter().zip(&chans.places) {
@@ -2555,6 +2572,64 @@ mod tests {
             }
         }
         assert!(channels > 50, "{channels}");
+    }
+
+    /// Behind the shore a river that leaves a lake cuts into the ground that falls away from it, and
+    /// does not run on a ridge.
+    #[test]
+    fn rivers_from_lakes_run_in_ravines() {
+        let mut world = small_world();
+        let hydro = world.hydro.as_ref().unwrap();
+        let (lake, level) = (hydro.lake.clone(), 3000.0);
+        for (c, e) in world.elevation.iter_mut().enumerate() {
+            *e = if lake[c] != 0 {
+                level - 50.0
+            } else {
+                e.min(200.0)
+            };
+        }
+        world.elevation_changed();
+        let hydro = world.hydro.as_mut().unwrap();
+        for (height, _) in hydro.lake_level.iter_mut().zip(&lake).filter(|l| *l.1 != 0) {
+            *height = level;
+        }
+        let coarse = Coarse::new(&world, &ReliefModel::default());
+        let prm = two_small_levels(5.0).levels[1];
+        let grid = CubeGrid::new(world.radius_km(), prm.res_km);
+        let (mut cells, mut ridges) = (0, 0);
+        for (i, piece) in coarse.trunks.pieces.iter().enumerate() {
+            if piece.donor == trunks::NONE || lake[piece.donor as usize] == 0 {
+                continue;
+            }
+            let id = patch_weights(&grid, &prm, coarse.trunks.axis(i, 0.0))[0].0;
+            let patch = solve_patch(&world, &coarse, &grid, &prm, None, id);
+            let (nx, n) = (patch.nx, patch.nx * patch.ny);
+            for k in 0..60 {
+                let p = coarse.trunks.axis(i, f64::from(k) / 60.0);
+                let Some((x, y)) = grid.coords(id.face, p) else {
+                    continue;
+                };
+                let (x, y) = (x.floor() as i64 - patch.i0, y.floor() as i64 - patch.j0);
+                if x < 1 || y < 1 || x >= nx as i64 - 1 || y >= patch.ny as i64 - 1 {
+                    continue;
+                }
+                let c = y as usize * nx + x as usize;
+                let beside: Vec<usize> = solver::neighbors(c, nx, n).map(|(_, j)| j).collect();
+                if beside
+                    .iter()
+                    .chain([&c])
+                    .any(|&j| patch.dir[j] == solver::NO_DIR)
+                {
+                    continue;
+                }
+                let free = beside.iter().filter(|&&j| patch.areas.water(j) < 1e4);
+                let land: Vec<f32> = free.map(|&j| patch.height[j]).collect();
+                let mean = land.iter().sum::<f32>() / land.len().max(1) as f32;
+                cells += 1;
+                ridges += usize::from(!land.is_empty() && patch.height[c] > mean + 20.0);
+            }
+        }
+        assert!(cells > 200 && ridges == 0, "{ridges} of {cells}");
     }
 
     /// The ground beside a lake is shaped as if its water were land: its bed does not count.
