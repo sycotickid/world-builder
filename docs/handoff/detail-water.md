@@ -2,7 +2,7 @@
 
 ## Status
 
-PR against `master` 3ed5785 (0.16.28), engine 0.16.29-water1, SPEC v0.4.42, design in `docs/design/detail-erosion.md`.
+PR against `master` 20f1463 (0.16.29), engine 0.16.29-water1, SPEC v0.4.42, design in `docs/design/detail-erosion.md`.
 Only the detail and the river tiles change. Golden hashes stay, so no world needs to be simulated again.
 
 ## Faults and causes
@@ -62,6 +62,42 @@ the land). Base is 0.16.28.
 - Two sources on one river whose channels join after 10 to 324 steps are separate lakes or melting ice: the area of each node is the
   sum of both and the ground between. They stay.
 
+### On the mountains of 0.16.29 (0.16.29-water1)
+
+The same three worlds after the merge with PR #46, which gives high ground more relief and lets the detail erode all of it. All
+land in 4 km cells, 0.16.29 / now:
+
+| | ochre7 | quillon3 | hoarfrost2 |
+|---|---|---|---|
+| Lake edge more than 1 m above the land beside it (%) | 24.9 / 0 | 23.7 / 0 | 30.2 / 0 |
+| Largest such drop (m) | 3,024 / 1 | 2,606 / 1 | 2,256 / 1 |
+| Patches with a loop (%) | 6.8 / 0 | 9.8 / 0 | 6.7 / 0 |
+| Cells of rivers over 5,000 m³/s with about twice their water (%) | 3.30 / 0 | 4.38 / 0.006 (one cell) | 2.79 / 0 |
+| Largest climb of a river outside the fixed channels (m) | 412 / 76 | 525 / 78 | 674 / 36 |
+| Lake edge with land over 300 m higher in the next cell (%) | 0.17 / 0.57 | 0.25 / 1.00 | 0.78 / 3.80 |
+| Mean height of land (m) | 977 / 969 | 1,020 / 1,009 | 720 / 708 |
+| Highest point sampled (m) | 7,080 / 6,905 | 8,176 / 8,693 | 6,453 / 6,613 |
+| Mean step where two patches meet (m) | 54.8 / 51.2 | 59.0 / 54.5 | 63.5 / 57.1 |
+| Steps over 300 m between neighbors (%) | 1.11 / 1.07 | 1.82 / 1.74 | 2.74 / 2.65 |
+| Trunk length drawn in the sea (%) | 1.16 / 0.04 | 1.86 / 0.04 | 2.49 / 0.12 |
+| River cells away from shores over 100 m above the land around them | 172 / 41 | 534 / 9 | 2,043 / 0 |
+| The same over 300 m | 3 / 0 | 22 / 0 | 768 / 0 |
+| River cells at a lake shore over 300 m above the land around them | 0 / 12 of 332 | 0 / 7 of 329 | 0 / 11 of 294 |
+
+- **Walls.** The land around a river cell is the mean of the cells two and three away, lakes at their water level, other
+  rivers left out. All cells over 300 m are the first cell of a river at the shore of a lake. They stand no more than 1 m above the
+  shore beside them, so it is the bank of the lake that falls away, at 1 in 10 (400 m per cell).
+  Shore cells without a river do so too (94, 26 and 60 cells over 300 m). A river that started farther from the lake would leave
+  the same bank.
+- **Cliffs beside lakes.** Marlinspike, 15.763° S, 7.417° W (`docs/scorecard.md`, "Cliffs beside lakes"): the drop from
+  3,365 m is gone. The largest step within 5 km goes from 1,796 to 347 m at 250 m cells, the deepest shore pixel of this lake in the
+  160 km square from 2,081 to 304 m below the water.
+- This square also showed a fault of the first two versions. Ground behind a shore was held up for 16 cells only, 4 km at 250 m
+  cells, and then fell by up to 2,500 m in two pixels. The ground now goes on down at 1 in 2 (`descend`), and a river sinks into it
+  by at most half a cell width, so its ravine has no cliffs either.
+- The end of a tributary also claims cells of the river it joins. These carry the water of the whole river again, as
+  in water1; water2 gave them that of the tributary alone, which would lose water where rivers meet in a lake.
+
 ## Missed and open
 
 - Five river cells on all worlds at 4 km still count as more than 300 m above their surroundings (delta1 3, delta4 1, rime1 1). The four on
@@ -74,9 +110,9 @@ the land). Base is 0.16.28.
 - More shores stand under steep land: 2.4 to 5.3 % of the lake edge has land over 300 m higher in the next 4 km cell (base 0.3 to 1.4 %),
   and 7.0 % on the icy hoarfrost2 (base 1.6 %; 9.3 % and 1.9 % in the third of its patches that the review measured, where
   ordinary neighbors have 5.0 %). Ordinary land cells have such steps at 4.3 to 6.7 %.
-- No cell of the fixed trunk channels climbs. Other rivers climb by up to 71 m in single cells (base 605 m).
-- Where a lake lies on the edge of high ground, its river begins on a bank that falls away to both sides. The first cell can stand
-  up to 400 m above the land 8 to 12 km beside it. Rivers between two lakes stay at the level of the lower one and can stand over
+- No cell of the fixed trunk channels climbs. Other rivers climb by up to 78 m in single cells (0.16.29: 674 m).
+- Where a lake lies on the edge of high ground, its river begins on a bank that falls away to both sides, by up to 470 m within
+  8 to 12 km. Another main river that passes such a lake within 4 to 12 km at 250 m cells can still have a cliff beside it. Rivers between two lakes stay at the level of the lower one and can stand over
   100 m above lower ground beside them (also in water1).
 - A lake whose own river is smaller than a main river and joins one in the next mesh cell has no drawn outlet: 6 of 83, 8 of 99 and
   10 of 141 lakes on the three worlds.

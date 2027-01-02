@@ -68,12 +68,13 @@ rim (fixed at the target):
   the bed, or the mean constraint would push the land beside a deep lake down to make up for it.
 - Cells beside a lake have a least height (`PatchInput::least`): the shore reaches the water level
   (1 m less for a river that leaves the lake), and the ground behind it falls at most 1 in 10 for
-  16 cells. The bound is applied while heights are integrated upstream, so all water still
-  runs downhill.
+  16 cells, then 1 in 2 for 32 more down to the land below (`descend`). The bound is applied while
+  heights are integrated upstream, so all water still runs downhill.
 - A main river that leaves a lake starts at its shore. Its channel also has a greatest height
   (`PatchInput::most`), half a meter below the water and falling from there. Behind the shore it may
-  fall 1 in 5, twice as steep as the ground, so it runs in a ravine and not on a ridge. A lake whose river is
-  smaller than a main river, and joins one in the next mesh cell, has no drawn outlet.
+  sink below the ground beside it, by a tenth of its way and at most half a cell width, so it runs in a
+  ravine without cliffs and not on a ridge. A lake whose river is smaller than a main river, and joins
+  one in the next mesh cell, has no drawn outlet.
 - Land drains to sea level, whatever the depth of the sea floor beside it.
 - Dry endorheic sinks (land cells with no outflow and no lake) are fixed on a ≈ 2 km disc,
   so closed basins drain to their own floor (radial playa drainage) instead of being cut
