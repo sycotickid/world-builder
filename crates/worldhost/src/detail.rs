@@ -830,7 +830,8 @@ impl DetailService {
         let points: Vec<Vec3> = (0..world.mesh.len())
             .filter(|&c| {
                 world.elevation[c] > 50.0
-                    && f64::from(relief[c]) >= render::DETAIL_RELIEF_M.0
+                    && world.erodible_relief(f64::from(relief[c]), world.elevation[c])
+                        >= render::DETAIL_RELIEF_M.0
                     && math::angle(world.mesh.points[c], centre) <= max_angle
             })
             .map(|c| world.mesh.points[c])
@@ -1588,8 +1589,8 @@ impl DetailService {
     fn benefit_refusal(benefit: f64) -> Option<String> {
         if benefit <= 0.0 {
             return Some(format!(
-                "None of this area is rugged land: detail erosion changes only land with more \
-                 than {:.0} m of local relief, so high detail would change nothing here.",
+                "None of this area is rugged land: detail erosion changes only high land and land \
+                 with more than {:.0} m of local relief, so high detail would change nothing here.",
                 render::DETAIL_RELIEF_M.0
             ));
         }
@@ -2248,6 +2249,26 @@ mod tests {
             &full,
             &solve_patch(&w, &coarse, &grid, &prm, None, id)
         ));
+    }
+
+    #[test]
+    fn prefetch_covers_level_high_ground() {
+        for (height, prefetched) in [(3500.0, true), (600.0, false)] {
+            let config = worldcore::config::WorldConfig {
+                quality: worldcore::config::Quality::Draft,
+                ..Default::default()
+            };
+            let mesh = worldcore::terrain::build_mesh(&config);
+            let heights = vec![height; mesh.len()];
+            let world = Arc::new(World::new(config, Arc::new(mesh), heights));
+            let service = small_service();
+            let detail = service.world_detail("w1", &world);
+            let place = world.mesh.points[1000];
+            service.bake_once("w1", &world, &detail, place);
+            let queue = service.shared.queue.lck();
+            let covers = |job: &Job| job.points.contains(&place);
+            assert_eq!(queue.bake.iter().any(covers), prefetched, "at {height} m");
+        }
     }
 
     /// Web steps (UI2-11): starting a job is a step of its own, an interrupted solve keeps

@@ -258,8 +258,8 @@ export const LOW_BENEFIT = 0.3;
  */
 export function benefitText(benefit: number, subject = "it"): string {
   const pct = Math.max(1, Math.round(benefit * 100));
-  if (benefit >= 0.995) return `Detail erosion reshapes all of ${subject}: it is rugged land throughout.`;
-  if (benefit < LOW_BENEFIT) return `Detail erosion reshapes only about ${pct}% of ${subject}: it changes rugged land only, and low land and water keep their plain surface.`;
+  if (benefit >= 0.995) return `Detail erosion reshapes all of ${subject}: it is rugged or high land throughout.`;
+  if (benefit < LOW_BENEFIT) return `Detail erosion reshapes only about ${pct}% of ${subject}: it changes rugged and high land only, and low land and water keep their plain surface.`;
   return `Detail erosion reshapes about ${pct}% of ${subject}; low land and water keep their plain surface.`;
 }
 

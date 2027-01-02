@@ -595,8 +595,8 @@ export interface DetailRegionPlan {
   bytes: number;
   /**
    * How much of the area's relief detail erosion reshapes (0–1): the mean detail-erosion weight,
-   * which is 1 on land with more than 650 m of local relief rising above 250 m, fades to 0 at
-   * 350 m and 50 m, and is 0 on water. The export report uses the same measure. Plans under 1% are
+   * which is 1 on high land and on land above 250 m with more than 650 m of local relief, fades
+   * to 0 at 50 m and 350 m, and is 0 on water. The export report uses the same measure. Plans under 1% are
    * refused.
    */
   benefit: number;

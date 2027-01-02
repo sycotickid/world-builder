@@ -484,3 +484,132 @@ terraforge / alpha / kepler / beta, Standard, default config.
   218 m, all low of the 250–350 m band; land ≥ 2000 m 10.3 / 5.5 / 15.3 / 8.2 → 3.4 / 8.1 / 5.0 /
   3.9 %; peaks 7.58 / 8.58 / 7.74 / 7.31 km. Mean coast over 8 seeds 271 → 229 m. The `[final]`
   line was not run.
+
+## Mountain relief against Earth (engine 0.16.29)
+
+Relief here is the standard deviation (m) of cell heights around a smoothed surface (0.5 self + 0.5
+neighbors, 8 passes at Standard, 2 at Draft), by the height of that surface. Ice sheets are left out on
+Earth and on our worlds. Unless stated otherwise, the figures were measured on 0.16.26-tex2, before the merge with
+0.16.27 (true km) and 0.16.28 (no lakes on ice); what those change is at the end.
+
+**Earth's side.** The scorecard's 0.5° ETOPO1 grid smooths twice on the way to a cell: when it was reduced
+and when it is read between grid points. A finer grid (AWS open terrain tiles, zoom 5, 4.9 km at the
+equator) was therefore averaged over each mesh cell, which is what a cell height stands for: the relief
+inside a cell is added separately by `World::detail_at`. A single point per cell is the upper bound.
+
+| Standard mesh | 1–2 km | 2–3 km | 3–4 km | > 4 km |
+|---|---|---|---|---|
+| 0.5° grid, ice sheets included (as first compared) | 269 | 276 | 260 | 227 |
+| 0.5° grid | 280 | 442 | 396 | 227 |
+| Fine grid, mean of each cell (**target**) | 319 | 511 | 460 | 243 |
+| Fine grid, one point per cell | 420 | 673 | 628 | 364 |
+
+The coarse grid hid 7–14 % at Standard; at Draft it adds 9–14 %. The ice sheets, which are smooth, hid much more.
+
+**Result**, sorrel1–6, 400 Myr, finished worlds:
+
+| | 1–2 km | 2–3 km | 3–4 km | > 4 km |
+|---|---|---|---|---|
+| Standard: Earth | 319 | 511 | 460 | 243 |
+| Standard: before → after | 257 → 231 | 542 → 421 | 611 → 404 | 499 → 289 |
+| Draft: Earth | 231 | 364 | 328 | 202 |
+| Draft: before → after | 191 → 179 | 393 → 313 | 444 → 284 | 348 → 192 |
+
+- Between 1 and 2 km the simulated surface decides: it differs more between seed groups (232 to 436 m) than the
+  texture adds. Ground below 1 km is smoother than Earth's (156 m against 209 at 0.5–1 km); this change
+  does not touch it.
+- Highest cell of all, mean: 6,709 → 5,554 m (Standard), 6,304 → 5,325 m (Draft). Highest ice-free cell: 5,381 → 5,107 m and
+  4,902 → 4,816 m; Earth 5,736 and 5,442 m as cell means. It was not a target.
+- On other seeds (an independent review, cold1–4) relief above 4 km at Standard is 335 m. Ground above 2 km under ice sheets,
+  left out above, gets rougher inside its cells: 188 → 280 m in that review, with twice the sub-cell strength used now.
+- Land above 1 / 2 / 3 / 5 km (% of land, Standard): 30.2 / 7.9 / 3.5 / 0.32 → 30.4 / 8.2 / 3.6 / 0.12.
+- Landmasses ≥ 10⁴ km² 34.0 → 34.5 (Standard), 44.8 → 44.2 (Draft). Lakes 0.68 → 0.64 % and 0.46 → 0.44 % of the planet.
+- Aggregate 0.873 → 0.872 (Standard), 0.838 → 0.836 (Draft).
+- Height steps between neighboring cells in young belts against old ones: 527 and 200 m (Standard).
+- Relief gate, seeds terraforge / alpha / kepler / beta: coast 0–100 km 183 / 197 / 195 / 194 → 187 / 201 / 195 / 188 m,
+  interior above the coast on all seeds.
+
+**Close zoom**, 0.16.26 → now. poppy1–5 (Standard, 15 places) and heath1 (High, 2 places), 400 Myr. The places are the highest of the
+simulated surface, at least 900 km apart. Detail erosion now covers all high ground (`World::erodible_relief`), the sub-cell noise
+is interpolated across cells, and its extra strength on high ground is 350 m, as more looked like a uniform pattern on plateaus.
+
+| | Standard | High |
+|---|---|---|
+| Ice-free cells without detail erosion, 2–3 / 3–4 / > 4 km (%) | 3.5 / 2.1 / 1.1 → 0 / 0 / 0 | 14.8 / 1.2 / 1.1 → 0.3 / 0 / 0 |
+| Steps over 150 m between 0.25 km pixels, not eroded (per 100,000) | 62 → 5 | 270 → 3 |
+| The same where the pixels lie in different cells | 7,266 → 11 | 7,087 → 4 |
+| Steps over 150 / 300 / 500 m, as shown | 1,842 / 145 / 21 → 1,740 / 156 / 21 | 1,937 / 180 / 18 → 2,654 / 260 / 30 |
+| Steps over 150 / 300 / 500 m between 1 km pixels, as shown | 21,547 / 4,348 / 358 → 20,379 / 4,022 / 300 | 32,053 / 6,435 / 420 → 34,579 / 7,806 / 593 |
+| Relief in squares of 16 km, 0.25 km pixels (m), not eroded | 120 → 118 | 192 → 114 |
+| The same, as shown | 269 → 272 | 269 → 360 |
+| Highest point, 0.25 km pixels, mean (m) | 6,241 → 6,518 | 6,671 → 7,798 |
+| Highest point, 1 km pixels, mean (m) | 7,421 → 7,617 | 7,800 → 8,238 |
+
+- Relief between cells on these seeds, 1–2 / 2–3 / 3–4 / > 4 km: 365 / 473 / 407 / 264 m at Standard, 237 / 339 / 274 / 192 m at
+  Draft (with heath1–3). All are within 25 % of Earth.
+- **Highest points are not lower than before, and steep steps are more common at High.** Both goals are missed on these seeds. The High
+  figures rest on one world with two places. An independent review measured 11 High places in four worlds and 12 Standard places (squares of
+  160 km, 0.25 km pixels, new minus old, ± standard error), which do not confirm a general rise:
+  highest point 6,835 → 6,674 m at High (−161 ± 372) and 6,514 → 6,694 m at Standard (+180 ± 222, higher at 9 of 12 places, so a small
+  rise is possible); steps over 150 / 300 / 500 m at High +327 ± 395 / +32 ± 76 / −7 ± 20 per 100,000.
+- Eroding all high ground makes more steep ground by itself (steps over 150 m at the 11 High places: 849 per 100,000 with the old gate, 2,508 with the new one, on
+  the same terrain); the calmer terrain offsets it.
+- Steps over 300 m are about seven times as common as on Earth, in 0.16.26 as well: 240–260 per 100,000 against about 35 at Earth's nine
+  highest places.
+- The highest point of all, 15.7 km in poppy2, was a wall one pixel wide: a river head with no catchment climbed at the steepest
+  slope allowed. 0.16.26 has such walls too (up to 7.2 km high on these seeds). 0.16.28 fixes the river heads, and the place now
+  reaches 8.8 km (below). The walls do not explain the two misses: without that place, the mean at 1 km pixels falls from 7,315
+  to 7,040 m.
+- The solve of one place takes as long as before; slightly more land needs one.
+
+**With 0.16.28**, the highest place of three of these worlds, 0.16.26-tex2 → 0.16.29 (0.25 km pixels at 160 km, 1 km at 500 km):
+
+| | Highest point (m) | Largest step between pixels (m) | Steps over 150 / 300 / 500 m (per 100,000) |
+|---|---|---|---|
+| poppy1, all ice, 160 km | 8,439 → 8,473 | 873 → 906 | 3,945 / 129 / 9 → 3,681 / 106 / 8 |
+| poppy1, 500 km | 8,769 → 8,724 | 3,857 → 1,980 | |
+| poppy2, nearly all ice, 160 km | 8,384 → 8,981 | 776 → 971 | 1,185 / 115 / 19 → 1,201 / 102 / 20 |
+| poppy2, 500 km | 15,692 → 8,781 | 11,517 → 2,138 | |
+| poppy3, no ice, 160 km | 6,637 → 6,906 | 1,666 → 1,544 | 2,300 / 238 / 39 → 2,190 / 321 / 95 |
+| poppy3, 500 km | 6,861 → 6,782 | 2,452 → 1,952 | |
+
+None of the three worlds has a lake on ice, and a high-detail region of 99 km at each place needs 128 to 169 MiB, within the 192 MiB
+of the web. The terrain before erosion is the same at the ice-free place; the rest differs because 0.16.28 routes river heads
+differently. Steps over 500 m more than double there (39 → 95), but that is not general. An independent review compared 15 ice-free
+places in four worlds before and after the merge: 38.8 → 36.5 per 100,000 (−2.4 ± 2.2, one standard error), more at 5 places
+and fewer at 10. It did not reproduce the 39 → 95 exactly. Single places move either way, probably because rivers take
+other routes; that is likely, not proven.
+
+**Cliffs beside lakes (known limit).** Detail erosion can cut the ground beside a lake far below its water, because the solver
+holds the lake at its level but does not hold up the shore. Example: marlinspike (Standard, 400 Myr), 15.763° S, 7.417° W, a lake at
+3,365 m with a drop of 1,867 m from one 0.25 km pixel to the next; 0.16.28 has no cliff there. Shores of the largest
+ice-free lakes above 2 km in three worlds (marlinspike, ostrava3, quillwort; 12 lakes per column), from the same review:
+
+| Shore pixels below the lake by | 0.16.28 | This change, with the old gate of detail erosion | This change |
+|---|---|---|---|
+| over 100 m (%) | 2.9 | 4.5 | 7.7 |
+| over 300 m (%) | 0.9 | 1.2 | 2.0 |
+
+So such cliffs are more common per length of shore with this change, while there are about half as many lakes above 2 km (436 → 220 over
+eight worlds). PR #48 is meant to remove them; it has not been checked together with this change yet.
+
+**Other gravities and sizes**, 0.16.27's true km alone → with this change. juniper1–2, Standard, 400 Myr, six places per row,
+squares of 160 km, 0.25 km pixels, mean change ± standard error. Measured before the merge with 0.16.28:
+
+| | Highest cell (m) | Highest point, mean (m) | Steps over 150 m (per 100,000) | Steps over 300 m | Relief between cells above 4 km (m) |
+|---|---|---|---|---|---|
+| 0.3 g | 13,440 → 11,700 | 14,790 → 14,890 (+102 ± 670) | 12,470 → 12,710 (+234 ± 870) | 2,300 → 2,605 (+305 ± 340) | 1,260 → 920 |
+| 0.5 g | 10,080 → 8,397 | 9,990 → 9,709 (−282 ± 390) | 5,168 → 4,192 (−977 ± 550) | 609 → 429 (−180 ± 110) | 1,042 → 650 |
+| 2 g | 5,081 → 4,096 | 4,614 → 4,612 (−2 ± 230) | 1,021 → 549 (−471 ± 410) | 98 → 42 (−56 ± 37) | no such land |
+| Radius 0.5 | 7,682 → 6,248 | 7,323 → 6,458 (−864 ± 300) | 3,444 → 1,741 (−1,700 ± 770) | 590 → 183 (−408 ± 220) | 776 → 349 |
+| Radius 2 | 5,556 → 5,143 | 4,509 → 4,741 (+232 ± 230) | 929 → 678 (−251 ± 340) | 68 → 43 (−25 ± 37) | no such land |
+
+- **Only two seeds**, so the errors describe the scatter between places and not between worlds.
+- **At radius 0.5 the highest points get lower**, by 864 ± 300 m on these two seeds, which was not a goal. The drop is not general: three places of
+  a third seed (tamarack9, from the review) go from 8,001 to 7,733 m, from 5,560 to 7,338 m and from 4,676 to 5,363 m.
+- **At 0.3 g the ground stays very steep**, with or without this change: steps over 300 m are about ten times as common as on default worlds
+  (240–260).
+- Land above 1, 2, 3 and 5 km moves by at most 0.43 points.
+- *Known limit:* the mountain texture starts at the same heights on every planet (700 m, in full above 3,200 m). The heights from
+  which ground counts as high for the relief inside cells and for detail erosion go with the height of the highest plateau.
+  The two agree only at 1 g.

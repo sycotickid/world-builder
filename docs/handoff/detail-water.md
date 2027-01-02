@@ -2,7 +2,7 @@
 
 ## Status
 
-PR against `master` 3ed5785 (0.16.28), engine 0.16.28-water2, SPEC v0.4.42, design in `docs/design/detail-erosion.md`.
+PR against `master` 3ed5785 (0.16.28), engine 0.16.29-water1, SPEC v0.4.42, design in `docs/design/detail-erosion.md`.
 Only the detail and the river tiles change. Golden hashes stay, so no world needs to be simulated again.
 
 ## Faults and causes

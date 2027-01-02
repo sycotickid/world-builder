@@ -149,10 +149,12 @@ memory over the cap ("Remove a region first").
 
 ## Only rugged land gets detail erosion
 
-Detail erosion changes a pixel only where the gate in `render::detail_gate` opens: interpolated
-coarse relief above 350 m (full at 650 m) and base elevation above 50 m (full at 250 m), on land.
+Detail erosion changes a pixel only where the gate in `render::detail_gate` opens: relief above
+350 m (full at 650 m) and base elevation above 50 m (full at 250 m), on land. The relief is the
+interpolated coarse relief, plus up to 700 m on high ground (`World::erodible_relief`), which is
+rugged inside its cells even where it is level from cell to cell.
 Rendering, planning and reporting share that one function (`render::detail_gate`,
-`detail_gate_possible`, `detail_gate_at`), so they cannot drift apart:
+`detail_gate_at`), so they cannot drift apart:
 
 One measure says how much detail erosion changes an area, in the plan and in the report: the
 **mean detail-erosion weight**, the gate's value (0 to 1) averaged over the area. A pixel where

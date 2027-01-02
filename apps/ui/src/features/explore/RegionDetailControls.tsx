@@ -37,7 +37,7 @@ export function RegionDetailControls() {
 
   return (
     <div className="region-detail" aria-label="High-detail areas">
-      <p className="hint">Zoomed in on a small area? Solve its terrain at 62.5 m so deep zoom and exports of it stay sharp. Only rugged land changes; low land and water keep their plain surface.</p>
+      <p className="hint">Zoomed in on a small area? Solve its terrain at 62.5 m so deep zoom and exports of it stay sharp. Only rugged and high land changes; low land and water keep their plain surface.</p>
       {!s.detailRelief && <p className="hint">Turn on Detailed mountains to see high-detail areas on the map; exports use them either way.</p>}
       <div className="region-actions">
         <button

@@ -575,8 +575,8 @@ describe("region helpers", () => {
   });
 
   it("summarizes plans and measures coverage", () => {
-    expect(planSummary(plan({ patches: [0, 0, 0, 0] }))).toBe("90 × 89 km at 62.5 m: already solved, ready at once. Detail erosion reshapes all of it: it is rugged land throughout.");
-    expect(planSummary(plan({ benefit: 0.12 }))).toContain("Detail erosion reshapes only about 12% of it: it changes rugged land only, and low land and water keep their plain surface.");
+    expect(planSummary(plan({ patches: [0, 0, 0, 0] }))).toBe("90 × 89 km at 62.5 m: already solved, ready at once. Detail erosion reshapes all of it: it is rugged or high land throughout.");
+    expect(planSummary(plan({ benefit: 0.12 }))).toContain("Detail erosion reshapes only about 12% of it: it changes rugged and high land only, and low land and water keep their plain surface.");
     expect(coveredShare([region()], [146.7, 47.6, 147.0, 48.0])).toBe(1);
     expect(coveredShare([region()], [146.0, 47.6, 147.2, 48.0])).toBeCloseTo(0.5, 1);
     expect(coveredShare([region({ bounds: [179, 0, 181, 2] })], [-180, 0, -179, 2])).toBe(1);
