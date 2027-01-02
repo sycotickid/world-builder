@@ -552,9 +552,13 @@ const SHORE_CELLS: u32 = 16;
 const OUTLET_DEPTH_M: f32 = 1.0;
 /// Least fall (m) per cell of that channel further down.
 const OUTLET_FALL_M: f64 = 1e-3;
-/// Steepest fall (rise / run) of that channel through the ground behind the shore. It is steeper
-/// than the ground, so that the river runs in a ravine and not on a ridge.
-const RAVINE_SLOPE: f64 = 2.0 * SHORE_SLOPE;
+/// How fast that channel sinks below the ground behind the shore (depth / run), so that the river
+/// runs in a ravine and not on a ridge.
+const RAVINE_SLOPE: f64 = 0.1;
+/// Steepest fall (rise / run) of the ground from there down to the land below, and how many cells it
+/// reaches. It is about as steep as mountain sides, and so are the sides of the ravine.
+const DESCENT_SLOPE: f64 = 0.5;
+const DESCENT_CELLS: u32 = 32;
 
 /// Least height (m) of each cell that keeps the water in the lakes: the shore reaches the water
 /// level, and the ground behind it falls no steeper than [`SHORE_SLOPE`]. Empty without lakes.
@@ -576,6 +580,29 @@ fn lake_rims(s: &Sampled, nx: usize, (dx, dy): (f64, f64)) -> Vec<f32> {
                 let fall = if step == 0 { 0.0 } else { SHORE_SLOPE * run };
                 let height = least[c] - fall as f32;
                 if s.kind[j] == solver::FREE && height > least[j] {
+                    least[j] = height;
+                    raised.push(j);
+                }
+            }
+        }
+        raised.sort_unstable();
+        raised.dedup();
+        ring = raised;
+    }
+    least
+}
+
+/// Carries the least heights that [`lake_rims`] gives on down to the land below.
+fn descend(mut least: Vec<f32>, kind: &[u8], nx: usize, (dx, dy): (f64, f64)) -> Vec<f32> {
+    let diagonal = math::sqrt(dx * dx + dy * dy);
+    let mut ring: Vec<usize> = (0..least.len()).filter(|&c| least[c].is_finite()).collect();
+    for _ in 0..DESCENT_CELLS {
+        let mut raised = Vec::new();
+        for &c in &ring {
+            for (k, j) in solver::neighbors(c, nx, least.len()) {
+                let run = [dx, dy, diagonal][k.div_euclid(2).min(2)];
+                let height = least[c] - (DESCENT_SLOPE * run) as f32;
+                if kind[j] == solver::FREE && height > least[j] {
                     least[j] = height;
                     raised.push(j);
                 }
@@ -813,7 +840,9 @@ pub fn solve_patch_interruptible(
             jkey.hash(u64::from(id.face), i as u64, j as u64) as u32
         })
         .collect();
-    let mut least = lake_rims(&s, nx, (dx, dy));
+    let rims = lake_rims(&s, nx, (dx, dy));
+    let ground = descend(rims.clone(), &s.kind, nx, (dx, dy));
+    let mut least = ground.clone();
     let mut kind = s.kind;
     let mut init = Vec::with_capacity(n);
     for y in 0..ny {
@@ -997,7 +1026,7 @@ pub fn solve_patch_interruptible(
             kind[c] = solver::CHAN;
             chan_next[c] = next;
             if let Some(least) = least.get_mut(c) {
-                *least -= OUTLET_DEPTH_M;
+                *least = rims[c] - OUTLET_DEPTH_M;
             }
             chan_area[c] = area as f32;
             if next == trunks::NONE {
@@ -1034,7 +1063,7 @@ pub fn solve_patch_interruptible(
                 chan_next[c] = next as u32;
                 chan_area[c] = chan_area[end];
                 if let Some(least) = least.get_mut(c).filter(|_| c != end) {
-                    *least -= OUTLET_DEPTH_M;
+                    *least = rims[c] - OUTLET_DEPTH_M;
                 }
             }
         }
@@ -1069,7 +1098,7 @@ pub fn solve_patch_interruptible(
             let Some(level) = levels.map(|c| init[c]).min_by(f32::total_cmp) else {
                 continue;
             };
-            let (mut run, mut before) = (0.0, head);
+            let (mut run, mut before, mut lowest) = (0.0, head, f32::INFINITY);
             for (k, c) in std::iter::successors(Some(head), |&c| next(c)).enumerate() {
                 let height = f64::from(level - 0.5 * OUTLET_DEPTH_M) - OUTLET_FALL_M * k as f64;
                 let bound: &mut f64 = most.entry(c).or_insert(height);
@@ -1084,9 +1113,10 @@ pub fn solve_patch_interruptible(
                     run + math::sqrt(across * across + along * along)
                 };
                 before = c;
-                if run > 0.0 && run < f64::from(SHORE_CELLS) * dx.max(dy) {
-                    let lowest = f64::from(level - OUTLET_DEPTH_M) - RAVINE_SLOPE * run;
-                    least[c] = least[c].min(lowest as f32);
+                if run > 0.0 {
+                    let depth = (RAVINE_SLOPE * run).min(DESCENT_SLOPE * dx.max(dy));
+                    lowest = lowest.min(ground[c] - OUTLET_DEPTH_M - depth as f32);
+                    least[c] = lowest;
                 }
             }
         }
@@ -2617,13 +2647,11 @@ mod tests {
         assert!(channels > 50, "{channels}");
     }
 
-    /// Behind the shore a river that leaves a lake cuts into the ground that falls away from it, and
-    /// does not run on a ridge.
-    #[test]
-    fn rivers_from_lakes_run_in_ravines() {
+    /// A world whose lakes all stand at `level` above land no higher than 200 m.
+    fn world_with_high_lakes(level: f32) -> (World, Vec<u32>) {
         let mut world = small_world();
         let hydro = world.hydro.as_ref().unwrap();
-        let (lake, level) = (hydro.lake.clone(), 3000.0);
+        let lake = hydro.lake.clone();
         for (c, e) in world.elevation.iter_mut().enumerate() {
             *e = if lake[c] != 0 {
                 level - 50.0
@@ -2636,6 +2664,14 @@ mod tests {
         for (height, _) in hydro.lake_level.iter_mut().zip(&lake).filter(|l| *l.1 != 0) {
             *height = level;
         }
+        (world, lake)
+    }
+
+    /// Behind the shore a river that leaves a lake cuts into the ground that falls away from it, and
+    /// does not run on a ridge.
+    #[test]
+    fn rivers_from_lakes_run_in_ravines() {
+        let (world, lake) = world_with_high_lakes(3000.0);
         let coarse = Coarse::new(&world, &ReliefModel::default());
         let prm = two_small_levels(5.0).levels[1];
         let grid = CubeGrid::new(world.radius_km(), prm.res_km);
@@ -2728,6 +2764,34 @@ mod tests {
                 .iter()
                 .all(|&height| height == f32::NEG_INFINITY)
         );
+    }
+
+    /// Farther from the shore the ground goes on down to the land below, however high the lake
+    /// stands, and does not end in a cliff.
+    #[test]
+    fn ground_below_a_high_lake_has_no_cliff() {
+        let (world, lake) = world_with_high_lakes(5000.0);
+        let coarse = Coarse::new(&world, &ReliefModel::default());
+        let prm = two_small_levels(1.0).levels[1];
+        let grid = CubeGrid::new(world.radius_km(), prm.res_km);
+        let (mut patches, mut steepest) = (0, 0.0f32);
+        for (i, piece) in coarse.trunks.pieces.iter().enumerate() {
+            if piece.donor == trunks::NONE || lake[piece.donor as usize] == 0 {
+                continue;
+            }
+            let id = patch_weights(&grid, &prm, coarse.trunks.axis(i, 0.2))[0].0;
+            let patch = solve_patch(&world, &coarse, &grid, &prm, None, id);
+            let (nx, n) = (patch.nx, patch.nx * patch.ny);
+            patches += 1;
+            for c in (0..n).filter(|&c| patch.dir[c] != solver::NO_DIR) {
+                let beside = solver::neighbors(c, nx, n).map(|(_, j)| j);
+                for j in beside.filter(|&j| patch.dir[j] != solver::NO_DIR) {
+                    steepest = steepest.max(patch.height[c] - patch.height[j]);
+                }
+            }
+        }
+        assert!(patches > 5, "{patches}");
+        assert!(steepest < 1250.0, "{steepest} m in one step of 1 km");
     }
 
     /// A tile has every step of a river that it shows, with both ends inside its margin.
