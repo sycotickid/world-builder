@@ -2404,6 +2404,46 @@ mod tests {
         assert!(rivers > 100);
     }
 
+    /// A lake narrower than a cell leaves the channels into it and out of it joined. Its water is
+    /// that of the river into it, and comes once.
+    #[test]
+    fn rivers_through_a_narrow_lake_keep_their_water() {
+        let world = small_world();
+        let trunks = Coarse::new(&world, &ReliefModel::default()).trunks;
+        let next = |c: usize| (c < 1).then_some(c + 1);
+        let mut lakes = 0;
+        for (i, piece) in trunks.pieces.iter().enumerate() {
+            let Some(beyond) = trunks.beyond(i) else {
+                continue;
+            };
+            let into = trunks::Place {
+                piece: i as u32,
+                s: 1.0,
+            };
+            let river = trunks::Inflow {
+                cell: 0,
+                area: trunks.carried(into),
+                place: into,
+                extra: false,
+            };
+            let out = trunks::Place {
+                piece: beyond,
+                s: 0.0,
+            };
+            let lake = trunks::Inflow {
+                cell: 1,
+                area: trunks.pieces[beyond as usize].lake_in,
+                place: out,
+                extra: true,
+            };
+            assert!(piece.down == trunks::NONE && lake.area > 0.9 * river.area);
+            let added = trunks.added(&[river, lake], next);
+            assert_eq!(added, [river.area, (lake.area - river.area).max(0.0)]);
+            lakes += 1;
+        }
+        assert!(lakes > 5, "{lakes}");
+    }
+
     /// Rivers that cross the edge of a patch just before they meet bring their own water each, and
     /// not the water of the river they make together.
     #[test]

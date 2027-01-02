@@ -100,6 +100,8 @@ pub struct Piece {
     /// Downstream piece (`NONE` at a mouth) and the main upstream piece (`NONE` at a head).
     pub down: u32,
     pub up: u32,
+    /// Piece that begins with the water of the lake or the ice in which this one ends.
+    beyond: u32,
     /// Node indices of the start and end parameters.
     pub n0: u32,
     pub n1: u32,
@@ -305,6 +307,7 @@ impl Trunks {
                 donor,
                 lake_in: 0.0,
                 down: NONE,
+                beyond: NONE,
                 up: NONE,
                 n0,
                 n1: ni as u32,
@@ -389,6 +392,20 @@ impl Trunks {
                     .position(|&u| u as usize == c)
                     .expect("donor");
                 pieces[i].down = first_piece[dn] + k as u32;
+            } else {
+                let on = |&c: &usize| {
+                    let next = hy.flow_to[c];
+                    (next != hydro::NO_FLOW).then_some(next as usize)
+                };
+                let way = std::iter::successors(Some(c), on);
+                let leaves = way.skip(1).find_map(|c| {
+                    let node = node_of[on(&c)?];
+                    (node != NONE).then_some((c as u32, node as usize))
+                });
+                if let Some((from, node)) = leaves {
+                    let own = donors[node].iter().position(|&donor| donor == from);
+                    pieces[i].beyond = first_piece[node] + own.unwrap_or(0) as u32;
+                }
             }
             if pieces[i].donor != NONE {
                 let from = node_of[pieces[i].donor as usize];
@@ -599,13 +616,33 @@ impl Trunks {
         p.brought + p.gained * at.s.clamp(0.0, 1.0)
     }
 
+    /// The pieces down the river from piece `i`, each with whether a lake or ice lies before it.
+    fn onward(&self, i: u32) -> impl Iterator<Item = (u32, bool)> {
+        let after = |&(i, _): &(u32, bool)| {
+            let p = &self.pieces[i as usize];
+            let next = if p.down == NONE { p.beyond } else { p.down };
+            (next != NONE).then_some((next, p.down == NONE))
+        };
+        std::iter::successors(after(&(i, false)), after)
+    }
+
     /// Whether the river flows from `a` to `b`.
     pub(super) fn leads(&self, a: Place, b: Place) -> bool {
         if a.piece == b.piece {
             return a.s <= b.s;
         }
-        let down = |&i: &u32| Some(self.pieces[i as usize].down).filter(|&d| d != NONE);
-        std::iter::successors(down(&a.piece), down).any(|i| i == b.piece)
+        self.onward(a.piece).any(|(i, _)| i == b.piece)
+    }
+
+    /// The piece that begins with the water of the lake or the ice in which piece `i` ends.
+    #[cfg(test)]
+    pub(super) fn beyond(&self, i: usize) -> Option<u32> {
+        Some(self.pieces[i].beyond).filter(|&beyond| beyond != NONE)
+    }
+
+    /// Whether the lake or the ice where piece `i` begins gets the water of `a`.
+    fn fills_source(&self, a: Place, i: u32) -> bool {
+        self.onward(a.piece).any(|next| next == (i, true))
     }
 
     /// Interpolation weight between the start and end node at arc fraction `s`: linear, but a
@@ -1223,14 +1260,12 @@ fn subdivided(line: &[Vec3], longest: f64) -> Vec<Vec3> {
 
 impl Trunks {
     /// Water (m²) that each inflow adds to the channels of a patch: what the river carries there,
-    /// without the water of the same river that already comes down the channels to that cell.
+    /// without the water of the same river that already comes down the channels to that cell. The
+    /// water of a lake holds that of the rivers into it.
     /// `next` is the cell downstream along the channels.
     pub fn added(&self, inflows: &[Inflow], next: impl Fn(usize) -> Option<usize>) -> Vec<f64> {
         let path = |cell: usize| std::iter::successors(Some(cell), |&c| next(c));
-        let to_mouth = |place: Place| {
-            let down = |&i: &u32| Some(self.pieces[i as usize].down).filter(|&d| d != NONE);
-            std::iter::successors(Some(place.piece), down).count()
-        };
+        let to_mouth = |place: Place| self.onward(place.piece).count();
         let far = |inflow: &Inflow| (path(inflow.cell).count(), to_mouth(inflow.place));
         let mut order: Vec<((usize, usize), usize)> = inflows
             .iter()
@@ -1250,14 +1285,15 @@ impl Trunks {
             let here = &inflows[k];
             let above = done.iter().filter(|&&other| {
                 let from = &inflows[other];
-                self.leads(from.place, here.place) && path(from.cell).any(|c| c == here.cell)
+                let same = if here.extra {
+                    self.fills_source(from.place, here.place.piece)
+                } else {
+                    self.leads(from.place, here.place)
+                };
+                same && path(from.cell).any(|c| c == here.cell)
             });
             let there: f64 = above.map(|&other| added[other]).sum();
-            added[k] = if here.extra {
-                here.area
-            } else {
-                (here.area - there).max(0.0)
-            };
+            added[k] = (here.area - there).max(0.0);
             done.push(k);
         }
         added
