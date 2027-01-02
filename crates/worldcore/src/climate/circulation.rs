@@ -17,6 +17,10 @@ pub const ITCZ_BINS: usize = 72;
 const ITCZ_LON_SMOOTH: usize = 2;
 /// Belt pressure amplitude (hPa).
 const BELT_HPA: f64 = 10.0;
+/// Rise of the pressure from the equatorial trough to the subtropical high, as a share of
+/// that from the high down to the subpolar low: with the same rise the trades would blow a
+/// third too hard.
+const TROUGH_DEPTH: f64 = 0.75;
 /// Thermal low/high response (hPa per K of anomaly from the zonal mean).
 const THERMAL_HPA_PER_K: f64 = 1.2;
 /// Share of the annual-mean thermal anomaly kept in the pressure field.
@@ -219,6 +223,16 @@ pub fn zonal_gradient(geo: &Geo, f: impl Fn(usize) -> f64) -> Vec<f64> {
         .collect()
 }
 
+/// Pressure at belt coordinate `x`, 1 in the subtropical high and −1 in the subpolar low.
+fn belt_pressure(x: f64) -> f64 {
+    let wave = -math::cos(math::PI * x);
+    if x < 1.0 {
+        1.0 - TROUGH_DEPTH * (1.0 - wave)
+    } else {
+        wave
+    }
+}
+
 /// Sea-level pressure anomaly (hPa) per coarse cell and month.
 pub fn pressure(
     geo: &Geo,
@@ -269,7 +283,7 @@ pub fn pressure(
             let side = if la >= ic { 1.0 } else { -1.0 };
             let winter = -season * side * smoothstep(0.0, 1.0, x);
             let amp = BELT_HPA * (1.0 + 0.25 * winter);
-            out[c][m] = -math::cos(math::PI * x) * amp + thermal[c];
+            out[c][m] = belt_pressure(x) * amp + thermal[c];
         }
     }
     out
