@@ -24,30 +24,52 @@ const DAY: f64 = 86_400.0;
 pub const DAYS_PER_MONTH: f64 = 365.25 / 12.0;
 const DT: f64 = 8.0 * 3600.0;
 /// Eddy moisture diffusivity (m²/s): background and storm-track increment.
-const EDDY_K0: f64 = 4.0e6;
-const EDDY_K1: f64 = 14.0e6;
+const EDDY_K0: f64 = 7.8e6;
+const EDDY_K1: f64 = 5.4e6;
 /// Share of the background eddy diffusivity left in the deep tropics.
-const TROPICAL_EDDY: f64 = 0.35;
+const TROPICAL_EDDY: f64 = 0.73;
 /// Ocean evaporation scale (mm/day at 20 °C SST and calm-ish wind).
-const E_OCEAN: f64 = 1.85;
+const E_OCEAN: f64 = 3.0;
 /// Share of recent rainfall returned by evapotranspiration (land), and the soil-moisture
 /// memory time scale.
-const RECYCLE: f64 = 0.65;
+const RECYCLE: f64 = 0.79;
 const SOIL_TAU: f64 = 40.0 * DAY;
+/// Mean gust speed (m/s): monthly mean winds miss the weather, which keeps the sea evaporating
+/// where they are weak (Beljaars 1995).
+const GUST: f64 = 2.2;
+/// Ceiling of the evaporation gain over very dry air, relative to air at 60 % humidity.
+const DRY_AIR_LIMIT: f64 = 1.2;
 /// Column relative humidity at which the humidity factor is 1.
-const R_REF: f64 = 0.55;
+const R_REF: f64 = 0.8;
+/// Ceiling of the humidity factor.
+const HUMIDITY_LIMIT: f64 = 1.9;
+/// Background convection rates (per day): everywhere, at the ITCZ, and over warm ground.
+const CONVECTION_BASE: f64 = 0.26;
+const CONVECTION_ITCZ: f64 = 0.8;
+const CONVECTION_WARM: f64 = 0.76;
+/// Fall of convection per K of surface coldness against the zonal mean.
+const COLD_STABILITY: f64 = 0.39;
+/// Rain rate per unit of large-scale convergence, and the share of convergence (and of
+/// divergence) that changes the column's vapor.
+const CONVERGENCE_RAIN: f64 = 0.37;
+const CONVERGENCE_MOISTENS: f64 = 0.18;
+const DIVERGENCE_DRIES: f64 = 0.29;
+/// Rain rate per unit of upslope ascent over the vapor scale height, and the descent (m/s)
+/// over which a lee slope cuts rain by a factor of e.
+const OROGRAPHIC_RAIN: f64 = 0.6;
+const LEE_DESCENT: f64 = 0.08;
 /// Precipitation rate (per day) per K/day of large-scale warm advection (slantwise ascent of
 /// air moving poleward up the temperature gradient).
 const WARM_ADV_K: f64 = 0.25;
 /// Share of the lift-driven rate that does not need a humid column (dry air must be lifted
 /// to saturation before it rains).
-const DYN_FLOOR: f64 = 0.25;
+const DYN_FLOOR: f64 = 0.35;
 /// Divergence (s⁻¹) at which subsidence (the trade inversion) halves background convection.
 const SUBSIDENCE_DIV: f64 = 3e-6;
 /// Front precipitation rate (per day) at storm-track factor 1.
-const FRONT_K: f64 = 0.8;
+const FRONT_K: f64 = 1.2;
 /// Ceiling (per day) of the shared slantwise-ascent budget of fronts and warm advection.
-const SLANT_MAX: f64 = 2.0;
+const SLANT_MAX: f64 = 1.0;
 /// Eddy-mixing barrier: terrain this far (m) above the lower end of a mixing path starts to
 /// insulate, with this e-folding height (m) (Boos & Kuang 2010).
 const BARRIER_Z0: f64 = 300.0;
@@ -59,7 +81,7 @@ const INV_SUBSIDE: f64 = 1.5;
 /// Sea-surface coldness (K below the zonal mean) over which the subsidence term turns on.
 const INV_COLD_GATE: f64 = 2.0;
 /// Inversion strength (K) above which onshore rain is capped, and the e-folding of the cap.
-const INV_ONSET: f64 = 1.5;
+const INV_ONSET: f64 = 0.6;
 const INV_SCALE: f64 = 1.2;
 /// Inland fade length (m) of the inversion along the flow, and the extra capping per km of
 /// terrain (upslope air above the inversion base is subsiding and dry).
@@ -125,7 +147,7 @@ fn w_sat(t: f64) -> f64 {
 #[inline]
 fn humidity_factor(r: f64) -> f64 {
     let x = r / R_REF;
-    (x * x).min(3.5)
+    (x * math::sqrt(x)).min(HUMIDITY_LIMIT)
 }
 
 /// Departure points sampled per cell: the advected point and four eddy-mixing offsets.
@@ -245,7 +267,7 @@ pub fn simulate(inp: &MoistureInput) -> MoistureOutput {
                 }
                 let u = inp.transport.at(c, m);
                 let us = inp.wind.at(c, m);
-                let speed = math::sqrt(us[0] * us[0] + us[1] * us[1]);
+                let speed = math::sqrt(us[0] * us[0] + us[1] * us[1] + GUST * GUST);
                 let div = match inp.div {
                     Some(d) => d[c][m],
                     None => geo.div(&u3, c) / r,
@@ -261,15 +283,17 @@ pub fn simulate(inp: &MoistureInput) -> MoistureOutput {
                 // baroclinic zones: they share one ascent budget.
                 let slant = FRONT_K / DAY * inp.storm[c][m] + WARM_ADV_K * adv.max(0.0) / DAY;
                 let slant = slant / (1.0 + slant / (SLANT_MAX / DAY));
-                let k_dyn = 1.8 * (-div).max(0.0) + slant + 0.6 * w_oro.max(0.0) / 2500.0;
+                let k_dyn = CONVERGENCE_RAIN * (-div).max(0.0)
+                    + slant
+                    + OROGRAPHIC_RAIN * w_oro.max(0.0) / 2500.0;
                 // Background convection is capped by the trade inversion where the air sinks
                 // (divergence); daytime heating of land drives deeper convection than the sea.
-                let k_th = 0.25 / DAY / (1.0 + div.max(0.0) / SUBSIDENCE_DIV)
-                    + 0.35 / DAY * math::exp(-d_itcz * d_itcz)
-                    + 0.3 / DAY * smoothstep(14.0, 27.0, t) * (0.4 + 0.8 * land);
+                let k_th = CONVECTION_BASE / DAY / (1.0 + div.max(0.0) / SUBSIDENCE_DIV)
+                    + CONVECTION_ITCZ / DAY * math::exp(-d_itcz * d_itcz)
+                    + CONVECTION_WARM / DAY * smoothstep(14.0, 27.0, t) * (0.4 + 0.8 * land);
                 let cold = zonal[c] - inp.sst[c][m];
-                let k_th = k_th * math::exp(-0.2 * cold).clamp(0.35, 2.5);
-                let lee = math::exp(-(-w_oro).max(0.0) / 0.08);
+                let k_th = k_th * math::exp(-COLD_STABILITY * cold).clamp(0.35, 2.5);
+                let lee = math::exp(-(-w_oro).max(0.0) / LEE_DESCENT);
                 let sst = inp.sst[c][m];
                 let e_ocean = (1.0 - land)
                     * (1.0 - sea_ice(sst))
@@ -305,7 +329,14 @@ pub fn simulate(inp: &MoistureInput) -> MoistureOutput {
                     e_ocean,
                     pet,
                     wsat: w_sat(t),
-                    cont: (1.0 - if div > 0.0 { 0.15 } else { 0.35 } * div * DT).clamp(0.3, 2.0),
+                    cont: (1.0
+                        - if div > 0.0 {
+                            DIVERGENCE_DRIES
+                        } else {
+                            CONVERGENCE_MOISTENS
+                        } * div
+                            * DT)
+                        .clamp(0.3, 2.0),
                     dep_w,
                     inv_src,
                     inv_keep: math::exp(-u_speed * DT / INV_FADE_M),
@@ -379,7 +410,7 @@ pub fn simulate(inp: &MoistureInput) -> MoistureOutput {
                         }
                         let r = wd / k.wsat;
                         // Bulk formula: evaporation grows with the humidity deficit of the air.
-                        let e = k.e_ocean * ((1.4 - r).clamp(0.2, 1.2) / 0.8)
+                        let e = k.e_ocean * ((1.4 - r).clamp(0.2, DRY_AIR_LIMIT) / 0.8)
                             + (RECYCLE * sm_c[i]).min(k.pet);
                         let h = humidity_factor(r);
                         let rate =

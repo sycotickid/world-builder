@@ -819,12 +819,15 @@ pub fn simulate_with(world: &World, ctx: &Ctx, opts: &Options) -> StageResult<Cl
     drop(pg_cols);
     drop(gz_f);
     let storm_f = storm_field(&fgeo, &jets2);
-    // Large-scale convergence from the coarse wind (smooth), and smoothed relief for lift.
+    // Large-scale convergence of the flow that carries the moisture, at surface speed (coarse
+    // and so smooth), and smoothed relief for lift.
     let div_f: Vec<[f64; 12]> = {
         let cols: Vec<Vec<f64>> = (0..12)
             .map(|m| {
-                let u3: Vec<[f64; 3]> = (0..nc).map(|c| cgeo.to3(c, circ2.wind[c][m])).collect();
-                let d: Vec<f64> = (0..nc).map(|c| cgeo.div(&u3, c) / s.radius_m).collect();
+                let u3: Vec<[f64; 3]> = (0..nc).map(|c| cgeo.to3(c, circ2.twind[c][m])).collect();
+                let d: Vec<f64> = (0..nc)
+                    .map(|c| cgeo.div(&u3, c) / (circulation::TRANSPORT_GAIN * s.radius_m))
+                    .collect();
                 grid.to_fine(&d)
             })
             .collect();

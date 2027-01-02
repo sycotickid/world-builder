@@ -27,29 +27,29 @@ EARTH_PNG_DIR=some/dir cargo test --release -p terraforge-worldcore --test earth
 
 ## Results (Standard)
 
-| Metric | Engine 0.9.0 | 0.12.1 | 0.13.1–0.16.8 | 0.16.9 | 0.16.10 | 0.16.12 (current) | Observed |
-|---|---|---|---|---|---|---|---|
-| Global mean T / P | 15.5 °C / 965 mm | 15.1 °C / 1015 mm | 14.8 °C / 997 mm | 14.8 °C / 973 mm | 15.1 °C / 980 mm | 14.2 °C / 946 mm | 14.2 °C / 983 mm |
-| Land mean T / P | 7.7 °C / 623 mm | 8.2 °C / 721 mm | 8.7 °C / 770 mm | 8.7 °C / 704 mm | 9.2 °C / 707 mm | 8.2 °C / 693 mm | 9.4 °C / 725 mm |
-| Zonal RMSE T (all / land) | 2.70 / 3.99 K | 1.75 / 1.97 K | 1.75 / 1.92 K | 1.74 / 1.95 K | 1.66 / 1.67 K | 1.26 / 1.97 K | – |
-| Zonal RMSE P (all / land) | 432 / 221 mm | 398 / 245 mm | 335 / 215 mm | 328 / 183 mm | 334 / 178 mm | 291 / 162 mm | – |
-| Land P 40–50°N, ratio to obs | – | – | 1.81 | 1.49 | 1.46 | 1.38 | 1 |
-| Polar P >60°N / >60°S (all surfaces), ratio to obs | 0.39 / 0.37 | 0.58 / 0.55 | 0.51 / 0.49 | 0.52 / 0.54 | 0.51 / 0.53 | 0.48 / 0.50 | 1 |
-| Monsoon rain-peak lag, mean of 5 regions | +0.78 mo | −0.12 mo | −0.11 mo | −0.14 mo | −0.15 mo | −0.33 mo | 0 |
-| India / Amazon annual P | – | 521 / 1121 mm | 634 / 1269 mm | 615 / 1393 mm | 601 / 1386 mm | 629 / 1273 mm | 1124 / 2303 mm |
-| Namib / Atacama annual P (coast boxes) | – | – | 508 / 458 mm | 81 / 153 mm | 99 / 169 mm | 139 / 259 mm | ≈ 100 / 30 mm |
-| SE China / SE USA / E Australia annual P | – | – | 393 / 471 / 360 mm | 391 / 399 / 353 mm | 398 / 447 / 381 mm | 449 / 427 / 375 mm | ≈ 1500 / 1300 / 1000 mm |
-| Siberia / Canada / Mediterranean annual P | – | – | 592 / 758 / 1070 mm | 513 / 688 / 1001 mm | 490 / 647 / 1008 mm | 466 / 607 / 999 mm | 384 / 458 / 678 mm |
-| Sahara annual P / Jul T | – | 162 mm / 25 °C | 165 mm / 29 °C | 153 mm / 29 °C | 153 mm / 29 °C | 232 mm / 28 °C | 39 mm / 33 °C |
-| Tibet Jan T / annual P | – | −19 °C / – | −14 °C / 373 mm | −14 °C / 202 mm | −13 °C / 218 mm | −15 °C / 201 mm | −14 °C / 336 mm |
-| W Europe Jan T | – | −4 °C | −5 °C | −5 °C | −5 °C | −5 °C | 1 °C |
-| Köppen A / B / C / D / E (% of all land) | 14.0 / 31.1 / 9.7 / 27.9 / 17.4 | 16.5 / 29.3 / 11.3 / 24.9 / 18.0 | 18.5 / 28.5 / 9.6 / 24.9 / 18.6 | 18.3 / 31.6 / 8.3 / 23.6 / 18.1 | 18.4 / 31.1 / 8.8 / 24.6 / 17.0 | 18.0 / 28.7 / 11.8 / 26.5 / 15.1 | 19.0 / 30.2 / 13.4 / 24.6 / 12.8 |
-| BW / BS / BWh / Cs | 18.8 / 12.3 / – / 1.0 | 15.1 / 14.2 / 13.2 / 1.5 | 15.9 / 12.6 / 15.3 / 2.4 | 18.7 / 12.9 / 17.0 / 2.1 | 17.8 / 13.3 / 16.4 / 2.1 | 14.4 / 14.3 / 13.1 / 2.9 | BWh 14.2 |
-| Antarctica / Greenland ice cover | 81.5 % / 70.8 % | 100 % / 91 % | 100 % / 91 % | 100 % / 91 % | 100 % / 75 % | 100 % / 73 % | 99.7 % / ≈ 80 % |
-| Ice outside Antarctica and Greenland | – | 1.38 % of land | 1.29 % of land | 1.15 % of land | 0.23 % of land | 0.19 % of land | ≈ 0.3 % |
-| Land runoff (mm/yr) / runoff ratio | – | – | – | 296 / 0.42 (bucket: 256 / 0.36) | 294 / 0.42 | 285 / 0.41 | ≈ 270 / 0.35 |
-| SST anomaly: Gulf Stream / NE Atlantic / Peru / Benguela | – | ≈ 0 everywhere | +3.1 / +5.1 / −3.5 / −3.7 K | unchanged | +3.1 / +5.0 / −3.5 / −3.5 K | +3.0 / +4.8 / −3.6 / −3.6 K | warm / warm / cold / cold |
-| Climate stage time (Standard) | ≈ 2.5–3.4 s | ≈ 2.9 s | ≈ 3.5–3.8 s | see PR (machine shared) | not measured (machine shared) | see PR (machine shared) | budget 8 s |
+| Metric | Engine 0.9.0 | 0.12.1 | 0.13.1–0.16.8 | 0.16.9 | 0.16.10 | 0.16.12 | 0.16.28-biome2 | Observed |
+|---|---|---|---|---|---|---|---|---|
+| Global mean T / P | 15.5 °C / 965 mm | 15.1 °C / 1015 mm | 14.8 °C / 997 mm | 14.8 °C / 973 mm | 15.1 °C / 980 mm | 14.2 °C / 946 mm | 14.3 °C / 999 mm | 14.2 °C / 983 mm |
+| Land mean T / P | 7.7 °C / 623 mm | 8.2 °C / 721 mm | 8.7 °C / 770 mm | 8.7 °C / 704 mm | 9.2 °C / 707 mm | 8.2 °C / 693 mm | 8.3 °C / 712 mm | 9.4 °C / 725 mm |
+| Zonal RMSE T (all / land) | 2.70 / 3.99 K | 1.75 / 1.97 K | 1.75 / 1.92 K | 1.74 / 1.95 K | 1.66 / 1.67 K | 1.26 / 1.97 K | 1.23 / 1.88 K | – |
+| Zonal RMSE P (all / land) | 432 / 221 mm | 398 / 245 mm | 335 / 215 mm | 328 / 183 mm | 334 / 178 mm | 291 / 162 mm | 215 / 140 mm | – |
+| Land P 40–50°N, ratio to obs | – | – | 1.81 | 1.49 | 1.46 | 1.38 | – | 1 |
+| Polar P >60°N / >60°S (all surfaces), ratio to obs | 0.39 / 0.37 | 0.58 / 0.55 | 0.51 / 0.49 | 0.52 / 0.54 | 0.51 / 0.53 | 0.48 / 0.50 | 0.58 / 0.62 | 1 |
+| Monsoon rain-peak lag, mean of 5 regions | +0.78 mo | −0.12 mo | −0.11 mo | −0.14 mo | −0.15 mo | −0.33 mo | −0.35 mo | 0 |
+| India / Amazon annual P | – | 521 / 1121 mm | 634 / 1269 mm | 615 / 1393 mm | 601 / 1386 mm | 629 / 1273 mm | 784 / 1503 mm | 1124 / 2303 mm |
+| Namib / Atacama annual P (coast boxes) | – | – | 508 / 458 mm | 81 / 153 mm | 99 / 169 mm | 139 / 259 mm | 64 / 174 mm | ≈ 100 / 30 mm |
+| SE China / SE USA / E Australia annual P | – | – | 393 / 471 / 360 mm | 391 / 399 / 353 mm | 398 / 447 / 381 mm | 449 / 427 / 375 mm | 656 / 667 / 823 mm | ≈ 1500 / 1300 / 1000 mm |
+| Siberia / Canada / Mediterranean annual P | – | – | 592 / 758 / 1070 mm | 513 / 688 / 1001 mm | 490 / 647 / 1008 mm | 466 / 607 / 999 mm | 409 / 593 / 888 mm | 384 / 458 / 678 mm |
+| Sahara annual P / Jul T | – | 162 mm / 25 °C | 165 mm / 29 °C | 153 mm / 29 °C | 153 mm / 29 °C | 232 mm / 28 °C | 165 mm / – | 39 mm / 33 °C |
+| Tibet Jan T / annual P | – | −19 °C / – | −14 °C / 373 mm | −14 °C / 202 mm | −13 °C / 218 mm | −15 °C / 201 mm | – / 190 mm | −14 °C / 336 mm |
+| W Europe Jan T | – | −4 °C | −5 °C | −5 °C | −5 °C | −5 °C | – | 1 °C |
+| Köppen A / B / C / D / E (% of all land) | 14.0 / 31.1 / 9.7 / 27.9 / 17.4 | 16.5 / 29.3 / 11.3 / 24.9 / 18.0 | 18.5 / 28.5 / 9.6 / 24.9 / 18.6 | 18.3 / 31.6 / 8.3 / 23.6 / 18.1 | 18.4 / 31.1 / 8.8 / 24.6 / 17.0 | 18.0 / 28.7 / 11.8 / 26.5 / 15.1 | 17.7 / 28.4 / 12.3 / 26.6 / 15.0 | 19.0 / 30.2 / 13.4 / 24.6 / 12.8 |
+| BW / BS / BWh / Cs | 18.8 / 12.3 / – / 1.0 | 15.1 / 14.2 / 13.2 / 1.5 | 15.9 / 12.6 / 15.3 / 2.4 | 18.7 / 12.9 / 17.0 / 2.1 | 17.8 / 13.3 / 16.4 / 2.1 | 14.4 / 14.3 / 13.1 / 2.9 | 11.7 / 16.8 / 10.3 / 2.8 | BWh 14.2 |
+| Antarctica / Greenland ice cover | 81.5 % / 70.8 % | 100 % / 91 % | 100 % / 91 % | 100 % / 91 % | 100 % / 75 % | 100 % / 73 % | 100 % / 73 % | 99.7 % / ≈ 80 % |
+| Ice outside Antarctica and Greenland | – | 1.38 % of land | 1.29 % of land | 1.15 % of land | 0.23 % of land | 0.19 % of land | 0.19 % of land | ≈ 0.3 % |
+| Land runoff (mm/yr) / runoff ratio | – | – | – | 296 / 0.42 (bucket: 256 / 0.36) | 294 / 0.42 | 285 / 0.41 | 273 / 0.38 | ≈ 270 / 0.35 |
+| SST anomaly: Gulf Stream / NE Atlantic / Peru / Benguela | – | ≈ 0 everywhere | +3.1 / +5.1 / −3.5 / −3.7 K | unchanged | +3.1 / +5.0 / −3.5 / −3.5 K | +3.0 / +4.8 / −3.6 / −3.6 K | +3.0 / +4.9 / −3.6 / −3.6 K | warm / warm / cold / cold |
+| Climate stage time (Standard) | ≈ 2.5–3.4 s | ≈ 2.9 s | ≈ 3.5–3.8 s | see PR (machine shared) | not measured (machine shared) | see PR (machine shared) | – | budget 8 s |
 
 Peel's E share (12.8 %) excludes most of Antarctica, which is part of "all land" here. The
 "excl. Antarctica" column gives E 6.3 % at 0.16.12 (8.5 % at 0.16.10).
@@ -227,7 +227,8 @@ not winter storage).
   deficit: that comes from the monsoon trough itself. The coarse grid (≈ 220 km) and the
   monthly wind cannot hold its moisture convergence, the monsoon retreats too early (Sep),
   and the model has no organised convective systems.
-- Subtropical east coasts (SE China, SE USA, E Australia) still get ≈ 350–400 mm against
+- Subtropical east coasts (SE China, SE USA, E Australia; 656 / 667 / 823 mm since 0.16.28-biome2)
+  got ≈ 350–400 mm before that, against
   1000–1500 mm. The harness now prints their monthly rain and wind, which show two causes:
   - **Summer:** over SE China the July surface wind is easterly. The model's Asian low sits
     at 20–25°N over Indochina, and the meridional gradient from the ITCZ trough to the

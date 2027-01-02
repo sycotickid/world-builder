@@ -26,7 +26,7 @@ const SST_HPA_PER_K: f64 = 1.5;
 /// Share of the land surface friction felt by the moisture-carrying steering flow, and its
 /// speed-up over the surface wind.
 const TRANSPORT_LAND_FRICTION: f64 = 0.3;
-const TRANSPORT_GAIN: f64 = 1.25;
+pub const TRANSPORT_GAIN: f64 = 1.25;
 /// Rayleigh surface friction (s⁻¹) over ocean and land.
 const R_OCEAN: f64 = 5.0e-5;
 const R_LAND: f64 = 1.3e-4;
