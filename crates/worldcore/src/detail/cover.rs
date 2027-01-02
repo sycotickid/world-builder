@@ -413,6 +413,7 @@ mod tests {
     use crate::config::{Quality, WorldConfig};
     use crate::detail::{patch_weights, patches_at};
     use crate::detail_view;
+    use crate::math::Vec3;
     use crate::render::detail_gate_at;
 
     fn world() -> World {

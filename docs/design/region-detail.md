@@ -143,7 +143,24 @@ cannot be read is solved (own level) or leaves the next coarser level in place.
 
 **Measured** (`area_bench`; 4 cores shared with other work, so wall times are upper bounds):
 
-@@MEASURED@@
+| World "terraforge", 5,000 × 4,000 km | 1 km, whole area | 250 m, first 18% (stopped) |
+|---|---|---|
+| Patches | 240 | 447 of 2,532 (176 at 250 m) |
+| Estimated | 553 s on 2 free cores (1,106 core-seconds), 0.34 GB | 6,838 s on 2 free cores, 3.66 GB |
+| Solver time per patch | 4.6 core-seconds (estimate 4.6) | 5.1 core-seconds at 250 m (estimate 5.5) |
+| Wall time | 1,848 s (the machine gave it 0.65 cores; load 14–21) | 3,862 s (0.55 cores) |
+| Disk | 0.35 GB | 0.67 GB, 1.5 MB per patch |
+| Peak memory of the process | 1.07 GB | 1.29 GB, level after about 300 patches |
+
+After the 1 km run the measured times replaced the built-in ones, and the same area was planned
+at 1,662 s on the same busy machine. Reopened, the area was ready with nothing solved again. Its
+export at 0.8 km (6,017 × 5,000 px, 16-bit PNG heightmap) took 189 s and 41 MB with no patch
+solved, and stayed under the solve's peak memory; 32% of it is reshaped.
+
+Plans (3–4 s the first time in a world with its map, 0.5–1.2 s after): 10,000 × 7,000 km 677
+patches at 1 km, 0.96 GB; 20,000 × 10,000 km 998, 1.41 GB; the whole planet 1,710, 2.39 GB.
+Larger areas than 5,000 × 4,000 km were planned but not solved to the end natively. In the web
+build a whole Draft planet at 4 km (227 patches, 178 MB) was solved in about 26 minutes.
 
 **Flat land.** Detail erosion reshapes 17.7 / 22.9 / 31.0 / 20.2% of the land by mean weight on the
 worlds terraforge / alpha / kepler / beta (the gate is open on 24.8 / 29.7 / 39.8 / 28.0%). The
