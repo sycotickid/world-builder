@@ -109,17 +109,21 @@ under 1% rugged land were refused too. Every ordinary view of a world is larger 
 land were refused as not rugged at 25, 50, 100 and 190 km in 44 to 73% of cases (four worlds).
 Now an area of any size works, and the size decides which resolutions are practical.
 
-**Which resolution.** `RegionPlan.options` lists all four levels. Patches needed for the most
-rugged window of its size, the time at the built-in speed on 2 solver threads, and disk space:
+**Which resolution.** `RegionPlan.options` lists all four levels. Patches needed for the
+window of its size with the largest reshaped share (36.3, 24.2 and 13.9% of the three windows, land
+and sea), the time at the built-in speed in core-hours, and disk space (engine 0.16.29):
 
 | Area (world "terraforge") | 1 km | 250 m | 62.5 m |
 |---|---|---|---|
-| 5,000 × 4,000 km | 254, 0.3 core-hours, 0.36 GB | 2,556, 3.8 h, 3.7 GB | 31,299 finest, 52 h, 48 GB |
-| 10,000 × 7,000 km | 0.9 h, 1.0 GB | 10 h, 10 GB | over 32 GB |
-| 20,000 × 10,000 km | 1.5 h, 1.65 GB | 16.6 h, 16 GB | over 32 GB |
-| Whole planet (4 worlds) | 2.2–2.6 h, 2.4–2.9 GB | 22–27 h, 22–27 GB | over 32 GB |
+| 5,000 × 4,000 km | 224, 0.28 h, 0.32 GB | 2,467, 3.7 h, 3.6 GB | 33,942, 52 h, 48 GB |
+| 10,000 × 7,000 km | 707, 0.90 h, 1.0 GB | 7,139, 10.7 h, 10.3 GB | 119 GB |
+| 20,000 × 10,000 km | 1,046, 1.3 h, 1.5 GB | 10,440, 15.7 h, 15.1 GB | 175 GB |
+| Whole planet | 1,749, 2.2 h, 2.5 GB | 15,794, 23.6 h, 22.8 GB | 248 GB |
+| 5,000 × 4,000 km, 4 worlds | 198–269, 0.25–0.35 h, 0.28–0.38 GB | 1,884–3,050, 2.8–4.6 h, 2.7–4.4 GB | 37–62 h, 34–57 GB |
+| Whole planet, 4 worlds | 1,749–2,042, 2.2–2.6 h, 2.5–2.9 GB | 15,794–18,497, 23.6–27.7 h, 22.8–26.7 GB | 248–295 GB |
 
-Times are core-hours; divide by the solver threads (half the cores). The preselected level is
+Divide the times by the solver threads (half the cores). Whatever takes over 32 GB is refused, so
+62.5 m is for smaller areas. The preselected level is
 the finest that takes at most 30 minutes and 4 GB, else the coarsest available.
 
 **Planning.** `worldcore::detail::cover::DetailCover` walks the mesh once per world and maps where
@@ -163,7 +167,8 @@ library are not looked at: if one has the same world, its areas have to be gener
 when a chunk of rows reaches them, own level, parents and finer levels alike. A patch that
 cannot be read is solved (own level) or reported (finer levels, see *Damage*).
 
-**Measured** (`area_bench`; 4 cores shared with other work, so wall times are upper bounds):
+**Measured** with engine 0.16.28, before high ground counted as rugged, and not repeated since
+(`area_bench`; 4 cores shared with other work, so wall times are upper bounds):
 
 | World "terraforge", 5,000 × 4,000 km | 1 km, whole area | 250 m, first 18% (stopped) |
 |---|---|---|
@@ -179,15 +184,23 @@ at 1,662 s on the same busy machine. Reopened, the area was ready with nothing s
 export at 0.8 km (6,017 × 5,000 px, 16-bit PNG heightmap) took 189 s and 41 MB with no patch
 solved, and stayed under the solve's peak memory; 32% of it is reshaped.
 
-Plans (3–4 s the first time in a world with its map, 0.5–1.2 s after): 10,000 × 7,000 km 677
-patches at 1 km, 0.96 GB; 20,000 × 10,000 km 998, 1.41 GB; the whole planet 1,710, 2.39 GB.
+Plans take 3–4 s the first time in a world with its map and 0.5–1.2 s after, up to the whole planet.
 Larger areas than 5,000 × 4,000 km were planned but not solved to the end natively. In the web
 build a whole Draft planet at 4 km (227 patches, 178 MB) was solved in about 26 minutes.
 
-**Flat land.** Detail erosion reshapes 17.7 / 22.9 / 31.0 / 20.2% of the land by mean weight on the
-worlds terraforge / alpha / kepler / beta (the gate is open on 24.8 / 29.7 / 39.8 / 28.0%). The
+**Flat land.** Detail erosion reshapes 20.7 / 24.6 / 33.5 / 21.4% of the land by mean weight on the
+worlds terraforge / alpha / kepler / beta (the gate is open on 27.9 / 31.0 / 42.1 / 29.3%; with
+engine 0.16.28 it was 17.7 / 22.9 / 31.0 / 20.2% and 24.8 / 29.7 / 39.8 / 28.0%). The
 rest of a continent looks the same with and without high detail. The plan states the share for
 its area. Detail for flat land is separate work.
+
+**Settings with long fractions.** An area finds its world again by a key over the settings. Reading
+a number with 16 or 17 digits from JSON can change its last digit: a continent clicked at
+longitude 12.246913578000001 is read as 12.246913578. In the app this does no harm, because
+settings reach the engine as JSON, and a value that was read once is read the same ever after (20
+million random values). Code that puts such a number into `WorldConfig` itself, for example a mantle
+heat of `7.0 * 0.2` = 1.4000000000000001, gets a world that reopens with 1.4 and another key, so
+its areas stay listed but do not attach.
 
 ## Determinism and caching
 
@@ -235,10 +248,12 @@ its area. Detail for flat land is separate work.
   A region whose world was released or replaced under its id is removed (a failed one stays
   through a replace), and a panicking solve marks the region `failed` with the reason.
 
-## Only rugged land gets detail erosion
+## Only rugged and high land gets detail erosion
 
-Detail erosion changes a pixel only where the gate in `render::detail_gate` opens: interpolated
-coarse relief above 350 m (full at 650 m) and base elevation above 50 m (full at 250 m), on land.
+Detail erosion changes a pixel only where the gate in `render::detail_gate` opens: relief above
+350 m (full at 650 m) and base elevation above 50 m (full at 250 m), on land. The relief is the
+interpolated coarse relief, plus up to 700 m on high ground (`World::erodible_relief`), which is
+rugged inside its cells even where it is level from cell to cell.
 Rendering, planning and reporting share that one function (`render::detail_gate`,
 `detail_gate_possible`, `detail_gate_at`), so they cannot drift apart:
 
@@ -250,7 +265,7 @@ would say "30% rugged" while its relief changed by under 5%.
 
 - **Plan.** `RegionPlan.benefit` is the mean weight over 64 × 64 samples of the box. The dialog
   shows it before Generate ("Detail erosion reshapes about 12% of it…") and warns under 30%.
-  At 0 nothing would change: the plan is `flat`, names the nearest rugged land, and the dialog
+  At 0 nothing would change: the plan is `flat`, names the nearest rugged or high land, and the dialog
   offers to go there. Every patch with weight anywhere in the box is solved. For boxes over
   the memory limit the mean is taken over `DetailCover`'s map instead.
 - **Report.** The export adds up the weight per level (`DetailView::tally`), so `detailLevels`

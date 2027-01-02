@@ -305,7 +305,7 @@ fn in_zone(world: &World, p: Vec3, hint: &mut Option<u32>) -> bool {
     }
     let interp = |f: &[f32]| -> f64 { (0..3).map(|k| f64::from(f[t[k] as usize]) * w[k]).sum() };
     let base = interp(&world.elevation) as f32;
-    detail_gate(base, base, interp(world.relief())) >= 0.5
+    detail_gate(world, base, base, interp(world.relief())) >= 0.5
 }
 
 /// Squared chord distance from `p` to segment `ab` (unit vectors; ≈ angle² when short),
@@ -1111,6 +1111,21 @@ mod tests {
         assert_eq!(min_area_km2(6, 4.0), 2400.0);
         assert_eq!(min_area_km2(7, 4.0), 1200.0);
         assert_eq!(min_area_km2(16, 1.0), 6.0);
+    }
+
+    #[test]
+    fn rivers_follow_the_eroded_surface_on_level_high_ground() {
+        for (height, eroded) in [(3500.0, true), (600.0, false)] {
+            let config = crate::config::WorldConfig {
+                quality: crate::config::Quality::Draft,
+                ..Default::default()
+            };
+            let mesh = crate::terrain::build_mesh(&config);
+            let heights = vec![height; mesh.len()];
+            let world = World::new(config, std::sync::Arc::new(mesh), heights);
+            let place = world.mesh.points[1000];
+            assert_eq!(in_zone(&world, place, &mut None), eroded, "at {height} m");
+        }
     }
 
     /// River tiles depend only on the solved patches, not on the order they were solved in,

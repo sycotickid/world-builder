@@ -131,7 +131,7 @@ export function exportPixelKm(d: { projection: ProjectionId; width: number; crop
 
 /**
  * Detail-erosion hint for an export: whether it applies, the cascade resolution used and a rough
- * upper-bound time (whole raster area treated as rugged land; measured on a 24-thread desktop,
+ * upper-bound time (whole raster area treated as rugged or high land; measured on a 24-thread desktop,
  * expect 2–3× on 8 cores and much more on the web), less the share that high-detail areas have
  * already solved.
  */
@@ -153,7 +153,7 @@ export function detailEstimate(
   const time = solvedShare >= 0.995 ? "already solved by the high-detail area" : `up to ~${fmt(s)}–${fmt(3 * s)}`;
   const fine = px <= REGION_MAX_PIXEL_KM;
   const finer = fine ? " Inside generated high-detail areas: 62.5 m." : "";
-  return { ok: true, text: `${px.toFixed(2)} km/px → ${res} erosion${fine ? " outside high-detail areas" : ""}; ${time} (only rugged land is eroded).${finer}` };
+  return { ok: true, text: `${px.toFixed(2)} km/px → ${res} erosion${fine ? " outside high-detail areas" : ""}; ${time} (only rugged and high land is eroded).${finer}` };
 }
 
 /** Export pixels at or below this size (km) use the 62.5 m level inside high-detail areas. */

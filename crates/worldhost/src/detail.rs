@@ -982,7 +982,7 @@ impl DetailService {
     }
 
     /// On a world's first deep zoom, queues (low priority) the 4 km level over rugged
-    /// land within ~1500 km of that tile, so panning around finds its coarse level ready.
+    /// and high land within ~1500 km of that tile, so panning around finds its coarse level ready.
     fn bake_once(&self, world_id: &str, world: &Arc<World>, wd: &WorldDetail, centre: Vec3) {
         if wd.baked.swap(true, Ordering::Relaxed) {
             return;
@@ -992,7 +992,8 @@ impl DetailService {
         let points: Vec<Vec3> = (0..world.mesh.len())
             .filter(|&c| {
                 world.elevation[c] > 50.0
-                    && f64::from(relief[c]) >= render::DETAIL_RELIEF_M.0
+                    && world.erodible_relief(f64::from(relief[c]), world.elevation[c])
+                        >= render::DETAIL_RELIEF_M.0
                     && math::angle(world.mesh.points[c], centre) <= max_angle
             })
             .map(|c| world.mesh.points[c])
@@ -1844,8 +1845,8 @@ impl DetailService {
     fn benefit_refusal(benefit: f64) -> Option<String> {
         (benefit <= 0.0).then(|| {
             format!(
-                "None of this area is rugged land: detail erosion changes only land with more \
-                 than {:.0} m of local relief, so high detail would change nothing here.",
+                "None of this area is rugged or high land: detail erosion changes only high land and land \
+                 with more than {:.0} m of local relief, so high detail would change nothing here.",
                 render::DETAIL_RELIEF_M.0
             )
         })
@@ -1853,7 +1854,7 @@ impl DetailService {
 
     /// How much of the box's relief detail erosion reshapes: the mean over a 64 × 64 grid
     /// of the detail-erosion weight ([`render::detail_gate`], 0 on low relief, low land and
-    /// water, 1 on fully rugged land). Export reports use the same measure
+    /// water, 1 on fully rugged or high land). Export reports use the same measure
     /// (`worldcore::detail_view::DetailCoverage`).
     fn region_benefit(world: &World, bbox: &GeoBox) -> f64 {
         const N: usize = 64;
@@ -2170,6 +2171,30 @@ pub(crate) mod test_support {
         Arc::new(worldcore::terrain::noise_world(&cfg))
     }
 
+    /// A wide level plateau in lower land: cells nowhere differ enough to open the gate, only
+    /// height does.
+    pub(crate) fn plateau_world() -> Arc<World> {
+        let config = WorldConfig {
+            quality: Quality::Draft,
+            ..Default::default()
+        };
+        let mesh = worldcore::terrain::build_mesh(&config);
+        let top = math::from_lat_lon(10.0, 30.0);
+        let heights: Vec<f32> = mesh
+            .points
+            .iter()
+            .map(|&p| {
+                let away = math::smoothstep(0.25, 1.2, math::angle(top, p));
+                (3500.0 - 2900.0 * away) as f32
+            })
+            .collect();
+        let geology = worldcore::terrain::noise_geology(&heights);
+        let mut world = World::new(config, std::sync::Arc::new(mesh), heights);
+        world.geology = Some(geology);
+        assert!(world.relief().iter().all(|&relief| relief < 350.0));
+        Arc::new(world)
+    }
+
     /// The product's levels with small patches and few iterations, so whole regions solve
     /// in well under a second. Level selection, planning and blending are the product's.
     pub(crate) fn small_cascade() -> Cascade {
@@ -2411,6 +2436,26 @@ mod tests {
             &full,
             &solve_patch(&w, &coarse, &grid, &prm, None, id)
         ));
+    }
+
+    #[test]
+    fn prefetch_covers_level_high_ground() {
+        for (height, prefetched) in [(3500.0, true), (600.0, false)] {
+            let config = worldcore::config::WorldConfig {
+                quality: worldcore::config::Quality::Draft,
+                ..Default::default()
+            };
+            let mesh = worldcore::terrain::build_mesh(&config);
+            let heights = vec![height; mesh.len()];
+            let world = Arc::new(World::new(config, Arc::new(mesh), heights));
+            let service = small_service();
+            let detail = service.world_detail("w1", &world);
+            let place = world.mesh.points[1000];
+            service.bake_once("w1", &world, &detail, place);
+            let queue = service.shared.queue.lck();
+            let covers = |job: &Job| job.points.contains(&place);
+            assert_eq!(queue.bake.iter().any(covers), prefetched, "at {height} m");
+        }
     }
 
     /// Web steps (UI2-11): starting a job is a step of its own, an interrupted solve keeps
@@ -3299,12 +3344,12 @@ mod tests {
         for (name, bounds) in [("flat", flat), ("sea", sea)] {
             assert!(
                 gate_shut_over(&w, bounds),
-                "{name}: the box has rugged land"
+                "{name}: the box has rugged or high land"
             );
             let plan = svc.plan_region("w1", &w, bounds);
             assert_eq!(plan.benefit, 0.0, "{name}");
             let why = plan.refused.expect("refused");
-            assert!(why.contains("rugged land"), "{name}: {why}");
+            assert!(why.contains("rugged or high land"), "{name}: {why}");
             assert_eq!(svc.generate_region("w1", &w, bounds).expect_err(name), why);
             let (_, report) = export_box(&w, None, bounds, 32);
             assert_eq!(report.km, None, "{name}: {report:?}");
@@ -3319,12 +3364,12 @@ mod tests {
         }
     }
 
-    /// Only an area without any rugged land is refused; a little is worth solving.
+    /// Only an area without any rugged or high land is refused; a little is worth solving.
     #[test]
     fn plans_say_why_land_without_relief_is_refused() {
         let none = DetailService::benefit_refusal(0.0).expect("refused");
         assert!(
-            none.starts_with("None of this area is rugged land"),
+            none.starts_with("None of this area is rugged or high land"),
             "{none}"
         );
         assert_eq!(DetailService::benefit_refusal(0.0001), None);

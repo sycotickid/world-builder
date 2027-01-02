@@ -184,7 +184,7 @@ export function chooseLevel(level: number): void {
   if (s.regionCandidate) s.setMap({ regionCandidate: { ...s.regionCandidate, level } });
 }
 
-/** Proposes the rugged land closest to a flat area instead, and shows it. */
+/** Proposes the rugged or high land closest to a flat area instead, and shows it. */
 export function proposeNearest(plan: DetailRegionPlan): void {
   if (!plan.nearest) return;
   fitBounds(plan.nearest.bounds);
@@ -334,8 +334,8 @@ export const LOW_BENEFIT = 0.3;
  */
 export function benefitText(benefit: number, subject = "it"): string {
   const pct = benefit < 0.005 ? "less than 1" : `about ${Math.round(benefit * 100)}`;
-  if (benefit >= 0.995) return `Detail erosion reshapes all of ${subject}: it is rugged land throughout.`;
-  if (benefit < LOW_BENEFIT) return `Detail erosion reshapes only ${pct}% of ${subject}: it changes rugged land only, and low land and water keep their plain surface.`;
+  if (benefit >= 0.995) return `Detail erosion reshapes all of ${subject}: it is rugged or high land throughout.`;
+  if (benefit < LOW_BENEFIT) return `Detail erosion reshapes only ${pct}% of ${subject}: it changes rugged and high land only, and low land and water keep their plain surface.`;
   return `Detail erosion reshapes ${pct}% of ${subject}; low land and water keep their plain surface.`;
 }
 

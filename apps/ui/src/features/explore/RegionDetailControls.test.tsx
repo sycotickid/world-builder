@@ -169,15 +169,15 @@ describe("high-detail area flow", () => {
     expect(eng.detailRegionGenerate).toHaveBeenCalledWith("w1", view, 2);
   });
 
-  it("leads from flat land to the nearest rugged land", async () => {
+  it("leads from flat land to the nearest rugged or high land", async () => {
     const nearest: [number, number, number, number] = [100, 20, 102, 21];
-    eng.detailRegionPlan.mockResolvedValueOnce(plan({ flat: true, refused: "None of this area is rugged land", benefit: 0, nearest: { bounds: nearest, distanceKm: 1234 } }));
+    eng.detailRegionPlan.mockResolvedValueOnce(plan({ flat: true, refused: "None of this area is rugged or high land", benefit: 0, nearest: { bounds: nearest, distanceKm: 1234 } }));
     act(() => root.render(<RegionDetailControls />));
     await click("Generate high detail for this area");
     expect(container.textContent).toContain("too flat or under water");
     expect(container.querySelector(".region-candidate .error")).toBeNull();
     expect(() => button("Generate")).toThrow();
-    await click("Go to the nearest rugged land (1,234 km away)");
+    await click("Go to the nearest rugged or high land (1,234 km away)");
     expect(eng.detailRegionPlan).toHaveBeenLastCalledWith("w1", nearest);
     expect(button("Generate").disabled).toBe(false);
   });
@@ -689,8 +689,8 @@ describe("region helpers", () => {
   });
 
   it("summarizes plans and measures coverage", () => {
-    expect(planSummary(plan({ patches: [0, 0, 0, 0] }))).toBe("90 × 89 km at 62.5 m: already solved, ready at once. Detail erosion reshapes all of it: it is rugged land throughout.");
-    expect(planSummary(plan({ benefit: 0.12 }))).toContain("Detail erosion reshapes only about 12% of it: it changes rugged land only, and low land and water keep their plain surface.");
+    expect(planSummary(plan({ patches: [0, 0, 0, 0] }))).toBe("90 × 89 km at 62.5 m: already solved, ready at once. Detail erosion reshapes all of it: it is rugged or high land throughout.");
+    expect(planSummary(plan({ benefit: 0.12 }))).toContain("Detail erosion reshapes only about 12% of it: it changes rugged and high land only, and low land and water keep their plain surface.");
     expect(coveredShare([region()], [146.7, 47.6, 147.0, 48.0])).toBe(1);
     expect(coveredShare([region()], [146.0, 47.6, 147.2, 48.0])).toBeCloseTo(0.5, 1);
     expect(coveredShare([region({ bounds: [179, 0, 181, 2] })], [-180, 0, -179, 2])).toBe(1);

@@ -79,7 +79,7 @@ impl DetailCover {
                                         .map(|&i| v[i as usize])
                                         .fold(f32::NEG_INFINITY, f32::max)
                                 };
-                                detail_gate_possible(top(&world.elevation), top(relief))
+                                detail_gate_possible(world, top(&world.elevation), top(relief))
                             })
                             .collect::<Vec<_>>()
                     })
@@ -205,7 +205,7 @@ fn candidates(world: &World, grid: &CubeGrid, pad: usize, side: usize) -> Vec<Ve
                 .map(|&i| v[i as usize])
                 .fold(f32::NEG_INFINITY, f32::max)
         };
-        if detail_gate_possible(top(&world.elevation), top(relief)) {
+        if detail_gate_possible(world, top(&world.elevation), top(relief)) {
             for &i in t {
                 corner[i as usize] = true;
             }
@@ -424,6 +424,29 @@ mod tests {
         })
     }
 
+    /// A wide level plateau: cells nowhere differ enough to open the gate, only height does.
+    fn plateau() -> World {
+        let config = WorldConfig {
+            quality: Quality::Draft,
+            ..Default::default()
+        };
+        let mesh = crate::terrain::build_mesh(&config);
+        let top = math::from_lat_lon(10.0, 30.0);
+        let heights: Vec<f32> = mesh
+            .points
+            .iter()
+            .map(|&p| {
+                let away = math::smoothstep(0.25, 1.2, math::angle(top, p));
+                (3500.0 - 2900.0 * away) as f32
+            })
+            .collect();
+        let geology = crate::terrain::noise_geology(&heights);
+        let mut world = World::new(config, std::sync::Arc::new(mesh), heights);
+        world.geology = Some(geology);
+        assert!(world.relief().iter().all(|&relief| relief < 350.0));
+        world
+    }
+
     /// Scattered points of a box, denser than its patches.
     fn probes(bbox: &GeoBox, n: usize) -> Vec<Vec3> {
         (0..n)
@@ -440,8 +463,16 @@ mod tests {
 
     #[test]
     fn every_point_detail_erosion_changes_has_its_patches() {
-        let world = world();
-        let map = DetailCover::new(&world);
+        assert_covered(&world(), 2000);
+    }
+
+    #[test]
+    fn level_high_ground_has_its_patches() {
+        assert_covered(&plateau(), 1000);
+    }
+
+    fn assert_covered(world: &World, least_open: usize) {
+        let map = DetailCover::new(world);
         let cascade = detail_view::cascade();
         let boxes = [
             [-180.0, -90.0, 180.0, 90.0],
@@ -455,13 +486,13 @@ mod tests {
             let bbox = GeoBox::from_bounds(bounds);
             let points: Vec<Vec3> = probes(&bbox, 6000)
                 .into_iter()
-                .filter(|&p| detail_gate_at(&world, p) > 0.0)
+                .filter(|&p| detail_gate_at(world, p) > 0.0)
                 .collect();
             open += points.len();
             for prm in &cascade.levels {
                 let have = map.patches_in(prm, &bbox);
                 assert!(have.is_sorted());
-                for id in patches_at(&world, prm, &points) {
+                for id in patches_at(world, prm, &points) {
                     assert!(
                         have.binary_search(&id).is_ok(),
                         "{bounds:?} at {} km lacks {id:?}",
@@ -470,7 +501,7 @@ mod tests {
                 }
             }
         }
-        assert!(open > 2000, "{open} rugged probes");
+        assert!(open > least_open, "{open} open probes");
     }
 
     /// Nearly every chosen patch has weight somewhere in the grown box: the map does not pad an
@@ -523,14 +554,31 @@ mod tests {
 
     #[test]
     fn mean_weight_matches_samples() {
-        let world = world();
-        let map = DetailCover::new(&world);
-        for bounds in [[10.0, -35.0, 70.0, 20.0], [160.0, 20.0, 200.0, 70.0]] {
+        assert_mean_weight(
+            &world(),
+            &[[10.0, -35.0, 70.0, 20.0], [160.0, 20.0, 200.0, 70.0]],
+        );
+    }
+
+    #[test]
+    fn mean_weight_counts_level_high_ground() {
+        let plateau = plateau();
+        assert_mean_weight(
+            &plateau,
+            &[[10.0, -35.0, 70.0, 20.0], [25.0, -10.0, 90.0, 40.0]],
+        );
+        let top = GeoBox::from_bounds([25.0, 5.0, 35.0, 15.0]);
+        assert!(DetailCover::new(&plateau).mean_weight(&top) > 0.99);
+    }
+
+    fn assert_mean_weight(world: &World, boxes: &[[f64; 4]]) {
+        let map = DetailCover::new(world);
+        for &bounds in boxes {
             let bbox = GeoBox::from_bounds(bounds);
             let (mut sum, mut weights) = (0.0, 0.0);
             for p in probes(&bbox, 20_000) {
                 let parallel = math::cos(math::to_lat_lon(p).0.to_radians());
-                sum += detail_gate_at(&world, p) * parallel;
+                sum += detail_gate_at(world, p) * parallel;
                 weights += parallel;
             }
             let (map, sampled) = (map.mean_weight(&bbox), sum / weights);

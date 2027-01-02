@@ -35,7 +35,7 @@ const TIMED_PATCHES: u32 = 4;
 /// Weight of the newest batch in a level's measured time.
 const TIMING_WEIGHT: f64 = 0.1;
 const TIMINGS_NOTE: &str = "timings";
-/// Sides (km) of the area suggested on the nearest rugged land.
+/// Sides (km) of the area suggested on the nearest rugged or high land.
 const NEAREST_KM: (f64, f64) = (50.0, 1000.0);
 
 /// One resolution an area can be solved at.
@@ -56,7 +56,7 @@ pub struct AreaOption {
     pub refused: Option<String>,
 }
 
-/// The rugged land closest to an area that has none.
+/// The rugged or high land closest to an area that has none.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NearestRugged {
@@ -562,7 +562,7 @@ impl DetailService {
             .collect()
     }
 
-    /// Rugged land closest to the middle of a box that has none, as an area of about its size.
+    /// Rugged or high land closest to the middle of a box that has none, as an area of about its size.
     fn nearest_rugged(world: &World, bbox: &GeoBox) -> Option<NearestRugged> {
         let middle = math::from_lat_lon(
             0.5 * (bbox.lat_min + bbox.lat_max),
@@ -571,7 +571,7 @@ impl DetailService {
         let relief = world.relief();
         let mut sampler = render::Sampler::new(world);
         let mut cells: Vec<(f64, usize)> = (0..world.mesh.len())
-            .filter(|&c| f64::from(relief[c]) > render::DETAIL_RELIEF_M.0)
+            .filter(|&c| render::detail_gate_possible(world, world.elevation[c], relief[c]))
             .map(|c| (math::angle(middle, world.mesh.points[c]), c))
             .collect();
         cells.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
@@ -1225,11 +1225,14 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::AtomicU64;
 
+    use worldcore::detail_view::PatchSource;
     use worldcore::project::Projection;
     use worldexport::raster::{DetailReport, RasterSpec, height_rows, with_known_patches};
 
     use super::super::CAP_BYTES;
-    use super::super::test_support::{cell_where, rugged_bounds, small_service, world};
+    use super::super::test_support::{
+        box_around, cell_where, plateau_world, rugged_bounds, small_cascade, small_service, world,
+    };
     use super::*;
     use crate::areafiles::{DISK_RESERVE_BYTES, MemoryStore};
     use crate::patchcache::DirStore;
@@ -1487,13 +1490,59 @@ mod tests {
     fn flat_areas_name_the_nearest_rugged_land() {
         let w = world();
         let sea = cell_where(&w, |c| w.elevation[c] < -1500.0);
-        let bounds = super::super::test_support::box_around(&w, sea, 20.0);
+        let bounds = box_around(&w, sea, 20.0);
         let plan = small_service().plan_region("w1", &w, bounds);
         assert!(plan.flat && plan.refused.is_some());
-        let nearest = plan.nearest.expect("rugged land somewhere");
+        let nearest = plan.nearest.expect("rugged or high land somewhere");
         assert!(nearest.distance_km > 20.0);
         let there = small_service().plan_region("w1", &w, nearest.bounds);
         assert!(there.benefit > 0.0 && there.refused.is_none());
+    }
+
+    /// A level plateau counts as land that high detail changes, from the plan to the surface.
+    #[test]
+    fn level_high_ground_is_planned_found_and_solved() {
+        let w = plateau_world();
+        let svc = small_service();
+        let top = math::from_lat_lon(10.0, 30.0);
+        for km in [20.0, 1500.0] {
+            let plan = svc.plan_region("w1", &w, box_around(&w, top, km));
+            assert_eq!(plan.refused, None, "{km} km");
+            assert!(
+                !plan.flat && plan.benefit > 0.99,
+                "{} of {km} km",
+                plan.benefit
+            );
+        }
+
+        let low = math::from_lat_lon(-10.0, -150.0);
+        let flat = svc.plan_region("w1", &w, box_around(&w, low, 400.0));
+        assert!(flat.flat && flat.refused.is_some());
+        let nearest = flat.nearest.expect("the plateau");
+        let there = svc.plan_region("w1", &w, nearest.bounds);
+        assert!(there.refused.is_none() && there.benefit > 0.3);
+
+        let bounds = box_around(&w, top, 500.0);
+        svc.generate_region_at("w1", &w, bounds, Some(0)).unwrap();
+        svc.drain();
+        assert_eq!(only(&svc).state, RegionState::Ready);
+        let prm = small_cascade().levels[0];
+        let detail = svc.world_detail("w1", &w);
+        let cache = detail.cache.rd();
+        let solved = PatchSource::new(&prm, Some(&cache.sets[0]));
+        let mut plain = render::Sampler::new(&w);
+        let mut eroded = render::Sampler::with_detail(&w, Some(&solved));
+        let points = GeoBox::from_bounds(bounds).cover_points(50.0, w.radius_km());
+        let changed = points
+            .iter()
+            .filter(|&&p| plain.elevation(p) != eroded.elevation(p))
+            .count();
+        assert!(
+            changed * 10 > points.len() * 9,
+            "{changed} of {}",
+            points.len()
+        );
+        assert!(solved.take_missing().is_empty());
     }
 
     /// Without a disk, areas live compressed in memory and end with their world.

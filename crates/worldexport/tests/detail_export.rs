@@ -90,11 +90,9 @@ fn hash_all(w: &World, reqs: &[ExportRequest]) -> Vec<u64> {
         .collect()
 }
 
-/// Hashes of these exports recorded before detail erosion existed (engine 0.8.1). They
-/// must not change while the option is off. The hillshaded color map was recorded again
-/// when crops started to shade by their real pixel size (1.4 km here, so exaggeration 3.5
-/// instead of the 30 the image width gave); the heightmap and normal map are as in 0.8.1.
-const BASELINE: [u64; 3] = [0x981ecb4533745f43, 0xef478a206f461f62, 0x216fd1b10c53560f];
+/// Hashes of these exports without detail erosion: they change only when the terrain itself or its
+/// rendering does, not with the option. Last recorded when the relief within cells got stronger on high ground and smooth across borders.
+const BASELINE: [u64; 3] = [0x7a99404658b1eda3, 0xf48d92cd983973a6, 0x34dc19bd07936a93];
 
 #[test]
 fn default_and_disabled_exports_are_byte_identical() {
@@ -187,6 +185,6 @@ fn default_tiles_unchanged() {
         .collect();
     assert_eq!(
         hashes,
-        [0x86b6e0ebeaacd050, 0xc72978956eca2f11, 0x9c735bed0a722325]
+        [0xd5b911bdc6c359d1, 0x96029338ebe068fb, 0x9c735bed0a722325]
     );
 }

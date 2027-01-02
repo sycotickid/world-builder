@@ -251,13 +251,15 @@ pub fn light_dir(p: Vec3) -> Vec3 {
 /// Whether sub-cell relief at land cell `c` is strong enough to be worth a second
 /// elevation sample for detail shading (see [`satellite_color_with`]).
 pub fn wants_detail_shading(world: &World, c: usize) -> bool {
-    world.elevation[c] >= 0.0 && world.relief()[c] > DETAIL_SHADE_RELIEF
+    let base = world.elevation[c];
+    let relief = world.erodible_relief(f64::from(world.relief()[c]), base);
+    base >= 0.0 && relief > DETAIL_SHADE_RELIEF
 }
 
 /// Distance (radians, in cell spacings) between the two elevation samples of the detail
 /// slope, and the relief (m) above which it is taken.
 pub const DETAIL_SHADE_STEP: f64 = 0.12;
-const DETAIL_SHADE_RELIEF: f32 = 350.0;
+const DETAIL_SHADE_RELIEF: f64 = 350.0;
 
 /// Smooth relief shading (1 = flat): light from the north-west, 45° altitude. The
 /// cell-scale slope is interpolated from vertex gradients (exaggerated for planet-scale

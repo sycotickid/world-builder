@@ -59,11 +59,11 @@ function FlatLand({ plan }: { plan: DetailRegionPlan }) {
   return (
     <>
       <p className="hint">
-        {formatKm(plan.widthKm)} × {formatKm(plan.heightKm)} km: this area is too flat or under water, so high detail would change nothing here. It adds valleys and ridges to hills and mountains only.
+        {formatKm(plan.widthKm)} × {formatKm(plan.heightKm)} km: this area is too flat or under water, so high detail would change nothing here. It adds valleys and ridges to hills, mountains and high plateaus only.
       </p>
       {plan.nearest && (
         <button className="small" onClick={() => proposeNearest(plan)}>
-          Go to the nearest rugged land ({formatKm(plan.nearest.distanceKm)} km away)
+          Go to the nearest rugged or high land ({formatKm(plan.nearest.distanceKm)} km away)
         </button>
       )}
     </>
@@ -97,7 +97,7 @@ export function RegionDetailControls() {
 
   return (
     <div className="region-detail" aria-label="High-detail areas">
-      <p className="hint">Solve the terrain detail of any area, from a valley to the whole world, so deep zoom and exports of it stay sharp. The larger the area, the coarser the detail that is practical. Only rugged land changes; low land and water keep their plain surface.</p>
+      <p className="hint">Solve the terrain detail of any area, from a valley to the whole world, so deep zoom and exports of it stay sharp. The larger the area, the coarser the detail that is practical. Only rugged and high land changes; low land and water keep their plain surface.</p>
       {!s.detailRelief && <p className="hint">Turn on Detailed mountains to see high-detail areas on the map; exports use them either way.</p>}
       <div className="region-actions">
         <button

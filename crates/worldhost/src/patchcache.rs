@@ -296,6 +296,26 @@ mod tests {
         world
     }
 
+    /// Settings as the app sends them, long fractions too, keep a world's key when its project
+    /// is saved and opened.
+    #[test]
+    fn settings_read_from_json_keep_their_key() {
+        for lon in [
+            "12.246913578000001",
+            "13.444444431299999",
+            "-77.03712345678901",
+        ] {
+            let sent = format!(
+                r#"{{"quality":"draft","tectonics":{{"continentalSeeds":[{{"lat":1.1500000000000001,"lon":{lon}}}]}}}}"#
+            );
+            let read: WorldConfig = serde_json::from_str(&sent).unwrap();
+            assert_eq!(read.tectonics.continental_seeds.len(), 1);
+            let saved = serde_json::to_vec(&read).unwrap();
+            let opened: WorldConfig = serde_json::from_slice(&saved).unwrap();
+            assert_eq!(serde_json::to_vec(&opened).unwrap(), saved, "{lon}");
+        }
+    }
+
     /// Every field of the water balance that the detailed ground reads is part of the key.
     #[test]
     fn the_key_covers_water_and_ice() {
