@@ -21,6 +21,9 @@ const STEPS_PER_MONTH: usize = 2;
 const STEP_DAYS: f64 = DAYS_PER_MONTH / STEPS_PER_MONTH as f64;
 /// Months run before January to forget the start.
 const SPIN_UP_MONTHS: usize = 3;
+/// The same without a sea, where nothing makes up for the water that runs off: the soil has to
+/// dry until it holds its rain.
+const SEALESS_SPIN_UP_MONTHS: usize = 72;
 /// Rounds of the linearized rain per step, and the relative change at which they stop.
 const MAX_ROUNDS: usize = 12;
 const SETTLED: f64 = 1e-4;
@@ -398,10 +401,15 @@ impl<'a> Solver<'a> {
                 .global_mean(|column| vapor[column] * coarse_above[column])
         };
         let mut first = 0.0;
-        for run in 0..SPIN_UP_MONTHS + 12 {
-            let month = (run + 12 - SPIN_UP_MONTHS) % 12;
-            let counted = run >= SPIN_UP_MONTHS;
-            if run == SPIN_UP_MONTHS {
+        let spin_up = if (0..cells).any(|cell| self.is_sea(cell)) {
+            SPIN_UP_MONTHS
+        } else {
+            SEALESS_SPIN_UP_MONTHS
+        };
+        for run in 0..spin_up + 12 {
+            let month = (run + 12 - spin_up % 12) % 12;
+            let counted = run >= spin_up;
+            if run == spin_up {
                 first = stored(&vapor);
             }
             let months: Vec<Month> = (0..cells)
