@@ -485,7 +485,7 @@ terraforge / alpha / kepler / beta, Standard, default config.
   3.9 %; peaks 7.58 / 8.58 / 7.74 / 7.31 km. Mean coast over 8 seeds 271 → 229 m. The `[final]`
   line was not run.
 
-## Mountain relief against Earth (engine 0.16.28-tex3)
+## Mountain relief against Earth (engine 0.16.29)
 
 Relief here is the standard deviation (m) of cell heights around a smoothed surface (0.5 self + 0.5
 neighbors, 8 passes at Standard, 2 at Draft), by the height of that surface. Ice sheets are left out on
@@ -562,7 +562,7 @@ is interpolated across cells, and its extra strength on high ground is 350 m, as
   to 7,040 m.
 - The solve of one place takes as long as before; slightly more land needs one.
 
-**With 0.16.28**, the highest place of three of these worlds, 0.16.26-tex2 → 0.16.28-tex3 (0.25 km pixels at 160 km, 1 km at 500 km):
+**With 0.16.28**, the highest place of three of these worlds, 0.16.26-tex2 → 0.16.29 (0.25 km pixels at 160 km, 1 km at 500 km):
 
 | | Highest point (m) | Largest step between pixels (m) | Steps over 150 / 300 / 500 m (per 100,000) |
 |---|---|---|---|
@@ -575,9 +575,9 @@ is interpolated across cells, and its extra strength on high ground is 350 m, as
 
 None of the three worlds has a lake on ice, and a high-detail region of 99 km at each place needs 128 to 169 MiB, within the 192 MiB
 of the web. The terrain before erosion is the same at the ice-free place; the rest differs because 0.16.28 routes river heads
-differently. Steps over 500 m more than double there (39 → 95), but that is not general. An independent review compared 16 ice-free
-places in four worlds before and after the merge: 38.0 → 34.2 per 100,000 (−3.8 ± 2.5, one standard error), more at 5 places
-and fewer at 11. It did not reproduce the 39 → 95 exactly. Single places move either way, probably because rivers take
+differently. Steps over 500 m more than double there (39 → 95), but that is not general. An independent review compared 15 ice-free
+places in four worlds before and after the merge: 38.8 → 36.5 per 100,000 (−2.4 ± 2.2, one standard error), more at 5 places
+and fewer at 10. It did not reproduce the 39 → 95 exactly. Single places move either way, probably because rivers take
 other routes; that is likely, not proven.
 
 **Cliffs beside lakes (known limit).** Detail erosion can cut the ground beside a lake far below its water, because the solver

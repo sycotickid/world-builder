@@ -2,8 +2,8 @@
 
 ## Status
 
-PR #46, engine 0.16.28-tex3, SPEC v0.4.41 (§7.4), goldens blessed. Merged with 0.16.27 (true km) and 0.16.28 (no lakes on ice)
-on `feature/ridge-on-true-km`.
+PR #46, engine 0.16.29, SPEC v0.4.41 (§7.4), goldens blessed. Merged with 0.16.27 (true km) and 0.16.28 (no lakes on ice)
+on `feature/ridge-texture-strength`.
 
 - **Texture** (`terrain::ridge_texture`): one amplitude, 1,500 m at full weight, set from Earth's relief at each height. It takes
   the place of the hills on high ground, and has fewer octaves the farther apart the cells.
@@ -34,6 +34,6 @@ All figures: `docs/scorecard.md`, "Mountain relief against Earth".
 ## Closed
 
 - Steep steps do not become more common on ice-free ground with the river heads of 0.16.28. One place went from 39 to 95 steps over
-  500 m per 100,000. An independent review of 16 ice-free places in four worlds found 38.0 → 34.2 (−3.8 ± 2.5), more at 5 and fewer
-  at 11. It did not reproduce the 39 → 95 exactly. Single places move either way, probably because rivers take other routes
+  500 m per 100,000. An independent review of 15 ice-free places in four worlds found 38.8 → 36.5 (−2.4 ± 2.2), more at 5 and fewer
+  at 10. It did not reproduce the 39 → 95 exactly. Single places move either way, probably because rivers take other routes
   (likely, not proven).
