@@ -2421,6 +2421,49 @@ mod tests {
         assert!(rivers > 100);
     }
 
+    /// The channel cells past a confluence carry the water of all the rivers that meet there, also
+    /// those claimed by the end of one of them.
+    #[test]
+    fn cells_past_a_confluence_carry_all_the_water() {
+        let world = small_world();
+        let coarse = Coarse::new(&world, &ReliefModel::default());
+        let trunks = &coarse.trunks;
+        let prm = two_small_levels(10.0).levels[1];
+        let grid = CubeGrid::new(world.radius_km(), prm.res_km);
+        let cell_m = prm.res_km * 1000.0;
+        let mut cells = 0;
+        for piece in trunks.pieces.iter().filter(|piece| piece.trib) {
+            let Some(down) = trunks.pieces.get(piece.down as usize) else {
+                continue;
+            };
+            let past = |cells: f64| trunks.axis(piece.down as usize, cells * cell_m / down.len_m);
+            let (face, x, y) = grid.cell_of(past(0.0));
+            let (i0, j0) = (i64::from(x) - 20, i64::from(y) - 20);
+            let chans = trunks.rasterize(&grid, face, i0, j0, 40, 40, cell_m);
+            let start = trunks::Place {
+                piece: piece.down,
+                s: 0.0,
+            };
+            let meeting = |i: u32| trunks.pieces[i as usize].down == piece.down;
+            for away in [1.5, 1.8, 2.1, 2.4] {
+                let Some((x, y)) = grid.coords(face, past(away)) else {
+                    continue;
+                };
+                let cell = (y.floor() as i64 - j0) * 40 + x.floor() as i64 - i0;
+                let claimed = chans.cells.iter().position(|claim| claim.0 as i64 == cell);
+                let Some(place) = claimed.map(|k| chans.places[k]) else {
+                    continue;
+                };
+                if place.piece == piece.down || meeting(place.piece) {
+                    cells += 1;
+                    let (here, all) = (trunks.carried(place), trunks.carried(start));
+                    assert!(here > 0.99 * all, "{here} of {all} m²");
+                }
+            }
+        }
+        assert!(cells > 100, "{cells}");
+    }
+
     /// A lake narrower than a cell leaves the channels into it and out of it joined. Its water is
     /// that of the river into it, and comes once.
     #[test]

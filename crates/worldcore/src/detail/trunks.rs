@@ -1060,7 +1060,7 @@ impl Trunks {
                         self.axis(d, s),
                         self.height(d, s),
                         self.params(d, s).area,
-                        Place { piece: pi, s: 1.0 },
+                        Place { piece: p.down, s },
                     ));
                 }
             }
