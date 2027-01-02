@@ -435,6 +435,8 @@ mod dir {
         protected: Mutex<Protected>,
         /// Free disk space (bytes) where the files are; tests replace it.
         free: Box<dyn Fn() -> u64 + Send + Sync>,
+        /// Most bytes that the files of all areas may take.
+        area_limit: u64,
     }
 
     /// The part of an area's record that says which patches it needs.
@@ -464,10 +466,17 @@ mod dir {
                 prune: Mutex::new(()),
                 protected: Mutex::default(),
                 free,
+                area_limit: AREA_DISK_BYTES,
             };
             s.return_orphans();
             s.prune();
             s
+        }
+
+        #[cfg(test)]
+        pub fn with_area_limit(mut self, bytes: u64) -> Self {
+            self.area_limit = bytes;
+            self
         }
 
         fn area_path(&self, key: &str) -> PathBuf {
@@ -663,7 +672,7 @@ mod dir {
         }
 
         fn room(&self) -> u64 {
-            AREA_DISK_BYTES
+            self.area_limit
                 .saturating_sub(self.protected.lck().total())
                 .min((self.free)().saturating_sub(DISK_RESERVE_BYTES))
         }

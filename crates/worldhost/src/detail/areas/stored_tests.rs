@@ -663,15 +663,16 @@ fn a_failed_write_pauses_the_area() {
     assert_eq!(dir.patches(), only(&svc).total);
 }
 
-/// All areas together stay below the limit on disk. The file is sparse: it takes no space.
+/// All areas together stay below the limit on disk.
 #[test]
 fn areas_stay_below_the_disk_limit() {
     let dir = TempDir::new("limit");
     let key = |k: u64| format!("{k:016x}-2.tcdp");
     std::fs::create_dir_all(areas_dir(&dir)).unwrap();
     let store = DirStore::with_free_space(dir.0.clone(), 0, Box::new(|| u64::MAX));
-    let big = std::fs::File::create(areas_dir(&dir).join(key(1))).unwrap();
-    big.set_len(AREA_DISK_BYTES - 1000).unwrap();
+    assert_eq!(store.room(), AREA_DISK_BYTES);
+    let store = store.with_area_limit(5000);
+    std::fs::write(areas_dir(&dir).join(key(1)), [0; 4000]).unwrap();
     store.protect("a", vec![key(1), key(2)]);
     assert_eq!(store.room(), 1000);
     assert!(!store.keep(&key(2), &[0; 1001]));
