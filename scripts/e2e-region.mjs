@@ -21,6 +21,7 @@ function stop(server) {
 }
 
 async function serve() {
+  if (await fetch(ADDRESS).catch(() => null)) throw new Error(`Another program already answers at ${ADDRESS}; stop it first.`);
   const server = spawn("pnpm", ["--filter", "@terraforge/ui", "exec", "vite", "preview", "--mode", "web", "--port", String(PORT), "--strictPort"], { stdio: ["ignore", "ignore", "inherit"], detached: true });
   for (let attempt = 0; attempt < 120 && server.exitCode === null; attempt++) {
     const answer = await fetch(ADDRESS).catch(() => null);

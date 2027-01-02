@@ -202,6 +202,13 @@ impl ElevationDetail for RegionSource<'_> {
 /// Reads patches a host keeps outside memory, for exports that load them as they go.
 pub trait PatchLoader: Send + Sync {
     fn load(&self, level: usize, id: PatchId) -> Option<Patch>;
+    /// Told when a patch finer than the export solves itself could not be read, so its place
+    /// shows less detail.
+    fn left_out(&self) {}
+    /// How many were left out.
+    fn gaps(&self) -> usize {
+        0
+    }
 }
 
 /// Ids per level of the patches a [`PatchLoader`] has.
@@ -377,6 +384,9 @@ impl StreamingDetail {
                     st.1.insert((l, id), now);
                 }
                 None => {
+                    if l > self.level {
+                        loader.left_out();
+                    }
                     self.unreadable.write().expect("lock").insert((l, id));
                 }
             }

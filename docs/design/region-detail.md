@@ -89,7 +89,7 @@ solver threads (web: one thread, × 2.8 for wasm, `WASM_SLOWDOWN`).
 
 ## Limits per platform
 
-These are the limits of areas held in memory. Larger ones are stored: see "Areas of any size".
+These are the limits of areas held in memory, on the web. All others are stored: see "Areas of any size".
 
 | | Desktop | Web |
 |---|---|---|
@@ -128,18 +128,40 @@ kilometer. It only leaves out patches without any detail-erosion weight. Nothing
 what detail is made of: if flat land gets detail too, only the gate changes.
 
 **Storage (`worldhost::areafiles`, `patchcache::DirStore`).** Patches keep the format and the keys
-of the patch cache. An `AreaStore` also protects an area's files from the cache's eviction, keeps
-one record per area, counts the space (at most `AREA_DISK_BYTES`, and `DISK_RESERVE_BYTES` of the
-disk stay free) and deletes files when the last area with them goes. The solver reads a batch's
-parents back from the store, so memory does not grow with the area. The web uses `MemoryStore`.
+of the patch cache. On the desktop an area of any size is stored, so it is there after a restart.
+Its patches and its record are in the folder `areas` inside the patch cache. Eviction only looks
+at the files beside that folder, so neither this app, a second running one nor an older version
+can evict them. The solver reads a batch's parents back from the store, so memory does not grow
+with the area. The web uses `MemoryStore`, for areas that do not fit in the patch cache only.
+
+- *Names.* Every area has a name of its own, so two areas over the same ground have two records.
+  A file is deleted when no record on disk names it, records of other running apps included.
+  Names read from a record count only if they have exactly the form the app gives patches.
+- *Space.* At most `AREA_DISK_BYTES`, and `DISK_RESERVE_BYTES` of the disk stay free. Every write
+  checks this, also when a map tile solves the patch. A plan also leaves out what unfinished
+  areas were promised.
+- *Order.* The record is written first, then patches. An area whose record cannot be written is
+  refused. Files are written beside their place, synced and renamed. Files no record names (after
+  a crash) go back to the evictable ones at the next start.
+- *Damage.* When a world opens, and before an export, each file's header (format and key) is
+  checked; missing or emptied files are solved again, and the export asks to wait. A file damaged
+  behind its header is found when it is read: coarser parents are solved again, and an export
+  that had to leave out a finer patch ends with an error that says so.
+
+**Turns.** Tiles and areas alternate, one batch each (one patch on the web), so an area goes on
+while the user looks around; the 4 km prefetch waits for both. The list says when an area waits
+for another one or shares its time with the map. An area can be paused or removed at any moment,
+also while it is planned or its world is opening.
 
 **When files go.** Removing an area; deleting its project, unless another project in the library
 has a world with the same settings and time; an engine update (at the first start, and the area
-is listed as *generate it again*). Worlds that are only closed keep their areas.
+is listed as *generate it again*). Worlds that are only closed keep their areas. If any project in
+the library cannot be read, deleting a project deletes no areas. Projects kept outside the
+library are not looked at: if one has the same world, its areas have to be generated again.
 
 **Exports and tiles.** `detail_view::PatchLoader` lets `StreamingDetail` read stored patches
 when a chunk of rows reaches them, own level, parents and finer levels alike. A patch that
-cannot be read is solved (own level) or leaves the next coarser level in place.
+cannot be read is solved (own level) or reported (finer levels, see *Damage*).
 
 **Measured** (`area_bench`; 4 cores shared with other work, so wall times are upper bounds):
 

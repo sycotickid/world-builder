@@ -685,15 +685,6 @@ pub async fn pick_directory(app: AppHandle) -> R<Option<String>> {
     .await
 }
 
-/// The finished worlds a project file lists (none when it cannot be read).
-fn finished_worlds_of(path: &Path) -> Vec<(WorldConfig, f64)> {
-    std::fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<ProjectFile>(&bytes).ok())
-        .map(|file| api::finished_worlds(&file))
-        .unwrap_or_default()
-}
-
 #[tauri::command]
 pub async fn delete_project(app: AppHandle, path: String) -> R<()> {
     blocking(move || {
@@ -707,19 +698,12 @@ pub async fn delete_project(app: AppHandle, path: String) -> R<()> {
         if p.parent() != Some(dir.as_path()) || !store::is_project_file(&p) {
             return Err("refusing to delete a file outside the project library".into());
         }
-        let gone = finished_worlds_of(&p);
+        let gone = api::finished_worlds_of(&p);
         std::fs::remove_file(&p).map_err(|e| e.to_string())?;
-        // Its worlds' high-detail areas go too, unless a copy of the project is left.
-        if !gone.is_empty() {
-            let kept: Vec<_> = std::fs::read_dir(&dir)
-                .into_iter()
-                .flatten()
-                .filter_map(Result::ok)
-                .map(|entry| entry.path())
-                .filter(|path| store::is_project_file(path))
-                .flat_map(|path| finished_worlds_of(&path))
-                .collect();
-            app.state::<AppState>().detail.forget_worlds(&gone, &kept);
+        // Its worlds' high-detail areas go too, unless a project that is left has the world.
+        match gone.and_then(|gone| Ok((gone, api::finished_worlds_in(&dir)?))) {
+            Ok((gone, kept)) => app.state::<AppState>().detail.forget_worlds(&gone, &kept),
+            Err(error) => eprintln!("All high-detail areas are kept. {error}"),
         }
         Ok(())
     })

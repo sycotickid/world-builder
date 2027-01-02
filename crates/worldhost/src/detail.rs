@@ -141,6 +141,12 @@ pub struct RegionStatus {
     /// Why solving failed (state `Failed`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// What an unfinished region waits for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<String>,
+    /// What the world of a stored region is recognized by (its seed and time).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world_label: Option<String>,
     /// How much of the box's relief detail erosion reshapes ([`RegionPlan::benefit`]).
     pub benefit: f64,
     /// Ground size (km) on the region's world, as [`RegionPlan`] gives it.
@@ -253,6 +259,25 @@ struct Job {
     region: Option<u64>,
 }
 
+/// What a job is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum JobKind {
+    Tiles,
+    Region,
+    /// Low priority ([`Queue::bake`]).
+    Prefetch,
+}
+
+impl Job {
+    fn kind(&self) -> JobKind {
+        match self.region {
+            Some(_) => JobKind::Region,
+            None if self.ids.is_empty() => JobKind::Prefetch,
+            None => JobKind::Tiles,
+        }
+    }
+}
+
 /// A job being worked through level by level.
 struct Active {
     job: Job,
@@ -260,6 +285,12 @@ struct Active {
     level: usize,
     /// Patches of the plan not yet solved.
     left: usize,
+}
+
+impl Active {
+    fn is(&self, kind: JobKind) -> bool {
+        self.job.kind() == kind
+    }
 }
 
 #[derive(Default)]
@@ -270,15 +301,102 @@ struct Queue {
     bake: Vec<Job>,
     queued: BTreeSet<(String, usize, PatchId)>,
     active: Option<Active>,
-    /// High-detail region jobs, oldest first (after tile jobs, before the prefetch).
+    /// High-detail region jobs, oldest first (in turns with tile jobs, before the prefetch).
     regions: Vec<Job>,
-    /// A region job set aside while tile jobs run (resumed when they are done).
+    /// The tile or region job set aside while the other kind has its turn.
     parked: Option<Active>,
+    /// The prefetch job set aside while there is other work.
+    resting: Option<Active>,
+    /// The last batch was for tiles, so a waiting region has the next one.
+    region_turn: bool,
     /// Desktop: the background solver thread is running (the web has none).
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     worker: bool,
     /// Bumped by `clear_queue`, so a job popped before a clear is not started (HOST-24).
     generation: u64,
+}
+
+impl Queue {
+    fn slots(&self) -> impl Iterator<Item = &Active> {
+        [&self.active, &self.parked, &self.resting]
+            .into_iter()
+            .flatten()
+    }
+
+    /// Patches left of the jobs of a kind that were started.
+    fn left(&self, kind: JobKind) -> usize {
+        self.slots().filter(|a| a.is(kind)).map(|a| a.left).sum()
+    }
+
+    fn has(&self, kind: JobKind) -> bool {
+        let waiting = match kind {
+            JobKind::Tiles => &self.jobs,
+            JobKind::Region => &self.regions,
+            JobKind::Prefetch => &self.bake,
+        };
+        !waiting.is_empty() || self.slots().any(|a| a.is(kind))
+    }
+
+    /// Drops the started jobs that `gone` picks. Returns whether one was being solved.
+    fn drop_started(&mut self, gone: impl Fn(&Job) -> bool) -> bool {
+        for slot in [&mut self.parked, &mut self.resting] {
+            slot.take_if(|a| gone(&a.job));
+        }
+        self.active.take_if(|a| gone(&a.job)).is_some()
+    }
+
+    /// What an unfinished region waits for, in the user's words.
+    fn why_waiting(&self, region: &RegionStatus) -> Option<String> {
+        let unfinished = matches!(region.state, RegionState::Queued | RegionState::Solving);
+        let first = self
+            .slots()
+            .find_map(|a| a.job.region)
+            .or_else(|| self.regions.first()?.region);
+        if !unfinished {
+            None
+        } else if first.is_some_and(|id| id != region.id) {
+            Some("Waits for another area to finish.".into())
+        } else if self.has(JobKind::Tiles) {
+            Some("Takes turns with the map you are looking at, so it takes longer.".into())
+        } else {
+            None
+        }
+    }
+
+    /// Tiles and regions take turns, so the map stays quick and an area the user asked for
+    /// still gets on; the prefetch waits for both.
+    fn turn(&self) -> JobKind {
+        match (self.has(JobKind::Tiles), self.has(JobKind::Region)) {
+            (true, true) if self.region_turn => JobKind::Region,
+            (true, _) => JobKind::Tiles,
+            (false, true) => JobKind::Region,
+            (false, false) => JobKind::Prefetch,
+        }
+    }
+
+    /// Makes the started job whose turn it is the active one. At most one job of each kind is
+    /// started, so each has its own slot.
+    fn give_turn(&mut self) {
+        let turn = self.turn();
+        let started = [self.active.take(), self.parked.take(), self.resting.take()];
+        for job in started.into_iter().flatten() {
+            let slot = match job.job.kind() {
+                kind if kind == turn => &mut self.active,
+                JobKind::Prefetch => &mut self.resting,
+                JobKind::Tiles | JobKind::Region => &mut self.parked,
+            };
+            *slot = Some(job);
+        }
+    }
+
+    /// Takes the next waiting job of the kind whose turn it is.
+    fn next_job(&mut self, prefetch: bool) -> Option<Job> {
+        match self.turn() {
+            JobKind::Tiles => self.jobs.pop(),
+            JobKind::Region => (!self.regions.is_empty()).then(|| self.regions.remove(0)),
+            JobKind::Prefetch => prefetch.then(|| self.bake.pop()).flatten(),
+        }
+    }
 }
 
 struct Shared {
@@ -494,6 +612,8 @@ impl DetailService {
                 total: 0,
                 done: 0,
                 error: None,
+                waiting: None,
+                world_label: None,
                 benefit: 1.0,
                 width_km: 0.0,
                 height_km: 0.0,
@@ -535,11 +655,7 @@ impl DetailService {
         q.bake.retain(|j| j.world_id != id);
         q.queued.retain(|(w, _, _)| w != id);
         q.regions.retain(|j| j.world_id != id);
-        if q.parked.as_ref().is_some_and(|a| a.job.world_id == id) {
-            q.parked = None;
-        }
-        if q.active.as_ref().is_some_and(|a| a.job.world_id == id) {
-            q.active = None;
+        if q.drop_started(|job| job.world_id == id) {
             self.shared.interrupts.fetch_add(1, Ordering::Relaxed);
         }
         drop(q);
@@ -936,8 +1052,7 @@ impl DetailService {
                         if q.jobs.is_empty()
                             && q.bake.is_empty()
                             && q.regions.is_empty()
-                            && q.parked.is_none()
-                            && q.active.is_none()
+                            && q.slots().next().is_none()
                         {
                             // Wake on new work; re-check periodically so a dropped
                             // service lets the thread exit.
@@ -989,23 +1104,9 @@ impl DetailService {
         let (wd, world, level, ids, region, world_id, top) = {
             let mut q = self.shared.queue.lck();
             loop {
-                // Tile jobs go first: a region being solved waits between batches.
-                if !q.jobs.is_empty()
-                    && q.parked.is_none()
-                    && q.active.as_ref().is_some_and(|a| a.job.region.is_some())
-                {
-                    q.parked = q.active.take();
-                }
-                if q.active.is_none() && q.jobs.is_empty() && q.parked.is_some() {
-                    q.active = q.parked.take();
-                }
+                q.give_turn();
                 if q.active.is_none() {
-                    let next = q
-                        .jobs
-                        .pop()
-                        .or_else(|| (!q.regions.is_empty()).then(|| q.regions.remove(0)))
-                        .or_else(|| if prefetch { q.bake.pop() } else { None });
-                    let Some(job) = next else {
+                    let Some(job) = q.next_job(prefetch) else {
                         return false;
                     };
                     let Some(world) = job.world.upgrade() else {
@@ -1052,9 +1153,6 @@ impl DetailService {
                         }
                     };
                     let left = plan.iter().map(Vec::len).sum();
-                    if let Some(id) = job.region {
-                        self.region_started(id, left);
-                    }
                     q = self.shared.queue.lck();
                     let released = !self
                         .shared
@@ -1062,26 +1160,38 @@ impl DetailService {
                         .lck()
                         .get(&job.world_id)
                         .is_some_and(|cur| Arc::ptr_eq(cur, &wd));
-                    if q.generation != generation || released {
-                        // Cleared meanwhile (detail turned off) or the world was released.
-                        // A region job only stops with its world (or `remove_region`).
+                    if released {
                         Self::finish(&mut q, &job);
-                        match job.region {
-                            Some(_) if !released => q.regions.insert(0, job),
-                            Some(id) => {
-                                drop(q);
-                                self.remove_orphan_region(id);
-                                q = self.shared.queue.lck();
-                            }
-                            None => {}
+                        if let Some(id) = job.region {
+                            drop(q);
+                            self.remove_orphan_region(id);
+                            q = self.shared.queue.lck();
                         }
                         continue;
                     }
-                    if job.region.is_some_and(|id| !self.region_live(id)) {
-                        // Removed while its patches were read: they go again.
-                        drop(q);
-                        self.prune_regions();
-                        q = self.shared.queue.lck();
+                    if let Some(id) = job.region {
+                        // Paused or removed while it was planned; resumed since, it has a new
+                        // job.
+                        let again = q.regions.iter().any(|j| j.region == job.region);
+                        if again || !self.region_live(id) {
+                            drop(q);
+                            self.prune_regions();
+                            q = self.shared.queue.lck();
+                            continue;
+                        }
+                    }
+                    if q.generation != generation {
+                        // Cleared meanwhile (detail turned off). A region job only stops with
+                        // its world, or when the user stops it.
+                        Self::finish(&mut q, &job);
+                        if job.region.is_some() {
+                            q.regions.insert(0, job);
+                        }
+                        continue;
+                    }
+                    if let Some(id) = job.region
+                        && !self.region_started(id, left)
+                    {
                         continue;
                     }
                     q.active = Some(Active {
@@ -1258,20 +1368,18 @@ impl DetailService {
             let mut q = self.shared.queue.lck();
             let done = ids.len() - unsolved_count;
             let regional = region.is_some();
-            // The job these patches came from: still active (steps are serialised), or a
-            // region job parked by `clear_queue` meanwhile. Unsolved patches go back to the
-            // front of its plan, so the next level never starts without them. A job that
-            // was dropped is in neither slot.
-            let Queue { active, parked, .. } = &mut *q;
-            let job = [active.as_mut(), parked.as_mut()]
-                .into_iter()
-                .flatten()
-                .find(|a| {
-                    a.level == level
-                        && a.job.region == region
-                        && (regional || !dropped())
-                        && std::ptr::eq(a.job.world.as_ptr(), Arc::as_ptr(&world))
-                });
+            if done > 0 {
+                q.region_turn = !regional;
+            }
+            // The job these patches came from: still active (steps are serialised), unless it
+            // was dropped. Unsolved patches go back to the front of its plan, so the next level
+            // never starts without them.
+            let job = q.active.as_mut().filter(|a| {
+                a.level == level
+                    && a.job.region == region
+                    && (regional || !dropped())
+                    && std::ptr::eq(a.job.world.as_ptr(), Arc::as_ptr(&world))
+            });
             if let Some(a) = job {
                 a.left = a.left.saturating_sub(done);
                 if !unsolved.is_empty() {
@@ -1387,24 +1495,26 @@ impl DetailService {
         if total <= cap {
             return;
         }
-        let busy = {
+        // A stored area reads its parents back from the store, and the prefetch has none, so
+        // only tiles and regions in memory need coarser levels kept.
+        let (busy, needs_parents): (BTreeSet<String>, BTreeSet<String>) = {
             let q = self.shared.queue.lck();
-            q.active
-                .as_ref()
-                .map(|a| (a.job.world_id.clone(), a.job.region))
+            let world = |a: &Active| a.job.world_id.clone();
+            let needs = |a: &&Active| match a.job.region {
+                Some(id) => self.stored_area(id).is_none(),
+                None => a.is(JobKind::Tiles),
+            };
+            (
+                q.slots().map(world).collect(),
+                q.slots().filter(needs).map(world).collect(),
+            )
         };
-        // A stored area reads its parents back from the store, so none of its world is kept.
-        let stored = busy
-            .as_ref()
-            .and_then(|(_, region)| *region)
-            .is_some_and(|id| self.stored_area(id).is_some());
-        let busy = busy.map(|(world_id, _)| world_id);
         let mut cands: Vec<(u64, usize, usize, PatchId)> = Vec::new();
         for (k, (id, wd)) in worlds.iter().enumerate() {
             let c = wd.cache.rd();
             let st = wd.stamps.lck();
             // Keep the active world's coarser levels; its tile level may still go.
-            let first = if busy.as_deref() == Some(id.as_str()) && !stored {
+            let first = if needs_parents.contains(id) {
                 self.max_level()
             } else {
                 0
@@ -1442,7 +1552,7 @@ impl DetailService {
             .collect();
         let mut idle: Vec<(u64, &String, &Arc<WorldDetail>)> = worlds
             .iter()
-            .filter(|(id, _)| busy.as_deref() != Some(id.as_str()) && !with_regions.contains(id))
+            .filter(|(id, _)| !busy.contains(id) && !with_regions.contains(id))
             .map(|(id, wd)| (wd.used.load(Ordering::Relaxed), id, wd))
             .collect();
         idle.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(b.1)));
@@ -1526,11 +1636,23 @@ impl DetailService {
         }
     }
 
-    fn region_started(&self, id: u64, left: usize) {
+    /// Marks a region as being solved, unless it was stopped. Returns whether it is now.
+    fn region_started(&self, id: u64, left: usize) -> bool {
+        let mut started = false;
         self.with_region(id, |r| {
-            r.state = RegionState::Solving;
-            r.total = r.done + left;
+            if r.state != RegionState::Paused {
+                r.state = RegionState::Solving;
+                if r.stored {
+                    // Patches whose write failed are left again.
+                    r.total = r.total.max(left);
+                    r.done = r.total - left;
+                } else {
+                    r.total = r.done + left;
+                }
+                started = true;
+            }
         });
+        started
     }
 
     fn region_progress(&self, id: u64, done: usize) {
@@ -1814,37 +1936,39 @@ impl DetailService {
             total: plan.patches.iter().sum(),
             done: 0,
             error: None,
+            waiting: None,
+            world_label: None,
             benefit: plan.benefit,
             width_km: plan.width_km,
             height_km: plan.height_km,
             stored: needs.stored,
             stored_bytes: 0,
         };
-        let stored = if needs.stored {
-            self.store_area(world_id, world, &status, &needs)
-        } else {
-            None
+        let region = Region {
+            status: status.clone(),
+            world: Arc::downgrade(world),
+            needs: needs
+                .patches
+                .into_iter()
+                .map(|v| v.into_iter().collect())
+                .collect(),
+            retried: false,
+            stored: needs
+                .stored
+                .then(|| self.new_stored_area(world_id, world))
+                .flatten(),
         };
+        self.store_area(&region)?;
         {
             let mut regions = self.shared.regions.lck();
             if areas::in_use(&regions) >= MAX_REGIONS {
                 drop(regions);
-                self.release_area(stored.as_ref());
+                self.release_area(region.stored.as_ref());
                 return Err(format!(
                     "At most {MAX_REGIONS} high-detail areas are kept. Remove one first."
                 ));
             }
-            regions.push(Region {
-                status: status.clone(),
-                world: Arc::downgrade(world),
-                needs: needs
-                    .patches
-                    .into_iter()
-                    .map(|v| v.into_iter().collect())
-                    .collect(),
-                retried: false,
-                stored,
-            });
+            regions.push(region);
         }
         self.queue_region(id, world_id, world, status.level);
         Ok(status)
@@ -1963,13 +2087,14 @@ impl DetailService {
                 (n + patches, b + wd.patch_bytes() + wd.coarse_bytes())
             })
         };
-        let regions: Vec<RegionStatus> = self
+        let mut regions: Vec<RegionStatus> = self
             .shared
             .regions
             .lck()
             .iter()
             .map(|r| RegionStatus {
                 stored_bytes: self.held_bytes(r),
+                world_label: r.stored.as_ref().map(StoredArea::world_label),
                 ..r.status.clone()
             })
             .collect();
@@ -1979,9 +2104,14 @@ impl DetailService {
             .map(|r| r.total.max(1))
             .sum();
         let q = self.shared.queue.lck();
-        let active_left = q.active.as_ref().map_or(0, |a| a.left);
-        let parked_left = q.parked.as_ref().map_or(0, |a| a.left);
-        let pending = q.queued.len().max(active_left) + parked_left + q.bake.len() + queued_regions;
+        for r in &mut regions {
+            r.waiting = q.why_waiting(r);
+        }
+        let pending = q.queued.len().max(q.left(JobKind::Tiles))
+            + q.left(JobKind::Region)
+            + q.left(JobKind::Prefetch)
+            + q.bake.len()
+            + queued_regions;
         DetailStatus {
             version: self.shared.version.load(Ordering::Relaxed),
             pending,
@@ -2001,15 +2131,10 @@ impl DetailService {
         let mut q = self.shared.queue.lck();
         q.jobs.clear();
         q.bake.clear();
-        let active = q.active.take();
+        q.drop_started(|job| job.region.is_none());
         q.queued.clear();
         q.generation += 1;
         self.shared.interrupts.fetch_add(1, Ordering::Relaxed);
-        match active {
-            Some(a) if a.job.region.is_some() && q.parked.is_none() => q.parked = Some(a),
-            Some(a) if a.job.region.is_some() => q.regions.insert(0, a.job),
-            _ => {}
-        }
     }
 
     /// Solves everything tiles have requested (not the low-priority prefetch), on the

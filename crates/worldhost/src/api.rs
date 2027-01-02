@@ -597,6 +597,27 @@ pub fn finished_worlds(file: &ProjectFile) -> Vec<(WorldConfig, f64)> {
         .collect()
 }
 
+/// The finished worlds of every project in a folder. Fails if any project cannot be read: then
+/// nobody knows which areas are still needed.
+pub fn finished_worlds_in(dir: &std::path::Path) -> Result<Vec<(WorldConfig, f64)>, String> {
+    let mut worlds = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if store::is_project_file(&path) {
+            worlds.extend(finished_worlds_of(&path)?);
+        }
+    }
+    Ok(worlds)
+}
+
+/// The finished worlds of one project file.
+pub fn finished_worlds_of(path: &std::path::Path) -> Result<Vec<(WorldConfig, f64)>, String> {
+    let unreadable = |error: String| format!("Project {} is unreadable: {error}", path.display());
+    let bytes = std::fs::read(path).map_err(|e| unreadable(e.to_string()))?;
+    let file = serde_json::from_slice(&bytes).map_err(|e| unreadable(e.to_string()))?;
+    Ok(finished_worlds(&file))
+}
+
 /// Cancels and removes a high-detail region. Returns whether it existed.
 pub fn detail_region_remove(state: &AppState, region_id: u64) -> bool {
     state.detail.remove_region(region_id)
@@ -918,6 +939,38 @@ mod reopen_tests {
         }
         f.bytes(serde_json::to_string(&w.config).unwrap().as_bytes());
         f.hex()
+    }
+
+    /// One project that cannot be read leaves it open which areas are still needed.
+    #[test]
+    fn worlds_of_a_folder_need_every_project() {
+        let state = AppState::default();
+        let config = WorldConfig {
+            quality: worldcore::config::Quality::Draft,
+            ..Default::default()
+        };
+        let info = create_project(&state, config, "T".into());
+        let mut file = project_file(&state, &state.project(&info.id).unwrap());
+        file.finished.push(FinishedRef {
+            branch: 0,
+            time_myr: 20.0,
+            config: None,
+        });
+        let dir = std::env::temp_dir().join(format!("terracana-worlds-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.terracana"), serde_json::to_vec(&file).unwrap()).unwrap();
+        std::fs::write(dir.join("notes.txt"), b"no project").unwrap();
+        let worlds = finished_worlds_in(&dir).unwrap();
+        assert_eq!(worlds.len(), 1);
+        assert_eq!(worlds[0].1, 20.0);
+        std::fs::write(dir.join("b.terracana"), b"{ cut off").unwrap();
+        assert!(
+            finished_worlds_in(&dir)
+                .unwrap_err()
+                .contains("b.terracana")
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Save → reopen restores the finished-world list (same ids, pending) and re-finishing

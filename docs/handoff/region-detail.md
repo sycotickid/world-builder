@@ -65,5 +65,10 @@ ordinary view fail at once. Areas that do not fit in memory are stored on disk w
 their own, and the resolution is chosen per area (4 km to 62.5 m). See "Areas of any size" in
 `docs/design/region-detail.md`. `pnpm test:e2e` checks the flow in the web build.
 
+Review round 1: every area has a record of its own (`areas` folder in the patch cache, never
+evicted), desktop areas of any size survive a restart, tiles and areas take turns, and areas can
+be paused or removed while they are planned. Failure cases have tests in
+`crates/worldhost/src/detail/areas/stored_tests.rs`.
+
 Left: flat land gets no detail; no export crop across the 180° meridian; web areas end with the
 session.

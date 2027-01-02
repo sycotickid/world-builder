@@ -4,8 +4,9 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::patchcache::PatchStore;
+use crate::patchcache::{self, PatchStore};
 use crate::sync::MutexExt;
 
 /// Most bytes all large areas may take on disk.
@@ -15,17 +16,29 @@ pub const DISK_RESERVE_BYTES: u64 = 10 << 30;
 /// Most bytes all large areas may take in the web version's memory.
 pub const AREA_MEMORY_BYTES: u64 = 512 << 20;
 
+/// Typical size (bytes) of a stored patch per level, over a few hundred solved patches.
+pub const FILE_BYTES: [u64; 4] = [840_000, 1_520_000, 1_450_000, 1_400_000];
+
 /// A [`PatchStore`] that can also hold whole areas: their patches are never evicted.
+/// Keys that are not [`patchcache::patch_level`] names are ignored.
 pub trait AreaStore: PatchStore {
+    /// A name no area has had.
+    fn new_area(&self) -> String;
     /// Bytes areas can still take.
     fn room(&self) -> u64;
+    /// Bytes the protected patches that are not stored yet will take, about.
+    fn promised(&self) -> u64;
+    /// Bytes `files` will take, about, leaving out those some area protects.
+    fn added(&self, files: &[String]) -> u64;
     /// Protects `files` (stored or still to come) from eviction for `area`.
     fn protect(&self, area: &str, files: Vec<String>);
     /// Stores a patch of an area. Returns whether it is there now.
     fn keep(&self, key: &str, bytes: &[u8]) -> bool;
+    /// Whether a patch is stored and begins like one (emptied or overwritten files do not).
+    fn whole(&self, key: &str) -> bool;
     /// Forgets a patch that cannot be read, so it is solved again.
     fn discard(&self, key: &str);
-    /// Deletes an area's patches that no other area protects, and its record.
+    /// Deletes an area's record, and its patches that no other area needs.
     fn release(&self, area: &str);
     /// Bytes stored for an area (patches shared with other areas included).
     fn held(&self, area: &str) -> u64;
@@ -33,7 +46,10 @@ pub trait AreaStore: PatchStore {
     fn persists(&self) -> bool {
         false
     }
-    fn write_record(&self, _area: &str, _json: &[u8]) {}
+    /// Saves an area's record. Returns whether it is there now.
+    fn write_record(&self, _area: &str, _json: &[u8]) -> bool {
+        true
+    }
     /// Names and contents of all saved records.
     fn records(&self) -> Vec<(String, Vec<u8>)> {
         Vec::new()
@@ -62,10 +78,6 @@ impl Protected {
         self.files.contains_key(key)
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.areas.is_empty()
-    }
-
     pub fn stored(&mut self, key: &str, bytes: u64) {
         if let Some(entry) = self.files.get_mut(key) {
             entry.bytes = bytes;
@@ -74,6 +86,21 @@ impl Protected {
 
     pub fn total(&self) -> u64 {
         self.files.values().map(|e| e.bytes).sum()
+    }
+
+    pub fn promised(&self) -> u64 {
+        let missing = self.files.iter().filter(|(_, e)| e.bytes == 0);
+        missing.map(|(key, _)| typical_bytes(key)).sum()
+    }
+
+    pub fn added(&self, files: &[String]) -> u64 {
+        let new = files.iter().filter(|key| !self.contains(key));
+        new.map(|key| typical_bytes(key)).sum()
+    }
+
+    /// The bytes stored once `size` bytes are kept under `key`.
+    fn total_with(&self, key: &str, size: u64) -> u64 {
+        self.total() - self.files.get(key).map_or(0, |e| e.bytes) + size
     }
 
     pub fn held(&self, area: &str) -> u64 {
@@ -116,11 +143,16 @@ impl Protected {
     }
 }
 
+fn typical_bytes(key: &str) -> u64 {
+    patchcache::patch_level(key).map_or(0, |level| FILE_BYTES[level])
+}
+
 /// Compressed area patches in memory, for hosts without a disk.
 pub struct MemoryStore {
     cap_bytes: u64,
     files: Mutex<HashMap<String, Vec<u8>>>,
     protected: Mutex<Protected>,
+    names: AtomicU64,
 }
 
 impl MemoryStore {
@@ -129,6 +161,7 @@ impl MemoryStore {
             cap_bytes,
             files: Mutex::default(),
             protected: Mutex::default(),
+            names: AtomicU64::new(0),
         }
     }
 }
@@ -153,8 +186,20 @@ impl PatchStore for MemoryStore {
 }
 
 impl AreaStore for MemoryStore {
+    fn new_area(&self) -> String {
+        format!("{:016x}", self.names.fetch_add(1, Ordering::Relaxed))
+    }
+
     fn room(&self) -> u64 {
         self.cap_bytes.saturating_sub(self.protected.lck().total())
+    }
+
+    fn promised(&self) -> u64 {
+        self.protected.lck().promised()
+    }
+
+    fn added(&self, files: &[String]) -> u64 {
+        self.protected.lck().added(files)
     }
 
     fn protect(&self, area: &str, files: Vec<String>) {
@@ -168,12 +213,16 @@ impl AreaStore for MemoryStore {
         let mut files = self.files.lck();
         let mut protected = self.protected.lck();
         let size = bytes.len() as u64;
-        if !protected.contains(key) || protected.total() + size > self.cap_bytes {
+        if !protected.contains(key) || protected.total_with(key, size) > self.cap_bytes {
             return false;
         }
         protected.stored(key, size);
         files.insert(key.to_string(), bytes.to_vec());
         true
+    }
+
+    fn whole(&self, key: &str) -> bool {
+        self.contains(key)
     }
 
     fn discard(&self, key: &str) {

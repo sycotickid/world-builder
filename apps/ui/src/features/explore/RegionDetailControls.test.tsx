@@ -206,6 +206,15 @@ describe("high-detail area flow", () => {
     expect(eng.detailRegionRemove).toHaveBeenCalledWith(7);
   });
 
+  it("says what an area waits for and which world it belongs to", async () => {
+    useStore.setState({
+      detailRegions: [region({ state: "queued", waiting: "Waits for another area to finish." }), region({ id: 8, worldId: "", state: "saved", worldLabel: "seed atlas, 120 million years", waiting: undefined })],
+    });
+    act(() => root.render(<RegionDetailControls />));
+    expect(container.textContent).toContain("Waits for another area to finish.");
+    expect(container.textContent).toContain("Another world (seed atlas, 120 million years): High detail saved");
+  });
+
   it("lists other worlds' regions, which share the memory budget, so they can be removed", async () => {
     useStore.setState({ detailRegions: [region({ worldId: "other" })] });
     act(() => root.render(<RegionDetailControls />));

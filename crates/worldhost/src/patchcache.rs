@@ -16,7 +16,8 @@
 //!   (test `loaded_patches_are_bit_identical`).
 //! - **Store**: [`PatchStore`] is host-provided. Desktop: [`DirStore`], files in the app cache
 //!   directory with a byte cap and least-recently-used eviction (by modification time, touched
-//!   on read). Web: none yet (IndexedDB is asynchronous; see the design note).
+//!   on read); patches of high-detail areas are in its `areas` folder, which eviction never
+//!   looks into, also not that of another running app. Web: none yet (IndexedDB is asynchronous; see the design note).
 
 use worldcore::detail::{Areas, CubeGrid, DetailParams, Patch, PatchId, SolveStats, solve_patch};
 use worldcore::hashing::Fingerprint;
@@ -108,6 +109,35 @@ pub fn patch_key(world_key: u64, level: usize, prm: &DetailParams, id: PatchId) 
         .bytes(&[id.face])
         .u32s(&[id.pi, id.pj]);
     format!("{}-{}.tcdp", f.hex(), level)
+}
+
+/// The level in a name of exactly the form [`patch_key`] gives; `None` for any other text, so a
+/// name read from a file can never be a path.
+pub fn patch_level(key: &str) -> Option<usize> {
+    let (hash, level) = key.strip_suffix(".tcdp")?.split_once('-')?;
+    let level = match level.as_bytes() {
+        [digit @ b'0'..=b'3'] => usize::from(digit - b'0'),
+        _ => return None,
+    };
+    is_hash(hash).then_some(level)
+}
+
+/// Whether a text is a [`Fingerprint`] as written in file names.
+pub fn is_hash(text: &str) -> bool {
+    text.len() == 16 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Bytes of a file before its compressed fields.
+pub const HEADER_BYTES: usize = 105;
+/// Where the key hash is in the header.
+const KEY_HASH_AT: usize = 89;
+
+/// Whether `start`, the first [`HEADER_BYTES`] of a file, begins a patch stored under `key`.
+pub fn is_header_of(start: &[u8], key: &str) -> bool {
+    start.len() == HEADER_BYTES
+        && start[..4] == *MAGIC
+        && start[4..8] == FORMAT.to_le_bytes()
+        && start[KEY_HASH_AT..KEY_HASH_AT + 8] == key_hash(key).to_le_bytes()
 }
 
 fn checksum(raw: &[u8]) -> u64 {
@@ -288,6 +318,32 @@ mod tests {
         }
     }
 
+    /// Only names of the form the app gives its patches count as patches.
+    #[test]
+    fn a_path_is_no_patch_name() {
+        let id = PatchId {
+            face: 0,
+            pi: 1,
+            pj: 1,
+        };
+        let key = patch_key(7, 2, &DetailParams::new(4.0), id);
+        assert_eq!(patch_level(&key), Some(2));
+        for other in [
+            format!("../{key}"),
+            format!("/{key}"),
+            format!("..\\{key}"),
+            key.to_uppercase(),
+            key.replace("-2", "-4"),
+            key.replace("-2", "-12"),
+            format!("{key}.json"),
+            key[1..].to_string(),
+            "world.terracana".to_string(),
+            String::new(),
+        ] {
+            assert_eq!(patch_level(&other), None, "{other}");
+        }
+    }
+
     /// Patches near ice carry a second drainage area, which the file keeps.
     #[test]
     fn a_patch_near_ice_is_read_back_whole() {
@@ -308,7 +364,15 @@ mod tests {
         let read = decode(&file, 7, id).unwrap();
         assert!(matches!(patch.areas, Areas::NearIce { .. }));
         assert_eq!(read.areas, patch.areas);
+        let key = patch_key(7, 0, &prm, id);
+        let named = encode(&patch, key_hash(&key));
         assert_eq!((read.height, read.dir), (patch.height, patch.dir));
+        assert!(is_header_of(&named[..HEADER_BYTES], &key));
+        assert!(!is_header_of(
+            &named[..HEADER_BYTES],
+            &patch_key(8, 0, &prm, id)
+        ));
+        assert!(!is_header_of(&[0; HEADER_BYTES], &key));
         let mut broken = file;
         let last = broken.len() - 1;
         broken[last] ^= 1;
@@ -321,29 +385,42 @@ pub use dir::DirStore;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod dir {
-    use std::path::PathBuf;
+    use std::collections::HashSet;
+    use std::io::{Read, Write};
+    use std::path::{Path, PathBuf};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::SystemTime;
 
-    use super::PatchStore;
+    use super::{HEADER_BYTES, PatchStore, is_hash, is_header_of, patch_level};
     use crate::areafiles::{AREA_DISK_BYTES, AreaStore, DISK_RESERVE_BYTES, Protected};
     use crate::sync::MutexExt;
 
-    /// Folder of the areas' records, and the extension of records and notes.
-    const RECORDS: &str = "areas";
+    /// Folder of the areas' patches and records, and the extensions of patches, records
+    /// (notes too) and files being written.
+    const AREAS: &str = "areas";
+    const PATCH: &str = "tcdp";
     const JSON: &str = "json";
+    const TEMPORARY: &str = "tmp";
 
     /// Files in one directory, capped at `cap_bytes` (least recently used evicted). Patches of
-    /// areas ([`AreaStore`]) are never evicted and do not count towards that cap.
+    /// areas ([`AreaStore`]) are in a folder of their own, never evicted, and do not count
+    /// towards that cap.
     pub struct DirStore {
         dir: PathBuf,
         cap_bytes: u64,
         writes: AtomicU64,
+        names: AtomicU64,
         prune: Mutex<()>,
         protected: Mutex<Protected>,
         /// Free disk space (bytes) where the files are; tests replace it.
         free: Box<dyn Fn() -> u64 + Send + Sync>,
+    }
+
+    /// The part of an area's record that says which patches it needs.
+    #[derive(serde::Deserialize)]
+    struct RecordedFiles {
+        files: Vec<String>,
     }
 
     impl DirStore {
@@ -363,30 +440,70 @@ mod dir {
                 dir,
                 cap_bytes,
                 writes: AtomicU64::new(0),
+                names: AtomicU64::new(0),
                 prune: Mutex::new(()),
                 protected: Mutex::default(),
                 free,
             };
-            // With saved areas, the first eviction waits until their patches are protected.
-            if s.record_paths().is_empty() {
-                s.prune();
-            }
+            s.return_orphans();
+            s.prune();
             s
         }
 
-        fn record_paths(&self) -> Vec<PathBuf> {
-            let Ok(entries) = std::fs::read_dir(self.dir.join(RECORDS)) else {
-                return Vec::new();
-            };
-            entries
-                .filter_map(Result::ok)
-                .map(|e| e.path())
-                .filter(|p| p.extension().is_some_and(|x| x == JSON))
+        fn area_path(&self, key: &str) -> PathBuf {
+            self.dir.join(AREAS).join(key)
+        }
+
+        fn record_path(&self, area: &str) -> PathBuf {
+            self.area_path(area).with_extension(JSON)
+        }
+
+        fn record_paths(&self) -> Vec<(String, PathBuf)> {
+            files_with(&self.dir.join(AREAS), JSON)
+                .into_iter()
+                .filter_map(|path| {
+                    let name = path.file_stem()?.to_str()?.to_string();
+                    is_hash(&name).then_some((name, path))
+                })
                 .collect()
         }
 
-        /// Writes then renames, so readers never see a partial file.
-        fn write(&self, path: &std::path::Path, bytes: &[u8]) -> bool {
+        /// Every patch some record on disk names, those of other running apps too. `None` if a
+        /// record cannot be read: then nothing is known to be free.
+        fn recorded(&self) -> Option<HashSet<String>> {
+            let mut all = HashSet::new();
+            for (_, path) in self.record_paths() {
+                let record = match std::fs::read(&path) {
+                    Ok(json) => serde_json::from_slice::<RecordedFiles>(&json).ok()?,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(_) => return None,
+                };
+                all.extend(record.files);
+            }
+            Some(all)
+        }
+
+        /// Hands area patches no record names (left by a crash) to the evictable ones.
+        fn return_orphans(&self) {
+            let patches = files_with(&self.dir.join(AREAS), PATCH);
+            if patches.is_empty() {
+                return;
+            }
+            let Some(recorded) = self.recorded() else {
+                return;
+            };
+            for path in patches {
+                if let Some(name) = path.file_name().and_then(|name| name.to_str())
+                    && !recorded.contains(name)
+                {
+                    let _ = std::fs::rename(&path, self.dir.join(name));
+                }
+            }
+        }
+
+        /// Writes to a temporary file, then renames it, so readers never see a partial file;
+        /// with `durable`, not after a power cut either.
+        fn write(&self, path: &Path, bytes: &[u8], durable: bool) -> bool {
             let Some(parent) = path.parent() else {
                 return false;
             };
@@ -394,17 +511,20 @@ mod dir {
                 return false;
             }
             let mut temporary = path.as_os_str().to_owned();
-            temporary.push(".tmp");
+            temporary.push(format!(".{}.{TEMPORARY}", std::process::id()));
             let temporary = PathBuf::from(temporary);
-            let done = std::fs::write(&temporary, bytes).is_ok()
-                && std::fs::rename(&temporary, path).is_ok();
+            let written = std::fs::File::create(&temporary).and_then(|mut file| {
+                file.write_all(bytes)?;
+                if durable { file.sync_all() } else { Ok(()) }
+            });
+            let done = written.is_ok() && std::fs::rename(&temporary, path).is_ok();
             if !done {
                 let _ = std::fs::remove_file(&temporary);
             }
             done
         }
 
-        /// (entries, bytes) currently stored.
+        /// (entries, bytes) currently stored for tiles.
         pub fn usage(&self) -> (usize, u64) {
             let e = self.entries();
             (e.len(), e.iter().map(|x| x.1).sum())
@@ -412,33 +532,28 @@ mod dir {
 
         /// Deletes `.tmp` files left by a crash between write and rename (HOST-27).
         fn remove_stale_tmp(&self) {
-            let Ok(rd) = std::fs::read_dir(&self.dir) else {
-                return;
-            };
             let now = SystemTime::now();
-            for e in rd.filter_map(Result::ok) {
-                let path = e.path();
-                let old = e
-                    .metadata()
+            for path in files_with(&self.dir, TEMPORARY)
+                .into_iter()
+                .chain(files_with(&self.dir.join(AREAS), TEMPORARY))
+            {
+                let old = std::fs::metadata(&path)
                     .and_then(|m| m.modified())
                     .ok()
                     .and_then(|t| now.duration_since(t).ok())
                     .is_some_and(|d| d.as_secs() > 60);
-                if old && path.extension().is_some_and(|x| x == "tmp") {
+                if old {
                     let _ = std::fs::remove_file(path);
                 }
             }
         }
 
         fn entries(&self) -> Vec<(SystemTime, u64, PathBuf)> {
-            let Ok(rd) = std::fs::read_dir(&self.dir) else {
-                return Vec::new();
-            };
-            rd.filter_map(Result::ok)
-                .filter(|e| e.path().extension().is_some_and(|x| x == "tcdp"))
-                .filter_map(|e| {
-                    let m = e.metadata().ok()?;
-                    Some((m.modified().ok()?, m.len(), e.path()))
+            files_with(&self.dir, PATCH)
+                .into_iter()
+                .filter_map(|path| {
+                    let m = std::fs::metadata(&path).ok()?;
+                    Some((m.modified().ok()?, m.len(), path))
                 })
                 .collect()
         }
@@ -450,15 +565,6 @@ mod dir {
             };
             self.remove_stale_tmp();
             let mut e = self.entries();
-            {
-                let protected = self.protected.lck();
-                e.retain(|(_, _, path)| {
-                    !path
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .is_some_and(|name| protected.contains(name))
-                });
-            }
             let mut total: u64 = e.iter().map(|x| x.1).sum();
             if total <= self.cap_bytes {
                 return;
@@ -478,6 +584,10 @@ mod dir {
 
     impl PatchStore for DirStore {
         fn load(&self, key: &str) -> Option<Vec<u8>> {
+            patch_level(key)?;
+            if let Ok(bytes) = std::fs::read(self.area_path(key)) {
+                return Some(bytes);
+            }
             let path = self.dir.join(key);
             let b = std::fs::read(&path).ok()?;
             // Touch: eviction is by modification time.
@@ -488,13 +598,19 @@ mod dir {
         }
 
         fn contains(&self, key: &str) -> bool {
-            self.dir.join(key).is_file()
+            patch_level(key).is_some()
+                && (self.area_path(key).is_file() || self.dir.join(key).is_file())
         }
 
         fn save(&self, key: &str, bytes: &[u8]) {
-            if self.write(&self.dir.join(key), bytes) {
-                self.protected.lck().stored(key, bytes.len() as u64);
+            if patch_level(key).is_none() {
+                return;
             }
+            if self.protected.lck().contains(key) {
+                self.keep(key, bytes);
+                return;
+            }
+            self.write(&self.dir.join(key), bytes, false);
             if self.writes.fetch_add(1, Ordering::Relaxed) % 16 == 15 {
                 self.prune();
             }
@@ -510,38 +626,102 @@ mod dir {
     }
 
     impl AreaStore for DirStore {
+        fn new_area(&self) -> String {
+            loop {
+                let now = SystemTime::now()
+                    .duration_since(SystemTime::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_nanos());
+                let mut hash = worldcore::hashing::Fingerprint::default();
+                hash.bytes(&now.to_le_bytes())
+                    .bytes(&std::process::id().to_le_bytes())
+                    .bytes(&self.names.fetch_add(1, Ordering::Relaxed).to_le_bytes());
+                let name = hash.hex();
+                if !self.record_path(&name).exists() {
+                    return name;
+                }
+            }
+        }
+
         fn room(&self) -> u64 {
             AREA_DISK_BYTES
                 .saturating_sub(self.protected.lck().total())
                 .min((self.free)().saturating_sub(DISK_RESERVE_BYTES))
         }
 
-        fn protect(&self, area: &str, files: Vec<String>) {
+        fn promised(&self) -> u64 {
+            self.protected.lck().promised()
+        }
+
+        fn added(&self, files: &[String]) -> u64 {
+            self.protected.lck().added(files)
+        }
+
+        fn protect(&self, area: &str, mut files: Vec<String>) {
+            files.retain(|key| patch_level(key).is_some());
+            let _ = std::fs::create_dir_all(self.dir.join(AREAS));
+            // Patches solved for tiles join the area's.
             let size = |key: &str| {
-                std::fs::metadata(self.dir.join(key)).map_or(0, |metadata| metadata.len())
+                let path = self.area_path(key);
+                let there = std::fs::metadata(&path).or_else(|_| {
+                    std::fs::rename(self.dir.join(key), &path)?;
+                    std::fs::metadata(&path)
+                });
+                there.map_or(0, |metadata| metadata.len())
             };
             self.protected.lck().add(area, files, size);
         }
 
         fn keep(&self, key: &str, bytes: &[u8]) -> bool {
-            let kept = self.write(&self.dir.join(key), bytes);
-            if kept {
-                self.protected.lck().stored(key, bytes.len() as u64);
+            let size = bytes.len() as u64;
+            if !self.protected.lck().contains(key) || self.room() < size {
+                return false;
             }
-            kept
+            let path = self.area_path(key);
+            if !self.write(&path, bytes, true) {
+                return false;
+            }
+            let mut protected = self.protected.lck();
+            protected.stored(key, size);
+            let wanted = protected.contains(key);
+            if !wanted {
+                // Its area was removed during the write.
+                let _ = std::fs::remove_file(path);
+            }
+            wanted
+        }
+
+        fn whole(&self, key: &str) -> bool {
+            let begins_well = |path: PathBuf| {
+                let mut start = [0; HEADER_BYTES];
+                std::fs::File::open(path)
+                    .and_then(|mut file| file.read_exact(&mut start))
+                    .is_ok()
+                    && is_header_of(&start, key)
+            };
+            patch_level(key).is_some()
+                && (begins_well(self.area_path(key)) || begins_well(self.dir.join(key)))
         }
 
         fn discard(&self, key: &str) {
+            if patch_level(key).is_none() {
+                return;
+            }
+            let _ = std::fs::remove_file(self.area_path(key));
             let _ = std::fs::remove_file(self.dir.join(key));
             self.protected.lck().stored(key, 0);
         }
 
         fn release(&self, area: &str) {
-            let free = self.protected.lck().remove(area);
-            for key in free {
-                let _ = std::fs::remove_file(self.dir.join(key));
+            if is_hash(area) {
+                let _ = std::fs::remove_file(self.record_path(area));
             }
-            let _ = std::fs::remove_file(self.record_path(area));
+            let recorded = self.recorded();
+            let mut protected = self.protected.lck();
+            for key in protected.remove(area) {
+                if recorded.as_ref().is_some_and(|all| !all.contains(&key)) {
+                    let _ = std::fs::remove_file(self.area_path(&key));
+                }
+            }
         }
 
         fn held(&self, area: &str) -> u64 {
@@ -552,22 +732,19 @@ mod dir {
             true
         }
 
-        fn write_record(&self, area: &str, json: &[u8]) {
-            self.write(&self.record_path(area), json);
+        fn write_record(&self, area: &str, json: &[u8]) -> bool {
+            is_hash(area) && self.write(&self.record_path(area), json, true)
         }
 
         fn records(&self) -> Vec<(String, Vec<u8>)> {
             self.record_paths()
                 .into_iter()
-                .filter_map(|path| {
-                    let name = path.file_stem()?.to_str()?.to_string();
-                    Some((name, std::fs::read(&path).ok()?))
-                })
+                .filter_map(|(name, path)| Some((name, std::fs::read(path).ok()?)))
                 .collect()
         }
 
         fn write_note(&self, name: &str, json: &[u8]) {
-            self.write(&self.dir.join(name).with_extension(JSON), json);
+            self.write(&self.dir.join(name).with_extension(JSON), json, false);
         }
 
         fn read_note(&self, name: &str) -> Option<Vec<u8>> {
@@ -575,15 +752,19 @@ mod dir {
         }
     }
 
-    impl DirStore {
-        fn record_path(&self, area: &str) -> PathBuf {
-            self.dir.join(RECORDS).join(area).with_extension(JSON)
-        }
+    fn files_with(dir: &Path, extension: &str) -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|path| path.extension().is_some_and(|x| x == extension))
+            .collect()
     }
 
     /// Free bytes on the disk holding `dir` (or its closest existing parent); all there can be
     /// where the system does not say, as a failed write pauses an area too.
-    fn free_bytes(dir: &std::path::Path) -> u64 {
+    fn free_bytes(dir: &Path) -> u64 {
         dir.ancestors()
             .find(|path| path.exists())
             .and_then(|path| fs4::available_space(path).ok())

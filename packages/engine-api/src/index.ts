@@ -579,6 +579,10 @@ export interface DetailRegion {
   done: number;
   /** Why solving failed or paused. */
   error?: string;
+  /** What an unfinished region waits for, in the user's words. */
+  waiting?: string;
+  /** What the world of a stored region is recognized by (its seed and time). */
+  worldLabel?: string;
   /** Ground size (km) on the region's own world: width along its widest parallel, and height. */
   widthKm: number;
   heightKm: number;

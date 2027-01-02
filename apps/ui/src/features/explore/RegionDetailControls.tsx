@@ -145,7 +145,7 @@ export function RegionDetailControls() {
                   </button>
                 ) : (
                   <span className="muted small region-label">
-                    Another world: {regionLabel(r)} · {size}
+                    Another world{r.worldLabel ? ` (${r.worldLabel})` : ""}: {regionLabel(r)} · {size}
                   </span>
                 )}
                 <div className="region-actions">
@@ -179,6 +179,7 @@ export function RegionDetailControls() {
                     <ProgressBar fraction={r.total ? r.done / r.total : 0} label="High-detail progress" />
                   </div>
                 )}
+                {busy && r.waiting && <p className="hint">{r.waiting}</p>}
                 {mine && r.state === "ready" && r.benefit < LOW_BENEFIT && <p className="hint">{benefitText(r.benefit, "this area")}</p>}
               </li>
             );

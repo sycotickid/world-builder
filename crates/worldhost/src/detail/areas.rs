@@ -6,10 +6,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use worldcore::config::WorldConfig;
 use worldcore::detail::cover::{DetailCover, plan_levels, plan_parents};
 use worldcore::detail::{CubeGrid, GeoBox, Patch, PatchId, patches_at};
@@ -22,12 +23,10 @@ use super::{
     DetailService, Job, MAX_REGIONS, PATCH_SECONDS, REGION_LEVEL, REGION_MAX_KM, Region,
     RegionPlan, RegionState, RegionStatus, WASM_SLOWDOWN, WorldDetail, patch_bytes,
 };
-use crate::areafiles::AreaStore;
+use crate::areafiles::{AreaStore, FILE_BYTES};
 use crate::patchcache::{self, PatchStore};
 use crate::sync::MutexExt;
 
-/// Typical size (bytes) of a stored patch per level, over a few hundred solved patches.
-const FILE_BYTES: [u64; 4] = [840_000, 1_520_000, 1_450_000, 1_400_000];
 /// The finest resolution within both of these is suggested.
 const SUGGESTED_SECONDS: f64 = 30.0 * 60.0;
 const SUGGESTED_BYTES: u64 = 4 << 30;
@@ -84,14 +83,43 @@ pub(super) struct StoredArea {
 }
 
 impl StoredArea {
+    pub fn world_label(&self) -> String {
+        format!(
+            "seed {}, {:.0} million years",
+            self.config.seed, self.time_myr
+        )
+    }
+
     /// The engine version inside the settings does not count: an update changes it.
     fn is_of(&self, config: &WorldConfig, time_myr: f64) -> bool {
-        self.time_myr == time_myr
-            && *self.config
-                == WorldConfig {
-                    engine_version: self.config.engine_version.clone(),
-                    ..config.clone()
-                }
+        let json = |config: &WorldConfig, time: f64| {
+            let config = WorldConfig {
+                engine_version: self.config.engine_version.clone(),
+                ..config.clone()
+            };
+            serde_json::to_value((config, time)).unwrap_or_default()
+        };
+        same_values(&json(&self.config, self.time_myr), &json(config, time_myr))
+    }
+}
+
+/// Whether two JSON values are equal but for the last digits of fractions, which change when a
+/// number is saved and read again.
+fn same_values(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(a), Value::Number(b)) if a.is_f64() || b.is_f64() => {
+            let (a, b) = (a.as_f64().unwrap_or(0.0), b.as_f64().unwrap_or(0.0));
+            (a - b).abs() <= 1e-12 * a.abs().max(b.abs())
+        }
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_values(a, b))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(name, a)| b.get(name).is_some_and(|b| same_values(a, b)))
+        }
+        _ => a == b,
     }
 }
 
@@ -111,6 +139,16 @@ struct AreaRecord {
     /// `(face, column, row)` of the patches per level, coarsest first.
     patches: Vec<Vec<(u8, u32, u32)>>,
     files: Vec<String>,
+}
+
+impl AreaRecord {
+    /// Whether its numbers can be those of an area: a damaged file may hold anything.
+    fn is_sound(&self) -> bool {
+        self.bounds.iter().all(|b| b.is_finite())
+            && self.level <= REGION_LEVEL
+            && self.patches.len() <= REGION_LEVEL + 1
+            && self.patches.iter().flatten().all(|&(face, _, _)| face < 6)
+    }
 }
 
 /// Core-seconds one patch takes per level, measured on this machine.
@@ -150,17 +188,27 @@ struct StoreLoader {
     store: Arc<dyn PatchStore>,
     world_key: u64,
     levels: Vec<worldcore::detail::DetailParams>,
+    gaps: AtomicUsize,
 }
 
 impl PatchLoader for StoreLoader {
     fn load(&self, level: usize, id: PatchId) -> Option<Patch> {
-        DetailService::load_patch(
-            self.store.as_ref(),
-            self.world_key,
-            level,
-            &self.levels[level],
-            id,
-        )
+        let prm = &self.levels[level];
+        let patch = DetailService::load_patch(self.store.as_ref(), self.world_key, level, prm, id);
+        if patch.is_none()
+            && let Some(areas) = self.store.areas()
+        {
+            areas.discard(&patchcache::patch_key(self.world_key, level, prm, id));
+        }
+        patch
+    }
+
+    fn left_out(&self) {
+        self.gaps.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn gaps(&self) -> usize {
+        self.gaps.load(Ordering::Relaxed)
     }
 }
 
@@ -357,16 +405,20 @@ impl DetailService {
             refused: None,
         };
         if let Some(r) = covered {
-            option.refused = Some(if r.state == RegionState::Ready {
-                "This area already has high detail.".into()
-            } else {
-                "High detail for this area is already being solved.".into()
-            });
+            let why = match r.state {
+                RegionState::Ready => "This area already has high detail.",
+                RegionState::Paused => {
+                    "High detail for this area is paused. Resume it in the list of areas."
+                }
+                _ => "High detail for this area is already being solved.",
+            };
+            option.refused = Some(why.into());
             return (option, None);
         }
         let store = self.store();
         let areas = store.as_ref().and_then(|s| s.areas());
-        let room = areas.map_or(0, AreaStore::room);
+        // Areas that are not finished will still take what they were promised.
+        let room = areas.map_or(0, |a| a.room().saturating_sub(a.promised()));
         let persists = areas.is_some_and(AreaStore::persists);
         let large = self.longest_side(world, bbox) > REGION_MAX_KM;
         let finest = if large {
@@ -390,7 +442,11 @@ impl DetailService {
             }
         };
         let file_bytes = |l: usize, patches: usize| FILE_BYTES[l] * patches as u64;
-        if large && areas.is_some() && file_bytes(level, finest.len()) > room {
+        let shared = || self.stored_patch_count(Self::world_key(wd, world, cascade), level);
+        if large
+            && areas.is_some()
+            && file_bytes(level, finest.len().saturating_sub(shared())) > room
+        {
             option.patches[level] = finest.len();
             option.stored = true;
             option.bytes = file_bytes(level, finest.len());
@@ -403,7 +459,7 @@ impl DetailService {
         let held = self.region_bytes(world_id, None);
         let with = self.region_bytes(world_id, Some(&needs));
         let cap = self.shared.region_cap.load(Ordering::Relaxed);
-        option.stored = areas.is_some() && (large || with > cap);
+        option.stored = areas.is_some() && (persists || large || with > cap);
         option.bytes = if option.stored {
             needs
                 .iter()
@@ -427,8 +483,12 @@ impl DetailService {
         // Levels run one after another, so a level with fewer patches than threads idles some.
         let widest = needs.iter().map(Vec::len).max().unwrap_or(1).max(1) as f64;
         option.estimate_seconds = seconds / Self::solver_threads().min(widest);
-        if option.stored && option.bytes > room {
-            option.refused = Some(too_big(option.bytes));
+        let added = areas.filter(|_| option.stored).map_or(0, |areas| {
+            let world_key = Self::world_key(wd, world, cascade);
+            areas.added(&self.area_files(world_key, &needs))
+        });
+        if added > room {
+            option.refused = Some(too_big(added));
         } else if !option.stored && with > cap {
             option.refused = Some(format!(
                 "High-detail areas would hold {} MB (at most {} MB). Remove an area first.",
@@ -444,8 +504,19 @@ impl DetailService {
         (option, accepted)
     }
 
+    /// How many patches of a level the stored areas of a world have or will have.
+    fn stored_patch_count(&self, world_key: u64, level: usize) -> usize {
+        let regions = self.shared.regions.lck();
+        regions
+            .iter()
+            .filter(|r| r.stored.as_ref().is_some_and(|s| s.world_key == world_key))
+            .filter_map(|r| r.needs.get(level))
+            .map(BTreeSet::len)
+            .sum()
+    }
+
     /// The patches of `needs` that have to be solved: neither stored nor, for areas held in
-    /// memory, in the patch cache.
+    /// memory, in the patch cache. An area's damaged files count as missing.
     fn missing_patches(
         &self,
         world: &World,
@@ -475,7 +546,13 @@ impl DetailService {
                     .copied()
                     .filter(|&id| {
                         let stored = || match (&store, world_key) {
-                            (Some(s), Some(k)) => s.contains(&patchcache::patch_key(k, l, prm, id)),
+                            (Some(s), Some(k)) => {
+                                let key = patchcache::patch_key(k, l, prm, id);
+                                match s.areas().filter(|_| in_store) {
+                                    Some(areas) => areas.whole(&key),
+                                    None => s.contains(&key),
+                                }
+                            }
                             _ => false,
                         };
                         !cached.contains(&id) && !stored()
@@ -529,53 +606,87 @@ impl DetailService {
             .collect()
     }
 
-    /// Protects a stored area's patches and records it, before anything is solved.
-    pub(super) fn store_area(
-        &self,
-        world_id: &str,
-        world: &Arc<World>,
-        status: &RegionStatus,
-        needs: &Needs,
-    ) -> Option<StoredArea> {
+    /// Where a new area of a world will keep its patches.
+    pub(super) fn new_stored_area(&self, world_id: &str, world: &Arc<World>) -> Option<StoredArea> {
         let store = self.store()?;
-        let areas = store.areas()?;
         let wd = self.world_detail(world_id, world);
-        let world_key = Self::world_key(&wd, world, &self.shared.cascade);
-        let mut hash = worldcore::hashing::Fingerprint::default();
-        hash.bytes(&world_key.to_le_bytes());
-        for b in status.bounds {
-            hash.bytes(&b.to_le_bytes());
-        }
-        hash.bytes(&(needs.level as u64).to_le_bytes());
-        let name = hash.hex();
-        let files = self.area_files(world_key, &needs.patches);
-        areas.protect(&name, files.clone());
-        let record = AreaRecord {
-            engine_version: worldcore::ENGINE_VERSION.into(),
-            world_key,
-            config: world.config.clone(),
-            time_myr: world.time_myr,
-            bounds: status.bounds,
-            level: needs.level,
-            benefit: status.benefit,
-            width_km: status.width_km,
-            height_km: status.height_km,
-            patches: needs
-                .patches
-                .iter()
-                .map(|ids| ids.iter().map(|id| (id.face, id.pi, id.pj)).collect())
-                .collect(),
-            files,
-        };
-        if let Ok(json) = serde_json::to_vec(&record) {
-            areas.write_record(&name, &json);
-        }
         Some(StoredArea {
-            name,
-            world_key,
+            name: store.areas()?.new_area(),
+            world_key: Self::world_key(&wd, world, &self.shared.cascade),
             config: Arc::new(world.config.clone()),
             time_myr: world.time_myr,
         })
+    }
+
+    /// Records a stored area and protects its patches, before anything is solved.
+    pub(super) fn store_area(&self, region: &Region) -> Result<(), String> {
+        let store = self.store();
+        let (Some(stored), Some(areas)) = (&region.stored, store.as_ref().and_then(|s| s.areas()))
+        else {
+            return Ok(());
+        };
+        if !self.write_record(areas, region) {
+            areas.release(&stored.name);
+            eprintln!("The record of a high-detail area could not be saved.");
+            return Err(
+                "The area could not be saved. Check that the disk is not full and that the \
+                 app's cache folder can be written, then try again."
+                    .into(),
+            );
+        }
+        let files = self.area_files(stored.world_key, &region.need_lists());
+        areas.protect(&stored.name, files);
+        Ok(())
+    }
+
+    fn write_record(&self, areas: &dyn AreaStore, region: &Region) -> bool {
+        let Some(stored) = &region.stored else {
+            return false;
+        };
+        let (status, needs) = (&region.status, region.need_lists());
+        let record = AreaRecord {
+            engine_version: worldcore::ENGINE_VERSION.into(),
+            world_key: stored.world_key,
+            config: WorldConfig::clone(&stored.config),
+            time_myr: stored.time_myr,
+            bounds: status.bounds,
+            level: status.level,
+            benefit: status.benefit,
+            width_km: status.width_km,
+            height_km: status.height_km,
+            files: self.area_files(stored.world_key, &needs),
+            patches: needs
+                .iter()
+                .map(|ids| ids.iter().map(|id| (id.face, id.pi, id.pj)).collect())
+                .collect(),
+        };
+        serde_json::to_vec(&record).is_ok_and(|json| areas.write_record(&stored.name, &json))
+    }
+
+    /// Solves an area's missing patches again. Its record is written again too, as another
+    /// running app may have removed both.
+    fn solve_again(&self, id: u64) {
+        let store = self.store();
+        let Some(areas) = store.as_ref().and_then(|s| s.areas()) else {
+            return;
+        };
+        let job = {
+            let regions = self.shared.regions.lck();
+            let region = regions.iter().find(|r| r.status.id == id);
+            region.and_then(|r| {
+                if !self.write_record(areas, r) {
+                    eprintln!("The record of high-detail region {id} could not be saved.");
+                }
+                Some((
+                    r.world.upgrade()?,
+                    r.status.world_id.clone(),
+                    r.status.level,
+                ))
+            })
+        };
+        if let Some((world, world_id, level)) = job {
+            self.queue_region(id, &world_id, &world, level);
+        }
     }
 
     /// The store for solving and reading patches of a world: none on hosts that only store
@@ -616,7 +727,8 @@ impl DetailService {
         let mut records = areas.records();
         records.sort_by(|a, b| a.0.cmp(&b.0));
         for (name, json) in records {
-            let Ok(mut record) = serde_json::from_slice::<AreaRecord>(&json) else {
+            let record = serde_json::from_slice::<AreaRecord>(&json).ok();
+            let Some(mut record) = record.filter(AreaRecord::is_sound) else {
                 eprintln!("The saved high-detail area {name} is unreadable; removing its record.");
                 areas.release(&name);
                 continue;
@@ -659,6 +771,8 @@ impl DetailService {
                 total: 0,
                 done: 0,
                 error: None,
+                waiting: None,
+                world_label: None,
                 benefit: record.benefit,
                 width_km: record.width_km,
                 height_km: record.height_km,
@@ -708,6 +822,9 @@ impl DetailService {
             r.status.world_id = world_id.to_string();
             r.world = Arc::downgrade(world);
             if !outdated {
+                r.status.state = RegionState::Queued;
+                r.status.total = r.needs.iter().map(BTreeSet::len).sum();
+                r.status.done = 0;
                 found.push((r.status.id, r.need_lists()));
             }
         }
@@ -717,26 +834,25 @@ impl DetailService {
                 .iter()
                 .map(Vec::len)
                 .sum();
-            let total: usize = needs.iter().map(Vec::len).sum();
-            let mut level = REGION_LEVEL;
-            if let Some(r) = self
-                .shared
-                .regions
-                .lck()
-                .iter_mut()
-                .find(|r| r.status.id == id)
-            {
-                level = r.status.level;
-                r.status.total = total;
-                r.status.done = total - missing;
-                r.status.state = if missing == 0 {
-                    RegionState::Ready
-                } else {
-                    RegionState::Queued
-                };
-            }
-            if missing > 0 {
-                self.queue_region(id, world_id, world, level);
+            // The user may have paused or removed it, or closed the world, meanwhile.
+            let goes_on = {
+                let mut regions = self.shared.regions.lck();
+                let region = regions.iter_mut().find(|r| {
+                    r.status.id == id
+                        && r.status.world_id == world_id
+                        && matches!(r.status.state, RegionState::Queued | RegionState::Paused)
+                });
+                region.is_some_and(|r| {
+                    r.status.done = r.status.total - missing;
+                    if missing == 0 {
+                        r.status.state = RegionState::Ready;
+                        r.status.error = None;
+                    }
+                    r.status.state == RegionState::Queued
+                })
+            };
+            if goes_on {
+                self.solve_again(id);
             }
         }
         self.shared.version.fetch_add(1, Ordering::Relaxed);
@@ -833,7 +949,8 @@ impl DetailService {
 
     pub(super) fn queue_region(&self, id: u64, world_id: &str, world: &Arc<World>, level: usize) {
         let mut q = self.shared.queue.lck();
-        if !q.regions.iter().any(|j| j.region == Some(id)) {
+        let started = q.slots().any(|a| a.job.region == Some(id));
+        if !started && !q.regions.iter().any(|j| j.region == Some(id)) {
             q.regions.push(Job {
                 world_id: world_id.to_string(),
                 world: Arc::downgrade(world),
@@ -851,11 +968,7 @@ impl DetailService {
     pub(super) fn unqueue_region(&self, id: u64) {
         let mut q = self.shared.queue.lck();
         q.regions.retain(|j| j.region != Some(id));
-        if q.parked.as_ref().is_some_and(|a| a.job.region == Some(id)) {
-            q.parked = None;
-        }
-        if q.active.as_ref().is_some_and(|a| a.job.region == Some(id)) {
-            q.active = None;
+        if q.drop_started(|job| job.region == Some(id)) {
             self.shared.interrupts.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -993,53 +1106,63 @@ impl DetailService {
         wanted
     }
 
-    /// Patches of ready stored areas, for exports to load as they go: ids per level and the
-    /// loader. An area that lost files is queued again and left out.
-    pub(super) fn stored_for_exports(&self, world_id: &str) -> Option<StoredPatches> {
-        let store = self.store()?;
+    /// Queues the ready stored areas of a world that lost files, or have damaged ones, again.
+    /// Returns how many there were.
+    pub fn solve_lost_files(&self, world_id: &str) -> usize {
         let ready: Vec<_> = self
             .shared
             .regions
             .lck()
             .iter()
-            .filter(|r| r.status.world_id == world_id && r.status.state == RegionState::Ready)
-            .filter_map(|r| {
-                Some((
-                    r.status.id,
-                    r.stored.as_ref()?.world_key,
-                    r.status.level,
-                    r.need_lists(),
-                    r.world.upgrade()?,
-                ))
-            })
+            .filter(|r| r.stored.is_some() && r.status.world_id == world_id)
+            .filter(|r| r.status.state == RegionState::Ready)
+            .filter_map(|r| Some((r.status.id, r.need_lists(), r.world.upgrade()?)))
             .collect();
-        let mut ids: Vec<BTreeSet<PatchId>> = vec![BTreeSet::new(); REGION_LEVEL + 1];
-        let mut key = None;
-        for (id, world_key, level, needs, world) in ready {
+        let mut lost = 0;
+        for (id, needs, world) in ready {
             let wd = self.world_detail(world_id, &world);
             let missing: usize = self
                 .missing_patches(&world, &wd, &needs, true)
                 .iter()
                 .map(Vec::len)
                 .sum();
-            if missing > 0 {
-                eprintln!("High-detail region {id} lost {missing} files; solving them again.");
-                self.with_region(id, |r| {
-                    r.state = RegionState::Queued;
-                    r.done = r.total.saturating_sub(missing);
-                });
-                self.queue_region(id, world_id, &world, level);
+            if missing == 0 {
                 continue;
             }
-            key = Some(world_key);
-            for (all, set) in ids.iter_mut().zip(needs) {
-                all.extend(set);
+            eprintln!("High-detail region {id} lost {missing} files; solving them again.");
+            self.with_region(id, |r| {
+                r.state = RegionState::Queued;
+                r.done = r.total.saturating_sub(missing);
+            });
+            self.solve_again(id);
+            lost += 1;
+        }
+        lost
+    }
+
+    /// Patches of ready stored areas, for exports to load as they go: ids per level and the
+    /// loader. An area that lost files is queued again and left out.
+    pub(super) fn stored_for_exports(&self, world_id: &str) -> Option<StoredPatches> {
+        let store = self.store()?;
+        self.solve_lost_files(world_id);
+        let mut ids: Vec<BTreeSet<PatchId>> = vec![BTreeSet::new(); REGION_LEVEL + 1];
+        let mut key = None;
+        for r in self.shared.regions.lck().iter() {
+            if let Some(stored) = &r.stored
+                && r.status.world_id == world_id
+                && r.status.state == RegionState::Ready
+            {
+                key = Some(stored.world_key);
+                for (all, set) in ids.iter_mut().zip(&r.needs) {
+                    all.extend(set);
+                }
             }
         }
         let loader: Arc<dyn PatchLoader> = Arc::new(StoreLoader {
             store,
             world_key: key?,
             levels: self.shared.cascade.levels.clone(),
+            gaps: AtomicUsize::new(0),
         });
         Some((ids, loader))
     }
@@ -1095,6 +1218,9 @@ impl DetailService {
 }
 
 #[cfg(test)]
+mod stored_tests;
+
+#[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::AtomicU64;
@@ -1109,17 +1235,17 @@ mod tests {
     use crate::patchcache::DirStore;
     use crate::sync::RwLockExt;
 
-    struct TempDir(PathBuf);
+    pub(super) struct TempDir(pub PathBuf);
 
     impl TempDir {
-        fn new(name: &str) -> Self {
+        pub fn new(name: &str) -> Self {
             let dir = std::env::temp_dir().join(format!("terracana-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             Self(dir)
         }
 
-        fn patches(&self) -> usize {
-            files(&self.0, "tcdp").len()
+        pub fn patches(&self) -> usize {
+            files(&self.0, "tcdp").len() + files(&self.0.join("areas"), "tcdp").len()
         }
     }
 
@@ -1129,7 +1255,7 @@ mod tests {
         }
     }
 
-    fn files(dir: &Path, extension: &str) -> Vec<PathBuf> {
+    pub(super) fn files(dir: &Path, extension: &str) -> Vec<PathBuf> {
         std::fs::read_dir(dir)
             .into_iter()
             .flatten()
@@ -1138,7 +1264,7 @@ mod tests {
             .collect()
     }
 
-    fn with_dir(dir: &TempDir, free: &Arc<AtomicU64>) -> DetailService {
+    pub(super) fn with_dir(dir: &TempDir, free: &Arc<AtomicU64>) -> DetailService {
         let svc = small_service();
         let free = free.clone();
         svc.set_store(Some(Arc::new(DirStore::with_free_space(
@@ -1149,17 +1275,21 @@ mod tests {
         svc
     }
 
-    fn plenty() -> Arc<AtomicU64> {
+    pub(super) fn plenty() -> Arc<AtomicU64> {
         Arc::new(AtomicU64::new(u64::MAX))
     }
 
-    fn only(svc: &DetailService) -> RegionStatus {
+    pub(super) fn only(svc: &DetailService) -> RegionStatus {
         let regions = svc.status().regions;
         assert_eq!(regions.len(), 1, "{regions:?}");
         regions[0].clone()
     }
 
-    fn heights(svc: &DetailService, w: &World, bounds: [f64; 4]) -> (Vec<f32>, DetailReport) {
+    pub(super) fn heights(
+        svc: &DetailService,
+        w: &World,
+        bounds: [f64; 4],
+    ) -> (Vec<f32>, DetailReport) {
         let [west, south, east, north] = bounds;
         let (width, height) = (300, 200);
         let (rows, _) = with_known_patches(svc.known_patches("w1"), || {
@@ -1177,7 +1307,7 @@ mod tests {
         rows
     }
 
-    const KM_1: usize = 1;
+    pub(super) const KM_1: usize = 1;
 
     /// An area far larger than the patch cache solves, exports exactly like one held in
     /// memory, comes back after a restart, and takes its files along when it is removed.
