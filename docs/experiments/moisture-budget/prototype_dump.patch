@@ -1,0 +1,40 @@
+diff --git a/crates/worldcore/src/climate/mod.rs b/crates/worldcore/src/climate/mod.rs
+index 7487f58..e49db9b 100644
+--- a/crates/worldcore/src/climate/mod.rs
++++ b/crates/worldcore/src/climate/mod.rs
+@@ -838,9 +838,26 @@ pub fn simulate_with(world: &World, ctx: &Ctx, opts: &Options) -> StageResult<Cl
+     let mut zsmooth = zsurf_f.clone();
+     fgeo.smooth(&mut zsmooth, 3, None);
+     // The fine moisture model takes `div_f`, so it needs no diffusion stencils.
+-    fgeo.release_stencils();
++    // scratch: stencils kept
+     ctx.report(stage, 0.7);
+     ctx.check()?;
++    if let Ok(dir) = std::env::var("DUMPIN") {
++        let w = |n: &str, v: Vec<f32>| std::fs::write(format!("{dir}/{n}.f32"), v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
++        w("cpoints", cgeo.mesh.points.iter().flatten().map(|&x| x as f32).collect());
++        w("cpgrad", circ2.pgrad.iter().flatten().flatten().map(|&x| x as f32).collect());
++        w("cpres", circ2.pressure.iter().flatten().map(|&x| x as f32).collect());
++        w("csstanom", oc2.sst_anomaly.iter().map(|&x| x as f32).collect());
++        w("citcz", (0..nc).flat_map(|c| (0..12).map(|m| circ2.itcz.at(m, cgeo.lon_deg[c]) as f32).collect::<Vec<_>>()).collect());
++        w("tsurf", t_surf.iter().flatten().map(|&x| x as f32).collect());
++        w("tsl", t_sl.iter().flatten().map(|&x| x as f32).collect());
++        w("storm", storm_f.iter().flatten().map(|&x| x as f32).collect());
++        w("wind", wind_f.iter().flatten().flatten().copied().collect());
++        w("land", land_f.iter().map(|&x| x as f32).collect());
++        w("zsmooth", zsmooth.iter().map(|&x| x as f32).collect());
++        w("insol", insolation.iter().flatten().copied().collect());
++        w("meta", vec![s.radius_m as f32, s.omega as f32, s.rad.air_density as f32, lapse as f32]);
++    }
++    let moisture_start = std::time::Instant::now();
+     let mo = moisture::simulate(&moisture::MoistureInput {
+         geo: &fgeo,
+         radius_m: s.radius_m,
+@@ -855,6 +872,7 @@ pub fn simulate_with(world: &World, ctx: &Ctx, opts: &Options) -> StageResult<Cl
+         steps: 36,
+         div: Some(&div_f),
+     });
++    eprintln!("moisture {:.2?}", moisture_start.elapsed());
+     drop((t_sl, twind_f, storm_f, div_f, zsmooth));
+     ctx.report(stage, 0.95);
+     ctx.check()?;

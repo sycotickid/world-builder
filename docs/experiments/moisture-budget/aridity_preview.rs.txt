@@ -1,0 +1,363 @@
+//! Aridity and ecotone diagnostics: runs the real pipeline and dumps per-cell fields and
+//! maps for comparison with Earth. Scratch tool.
+use rayon::prelude::*;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
+use worldcore::config::{Quality, WorldConfig};
+use worldcore::history::History;
+use worldcore::math;
+use worldcore::progress::Ctx;
+use worldcore::render::{Layer, Sampler};
+use worldcore::tectonics::Geology;
+use worldcore::world::World;
+
+trait Raw: Copy {
+    const S: usize;
+    fn put(self, o: &mut Vec<u8>);
+    fn get(b: &[u8]) -> Self;
+}
+macro_rules! raw { ($($t:ty),*) => {$(impl Raw for $t { const S: usize = size_of::<$t>();
+ fn put(self, o: &mut Vec<u8>) { o.extend_from_slice(&self.to_le_bytes()); }
+ fn get(b: &[u8]) -> Self { <$t>::from_le_bytes(b.try_into().unwrap()) } })*} }
+raw!(u8, u16, u32, f32, f64);
+impl<T: Raw> Raw for [T; 3] {
+    const S: usize = 3 * T::S;
+    fn put(self, o: &mut Vec<u8>) {
+        for v in self {
+            v.put(o);
+        }
+    }
+    fn get(b: &[u8]) -> Self {
+        std::array::from_fn(|i| T::get(&b[i * T::S..(i + 1) * T::S]))
+    }
+}
+fn save<T: Raw>(p: PathBuf, v: &[T]) {
+    let mut o = Vec::new();
+    for x in v {
+        x.put(&mut o);
+    }
+    std::fs::write(p, o).unwrap();
+}
+fn load<T: Raw>(p: PathBuf) -> Vec<T> {
+    std::fs::read(p)
+        .unwrap()
+        .chunks_exact(T::S)
+        .map(T::get)
+        .collect()
+}
+macro_rules! geo_fields { ($g:expr, $f:ident, $($n:ident),*) => {$( $f!($g, $n); )*} }
+macro_rules! all_fields {
+    ($g:expr, $f:ident) => {
+        geo_fields!(
+            $g,
+            $f,
+            plate,
+            crust,
+            crust_age,
+            thickness,
+            boundary,
+            uplift,
+            stress_dir,
+            hotspots,
+            relief_m,
+            sediment_m,
+            erodibility,
+            uplift_recent_m,
+            exhumation_m,
+            lith_top,
+            lith_top_m,
+            weak_below_m,
+            karst_myr,
+            volcanic_m,
+            volcanic_silicic,
+            magma_flux,
+            magma_silicic,
+            eruption_age_myr,
+            volcanic_source
+        )
+    };
+}
+
+fn terrain(dir: &Path, cfg: &WorldConfig) -> World {
+    let d = dir.join(format!("terrain-{}", cfg.seed));
+    if !d.join("elevation").exists() {
+        std::fs::create_dir_all(&d).unwrap();
+        let t = Instant::now();
+        let mut h = History::new(cfg);
+        h.run(0, cfg.timeline.duration_myr, &Ctx::silent()).unwrap();
+        let w = h.finish_terrain(0, cfg.timeline.duration_myr, cfg);
+        eprintln!("{} history {:.1?}", cfg.seed, t.elapsed());
+        let g = w.geology.as_ref().unwrap();
+        macro_rules! s {
+            ($g:expr, $n:ident) => {
+                save(d.join(stringify!($n)), &$g.$n)
+            };
+        }
+        all_fields!(g, s);
+        save(d.join("co2"), &[g.co2_ppm.unwrap_or(-1.0)]);
+        save(d.join("elevation"), &w.elevation);
+    }
+    let mesh = Arc::new(worldcore::terrain::build_mesh(cfg));
+    let mut w = World::new(cfg.clone(), mesh, load(d.join("elevation")));
+    let mut g = Geology::default();
+    macro_rules! l {
+        ($g:expr, $n:ident) => {
+            $g.$n = load(d.join(stringify!($n)))
+        };
+    }
+    all_fields!(g, l);
+    let co2 = load::<f64>(d.join("co2"))[0];
+    g.co2_ppm = (co2 > 0.0).then_some(co2);
+    w.geology = Some(g);
+    w
+}
+
+fn grid(p: &str, rows: usize, cols: usize) -> Vec<f32> {
+    let v = load::<f32>(p.into());
+    assert_eq!(v.len(), rows * cols);
+    v
+}
+
+fn earth(observed: Option<&str>) -> World {
+    let mut cfg = WorldConfig {
+        seed: "earth-validation".into(),
+        quality: if std::env::var_os("DRAFT").is_some() { Quality::Draft } else { Quality::Standard },
+        ..Default::default()
+    };
+    cfg.planet.radius_earths = 1.0;
+    cfg.planet.axial_tilt_deg = 23.44;
+    cfg.planet.rotation_period_hours = 24.0;
+    cfg.planet.orbital_eccentricity = 0.0167;
+    cfg.planet.perihelion_longitude_deg = 283.0;
+    cfg.planet.solar_constant = 1361.0;
+    cfg.atmosphere.co2_ppm = 280.0;
+    cfg.atmosphere.ch4_ppb = 700.0;
+    let b = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/earth_etopo1_0p5deg.i16"),
+    )
+    .unwrap();
+    let dem: Vec<i16> = b
+        .chunks_exact(2)
+        .map(|b| i16::from_le_bytes([b[0], b[1]]))
+        .collect();
+    let mesh = Arc::new(worldcore::terrain::build_mesh(&cfg));
+    let at = |p: [f64; 3], h: usize, w: usize| {
+        let (la, lo) = math::to_lat_lon(p);
+        ((((90.0 - la) / 180.0 * h as f64) as usize).min(h - 1)) * w
+            + (((lo + 180.0) / 360.0 * w as f64) as usize).min(w - 1)
+    };
+    let elev: Vec<f32> = mesh
+        .points
+        .iter()
+        .map(|&p| f32::from(dem[at(p, 360, 720)]))
+        .collect();
+    let geology = worldcore::terrain::noise_geology(&elev);
+    let mut w = World::new(cfg, mesh, elev);
+    w.geology = Some(geology);
+    let o = worldcore::climate::Options {
+        surface_includes_ice: true,
+    };
+    let mut cl = worldcore::climate::simulate_with(&w, &Ctx::silent(), &o).unwrap();
+    if let Some(d) = observed {
+        for m in 0..12 {
+            let (t, p) = (
+                grid(&format!("{d}/obs_t{m}.f32"), 720, 1440),
+                grid(&format!("{d}/obs_p{m}.f32"), 720, 1440),
+            );
+            for c in 0..w.mesh.len() {
+                let k = at(w.mesh.points[c], 720, 1440);
+                cl.temp[c][m] = t[k];
+                cl.precip[c][m] = p[k];
+            }
+        }
+    }
+    replace_rain(&mut cl);
+    w.climate = Some(cl);
+    w
+}
+
+/// RAIN=file replaces the monthly rain of the climate stage.
+fn replace_rain(cl: &mut worldcore::climate::Climate) {
+    if let Ok(f) = std::env::var("RAIN") {
+        let p: Vec<f32> = load(f.into());
+        for (c, v) in cl.precip.iter_mut().enumerate() { for m in 0..12 { v[m] = p[12 * c + m]; } }
+    }
+}
+
+fn image(
+    path: &Path,
+    w: u32,
+    h: u32,
+    f: impl Fn(u32, u32) -> Option<[f64; 3]> + Sync,
+    world: &World,
+    layer: Layer,
+) {
+    let rows: Vec<Vec<u8>> = (0..h)
+        .into_par_iter()
+        .map(|y| {
+            let mut s = Sampler::new(world);
+            let mut r = Vec::new();
+            for x in 0..w {
+                let c = f(x, y).map_or([12, 12, 18, 255], |p| s.pixel(layer, p));
+                r.extend_from_slice(&c[..3]);
+            }
+            r
+        })
+        .collect();
+    let mut e = png::Encoder::new(
+        std::io::BufWriter::new(std::fs::File::create(path).unwrap()),
+        w,
+        h,
+    );
+    e.set_color(png::ColorType::Rgb);
+    e.set_depth(png::BitDepth::Eight);
+    e.write_header()
+        .unwrap()
+        .write_image_data(&rows.concat())
+        .unwrap();
+}
+
+fn main() {
+    let a: Vec<String> = std::env::args().collect();
+    let (cache, out, mode) = (PathBuf::from(&a[1]), PathBuf::from(&a[2]), a[3].as_str());
+    let quick = mode == "climate"; // climate only on the cached first terrain
+    for name in &a[4..] {
+        let t = Instant::now();
+        let d = out.join(name);
+        std::fs::create_dir_all(&d).unwrap();
+        let ctx = Ctx::silent();
+        let mut w = if name == "earth" {
+            earth(None)
+        } else if name == "observed" {
+            earth(Some(&std::env::var("OBS_DIR").unwrap()))
+        } else {
+            let mut p = name.split('@');
+            let seed = p.next().unwrap();
+            let mut cfg = WorldConfig {
+                seed: seed.into(),
+                quality: Quality::Standard,
+                ..Default::default()
+            };
+            let base = cfg.clone();
+            let mut w = terrain(&cache, &base);
+            for kv in p {
+                let (k, v) = kv.split_once('=').unwrap();
+                let v: f64 = v.parse().unwrap();
+                match k {
+                    "rot" => cfg.planet.rotation_period_hours = v,
+                    "tilt" => cfg.planet.axial_tilt_deg = v,
+                    "radius" => cfg.planet.radius_earths = v,
+                    "density" => cfg.planet.density_gcm3 = v,
+                    _ => panic!("{k}"),
+                }
+            }
+            w.config = cfg;
+            if quick {
+                let mut cl = worldcore::climate::simulate(&w, &ctx).unwrap(); replace_rain(&mut cl); w.climate = Some(cl);
+            } else {
+                worldcore::pipeline::finish(&mut w, &ctx).unwrap();
+            }
+            w
+        };
+        if w.epoch.is_none() {
+            if name == "earth" || name == "observed" {
+                worldcore::hydro::route(&mut w, &ctx).unwrap();
+            }
+            w.epoch = Some(worldcore::epoch::simulate(&w, &ctx).unwrap());
+            w.life = Some(worldcore::biome::classify(&w, &ctx).unwrap());
+        }
+        w.warm_caches();
+        eprintln!("{name} {:.1?}", t.elapsed());
+        let (cl, ep, li) = (
+            w.climate.as_ref().unwrap(),
+            w.epoch.as_ref().unwrap(),
+            w.life.as_ref().unwrap(),
+        );
+        save(d.join("points.f64"), &w.mesh.points);
+        save(d.join("area.f64"), &w.mesh.area);
+        save(d.join("elev.f32"), &w.elevation);
+        save(d.join("p12.f32"), &cl.precip.concat());
+        save(d.join("t12.f32"), &cl.temp.concat());
+        save(
+            d.join("wind.f32"),
+            &cl.wind
+                .iter()
+                .flat_map(|v| v.concat())
+                .collect::<Vec<f32>>(),
+        );
+        save(d.join("pres.f32"), &cl.pressure.concat());
+        save(d.join("ai.f32"), &ep.aridity);
+        save(d.join("biome.u8"), &li.biome);
+        save(d.join("koppen.u8"), &li.koppen);
+        save(d.join("npp.f32"), &li.npp);
+        save(d.join("ice.f32"), &ep.ice);
+        save(
+            d.join("meta.txt"),
+            format!(
+                "{} {} {}",
+                cl.hadley_edge_deg, cl.hadley_cells, cl.global_mean_c
+            )
+            .as_bytes(),
+        );
+        if std::env::var_os("NO_IMAGES").is_some() {
+            continue;
+        }
+        for l in ["biome", "satellite"] {
+            let layer = Layer::parse(l).unwrap();
+            image(
+                &d.join(format!("{l}.png")),
+                2048,
+                1024,
+                |x, y| {
+                    Some(math::from_lat_lon(
+                        90.0 - (f64::from(y) + 0.5) * 180.0 / 1024.0,
+                        -180.0 + (f64::from(x) + 0.5) * 360.0 / 2048.0,
+                    ))
+                },
+                &w,
+                layer,
+            );
+        }
+        // Views: "lat,lon,width_km[,tag]" separated by ';' in VIEWS or per-world file views.txt.
+        let views = std::fs::read_to_string(d.join("views.txt"))
+            .or(std::env::var("VIEWS"))
+            .unwrap_or_default();
+        for (k, v) in views
+            .trim()
+            .split(';')
+            .filter(|s| !s.is_empty())
+            .enumerate()
+        {
+            let q: Vec<f64> = v.split(',').map(|s| s.trim().parse().unwrap()).collect();
+            let c = math::from_lat_lon(q[0], q[1]);
+            let (e, n) = math::tangent_basis(c);
+            let r = w.radius_km();
+            let half = q[2] / 2.0 / r;
+            for l in ["biome", "satellite"] {
+                image(
+                    &d.join(format!("view{k}_{l}.png")),
+                    900,
+                    900,
+                    |x, y| {
+                        let (u, v) = (
+                            (f64::from(x) + 0.5) / 450.0 - 1.0,
+                            1.0 - (f64::from(y) + 0.5) / 450.0,
+                        );
+                        let (u, v) = (u * half, v * half);
+                        let s = u * u + v * v;
+                        if s >= 1.0 {
+                            return None;
+                        }
+                        Some(math::normalize(math::add(
+                            math::add(math::scale(e, u), math::scale(n, v)),
+                            math::scale(c, math::sqrt(1.0 - s)),
+                        )))
+                    },
+                    &w,
+                    Layer::parse(l).unwrap(),
+                );
+            }
+        }
+    }
+}
