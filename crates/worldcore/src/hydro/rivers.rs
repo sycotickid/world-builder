@@ -185,3 +185,42 @@ pub fn river_polylines(world: &World, min_discharge_m3s: f32) -> Vec<RiverLine> 
     }
     lines
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{Quality, WorldConfig};
+
+    /// A river to the sea ends at the coast that the maps show, not halfway to the next cell.
+    #[test]
+    fn rivers_end_at_the_coast() {
+        let mut world = crate::terrain::noise_world(&WorldConfig {
+            seed: "trunks".into(),
+            quality: Quality::Draft,
+            ..Default::default()
+        });
+        crate::hydro::simulate(&mut world, &crate::progress::Ctx::silent()).unwrap();
+        let lines = river_polylines(&world, 100.0);
+        let mut sampler = Sampler::new(&world);
+        let mut wet = |p: Vec3| sampler.elevation(p) < 0.0;
+        let (mut mouths, mut coasts) = (0, 0);
+        for line in &lines {
+            let at = |k: usize| math::from_lat_lon(line.points[k][0], line.points[k][1]);
+            let (before, end) = (at(line.points.len() - 2), at(line.points.len() - 1));
+            let cell = world.mesh.nearest(end, None) as usize;
+            let by_sea = world.mesh.neighbors(cell).iter().map(|&c| c as usize);
+            if !by_sea.chain([cell]).any(|c| world.elevation[c] < 0.0) {
+                continue;
+            }
+            mouths += 1;
+            let length = math::angle(before, end);
+            let back = (200.0 / (world.radius_km() * 1000.0) / length).min(1.0);
+            let inland = math::add(math::scale(end, 1.0 - back), math::scale(before, back));
+            coasts += usize::from(wet(end) && !wet(math::normalize(inland)));
+        }
+        assert!(
+            mouths > 50 && coasts * 10 > mouths * 7,
+            "{coasts} of {mouths}"
+        );
+    }
+}

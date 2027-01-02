@@ -1607,6 +1607,45 @@ mod tests {
         assert_eq!(full, packed);
     }
 
+    /// The zone of the detail's rivers ends at the shore that the detail gives a lake, halfway to
+    /// the next cells, and not at the edge of the lake's cells.
+    #[test]
+    fn rivers_end_at_the_shore_of_the_detail() {
+        use crate::config::{Quality, WorldConfig};
+        let mut world = crate::terrain::noise_world(&WorldConfig {
+            seed: "trunks".into(),
+            quality: Quality::Draft,
+            ..Default::default()
+        });
+        crate::hydro::simulate(&mut world, &crate::progress::Ctx::silent()).unwrap();
+        for (c, e) in world.elevation.iter_mut().enumerate() {
+            *e = 2000.0 + 3000.0 * crate::rng::to_unit(crate::rng::mix64(c as u64)) as f32;
+        }
+        world.elevation_changed();
+        let hydro = world.hydro.as_ref().unwrap();
+        let (mut wet, mut dry) = (0, 0);
+        for lake in (0..world.mesh.len()).filter(|&c| hydro.lake[c] != 0) {
+            for &beside in world.mesh.neighbors(lake) {
+                let (a, b) = (world.mesh.points[lake], world.mesh.points[beside as usize]);
+                for f in [0.1, 0.3, 0.4, 0.6, 0.7] {
+                    let p = math::add(math::scale(a, 1.0 - f), math::scale(b, f));
+                    let p = math::normalize(p);
+                    let (t, w, _) = world.mesh.locate(p, None);
+                    let shares = (0..3).filter(|&k| hydro.lake[t[k] as usize] != 0);
+                    let share: f64 = shares.map(|k| w[k]).sum();
+                    assert_eq!(in_lake(&world, p, None), share > 0.5);
+                    if share > 0.5 {
+                        wet += 1;
+                        assert!(!in_zone(&world, p, &mut None));
+                    } else {
+                        dry += usize::from(in_zone(&world, p, &mut None));
+                    }
+                }
+            }
+        }
+        assert!(wet > 100 && dry > 100, "{wet} in lakes, {dry} beside them");
+    }
+
     /// Channels stop where the ice begins and start again behind it.
     #[test]
     fn no_channel_is_drawn_on_ice() {

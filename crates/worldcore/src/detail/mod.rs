@@ -550,6 +550,8 @@ const SHORE_SLOPE: f64 = 0.1;
 const SHORE_CELLS: u32 = 16;
 /// Depth (m) below a lake shore of the channel its water leaves through.
 const OUTLET_DEPTH_M: f32 = 1.0;
+/// Least fall (m) per cell of that channel further down.
+const OUTLET_FALL_M: f64 = 1e-3;
 
 /// Least height (m) of each cell that keeps the water in the lakes: the shore reaches the water
 /// level, and the ground behind it falls no steeper than [`SHORE_SLOPE`]. Empty without lakes.
@@ -976,6 +978,7 @@ pub fn solve_patch_interruptible(
     // area injected where they enter; floodplains keep near-zero slopes.
     let mut chan_next = Vec::new();
     let mut chan_area = Vec::new();
+    let mut most = BTreeMap::new();
     let mut smax = s.smax;
     if !chans.cells.is_empty() {
         chan_next = vec![solver::NO_NEXT; n];
@@ -1029,14 +1032,11 @@ pub fn solve_patch_interruptible(
                 }
             }
         }
-        for &(c, a) in &chans.inflow {
-            if kind[c] != solver::BASE {
-                inflow[c] += a as f32;
-                water_inflow[c] += a as f32;
-            }
-        }
-        // A trunk cell whose upstream path cells all lie in lakes, which are sinks in the solver,
-        // carries the trunk's area again.
+        // Water enters with the trunks at the rim and at their sources. A trunk cell whose upstream
+        // path cells all lie in lakes, which are sinks in the solver, carries the trunk's water
+        // again.
+        let mut entering = chans.entries.clone();
+        entering.retain(|inflow| kind[inflow.cell] != solver::BASE);
         let mut upstream = vec![0u8; n];
         const FROM_CHAN: u8 = 1;
         const FROM_OTHER: u8 = 2;
@@ -1049,11 +1049,41 @@ pub fn solve_patch_interruptible(
                 };
             }
         }
-        for &(c, _, _, a) in &chans.cells {
-            if kind[c] == solver::CHAN && upstream[c] == FROM_OTHER {
-                inflow[c] += a as f32;
-                water_inflow[c] += a as f32;
+        let next = |c: usize| {
+            let next = chan_next[c];
+            (kind[c] == solver::CHAN && next != solver::NO_NEXT).then_some(next as usize)
+        };
+        // A river that leaves a lake stays below its level.
+        for &(head, ..) in &chans.cells {
+            if kind[head] != solver::CHAN || upstream[head] & FROM_CHAN != 0 {
+                continue;
             }
+            let beside = solver::neighbors(head, nx, n).map(|(_, beside)| beside);
+            let levels = beside.filter(|beside| s.lakes.binary_search(beside).is_ok());
+            let Some(level) = levels.map(|c| init[c]).min_by(f32::total_cmp) else {
+                continue;
+            };
+            let level = f64::from(level - 0.5 * OUTLET_DEPTH_M);
+            for (k, c) in std::iter::successors(Some(head), |&c| next(c)).enumerate() {
+                let height = level - OUTLET_FALL_M * k as f64;
+                let bound: &mut f64 = most.entry(c).or_insert(height);
+                *bound = bound.min(height);
+            }
+        }
+        for (&(c, ..), &place) in chans.cells.iter().zip(&chans.places) {
+            if kind[c] == solver::CHAN && upstream[c] == FROM_OTHER {
+                entering.push(trunks::Inflow {
+                    cell: c,
+                    area: coarse.trunks.carried(place),
+                    place,
+                    extra: false,
+                });
+            }
+        }
+        let added = coarse.trunks.added(&entering, next);
+        for (entry, a) in entering.iter().zip(added) {
+            inflow[entry.cell] += a as f32;
+            water_inflow[entry.cell] += a as f32;
         }
         for &(c, cap) in &chans.flood {
             if kind[c] == solver::FREE {
@@ -1089,6 +1119,7 @@ pub fn solve_patch_interruptible(
         chan_next,
         chan_area,
         least,
+        most,
         water,
     };
     let to_km2 = |area: &[f32]| area.iter().map(|&v| v * 1e-6).collect();
@@ -2237,6 +2268,218 @@ mod tests {
             }
         }
         assert!(starts > 5, "{starts}");
+    }
+
+    /// A river along the edge of a patch that leaves it and comes back brings only the water that
+    /// its channels in the patch do not carry yet.
+    #[test]
+    fn rivers_along_the_rim_bring_their_water_once() {
+        let world = small_world();
+        let coarse = Coarse::new(&world, &ReliefModel::default());
+        let trunks = &coarse.trunks;
+        let prm = two_small_levels(20.0).levels[1];
+        let grid = CubeGrid::new(world.radius_km(), prm.res_km);
+        let (nx, ny) = (40, 40);
+        let (mut again, mut least, mut most) = (0, f64::INFINITY, 0.0f64);
+        for i in (0..trunks.pieces.len()).filter(|&i| trunks.pieces[i].len_m > 1e5) {
+            let (face, x, y) = grid.cell_of(trunks.axis(i, 0.5));
+            for edge in -3..=3 {
+                for (i0, j0) in [
+                    (i64::from(x) + edge, i64::from(y) - 20),
+                    (i64::from(x) - 20, i64::from(y) + edge),
+                ] {
+                    let chans = trunks.rasterize(&grid, face, i0, j0, nx, ny, 20_000.0);
+                    let next: BTreeMap<usize, u32> = chans
+                        .cells
+                        .iter()
+                        .map(|&(c, _, next, _)| (c, next))
+                        .collect();
+                    let down = |c: usize| {
+                        let next = next.get(&c).filter(|&&next| next != trunks::NONE);
+                        next.map(|&next| next as usize)
+                    };
+                    let inflows = &chans.entries;
+                    let added = trunks.added(inflows, down);
+                    for here in inflows.iter().filter(|here| !here.extra) {
+                        let reach = |water: &dyn Fn(usize) -> f64| -> f64 {
+                            let own = inflows.iter().enumerate().filter(|(_, other)| {
+                                let path = std::iter::successors(Some(other.cell), |&c| down(c));
+                                let meets = path.into_iter().any(|c| c == here.cell);
+                                trunks.leads(other.place, here.place) && meets
+                            });
+                            own.map(|(k, _)| water(k)).sum()
+                        };
+                        again += usize::from(reach(&|k| inflows[k].area) > 1.5 * here.area);
+                        let share = reach(&|k| added[k]) / here.area;
+                        (least, most) = (least.min(share), most.max(share));
+                    }
+                }
+            }
+        }
+        assert!(again > 20, "{again} rivers come back");
+        assert!(
+            least > 0.99 && most < 1.05,
+            "{least} to {most} times the water"
+        );
+    }
+
+    /// A river that leaves a lake starts at its shore and stays below its water.
+    #[test]
+    fn rivers_leave_lakes_at_the_shore() {
+        let world = small_world();
+        let hydro = world.hydro.as_ref().unwrap();
+        let coarse = Coarse::new(&world, &ReliefModel::default());
+        let pieces = coarse.trunks.pieces.iter().enumerate();
+        let out: Vec<(usize, usize)> = pieces
+            .filter_map(|(i, piece)| {
+                let from = piece.donor as usize;
+                (piece.donor != trunks::NONE && hydro.lake[from] != 0).then_some((i, from))
+            })
+            .collect();
+        let feeds = |&c: &usize| hydro.lake[c] != 0 && coarse.area_m2[c] >= trunks::TRUNK_AREA_M2;
+        let on_land = |&c: &usize| {
+            let to = hydro.flow_to[c];
+            to != crate::hydro::NO_FLOW
+                && hydro.lake[to as usize] == 0
+                && world.elevation[to as usize] >= 0.0
+        };
+        let lakes = (0..world.mesh.len()).filter(feeds).filter(on_land);
+        for lake in lakes {
+            assert!(
+                out.iter().any(|&(_, from)| from == lake),
+                "lake cell {lake}"
+            );
+        }
+        let share = |p: Vec3| -> f64 {
+            let (t, w, _) = world.mesh.locate(p, None);
+            (0..3)
+                .filter(|&k| hydro.lake[t[k] as usize] != 0)
+                .map(|k| w[k])
+                .sum()
+        };
+        let starts: Vec<Vec3> = out
+            .iter()
+            .map(|&(i, _)| coarse.trunks.axis(i, 0.0))
+            .collect();
+        for &start in &starts {
+            assert!((share(start) - 0.5).abs() < 0.01, "{}", share(start));
+        }
+        let cascade = two_small_levels(10.0);
+        let mut cache = CascadeCache::default();
+        ensure_cascade(
+            &world,
+            &cascade,
+            1,
+            &starts[..starts.len().min(20)],
+            &mut cache,
+        );
+        let mut channels = 0;
+        for (prm, set) in cascade.levels.iter().zip(&cache.sets) {
+            let grid = CubeGrid::new(world.radius_km(), prm.res_km);
+            for &(i, from) in &out {
+                let level = hydro.lake_level[from];
+                for k in 0..40 {
+                    let p = coarse.trunks.axis(i, f64::from(k) * 0.005);
+                    let (id, _, x, y) = patch_weights(&grid, prm, p)[0];
+                    let Some(patch) = set.get(&id) else {
+                        continue;
+                    };
+                    let (x, y) = (
+                        (x - patch.i0 as f64) as usize,
+                        (y - patch.j0 as f64) as usize,
+                    );
+                    let c = y * patch.nx + x;
+                    if patch.dir[c] != solver::NO_DIR {
+                        channels += 1;
+                        let height = patch.height[c];
+                        assert!(
+                            height < level + 0.01,
+                            "{height} m below a lake at {level} m"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(channels > 50, "{channels}");
+    }
+
+    /// The ground beside a lake is shaped as if its water were land: its bed does not count.
+    #[test]
+    fn lakes_stand_for_their_bed() {
+        let world = small_world();
+        let coarse = Coarse::new(&world, &ReliefModel::default());
+        let prm = two_small_levels(40.0).levels[1];
+        let grid = CubeGrid::new(world.radius_km(), prm.res_km);
+        let mut deep = 0;
+        for face in 0..6 {
+            let side = grid.n as usize;
+            let model = ReliefModel::default();
+            let s = sample_inputs(&world, &coarse, &model, &grid, None, face, 0, 0, side, side);
+            let mut sampler = Sampler::new(&world);
+            for &c in &s.lakes {
+                let (x, y) = ((c % side) as f64 + 0.5, (c / side) as f64 + 0.5);
+                let bed = sampler.elevation(grid.point(face, x, y));
+                assert_eq!(s.target[c], s.base_h[c]);
+                deep += usize::from(bed < s.base_h[c] - 20.0);
+            }
+        }
+        assert!(deep > 20, "{deep}");
+    }
+
+    /// Behind the shore of a lake the ground falls by at most a tenth of the way, for 16 cells.
+    #[test]
+    fn ground_behind_a_shore_falls_gently() {
+        let cells = 30;
+        let mut kind = vec![solver::FREE; cells];
+        kind[0] = solver::BASE;
+        let sampled = Sampled {
+            target: Vec::new(),
+            base_h: vec![500.0; cells],
+            lakes: vec![0],
+            kind,
+            weight: Vec::new(),
+            water_weight: Vec::new(),
+            smax: Vec::new(),
+            a_crit: Vec::new(),
+            sigma: Vec::new(),
+        };
+        let least = lake_rims(&sampled, cells, (100.0, 100.0));
+        for (away, &height) in least.iter().enumerate().take(17).skip(1) {
+            let gentle = 500.0 - 10.0 * (away as f32 - 1.0);
+            assert!(
+                (height - gentle).abs() < 0.01,
+                "{height} m, {away} cells away"
+            );
+        }
+        assert!(
+            least[17..]
+                .iter()
+                .all(|&height| height == f32::NEG_INFINITY)
+        );
+    }
+
+    /// Near the sea a river is drawn with points as close as elsewhere, so every map tile that it
+    /// passes has some of them.
+    #[test]
+    fn rivers_reach_the_coast_in_small_steps() {
+        let world = small_world();
+        let trunks = Coarse::new(&world, &ReliefModel::default()).trunks;
+        for px_m in [1000.0, 100.0] {
+            let (mut inland, mut coast, mut mouths) = (0.0f64, 0.0f64, 0);
+            for (i, piece) in trunks.pieces.iter().enumerate() {
+                let (line, _) = trunks.polylines(i, px_m);
+                let steps = line.windows(2).map(|w| math::angle(w[0], w[1]));
+                let longest = steps.fold(0.0, f64::max);
+                if piece.down == trunks::NONE {
+                    coast = coast.max(longest);
+                    mouths += 1;
+                } else {
+                    inland = inland.max(longest);
+                }
+            }
+            assert!(mouths > 10);
+            assert!(coast < 1.5 * inland, "{coast} at mouths, {inland} inland");
+        }
     }
 
     /// Meltwater enters a patch even where the ground upstream is too small to matter.

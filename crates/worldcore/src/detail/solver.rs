@@ -28,7 +28,7 @@
 #![allow(clippy::needless_range_loop)]
 
 use std::cmp::Ordering;
-use std::collections::BinaryHeap;
+use std::collections::{BTreeMap, BinaryHeap};
 
 use crate::math;
 
@@ -91,6 +91,8 @@ pub struct PatchInput {
     pub chan_area: Vec<f32>,
     /// Least height (m) of each cell, for the rims of lakes. Empty when there are none.
     pub least: Vec<f32>,
+    /// Greatest height (m) of channel cells below the outlet of a lake.
+    pub most: BTreeMap<usize, f64>,
     /// Today's water where it differs from `weight` and `inflow`, which shape the ground.
     pub water: Option<WaterInput>,
 }
@@ -324,10 +326,11 @@ fn drain(
     }
 }
 
-/// Whether the land on all sides of channel cell `c` is lower than the river.
+/// Whether channel cell `c` has land beside it, and all of it is lower than the river.
 fn above_its_banks(h: &[f64], kind: &[u8], nx: usize, c: usize) -> bool {
-    let mut banks = neighbors(c, nx, h.len()).filter(|&(_, beside)| kind[beside] != CHAN);
-    banks.all(|(_, beside)| h[beside] < h[c])
+    let banks = neighbors(c, nx, h.len()).filter(|&(_, beside)| kind[beside] != CHAN);
+    let highest = banks.map(|(_, beside)| h[beside]).max_by(f64::total_cmp);
+    highest.is_some_and(|bank| bank < h[c])
 }
 
 /// Gives channel cells at least their river's own area. It is not passed on downstream, where
@@ -558,7 +561,12 @@ pub fn solve_interruptible(
                 s *= ar / ac;
             }
             let s = s.min(f64::from(smax[c]));
-            h[c] = (h[r].max(SEA_LEVEL) + (s * dist[dir[c] as usize]).max(1e-4)).max(least(c));
+            let below = h[r].max(SEA_LEVEL) + 1e-4;
+            let rise = (s * dist[dir[c] as usize]).max(1e-4);
+            h[c] = (h[r].max(SEA_LEVEL) + rise).max(least(c));
+            if let Some(&most) = inp.most.get(&c) {
+                h[c] = h[c].min(most.max(below));
+            }
             hb[c] = hb[r].max(SEA_LEVEL as f32);
         }
 
@@ -840,6 +848,7 @@ mod tests {
             chan_next: Vec::new(),
             chan_area: Vec::new(),
             least: Vec::new(),
+            most: BTreeMap::new(),
             water: None,
         }
     }
@@ -902,6 +911,20 @@ mod tests {
             assert_eq!((solved.area[c], water[c]), (river, river));
         }
         assert!(solved.area[end] < 0.01 * river && water[end] == 0.0);
+    }
+
+    /// Only land beside a river makes a bank.
+    #[test]
+    fn channels_side_by_side_have_no_banks() {
+        let nx = 3;
+        let mut h = vec![1.0; nx * nx];
+        h[4] = 2.0;
+        let mut kind = vec![CHAN; nx * nx];
+        assert!(!above_its_banks(&h, &kind, nx, 4));
+        kind[0] = FREE;
+        assert!(above_its_banks(&h, &kind, nx, 4));
+        h[0] = 3.0;
+        assert!(!above_its_banks(&h, &kind, nx, 4));
     }
 
     /// A river through a plain that can't rise with it lies in the plain and not on a dam.
