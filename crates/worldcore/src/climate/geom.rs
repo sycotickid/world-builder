@@ -279,13 +279,18 @@ pub struct Grid {
 }
 
 impl Grid {
+    /// The grid for work on `mesh` alone.
+    pub fn identity(mesh: &Arc<SphereMesh>) -> Self {
+        Self {
+            mesh: mesh.clone(),
+            fine_to_coarse: (0..mesh.len() as u32).collect(),
+            remap: Remap::Identity,
+        }
+    }
+
     pub fn new(fine: &Arc<SphereMesh>, key: Key) -> Self {
         if fine.len() <= GRID_CELLS {
-            return Self {
-                mesh: fine.clone(),
-                fine_to_coarse: (0..fine.len() as u32).collect(),
-                remap: Remap::Identity,
-            };
+            return Self::identity(fine);
         }
         let mesh = Arc::new(SphereMesh::build(GRID_CELLS, key, 0.5, 1));
         let located: Vec<([u32; 3], [f64; 3], u32)> = fine

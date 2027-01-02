@@ -441,6 +441,59 @@ fn the_second_pass_settles_on_a_small_ocean_and_on_a_frozen_planet() {
     }
 }
 
+/// What evaporates in a year must rain out or stay in the air, on any planet.
+#[test]
+fn water_is_neither_made_nor_lost() {
+    let base = &earth().0;
+    let shifted = |rise: f32| {
+        let ground = base.elevation.iter().map(|z| z + rise).collect();
+        World::new(draft(), base.mesh.clone(), ground)
+    };
+    let changed = |change: &dyn Fn(&mut WorldConfig)| {
+        let mut world = shifted(0.0);
+        change(&mut world.config);
+        world
+    };
+    let mut frozen = without_sea(0.5);
+    frozen.config.planet.solar_constant = 1100.0;
+    let worlds = [
+        ("default", shifted(0.0)),
+        ("all sea", shifted(-20_000.0)),
+        ("small sea", shifted(2000.0)),
+        ("no sea", without_sea(0.5)),
+        ("frozen", frozen),
+        (
+            "weak gravity",
+            changed(&|c| c.planet.gravity_override = Some(3.0)),
+        ),
+        (
+            "slow turning",
+            changed(&|c| c.planet.rotation_period_hours = 480.0),
+        ),
+        (
+            "thin air",
+            changed(&|c| c.atmosphere.surface_pressure_bar = 0.1),
+        ),
+    ];
+    for (name, world) in &worlds {
+        let climate = simulate(world, &Ctx::silent()).unwrap();
+        let water = climate.water;
+        let rain = band_mean(
+            world,
+            0.0,
+            90.1,
+            |_| true,
+            |c| climate.precip[c].iter().map(|&p| f64::from(p)).sum(),
+        );
+        let evaporation = water.sea_evaporation + water.land_evaporation;
+        let lost = evaporation - water.precipitation - water.vapor_gain;
+        eprintln!("{name}: {lost:.2e} mm of {water:.1?}");
+        assert!(climate.precip.iter().flatten().all(|p| p.is_finite()));
+        assert!((rain - water.precipitation).abs() <= 1e-3 * rain, "{name}");
+        assert!(lost.abs() <= 1e-3 * evaporation + 1e-6, "{name}: {lost} mm");
+    }
+}
+
 #[test]
 fn quick_annual_matches_and_is_fast() {
     let (w, cl) = earth();

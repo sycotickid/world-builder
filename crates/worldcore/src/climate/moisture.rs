@@ -1,95 +1,116 @@
-//! Moisture transport and precipitation (SPEC §6.6.5). Column water vapour `W` (mm) is
-//! advected semi-Lagrangian along the monthly lower-tropospheric (steering) wind, mixed by
-//! transient eddies, and relaxed to a monthly steady state:
-//! `W⁺ = (W(departure)·cont + E·Δt)/(1 + k·Δt)`, `P = k·W⁺` plus any excess over saturation.
+//! Moisture budget and precipitation (SPEC §6.6.5). The water vapor of the air column is
+//! carried between the cells of the coarse climate grid without loss: what evaporates is
+//! rained out somewhere. Rain, evaporation and soil water are worked out on the cells of the
+//! world mesh, where the relief is.
 //!
-//! The precipitation rate `k` has a dynamic part (orographic lift, low-level convergence,
-//! fronts along the storm tracks) and a thermodynamic part (ITCZ and local convection), both
-//! scaled by the column relative humidity `r = W/W_sat`: humid columns rain efficiently, dry
-//! ones carry their vapour further inland. Descending (lee) air dries.
-//!
-//! Evaporation over the sea follows SST and wind speed. Over land, evapotranspiration recycles
-//! a share of the recent rainfall (a soil-moisture memory of about a month) up to the
-//! potential rate, so vegetated interiors stay humid far from the coast.
+//! The state is the column water (mm) that a cell would have above the level at which Earth's
+//! sea lies under its air; over high ground the column holds less by the vapor scale height. Each month is solved implicitly in a few
+//! steps, with the rain linearized around the last guess.
 
 use rayon::prelude::*;
 
 use super::atmosphere::sat_vapour_hpa;
-use super::circulation::{Itcz, zonal_gradient, zonal_profile};
 use super::ebm::sea_ice;
-use super::geom::Geo;
-use crate::math::{self, smoothstep};
+use super::geom::{Geo, Grid};
+use super::vapor::{Faces, Flow, SaturatedColumn, Transport};
+use crate::math::{self, Vec3, smoothstep};
 
 const DAY: f64 = 86_400.0;
 pub const DAYS_PER_MONTH: f64 = 365.25 / 12.0;
-const DT: f64 = 8.0 * 3600.0;
-/// Eddy moisture diffusivity (m²/s): background and storm-track increment.
-const EDDY_K0: f64 = 4.0e6;
-const EDDY_K1: f64 = 14.0e6;
-/// Share of the background eddy diffusivity left in the deep tropics.
-const TROPICAL_EDDY: f64 = 0.35;
-/// Ocean evaporation scale (mm/day at 20 °C SST and calm-ish wind).
-const E_OCEAN: f64 = 1.85;
-/// Share of recent rainfall returned by evapotranspiration (land), and the soil-moisture
-/// memory time scale.
-const RECYCLE: f64 = 0.65;
-const SOIL_TAU: f64 = 40.0 * DAY;
-/// Column relative humidity at which the humidity factor is 1.
-const R_REF: f64 = 0.55;
-/// Precipitation rate (per day) per K/day of large-scale warm advection (slantwise ascent of
-/// air moving poleward up the temperature gradient).
-const WARM_ADV_K: f64 = 0.25;
-/// Share of the lift-driven rate that does not need a humid column (dry air must be lifted
-/// to saturation before it rains).
-const DYN_FLOOR: f64 = 0.25;
-/// Divergence (s⁻¹) at which subsidence (the trade inversion) halves background convection.
-const SUBSIDENCE_DIV: f64 = 3e-6;
-/// Front precipitation rate (per day) at storm-track factor 1.
-const FRONT_K: f64 = 0.8;
-/// Ceiling (per day) of the shared slantwise-ascent budget of fronts and warm advection.
-const SLANT_MAX: f64 = 2.0;
-/// Eddy-mixing barrier: terrain this far (m) above the lower end of a mixing path starts to
-/// insulate, with this e-folding height (m) (Boos & Kuang 2010).
-const BARRIER_Z0: f64 = 300.0;
-const BARRIER_H: f64 = 1500.0;
-/// Marine-inversion strength proxy (K): per K of sea-surface coldness against the zonal
-/// mean, and per unit of subsidence divergence in units of `SUBSIDENCE_DIV` (max 3).
-const INV_COLD: f64 = 1.0;
-const INV_SUBSIDE: f64 = 1.5;
-/// Sea-surface coldness (K below the zonal mean) over which the subsidence term turns on.
-const INV_COLD_GATE: f64 = 2.0;
-/// Inversion strength (K) above which onshore rain is capped, and the e-folding of the cap.
-const INV_ONSET: f64 = 1.5;
-const INV_SCALE: f64 = 1.2;
-/// Inland fade length (m) of the inversion along the flow, and the extra capping per km of
-/// terrain (upslope air above the inversion base is subsiding and dry).
-const INV_FADE_M: f64 = 800e3;
-const INV_PER_KM: f64 = 0.8;
-/// Semi-Lagrangian steps used to carry the inversion strength inland.
-const INV_STEPS: usize = 10;
+const STEPS_PER_MONTH: usize = 2;
+const STEP_DAYS: f64 = DAYS_PER_MONTH / STEPS_PER_MONTH as f64;
+/// Months run before January to forget the start.
+const SPIN_UP_MONTHS: usize = 3;
+/// Rounds of the linearized rain per step, and the relative change at which they stop.
+const MAX_ROUNDS: usize = 12;
+const SETTLED: f64 = 1e-4;
+const DRIEST_COLUMN_MM: f64 = 1e-9;
+
+/// Height (m) over which vapor falls by a factor e on Earth (ITU-R P.836). Air under
+/// stronger gravity cools faster upward, so its vapor lies lower.
+const VAPOR_SCALE_HEIGHT_M: f64 = 2400.0;
+const EARTH_GRAVITY: f64 = 9.81;
+/// Share (as an exponent) of the blocked vapor that does not find a way around the relief.
+const BLOCKING: f64 = 0.5;
+
+/// Eddy diffusivity (m²/s) of the vapor within the tropics and outside them.
+const TROPICAL_MIXING: f64 = 1.69e6;
+const EDDY_MIXING: f64 = 2.82e6;
+/// Edges of both regimes as shares of the width of the Hadley cell.
+const TROPICS_END: f64 = 0.4;
+const EDDIES_BEGIN: f64 = 1.07;
+/// The air above the tropics is as warm along a whole parallel (no force balances a contrast
+/// there): fully up to the first share of the width of the Hadley cell, not beyond the second.
+const UNIFORM_AIR_TO: f64 = 0.67;
+const UNIFORM_AIR_END: f64 = 1.17;
+/// Warmth (K) by which the sea counts more where it convects.
+const CONVECTING_SEA_K: f64 = 2.0;
+
+/// Rain by the relative humidity `r` of the column: a turnover in `SHORTEST_TURNOVER` days at
+/// saturation and `67·exp(−11.4·(r − 0.37))` times longer in dry air. The steepness is that
+/// of Bretherton, Peters & Back (2004); the two others fit ITU-R P.836 water and P.837 rain.
+const SHORTEST_TURNOVER_DAYS: f64 = 4.86;
+const DRY_TURNOVER_DAYS: f64 = 67.0;
+const RAIN_STEEPNESS: f64 = 11.4;
+const DRY_HUMIDITY: f64 = 0.37;
+/// Rate (per day) at which water beyond saturation falls.
+const EXCESS_RATE: f64 = 5.0;
+/// Share of the slope wind that lifts the whole column, and the rain left in its lee.
+const LIFTED_SHARE: f64 = 0.4;
+const LEE_RAIN: f64 = 0.1;
+/// Wind (m/s) that brings new air to a slope. Rain cannot fall faster than the air over a
+/// coarse cell is replaced, however strong the lift.
+const RESUPPLY_WIND: f64 = 8.0;
+
+/// Exchange coefficient of vapor at the sea surface (1.1e-3 in TOGA COARE, Fairall et al.
+/// 1996; 1.2e-3 in Smith 1989).
+const SEA_EXCHANGE: f64 = 1.17e-3;
+const SALT_WATER: f64 = 0.98;
+/// Saturation humidity of air 1 K colder than the sea, relative to the sea's.
+const AIR_OVER_SEA: f64 = 0.937;
+/// Relative humidity of the air at the sea in a dry column, and its rise to a saturated one
+/// (ITU-R P.836, surface against column).
+const DRY_COLUMN_SEA_AIR: f64 = 0.39;
+const MOIST_COLUMN_SEA_AIR: f64 = 0.63;
+/// Winds (m/s) that a monthly mean leaves out: gusts, and storms at storm-track factor 1.
+const GUST_WIND: f64 = 2.2;
+const STORM_WIND: f64 = 8.0;
+const SEA_FREEZES_C: f64 = -1.8;
+const VAPOR_GAS_CONSTANT: f64 = 461.5;
+
+/// Soil water: the bucket of Manabe (1969), which holds 150 mm and evaporates freely above
+/// three quarters. Rain runs off by the fourth power of its filling.
+const SOIL_CAPACITY_MM: f64 = 150.0;
+const FREE_EVAPORATION_FILLING: f64 = 0.75;
 
 pub struct MoistureInput<'a> {
-    pub geo: &'a Geo<'a>,
+    /// The mesh the vapor is carried on, and the one it rains on.
+    pub coarse: &'a Geo<'a>,
+    pub fine: &'a Geo<'a>,
+    pub grid: &'a Grid,
     pub radius_m: f64,
-    /// Land elevation (m, ≥ 0; ocean = 0), ideally smoothed: drives orographic lift.
-    pub elev: &'a [f64],
-    /// Land fraction.
+    pub omega: f64,
+    pub gravity: f64,
+    pub surface_pressure_bar: f64,
+    pub air_density: f64,
+    /// Lapse rate (K/m) of the air.
+    pub lapse_rate: f64,
+    pub hadley_deg: f64,
+    /// Pressure gradient (Pa/m) and land share per coarse cell.
+    pub pressure_gradient: &'a [[Vec3; 12]],
+    pub coarse_land: &'a [f64],
+    /// Smoothed height of the ground per fine cell (m, sea = 0).
+    pub elevation: &'a [f64],
+    /// Height above the sea (m) of the level from which the columns count.
+    pub level: f64,
     pub land: &'a [f64],
-    /// Surface air temperature (°C).
-    pub t_surf: &'a [[f64; 12]],
-    /// Sea-surface temperature (°C) for ocean evaporation.
-    pub sst: &'a [[f64; 12]],
-    /// Surface wind (m/s), for evaporation.
+    /// Air temperature (°C) at the surface and at sea level (the sea's own over the sea).
+    pub surface_temperature: &'a [[f64; 12]],
+    pub sea_level_temperature: &'a [[f64; 12]],
+    /// Surface wind (m/s).
     pub wind: Winds<'a>,
-    /// Lower-tropospheric steering wind (m/s) that carries the vapour.
-    pub transport: Winds<'a>,
-    pub itcz: &'a Itcz,
     /// Storm-track factor per cell and month.
     pub storm: &'a [[f64; 12]],
-    /// Semi-Lagrangian steps per month (8 h each).
-    pub steps: usize,
-    /// Large-scale wind divergence (s⁻¹) per cell and month; computed from `wind` if `None`.
-    pub div: Option<&'a [[f64; 12]]>,
 }
 
 /// A monthly wind field (m/s, east/north): f64 on the coarse grid, f32 storage on the
@@ -113,390 +134,482 @@ impl Winds<'_> {
 pub struct MoistureOutput {
     /// mm per month.
     pub precip: Vec<[f64; 12]>,
+    pub budget: Budget,
 }
 
-/// Saturation column water vapour (mm) at surface temperature.
-#[inline]
-fn w_sat(t: f64) -> f64 {
-    1.5 + 1.6 * sat_vapour_hpa(t)
+/// Global means of the year's water (mm).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Budget {
+    pub precipitation: f64,
+    pub sea_evaporation: f64,
+    pub land_evaporation: f64,
+    /// Vapor at the end of the year less that at its start.
+    pub vapor_gain: f64,
+    /// Mean column water.
+    pub vapor: f64,
 }
 
-/// Precipitation efficiency factor from column relative humidity.
-#[inline]
-fn humidity_factor(r: f64) -> f64 {
-    let x = r / R_REF;
-    (x * x).min(3.5)
+/// Areas (unit sphere) that tie the two meshes together. A coarse cell is as large as the
+/// fine cells it owns, so that water counted on either mesh is the same.
+struct Areas {
+    fine: Vec<f64>,
+    coarse: Vec<f64>,
 }
 
-/// Departure points sampled per cell: the advected point and four eddy-mixing offsets.
-const TAPS: usize = 5;
-
-struct Cell {
-    tri: [[u32; 3]; TAPS],
-    wt: [[f64; 3]; TAPS],
-    /// Rate (s⁻¹) from lift: orography, convergence, fronts (humidity-scaled partly).
-    k_dyn: f64,
-    /// Rate (s⁻¹) from ITCZ and convection (humidity-scaled fully).
-    k_th: f64,
-    /// Lee drying factor.
-    lee: f64,
-    e_ocean: f64,
-    pet: f64,
-    wsat: f64,
-    /// Continuity factor 1 − ∇·u Δt: convergence piles vapour up, divergence dilutes.
-    cont: f64,
-    /// Barycentric weights of the advected departure point (unscaled), for tracers.
-    dep_w: [f64; 3],
-    /// Marine-inversion strength source (K) over open sea; negative on land.
-    inv_src: f64,
-    /// Share of the inversion strength kept per step over land.
-    inv_keep: f64,
-}
-
-pub fn simulate(inp: &MoistureInput) -> MoistureOutput {
-    let geo = inp.geo;
-    let mesh = geo.mesh;
-    let n = geo.len();
-    let r = inp.radius_m;
-    let es20 = sat_vapour_hpa(20.0);
-    let gz: Vec<[f64; 2]> = (0..n)
-        .into_par_iter()
-        .map(|c| {
-            let g = geo.grad(inp.elev, c);
-            [g[0] / r, g[1] / r]
-        })
-        .collect();
-    // The transport state lives in a spatially coherent cell order (slot k holds cell
-    // `order[k]`) so the stencil gathers and walks hit cache. Every cell is computed with
-    // the same operands in the same order, so results do not depend on the permutation.
-    let order = spatial_order(geo);
-    let mut pos = vec![0u32; n];
-    for (k, &c) in order.iter().enumerate() {
-        pos[c as usize] = k as u32;
-    }
-    let mut precip = vec![[0.0; 12]; n];
-    let mut w: Vec<f64> = order
-        .iter()
-        .map(|&c| 0.5 * w_sat(inp.t_surf[c as usize][0]))
-        .collect();
-    let mut soil: Vec<f64> = vec![2.0 / DAY; n];
-    let soil_k = DT / SOIL_TAU;
-    let mut cells: Vec<Cell> = Vec::new();
-    let cube = CubeZ::new(mesh, inp.elev);
-    // Spin up through November and December first so January starts from a winter state.
-    for (pass, m) in [10, 11].into_iter().chain(0..12).enumerate() {
-        let u3: Vec<[f64; 3]> = (0..n)
-            .into_par_iter()
-            .map(|c| geo.to3(c, inp.transport.at(c, m)))
-            .collect();
-        // Warm anomalies (warm pools, summer continents) destabilise the column; cold ones
-        // (upwelling coasts, winter continents) suppress convection.
-        let zonal = zonal_profile(geo, |c| inp.sst[c][m]);
-        // Meridional temperature gradient of the zonal mean (K per radian): poleward flow up
-        // it is warm advection (slantwise ascent).
-        let dtdy = zonal_gradient(geo, |c| inp.sst[c][m]);
-        // The ~240 B/cell `Cell` array is allocated once and refilled in place each month.
-        let make = |c: u32| -> Cell {
-            {
-                let c = c as usize;
-                let p = mesh.points[c];
-                let dep = math::normalize(math::sub(p, math::scale(u3[c], DT / r)));
-                // Transient eddies mix moisture (strongest along storm tracks, more zonally
-                // than meridionally): sample the departure field at offsets √(4·K·Δt).
-                // They are a baroclinic (extratropical) process: the deep tropics mix moisture
-                // far less, which keeps desert margins sharp.
-                let baroclinic = TROPICAL_EDDY
-                    + (1.0 - TROPICAL_EDDY) * smoothstep(12.0, 32.0, geo.lat[c].to_degrees().abs());
-                let k_eddy = EDDY_K0 * baroclinic + EDDY_K1 * inp.storm[c][m];
-                let s = math::sqrt(4.0 * k_eddy * DT) / r;
-                let off_n = math::scale(geo.north[c], s);
-                let east = math::normalize(math::cross(geo.north[c], p));
-                let off_e = math::scale(east, 1.3 * s);
-                let mut tri = [[0u32; 3]; TAPS];
-                let mut wt = [[0.0; 3]; TAPS];
-                let mut dep_w = [0.0; 3];
-                let taps = [
-                    dep,
-                    math::add(dep, off_n),
-                    math::sub(dep, off_n),
-                    math::add(dep, off_e),
-                    math::sub(dep, off_e),
-                ];
-                // Eddy weight per tap: high terrain between the departure point and a tap
-                // insulates the air on either side from eddy mixing (Boos & Kuang 2010):
-                // the blocked share stays with the advected air.
-                let mut sw = [0.4, 0.15, 0.15, 0.15, 0.15];
-                for k in 1..TAPS {
-                    let dz = cube.barrier(dep, taps[k]);
-                    let keep = math::exp(-(dz - BARRIER_Z0).max(0.0) / BARRIER_H);
-                    sw[0] += sw[k] * (1.0 - keep);
-                    sw[k] *= keep;
-                }
-                for (k, q) in taps.into_iter().enumerate() {
-                    // Taps lie many cells away at fine resolution: start from the mesh's
-                    // lat/lon lookup (O(1) walk) rather than walking from `c`. The greedy
-                    // walk ends at the nearest site whatever the start.
-                    let (t, w, _) = mesh.locate(math::normalize(q), None);
-                    if k == 0 {
-                        dep_w = w;
-                    }
-                    tri[k] = t.map(|v| pos[v as usize]);
-                    wt[k] = [w[0] * sw[k], w[1] * sw[k], w[2] * sw[k]];
-                }
-                let u = inp.transport.at(c, m);
-                let us = inp.wind.at(c, m);
-                let speed = math::sqrt(us[0] * us[0] + us[1] * us[1]);
-                let div = match inp.div {
-                    Some(d) => d[c][m],
-                    None => geo.div(&u3, c) / r,
-                };
-                let w_oro = (u[0] * gz[c][0] + u[1] * gz[c][1]).clamp(-0.4, 0.3);
-                let t = inp.t_surf[c][m];
-                let land = inp.land[c];
-                let lat = geo.lat[c].to_degrees();
-                let d_itcz = (lat - inp.itcz.at(m, geo.lon_deg[c])) / 7.0;
-                // Temperature advection by the steering wind (K/day, positive = warm).
-                let adv = -u[1] * dtdy[c] / r * DAY;
-                // Fronts and warm advection are both slantwise ascent along the same
-                // baroclinic zones: they share one ascent budget.
-                let slant = FRONT_K / DAY * inp.storm[c][m] + WARM_ADV_K * adv.max(0.0) / DAY;
-                let slant = slant / (1.0 + slant / (SLANT_MAX / DAY));
-                let k_dyn = 1.8 * (-div).max(0.0) + slant + 0.6 * w_oro.max(0.0) / 2500.0;
-                // Background convection is capped by the trade inversion where the air sinks
-                // (divergence); daytime heating of land drives deeper convection than the sea.
-                let k_th = 0.25 / DAY / (1.0 + div.max(0.0) / SUBSIDENCE_DIV)
-                    + 0.35 / DAY * math::exp(-d_itcz * d_itcz)
-                    + 0.3 / DAY * smoothstep(14.0, 27.0, t) * (0.4 + 0.8 * land);
-                let cold = zonal[c] - inp.sst[c][m];
-                let k_th = k_th * math::exp(-0.2 * cold).clamp(0.35, 2.5);
-                let lee = math::exp(-(-w_oro).max(0.0) / 0.08);
-                let sst = inp.sst[c][m];
-                let e_ocean = (1.0 - land)
-                    * (1.0 - sea_ice(sst))
-                    * E_OCEAN
-                    // Open water never cools below freezing (−1.8 °C) under cold air.
-                    * math::pow(sat_vapour_hpa(sst.max(-1.8)) / es20, 0.75)
-                    * (0.35 + 0.09 * speed)
-                    / DAY;
-                let pet = land * (0.25 + 0.17 * t.max(0.0)) / DAY;
-                // Marine inversion (lower-tropospheric stability): over the subtropical sea,
-                // cold water under subsiding air (Klein & Hartmann 1993; Wood & Bretherton
-                // 2006). The free troposphere is nearly zonally uniform in the tropics, so
-                // the stability anomaly is the coldness of the sea against the zonal mean.
-                let inv_src = if land < 0.5 {
-                    let sub = (div / SUBSIDENCE_DIV).clamp(0.0, 3.0);
-                    // Subsidence deepens the inversion only over water colder than the zonal
-                    // mean: over warm water the boundary layer convects through it (no
-                    // stratocumulus deck on the western sides of the oceans).
-                    let upwelled = smoothstep(0.0, INV_COLD_GATE, cold);
-                    (INV_COLD * cold.max(0.0) + INV_SUBSIDE * sub * upwelled)
-                        * smoothstep(3.0, 10.0, lat.abs())
-                        * smoothstep(42.0, 30.0, lat.abs())
-                } else {
-                    -1.0
-                };
-                let u_speed = math::sqrt(u[0] * u[0] + u[1] * u[1]);
-                Cell {
-                    tri,
-                    wt,
-                    k_dyn,
-                    k_th,
-                    lee,
-                    e_ocean,
-                    pet,
-                    wsat: w_sat(t),
-                    cont: (1.0 - if div > 0.0 { 0.15 } else { 0.35 } * div * DT).clamp(0.3, 2.0),
-                    dep_w,
-                    inv_src,
-                    inv_keep: math::exp(-u_speed * DT / INV_FADE_M),
-                }
+impl Areas {
+    fn new(input: &MoistureInput) -> Self {
+        let fine = input.fine.mesh.area.clone();
+        let mut coarse = vec![0.0; input.coarse.len()];
+        for (&owner, area) in input.grid.fine_to_coarse.iter().zip(&fine) {
+            coarse[owner as usize] += area;
+        }
+        for (area, own) in coarse.iter_mut().zip(&input.coarse.mesh.area) {
+            if *area == 0.0 {
+                *area = *own;
             }
-        };
-        if cells.is_empty() {
-            cells = order.par_iter().map(|&c| make(c)).collect();
+        }
+        Self { fine, coarse }
+    }
+
+    fn coarse_means<const N: usize>(
+        &self,
+        grid: &Grid,
+        value: impl Fn(usize) -> [f64; N],
+    ) -> Vec<[f64; N]> {
+        let mut sums = vec![[0.0; N]; self.coarse.len()];
+        for (cell, &owner) in grid.fine_to_coarse.iter().enumerate() {
+            let values = value(cell);
+            for k in 0..N {
+                sums[owner as usize][k] += values[k] * self.fine[cell];
+            }
+        }
+        for (sum, area) in sums.iter_mut().zip(&self.coarse) {
+            for v in sum {
+                *v /= area;
+            }
+        }
+        sums
+    }
+
+    fn global_mean(&self, value: impl Fn(usize) -> f64) -> f64 {
+        let (mut sum, mut area) = (0.0, 0.0);
+        for (cell, a) in self.coarse.iter().enumerate() {
+            sum += value(cell) * a;
+            area += a;
+        }
+        sum / area
+    }
+}
+
+/// What a month asks of a fine cell.
+#[derive(Clone, Copy, Default)]
+struct Month {
+    /// Column water (mm) at saturation.
+    saturated: f64,
+    /// Rate (per day) of the rain that the slope wind lifts out of a saturated column.
+    lift: f64,
+    /// Evaporation of the sea into a dry column (mm/day) and its fall per mm of vapor.
+    sea_evaporation: f64,
+    sea_damping: f64,
+    /// Evaporation of wet ground (mm/day).
+    ground_evaporation: f64,
+}
+
+/// Rain rate (per day) and its slope, d(rate·r)/dr, where new air comes in `resupply` days.
+#[inline]
+fn rain_rate(humidity: f64, lift: f64, resupply: f64) -> (f64, f64) {
+    let steep = RAIN_STEEPNESS * (humidity - DRY_HUMIDITY);
+    let delay = DRY_TURNOVER_DAYS * math::exp(-steep.min(60.0));
+    let base = 1.0 / (SHORTEST_TURNOVER_DAYS + humidity * delay);
+    let base_slope = delay * (RAIN_STEEPNESS * humidity - 1.0) * base * base;
+    let (mut rate, mut slope) = (base + lift * humidity, base_slope + lift);
+    if rate < LEE_RAIN * base {
+        (rate, slope) = (LEE_RAIN * base, LEE_RAIN * base_slope);
+    }
+    if humidity > 1.0 {
+        rate += (humidity - 1.0) * EXCESS_RATE;
+        slope += EXCESS_RATE;
+    }
+    let slope = (rate + humidity * slope).max(rate);
+    let shortage = 1.0 + resupply * rate;
+    (
+        rate / shortage,
+        (slope + resupply * rate * rate) / (shortage * shortage),
+    )
+}
+
+/// Filling of the soil after one step and its evaporation (mm/day), from `rain` and the
+/// evaporation of wet ground (mm/day).
+#[inline]
+fn soil_step(filling: f64, rain: f64, wet_evaporation: f64) -> (f64, f64) {
+    let supply = rain * STEP_DAYS / SOIL_CAPACITY_MM;
+    let demand = wet_evaporation * STEP_DAYS / SOIL_CAPACITY_MM;
+    let mut x = filling;
+    for _ in 0..20 {
+        let cubed = x * x * x;
+        let (share, share_slope) = if x < FREE_EVAPORATION_FILLING {
+            (x / FREE_EVAPORATION_FILLING, 1.0 / FREE_EVAPORATION_FILLING)
         } else {
-            cells
-                .par_iter_mut()
-                .zip(order.par_iter())
-                .for_each(|(slot, &c)| *slot = make(c));
-        }
-        // The inversion is carried onshore with the flow and fades inland. Where it is
-        // strong, onshore air above it is subsiding and dry and the boundary-layer moisture
-        // below it yields drizzle and fog rather than rain; terrain rising through the
-        // inversion base meets only the dry air above it. The open sea keeps its own rain
-        // (the trade-inversion cap on convection already covers it).
-        let mut eis: Vec<f64> = cells.iter().map(|k| k.inv_src.max(0.0)).collect();
-        for _ in 0..INV_STEPS {
-            eis = cells
-                .par_iter()
-                .map(|k| {
-                    if k.inv_src >= 0.0 {
-                        k.inv_src
-                    } else {
-                        let t = &k.tri[0];
-                        (eis[t[0] as usize] * k.dep_w[0]
-                            + eis[t[1] as usize] * k.dep_w[1]
-                            + eis[t[2] as usize] * k.dep_w[2])
-                            * k.inv_keep
-                    }
-                })
-                .collect();
-        }
-        cells
-            .par_iter_mut()
-            .zip(&eis)
-            .zip(&order)
-            .for_each(|((k, &e), &c)| {
-                if k.inv_src < 0.0 {
-                    let e = e * (1.0 + INV_PER_KM * inp.elev[c as usize] / 1000.0);
-                    let cap = math::exp(-(e - INV_ONSET).max(0.0) / INV_SCALE);
-                    k.k_dyn *= cap;
-                    k.k_th *= cap;
-                }
-            });
-        let cells: &[Cell] = &cells;
-        let steps = if pass == 0 { inp.steps * 2 } else { inp.steps };
-        let avg_from = steps / 2;
-        let mut p_acc = vec![0.0; n];
-        let mut w_next = vec![0.0; n];
-        const CHUNK: usize = 4096;
-        for step in 0..steps {
-            let acc = step >= avg_from;
-            let w_old = &w;
-            w_next
-                .par_chunks_mut(CHUNK)
-                .zip(soil.par_chunks_mut(CHUNK))
-                .zip(p_acc.par_chunks_mut(CHUNK))
-                .enumerate()
-                .for_each(|(ci, ((wn_c, sm_c), pa_c))| {
-                    for i in 0..wn_c.len() {
-                        let k = &cells[ci * CHUNK + i];
-                        let mut wd = 0.0;
-                        for s in 0..TAPS {
-                            wd += w_old[k.tri[s][0] as usize] * k.wt[s][0]
-                                + w_old[k.tri[s][1] as usize] * k.wt[s][1]
-                                + w_old[k.tri[s][2] as usize] * k.wt[s][2];
-                        }
-                        let r = wd / k.wsat;
-                        // Bulk formula: evaporation grows with the humidity deficit of the air.
-                        let e = k.e_ocean * ((1.4 - r).clamp(0.2, 1.2) / 0.8)
-                            + (RECYCLE * sm_c[i]).min(k.pet);
-                        let h = humidity_factor(r);
-                        let rate =
-                            (k.k_dyn * (DYN_FLOOR + (1.0 - DYN_FLOOR) * h) + k.k_th * h) * k.lee;
-                        let mut wn = (wd * k.cont + e * DT) / (1.0 + rate * DT);
-                        let mut pr = rate * wn;
-                        if wn > k.wsat {
-                            pr += (wn - k.wsat) / DT;
-                            wn = k.wsat;
-                        }
-                        wn_c[i] = wn;
-                        sm_c[i] += (pr - sm_c[i]) * soil_k;
-                        if acc {
-                            pa_c[i] += pr;
-                        }
-                    }
-                });
-            std::mem::swap(&mut w, &mut w_next);
-        }
-        if pass > 1 {
-            let scale = DAY * DAYS_PER_MONTH / (steps - avg_from) as f64;
-            for c in 0..n {
-                precip[c][m] = p_acc[pos[c] as usize] * scale;
-            }
+            (1.0, 0.0)
+        };
+        let error = x - filling - supply * (1.0 - cubed * x) + demand * share;
+        let slope = 1.0 + 4.0 * supply * cubed + demand * share_slope;
+        let next = (x - error / slope).clamp(0.0, 1.0);
+        let change = (next - x).abs();
+        x = next;
+        if change < 1e-10 {
+            break;
         }
     }
-    MoistureOutput { precip }
+    (x, (x / FREE_EVAPORATION_FILLING).min(1.0) * wet_evaporation)
 }
 
-/// Cells sorted along a Z-order curve over latitude/longitude bins of about one cell
-/// spacing (ties by cell id). Only memory locality depends on it, never results.
-fn spatial_order(geo: &Geo) -> Vec<u32> {
-    let n = geo.len();
-    let h = (math::sqrt(n as f64 / 2.0) as u32).clamp(1, 1 << 15);
-    let spread = |v: u32| -> u64 {
-        let mut x = u64::from(v);
-        x = (x | (x << 16)) & 0x0000_ffff_0000_ffff;
-        x = (x | (x << 8)) & 0x00ff_00ff_00ff_00ff;
-        x = (x | (x << 4)) & 0x0f0f_0f0f_0f0f_0f0f;
-        x = (x | (x << 2)) & 0x3333_3333_3333_3333;
-        (x | (x << 1)) & 0x5555_5555_5555_5555
-    };
-    let mut keyed: Vec<(u64, u32)> = (0..n)
-        .into_par_iter()
-        .map(|c| {
-            let y = ((geo.lat[c].to_degrees() + 90.0) / 180.0 * f64::from(h)) as u32;
-            let x = ((geo.lon_deg[c] + 180.0) / 360.0 * f64::from(2 * h)) as u32;
-            let key = spread(y.min(h - 1)) | (spread(x.min(2 * h - 1)) << 1);
-            (key, c as u32)
-        })
-        .collect();
-    keyed.par_sort_unstable();
-    keyed.into_iter().map(|(_, c)| c).collect()
+pub fn simulate(input: &MoistureInput) -> MoistureOutput {
+    Solver::new(input).run()
 }
 
-/// Terrain height on a cube map: an O(1) lookup without trigonometry, for testing the
-/// terrain between two points (eddy-mixing barriers). Texels hold the elevation at their
-/// centre (≈ 1° at the face centre).
-struct CubeZ {
-    n: usize,
-    z: Vec<f32>,
+struct Solver<'a> {
+    input: &'a MoistureInput<'a>,
+    areas: Areas,
+    faces: Faces,
+    passable: Vec<f64>,
+    /// Water above each fine cell relative to that above the level.
+    above_ground: Vec<f64>,
+    scale_height: f64,
+    resupply_days: f64,
+    slope: Vec<[f64; 2]>,
+    saturated: Vec<[f64; 12]>,
 }
 
-impl CubeZ {
-    const N: usize = 96;
-
-    fn new(mesh: &crate::mesh::SphereMesh, elev: &[f64]) -> Self {
-        let n = Self::N;
-        let z = (0..6 * n * n)
+impl<'a> Solver<'a> {
+    fn new(input: &'a MoistureInput<'a>) -> Self {
+        let scale_height = VAPOR_SCALE_HEIGHT_M * EARTH_GRAVITY / input.gravity;
+        let above_ground: Vec<f64> = input
+            .elevation
+            .iter()
+            .map(|z| math::exp((input.level - z) / scale_height))
+            .collect();
+        let faces = Faces::new(input.coarse);
+        let passable = (0..faces.len())
             .into_par_iter()
-            .map(|k| {
-                let (face, j, i) = (k / (n * n), (k / n) % n, k % n);
-                let u = (i as f64 + 0.5) / n as f64 * 2.0 - 1.0;
-                let v = (j as f64 + 0.5) / n as f64 * 2.0 - 1.0;
-                let s = if face % 2 == 0 { 1.0 } else { -1.0 };
-                let p = match face / 2 {
-                    0 => [s, u, v],
-                    1 => [u, s, v],
-                    _ => [u, v, s],
-                };
-                let (t, w, _) = mesh.locate(math::normalize(p), None);
-                (elev[t[0] as usize] * w[0]
-                    + elev[t[1] as usize] * w[1]
-                    + elev[t[2] as usize] * w[2]) as f32
+            .map(|face| {
+                let share = faces.mean_along(face, |place| {
+                    above_ground[input.fine.mesh.nearest(place, None) as usize]
+                });
+                math::pow(share, BLOCKING)
             })
             .collect();
-        Self { n, z }
-    }
-
-    /// Height at direction `p` (any length > 0).
-    #[inline]
-    fn at(&self, p: [f64; 3]) -> f64 {
-        let (ax, ay, az) = (p[0].abs(), p[1].abs(), p[2].abs());
-        let (face, u, v) = if ax >= ay && ax >= az {
-            (usize::from(p[0] < 0.0), p[1] / ax, p[2] / ax)
-        } else if ay >= az {
-            (2 + usize::from(p[1] < 0.0), p[0] / ay, p[2] / ay)
-        } else {
-            (4 + usize::from(p[2] < 0.0), p[0] / az, p[1] / az)
-        };
-        let n = self.n;
-        let i = (((u + 1.0) * 0.5 * n as f64) as usize).min(n - 1);
-        let j = (((v + 1.0) * 0.5 * n as f64) as usize).min(n - 1);
-        f64::from(self.z[face * n * n + j * n + i])
-    }
-
-    /// Height of the highest terrain on the chord from `a` to `b` above the lower end (m).
-    fn barrier(&self, a: [f64; 3], b: [f64; 3]) -> f64 {
-        let (za, zb) = (self.at(a), self.at(b));
-        let d = math::sub(b, a);
-        // About two samples per texel.
-        let k = ((math::len(d) / (1.0 / self.n as f64)).ceil() as usize).clamp(1, 16);
-        let mut top = za.max(zb);
-        for s in 1..k {
-            let q = math::add(a, math::scale(d, s as f64 / k as f64));
-            top = top.max(self.at(q));
+        let slope = (0..input.fine.len())
+            .into_par_iter()
+            .map(|cell| {
+                let g = input.fine.grad(input.elevation, cell);
+                [g[0] / input.radius_m, g[1] / input.radius_m]
+            })
+            .collect();
+        Self {
+            areas: Areas::new(input),
+            resupply_days: math::sqrt(4.0 * math::PI / input.coarse.len() as f64) * input.radius_m
+                / (RESUPPLY_WIND * DAY),
+            faces,
+            passable,
+            above_ground,
+            scale_height,
+            slope,
+            saturated: saturated_columns(input),
+            input,
         }
-        top - za.min(zb)
+    }
+
+    fn is_sea(&self, cell: usize) -> bool {
+        self.input.land[cell] < 0.5
+    }
+
+    fn mixing(&self) -> Vec<f64> {
+        let edges = [TROPICS_END, EDDIES_BEGIN].map(|share| share * self.input.hadley_deg);
+        (0..self.faces.len())
+            .map(|face| {
+                let latitude = self.faces.latitude(face).to_degrees().abs();
+                let outside = smoothstep(edges[0], edges[1], latitude);
+                math::lerp(TROPICAL_MIXING, EDDY_MIXING, outside)
+            })
+            .collect()
+    }
+
+    fn month(&self, cell: usize, month: usize) -> Month {
+        let input = self.input;
+        let saturated = self.saturated[cell][month];
+        let wind = input.wind.at(cell, month);
+        let slope = self.slope[cell];
+        let climb = (wind[0] * slope[0] + wind[1] * slope[1]).clamp(-0.4, 0.3);
+        let mut out = Month {
+            saturated,
+            lift: LIFTED_SHARE * climb / self.scale_height * DAY,
+            ..Month::default()
+        };
+        if self.is_sea(cell) {
+            let water = input.sea_level_temperature[cell][month];
+            let open = 1.0 - sea_ice(water);
+            let warmth = water.max(SEA_FREEZES_C);
+            let vapor_density =
+                sat_vapour_hpa(warmth) * 100.0 / (VAPOR_GAS_CONSTANT * (warmth + 273.15));
+            let storm = STORM_WIND * input.storm[cell][month].min(1.0);
+            let speed = math::sqrt(
+                wind[0] * wind[0] + wind[1] * wind[1] + GUST_WIND * GUST_WIND + storm * storm,
+            );
+            let exchange = SEA_EXCHANGE * speed * open * vapor_density * DAY;
+            out.sea_evaporation = exchange * (SALT_WATER - DRY_COLUMN_SEA_AIR * AIR_OVER_SEA);
+            out.sea_damping = exchange * MOIST_COLUMN_SEA_AIR * AIR_OVER_SEA / saturated;
+        } else {
+            let warmth = input.surface_temperature[cell][month].max(0.0);
+            out.ground_evaporation = 0.25 + 0.17 * warmth;
+        }
+        out
+    }
+
+    fn run(&self) -> MoistureOutput {
+        let input = self.input;
+        let (cells, columns) = (input.fine.len(), input.coarse.len());
+        let mixing = self.mixing();
+        let flow = Flow {
+            pressure_gradient: input.pressure_gradient,
+            land: input.coarse_land,
+            air_density: input.air_density,
+            omega: input.omega,
+            radius_m: input.radius_m,
+        };
+        let coarse_above: Vec<f64> = self
+            .areas
+            .coarse_means(input.grid, |cell| [self.above_ground[cell]])
+            .into_iter()
+            .map(|[share]| share)
+            .collect();
+        let mut vapor: Vec<f64> = self
+            .areas
+            .coarse_means(input.grid, |cell| [0.6 * self.saturated[cell][0]])
+            .into_iter()
+            .map(|[water]| water.max(DRIEST_COLUMN_MM))
+            .collect();
+        let mut soil = vec![0.5; cells];
+        let mut state = vec![Cell::default(); cells];
+        let mut precip = vec![[0.0; 12]; cells];
+        let mut budget = Budget::default();
+        let stored = |vapor: &[f64]| {
+            self.areas
+                .global_mean(|column| vapor[column] * coarse_above[column])
+        };
+        let mut first = 0.0;
+        for run in 0..SPIN_UP_MONTHS + 12 {
+            let month = (run + 12 - SPIN_UP_MONTHS) % 12;
+            let counted = run >= SPIN_UP_MONTHS;
+            if run == SPIN_UP_MONTHS {
+                first = stored(&vapor);
+            }
+            let months: Vec<Month> = (0..cells)
+                .into_par_iter()
+                .map(|cell| self.month(cell, month))
+                .collect();
+            let sea = self.areas.coarse_means(input.grid, |cell| {
+                [months[cell].sea_evaporation, months[cell].sea_damping]
+            });
+            let transport = Transport::new(
+                input.coarse,
+                &self.faces,
+                &flow,
+                month,
+                &mixing,
+                &self.passable,
+            );
+            for _ in 0..STEPS_PER_MONTH {
+                let before = vapor.clone();
+                let mut grown = vec![1.0; columns];
+                let mut land = Vec::new();
+                for _ in 0..MAX_ROUNDS {
+                    let above = input.grid.to_fine(&vapor);
+                    state.par_iter_mut().enumerate().for_each(|(cell, state)| {
+                        *state = self.cell_step(cell, &months[cell], above[cell], soil[cell]);
+                    });
+                    land = self.areas.coarse_means(input.grid, |cell| {
+                        let state = &state[cell];
+                        [state.rain, state.rain_slope, state.ground_evaporation]
+                    });
+                    let loss: Vec<f64> = (0..columns)
+                        .map(|c| coarse_above[c] / STEP_DAYS + land[c][1] / vapor[c] + sea[c][1])
+                        .collect();
+                    let gain: Vec<f64> = (0..columns)
+                        .map(|c| {
+                            coarse_above[c] * before[c] / STEP_DAYS + land[c][1] - land[c][0]
+                                + sea[c][0]
+                                + land[c][2]
+                        })
+                        .collect();
+                    let next = transport.solve(&self.areas.coarse, &loss, &gain, &vapor);
+                    let mut change = 0.0f64;
+                    for c in 0..columns {
+                        let water = next[c].max(DRIEST_COLUMN_MM);
+                        grown[c] = water / vapor[c] - 1.0;
+                        change = change.max(grown[c].abs());
+                        vapor[c] = water;
+                    }
+                    if change < SETTLED {
+                        break;
+                    }
+                }
+                soil.par_iter_mut()
+                    .zip(&state)
+                    .for_each(|(soil, state)| *soil = state.soil);
+                if counted {
+                    precip.par_iter_mut().enumerate().for_each(|(cell, rain)| {
+                        let owner = input.grid.fine_to_coarse[cell] as usize;
+                        let state = &state[cell];
+                        let fallen = state.rain + state.rain_slope * grown[owner];
+                        rain[month] += fallen.max(0.0) * STEP_DAYS;
+                    });
+                    budget.sea_evaporation +=
+                        STEP_DAYS * self.areas.global_mean(|c| sea[c][0] - sea[c][1] * vapor[c]);
+                    budget.land_evaporation += STEP_DAYS * self.areas.global_mean(|c| land[c][2]);
+                    budget.vapor += stored(&vapor) / (12 * STEPS_PER_MONTH) as f64;
+                }
+            }
+        }
+        budget.vapor_gain = stored(&vapor) - first;
+        let annual = self
+            .areas
+            .coarse_means(input.grid, |cell| [precip[cell].iter().sum::<f64>()]);
+        budget.precipitation = self.areas.global_mean(|c| annual[c][0]);
+        MoistureOutput { precip, budget }
+    }
+
+    fn cell_step(&self, cell: usize, month: &Month, vapor: f64, soil: f64) -> Cell {
+        let (rate, slope) = rain_rate(vapor / month.saturated, month.lift, self.resupply_days);
+        let column = vapor * self.above_ground[cell];
+        let rain = rate * column;
+        let (soil, ground_evaporation) = if self.is_sea(cell) {
+            (soil, 0.0)
+        } else {
+            soil_step(soil, rain, month.ground_evaporation)
+        };
+        Cell {
+            rain,
+            rain_slope: slope * column,
+            soil,
+            ground_evaporation,
+        }
+    }
+}
+
+/// A fine cell after one step: rain and evaporation in mm/day.
+#[derive(Clone, Copy, Default)]
+struct Cell {
+    rain: f64,
+    /// Change of the rain per relative change of the vapor.
+    rain_slope: f64,
+    soil: f64,
+    ground_evaporation: f64,
+}
+
+/// Saturated column water (mm, above the level) per fine cell and month. Above the tropics the
+/// temperature is that of the convecting sea along the parallel.
+fn saturated_columns(input: &MoistureInput) -> Vec<[f64; 12]> {
+    const BANDS: usize = 90;
+    const SPREAD: i32 = 8;
+    let column = SaturatedColumn::new(input.gravity, input.surface_pressure_bar, input.lapse_rate);
+    let fine = input.fine;
+    let band_of = |cell: usize| (fine.lat[cell].to_degrees() + 90.0) / 180.0 * BANDS as f64;
+    let mut sums = vec![[[0.0; 2]; 12]; BANDS];
+    for cell in 0..fine.len() {
+        let temperature = &input.sea_level_temperature[cell];
+        if input.land[cell] >= 0.5 || temperature.iter().any(|&t| t <= 0.0) {
+            continue;
+        }
+        let band = (band_of(cell) as usize).min(BANDS - 1);
+        for (sum, &t) in sums[band].iter_mut().zip(temperature) {
+            let weight =
+                fine.mesh.area[cell] * math::exp(((t - 30.0) / CONVECTING_SEA_K).clamp(-20.0, 5.0));
+            sum[0] += weight * t;
+            sum[1] += weight;
+        }
+    }
+    let kernel: Vec<f64> = (-SPREAD..=SPREAD)
+        .map(|k| math::exp(-0.5 * math::sq(f64::from(k) / 3.0)))
+        .collect();
+    let bands: Vec<[Option<f64>; 12]> = (0..BANDS as i32)
+        .map(|band| {
+            std::array::from_fn(|month| {
+                let (mut warmth, mut weight) = (0.0, 0.0);
+                for (k, share) in (-SPREAD..=SPREAD).zip(&kernel) {
+                    if (0..BANDS as i32).contains(&(band + k)) {
+                        let sum = sums[(band + k) as usize][month];
+                        warmth += share * sum[0];
+                        weight += share * sum[1];
+                    }
+                }
+                (weight > 0.0).then(|| warmth / weight)
+            })
+        })
+        .collect();
+    let edges = [UNIFORM_AIR_TO, UNIFORM_AIR_END].map(|share| share * input.hadley_deg);
+    (0..fine.len())
+        .into_par_iter()
+        .map(|cell| {
+            let latitude = fine.lat[cell].to_degrees().abs();
+            let uniform = ((edges[1] - latitude) / (edges[1] - edges[0])).clamp(0.0, 1.0);
+            let x = (band_of(cell) - 0.5).clamp(0.0, (BANDS - 1) as f64);
+            let low = (x as usize).min(BANDS - 2);
+            std::array::from_fn(|month| {
+                let own = input.sea_level_temperature[cell][month];
+                let air = match (bands[low][month], bands[low + 1][month]) {
+                    (Some(a), Some(b)) => math::lerp(a, b, x - low as f64),
+                    (Some(a), None) | (None, Some(a)) => a,
+                    (None, None) => own,
+                };
+                let cooler = input.lapse_rate * input.level;
+                column.water(math::lerp(own, air, uniform) - cooler)
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn humid_columns_rain_faster() {
+        let rates: Vec<f64> = (1..130)
+            .map(|r| rain_rate(f64::from(r) / 100.0, 0.0, 0.3).0 * f64::from(r))
+            .collect();
+        assert!(rates.windows(2).all(|pair| pair[1] > pair[0]));
+        let days = |r: f64| 1.0 / rain_rate(r, 0.0, 0.0).0;
+        assert!((4.8..5.2).contains(&days(1.0)), "{}", days(1.0));
+        assert!(days(0.4) > 20.0);
+    }
+
+    #[test]
+    fn rain_slopes_match_their_differences() {
+        for lift in [-3.0, 0.0, 2.0] {
+            for humidity in [0.3, 0.6, 0.9, 1.2] {
+                let rain = |r: f64| rain_rate(r, lift, 0.3).0 * r;
+                let slope = (rain(humidity + 1e-6) - rain(humidity - 1e-6)) / 2e-6;
+                let given = rain_rate(humidity, lift, 0.3).1;
+                assert!(
+                    (given - slope).abs() < 1e-3 * slope.abs().max(1.0) || given > slope,
+                    "lift {lift}, humidity {humidity}: {given}, {slope}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn soil_keeps_its_water() {
+        for (filling, rain, wet) in [(0.5, 0.0, 5.0), (0.9, 30.0, 4.0), (0.0, 2.0, 6.0)] {
+            let (after, evaporation) = soil_step(filling, rain, wet);
+            let runoff = rain * after * after * after * after;
+            let gain = (after - filling) * SOIL_CAPACITY_MM;
+            assert!((0.0..=1.0).contains(&after) && evaporation <= wet);
+            assert!(
+                (gain - (rain - runoff - evaporation) * STEP_DAYS).abs() < 1e-6,
+                "{filling}, {rain}, {wet}"
+            );
+        }
     }
 }

@@ -16,6 +16,7 @@ pub mod moisture;
 pub mod ocean;
 pub mod quick;
 pub mod solar;
+mod vapor;
 
 #[cfg(test)]
 mod tests;
@@ -69,6 +70,8 @@ pub struct Climate {
     pub ice_thickness: Vec<f32>,
     /// Years the second pass ran until it settled, at most [`SECOND_PASS_MAX_YEARS`].
     pub second_pass_years: usize,
+    /// Global water budget of the year.
+    pub water: moisture::Budget,
 }
 
 impl Climate {
@@ -318,13 +321,7 @@ pub fn simulate_with(world: &World, ctx: &Ctx, opts: &Options) -> StageResult<Cl
     let nf = fine.len();
     let mut fgeo = Geo::new(fine);
     let grid = Grid::new(fine, key.derive("grid"));
-    let cgeo_own;
-    let cgeo: &Geo = if grid.is_identity() {
-        &fgeo
-    } else {
-        cgeo_own = Geo::new(&grid.mesh);
-        &cgeo_own
-    };
+    let cgeo = &Geo::new(&grid.mesh);
     let nc = cgeo.len();
     let lapse = s.rad.lapse_rate;
 
@@ -569,18 +566,25 @@ pub fn simulate_with(world: &World, ctx: &Ctx, opts: &Options) -> StageResult<Cl
             .map(|c| main_tile(land_c[c], st1.land[c], st1.ocean[c]))
             .collect();
         let m1 = moisture::simulate(&moisture::MoistureInput {
-            geo: cgeo,
+            coarse: cgeo,
+            fine: cgeo,
+            grid: &Grid::identity(&grid.mesh),
             radius_m: s.radius_m,
-            elev: &zmean_c,
+            omega: s.omega,
+            gravity: cfg.planet.gravity(),
+            surface_pressure_bar: cfg.atmosphere.surface_pressure_bar,
+            air_density: s.rad.air_density,
+            lapse_rate: lapse,
+            hadley_deg: circ1.belts.hadley_deg,
+            pressure_gradient: &circ1.pgrad,
+            coarse_land: &land_c,
+            elevation: &zmean_c,
+            level: -s.rad.earth_height(0.0),
             land: &land_c,
-            t_surf: &ts,
-            sst: &ground_or_sea,
+            surface_temperature: &ts,
+            sea_level_temperature: &ground_or_sea,
             wind: moisture::Winds::F64(&circ1.wind),
-            transport: moisture::Winds::F64(&circ1.twind),
-            itcz: &circ1.itcz,
             storm: &storm,
-            steps: 24,
-            div: None,
         });
         for c in 0..nc {
             let p: f64 = m1.precip[c].iter().sum();
@@ -800,59 +804,37 @@ pub fn simulate_with(world: &World, ctx: &Ctx, opts: &Options) -> StageResult<Cl
             })
         })
         .collect();
-    let twind_f: Vec<[[f32; 2]; 12]> = (0..nf)
-        .into_par_iter()
-        .map(|c| {
-            std::array::from_fn(|m| {
-                let u = circulation::transport_wind(
-                    fgeo.to2(c, pg_cols[m][c]),
-                    fgeo.lat[c],
-                    land_f[c],
-                    s.rad.air_density,
-                    s.omega,
-                );
-                let d = circulation::deflect(u, gz_f[c]);
-                [d[0] as f32, d[1] as f32]
-            })
-        })
-        .collect();
     drop(pg_cols);
     drop(gz_f);
     let storm_f = storm_field(&fgeo, &jets2);
-    // Large-scale convergence from the coarse wind (smooth), and smoothed relief for lift.
-    let div_f: Vec<[f64; 12]> = {
-        let cols: Vec<Vec<f64>> = (0..12)
-            .map(|m| {
-                let u3: Vec<[f64; 3]> = (0..nc).map(|c| cgeo.to3(c, circ2.wind[c][m])).collect();
-                let d: Vec<f64> = (0..nc).map(|c| cgeo.div(&u3, c) / s.radius_m).collect();
-                grid.to_fine(&d)
-            })
-            .collect();
-        (0..nf)
-            .map(|c| std::array::from_fn(|m| cols[m][c]))
-            .collect()
-    };
     let mut zsmooth = zsurf_f.clone();
     fgeo.smooth(&mut zsmooth, 3, None);
-    // The fine moisture model takes `div_f`, so it needs no diffusion stencils.
+    // The vapor moves on the coarse grid, so the fine mesh needs no diffusion stencils.
     fgeo.release_stencils();
     ctx.report(stage, 0.7);
     ctx.check()?;
     let mo = moisture::simulate(&moisture::MoistureInput {
-        geo: &fgeo,
+        coarse: cgeo,
+        fine: &fgeo,
+        grid: &grid,
         radius_m: s.radius_m,
-        elev: &zsmooth,
+        omega: s.omega,
+        gravity: cfg.planet.gravity(),
+        surface_pressure_bar: cfg.atmosphere.surface_pressure_bar,
+        air_density: s.rad.air_density,
+        lapse_rate: lapse,
+        hadley_deg: circ2.belts.hadley_deg,
+        pressure_gradient: &circ2.pgrad,
+        coarse_land: &land_c,
+        elevation: &zsmooth,
+        level: -s.rad.earth_height(0.0),
         land: &land_f,
-        t_surf: &t_surf,
-        sst: &t_sl,
+        surface_temperature: &t_surf,
+        sea_level_temperature: &t_sl,
         wind: moisture::Winds::F32(&wind_f),
-        transport: moisture::Winds::F32(&twind_f),
-        itcz: &circ2.itcz,
         storm: &storm_f,
-        steps: 36,
-        div: Some(&div_f),
     });
-    drop((t_sl, twind_f, storm_f, div_f, zsmooth));
+    drop((t_sl, storm_f, zsmooth));
     ctx.report(stage, 0.95);
     ctx.check()?;
 
@@ -931,6 +913,7 @@ pub fn simulate_with(world: &World, ctx: &Ctx, opts: &Options) -> StageResult<Cl
         ocean_basins: oc2.basins as u32,
         ice_thickness: ice_h,
         second_pass_years: st2.years,
+        water: mo.budget,
     };
     ctx.report(stage, 1.0);
     Ok(climate)

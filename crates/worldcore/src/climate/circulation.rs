@@ -6,7 +6,7 @@ use rayon::prelude::*;
 
 use super::geom::Geo;
 use crate::config::{EARTH_RADIUS_KM, WorldConfig};
-use crate::math::{self, smoothstep};
+use crate::math::{self, Vec3, smoothstep};
 
 pub const OMEGA_EARTH: f64 = 2.0 * math::PI / 86_400.0;
 /// Equator-to-pole annual contrast of the Earth-default EBM (K), used to normalise Ro_T.
@@ -339,6 +339,28 @@ pub fn transport_wind(grad: [f64; 2], lat_rad: f64, land: f64, rho: f64, omega: 
         30.0,
     );
     [TRANSPORT_GAIN * u[0], TRANSPORT_GAIN * u[1]]
+}
+
+/// Speed (m/s) towards which strong winds level off.
+const WIND_LIMIT: f64 = 30.0;
+/// Share of the vapor column that moves with the air that friction lets flow into the lows.
+/// That air is shallow and returns above, while the air that turns around the pressure
+/// systems is deep.
+const VAPOR_WITH_INFLOW: f64 = 0.163;
+
+/// Mean wind (m/s, tangent vector at `place`) of the vapor in the air column, from the
+/// pressure gradient (Pa/m): the balance of [`surface_wind`] with less of the
+/// inflow.
+pub fn vapor_wind(gradient: Vec3, place: Vec3, land: f64, rho: f64, omega: f64) -> Vec3 {
+    let g = math::scale(gradient, 1.0 / rho);
+    let coriolis = 2.0 * omega * place[2];
+    let friction = R_OCEAN + (R_LAND - R_OCEAN) * TRANSPORT_LAND_FRICTION * land.clamp(0.0, 1.0);
+    let den = friction * friction + coriolis * coriolis;
+    let turning = math::scale(math::cross(place, g), coriolis / den);
+    let inflow = math::scale(g, VAPOR_WITH_INFLOW * friction / den);
+    let wind = math::sub(turning, inflow);
+    let excess = math::len(wind) / WIND_LIMIT;
+    math::scale(wind, 1.0 / math::sqrt(1.0 + excess * excess))
 }
 
 /// Topographic steering: the upslope component is partly deflected along the range and
