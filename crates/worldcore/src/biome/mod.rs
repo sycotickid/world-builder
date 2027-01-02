@@ -8,6 +8,7 @@
 pub mod climate_input;
 pub mod koppen;
 mod landscape;
+mod riparian;
 mod satellite;
 
 use rayon::prelude::*;
@@ -23,7 +24,7 @@ pub use climate_input::{
 };
 pub use koppen::{KOPPEN_COUNT, KOPPEN_OCEAN, koppen_code, koppen_color};
 pub use satellite::{
-    DETAIL_SHADE_STEP, is_playa, light_dir, satellite_color, satellite_color_with,
+    DETAIL_SHADE_STEP, NearbyLand, is_playa, light_dir, satellite_color, satellite_color_with,
     wants_detail_shading,
 };
 
@@ -112,6 +113,30 @@ const MAP_COLORS: [Rgb; id::COUNT] = [
     [84, 156, 164],
     [62, 120, 96],
 ];
+
+/// The class that covers most of a point between three cells, by barycentric `weights`. Its
+/// outlines are the lines halfway between cell centers that the vector export draws. The
+/// maps, the inspector and the splat export all name the class with this rule.
+pub fn prevailing_class(triangle: [u32; 3], weights: [f64; 3], classes: &[u8]) -> u8 {
+    let class = triangle.map(|v| classes[v as usize]);
+    if class[0] == class[1] && class[0] == class[2] {
+        return class[0];
+    }
+    let share = |k: usize| -> f64 {
+        (0..3)
+            .filter(|&j| class[j] == class[k])
+            .map(|j| weights[j])
+            .sum()
+    };
+    let shares = [share(0), share(1), share(2)];
+    let mut best = 0;
+    for k in 1..3 {
+        if shares[k] > shares[best] {
+            best = k;
+        }
+    }
+    class[best]
+}
 
 pub fn biome_name(b: u8) -> &'static str {
     NAMES.get(b as usize).copied().unwrap_or("?")
@@ -412,5 +437,7 @@ pub fn classify(world: &World, ctx: &Ctx) -> StageResult<Life> {
     Ok(life)
 }
 
+#[cfg(test)]
+mod landscape_tests;
 #[cfg(test)]
 mod tests;

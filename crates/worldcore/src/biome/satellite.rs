@@ -1,15 +1,16 @@
 //! Satellite (true-colour) rendering, styled after Blue Marble mosaics.
 //!
 //! Every pixel is a pure function of the world and the position. Ground and vegetation
-//! color follow aridity, temperature and geology without class boundaries (`landscape`);
-//! bare rock and snow follow relief and the snow line; sea
-//! colour follows depth, with a coherent pack-ice edge and a soft marginal ice zone.
+//! color follow aridity, temperature and geology without class boundaries (`landscape`), and
+//! trunk rivers green dry land (`riparian`). Ice sheets, wetlands and mangroves are the only
+//! biome classes that still tint their cells. Bare rock and snow follow relief and the snow
+//! line; sea colour follows depth, with a coherent pack-ice edge and a soft marginal ice zone.
 //! Relief is shaded smoothly from per-vertex elevation gradients interpolated across the
 //! Delaunay triangle (no faceting), plus a light texture.
 
 use super::climate_input::LAPSE;
-use super::id;
-use super::landscape::Spot;
+use super::landscape::{OpenGround, Spot, open_ground, stand_in};
+use super::{Life, id};
 use crate::hydro::Hydrology;
 use crate::math::{self, Vec3};
 use crate::noise;
@@ -43,7 +44,8 @@ const ICE_EDGE: f32 = 0.45;
 const POLAR_BARE_RGB: [f32; 3] = [124.0, 118.0, 104.0];
 const TUNDRA_RGB: [f32; 3] = [96.0, 94.0, 68.0];
 const ALPINE_RGB: [f32; 3] = [122.0, 114.0, 100.0];
-/// Water-logged and frozen ground, which aridity and temperature do not describe.
+/// Water-logged and frozen ground, which aridity and temperature do not describe, in the
+/// colors these classes have always had in this view.
 const ICE_RGB: [f32; 3] = [240.0, 243.0, 248.0];
 const WETLAND_RGB: [f32; 3] = [50.0, 76.0, 52.0];
 const MANGROVE_RGB: [f32; 3] = [32.0, 64.0, 40.0];
@@ -100,45 +102,27 @@ pub fn is_playa(world: &World, h: &Hydrology, id: u32) -> bool {
     l.endorheic && l.salt && l.area_km2 <= PLAYA_MAX_CELLS * mean_cell_km2
 }
 
-/// Per-pixel noise values shared by the vertex colour lookups.
+/// Per-pixel noise values.
 struct Tone {
-    /// Regional soil hue (−1..1, low frequency).
+    /// Regional soil hue (−1..1, wavelength 1/7 of the radius).
     hue: f32,
-    /// Local hue (−1..1, medium frequency).
+    /// Patches (−1..1, wavelength 1/34 of the radius).
     hue2: f32,
     /// Fine texture (−1..1).
     fine: f32,
 }
 
-/// Color of cells whose look also depends on standing water or ice, and the share of the
-/// cell it fills: a mangrove fringe is a few kilometers wide, a floodplain wider.
-fn water_logged_or_frozen(biome: u8) -> Option<([f32; 3], f32)> {
-    match biome {
-        id::ICE => Some((ICE_RGB, 1.0)),
-        id::WETLAND => Some((WETLAND_RGB, 0.5)),
-        id::MANGROVE => Some((MANGROVE_RGB, 0.25)),
-        _ => None,
-    }
-}
-
-/// The cells that describe the land inside a triangle: where a corner lies in the sea, the
-/// land corner nearest to the spot stands in for it, or else a land neighbor of cell `c`.
-fn land_cells(world: &World, triangle: [u32; 3], weights: [f64; 3], c: usize) -> [u32; 3] {
-    let is_land = |&v: &u32| world.elevation[v as usize] >= 0.0;
-    if triangle.iter().all(is_land) {
-        return triangle;
-    }
-    let mut nearest = None;
-    for k in 0..3 {
-        if is_land(&triangle[k]) && nearest.is_none_or(|n: usize| weights[k] > weights[n]) {
-            nearest = Some(k);
-        }
-    }
-    let stand_in = nearest
-        .map(|k| triangle[k])
-        .or_else(|| world.mesh.neighbors(c).iter().copied().find(is_land))
-        .unwrap_or(c as u32);
-    triangle.map(|v| if is_land(&v) { v } else { stand_in })
+/// Tint of cells whose look also depends on standing water or ice: color times share, and
+/// the share of the cell it fills. A mangrove fringe is a few kilometers wide, a floodplain
+/// wider.
+fn water_logged_or_frozen(biome: u8) -> [f32; 4] {
+    let (color, share) = match biome {
+        id::ICE => (ICE_RGB, 1.0),
+        id::WETLAND => (WETLAND_RGB, 0.5),
+        id::MANGROVE => (MANGROVE_RGB, 0.25),
+        _ => return [0.0; 4],
+    };
+    [color[0] * share, color[1] * share, color[2] * share, share]
 }
 
 /// Ground beyond the tree line: polar desert to shrub and sedge tundra with productivity,
@@ -196,17 +180,13 @@ const DETAIL_SHADE_RELIEF: f32 = 350.0;
 /// cell-scale slope is interpolated from vertex gradients (exaggerated for planet-scale
 /// views); `along`, if given, is the sampled slope of the detailed surface towards the
 /// light, which adds sub-cell ridges and valleys.
-fn shade(world: &World, p: Vec3, tri: [u32; 3], w: [f64; 3], along: Option<f32>) -> f32 {
-    if tri[0] == tri[1] {
+fn shade(p: Vec3, land: &LandTriangle, w: [f64; 3], along: Option<f32>) -> f32 {
+    if land.cells[0] == land.cells[1] {
         return 1.0;
     }
-    let r_m = world.radius_km() * 1000.0;
     let mut g = [0.0; 3];
-    for i in 0..3 {
-        g = math::add(
-            g,
-            math::scale(vertex_gradient(world, tri[i] as usize, r_m), w[i]),
-        );
+    for (gradient, &weight) in land.gradient.iter().zip(&w) {
+        g = math::add(g, math::scale(*gradient, weight));
     }
     let (east, north) = math::tangent_basis(p);
     const EXAG: f64 = 50.0;
@@ -227,6 +207,53 @@ fn shade(world: &World, p: Vec3, tri: [u32; 3], w: [f64; 3], along: Option<f32>)
     let nl = math::sqrt(gx * gx + gy * gy + 1.0);
     let s = (-gx * l[0] - gy * l[1] + l[2]) / nl / l[2];
     s.clamp(0.45, 1.3) as f32
+}
+
+/// What the land pixels of one mesh triangle share: the values at its three corners.
+struct LandTriangle {
+    cells: [u32; 3],
+    /// Snow line, height, ice, and the tint of standing water and ice.
+    surface: [[f32; 7]; 3],
+    ground: [OpenGround; 3],
+    gradient: [Vec3; 3],
+}
+
+impl LandTriangle {
+    fn new(world: &World, life: &Life, cells: [u32; 3]) -> Self {
+        let epoch = world
+            .epoch
+            .as_ref()
+            .filter(|e| e.ice.len() == world.mesh.len());
+        let is_land = |c: usize| world.elevation[c] >= 0.0;
+        let surface = |c: usize| {
+            let [red, green, blue, share] = water_logged_or_frozen(life.biome[c]);
+            let ice = epoch.map_or(0.0, |e| e.ice[c]);
+            let (snowline, height) = (life.snowline_m[c], world.elevation[c]);
+            [snowline, height, ice, red, green, blue, share]
+        };
+        let radius_m = world.radius_km() * 1000.0;
+        Self {
+            cells,
+            surface: cells.map(|c| stand_in(world, c as usize, is_land, surface)),
+            ground: cells.map(|c| open_ground(world, life, c as usize)),
+            gradient: cells.map(|c| vertex_gradient(world, c as usize, radius_m)),
+        }
+    }
+}
+
+/// The land triangle of the last pixel. Neighboring pixels mostly lie in the same one, so
+/// its corners are worked out once. Use one for each world.
+#[derive(Default)]
+pub struct NearbyLand(Option<LandTriangle>);
+
+impl NearbyLand {
+    fn around(&mut self, world: &World, life: &Life, cells: [u32; 3]) -> &LandTriangle {
+        if self.0.as_ref().is_some_and(|land| land.cells != cells) {
+            self.0 = None;
+        }
+        self.0
+            .get_or_insert_with(|| LandTriangle::new(world, life, cells))
+    }
 }
 
 fn sea_color(world: &World, p: Vec3, tri: [u32; 3], w: [f64; 3], elevation: f32) -> Rgb {
@@ -262,17 +289,19 @@ fn sea_color(world: &World, p: Vec3, tri: [u32; 3], w: [f64; 3], elevation: f32)
 /// Realistic true-colour look at `p`; `c` is the nearest cell and `elevation` the detailed
 /// surface elevation there (m).
 pub fn satellite_color(world: &World, p: Vec3, c: usize, elevation: f32) -> Rgb {
-    satellite_color_with(world, p, c, elevation, None)
+    satellite_color_with(world, p, c, elevation, None, &mut NearbyLand::default())
 }
 
 /// [`satellite_color`] with the slope (m/m) of the detailed surface towards the light
-/// ([`light_dir`]), sampled by the caller where [`wants_detail_shading`] holds.
+/// ([`light_dir`]), sampled by the caller where [`wants_detail_shading`] holds. `nearby`
+/// carries over from pixel to pixel.
 pub fn satellite_color_with(
     world: &World,
     p: Vec3,
     c: usize,
     elevation: f32,
     along: Option<f32>,
+    nearby: &mut NearbyLand,
 ) -> Rgb {
     let n = world.mesh.len();
     let Some(life) = world.life.as_ref().filter(|l| l.aridity.len() == n) else {
@@ -311,8 +340,9 @@ pub fn satellite_color_with(
         return to_rgb(col);
     }
 
-    // Irregular natural borders: perturb the barycentric weights with low-frequency noise
-    // and sharpen them so neighbouring biomes interlock instead of forming polygons.
+    // Irregular borders for ice, wetlands and mangroves, the classes that tint their cells:
+    // perturb the barycentric weights with low-frequency noise and sharpen them, so that
+    // neighboring cells interlock instead of forming polygons.
     let mut ww = [0f64; 3];
     let mut wsum = 0.0;
     for i in 0..3 {
@@ -332,52 +362,41 @@ pub fn satellite_color_with(
             1.0 / 3.0
         }
     });
-    let land = land_cells(world, tri, w, c);
-    let (mut snowline, mut relief, mut ice) = (0f32, 0f32, 0f32);
-    let (mut base_height, mut npp) = (0f32, 0f32);
-    let relief_field = world.relief();
-    let epoch = world.epoch.as_ref().filter(|e| e.ice.len() == n);
+    let land = nearby.around(world, life, tri);
+    let (mut snowline, mut base_height, mut ice) = (0f32, 0f32, 0f32);
+    let mut tint = [0f32; 4];
     for i in 0..3 {
-        let (v, src) = (tri[i] as usize, land[i] as usize);
-        let wi = w[i] as f32;
-        snowline += life.snowline_m[src] * wi;
-        base_height += world.elevation[src] * wi;
-        npp += life.npp[src] * wi;
-        relief += relief_field[v] * wi;
-        if let Some(e) = epoch {
-            ice += e.ice[src] * wi;
-        }
-    }
-    let warmest_month = (snowline - base_height) * LAPSE;
-    let treeless = sm(11.5, 8.5, warmest_month);
-    let mut climate_ground = [0f32; 3];
-    if treeless < 1.0 {
-        climate_ground = Spot {
-            world,
-            life,
-            position: p,
-            triangle: land,
-            weights: w,
-            local_height: elevation - base_height,
-            hue: tone.hue + 0.15 * tone.hue2,
-            local_tone: tone.hue2,
-        }
-        .color();
-    }
-    if treeless > 0.0 {
-        let bare = treeless_ground(npp, elevation, &tone);
-        climate_ground = mix(climate_ground, bare, treeless);
-    }
-    let mut col = [0f32; 3];
-    for i in 0..3 {
-        let rgb = water_logged_or_frozen(life.biome[land[i] as usize])
-            .map_or(climate_ground, |(color, share)| {
-                mix(climate_ground, color, share)
-            });
-        for (sum, value) in col.iter_mut().zip(rgb) {
+        let at_corner = &land.surface[i];
+        snowline += at_corner[0] * w[i] as f32;
+        base_height += at_corner[1] * w[i] as f32;
+        ice += at_corner[2] * w[i] as f32;
+        for (sum, value) in tint.iter_mut().zip(&at_corner[3..]) {
             *sum += value * patch_weights[i];
         }
     }
+    let spot = Spot {
+        world,
+        position: p,
+        triangle: tri,
+        weights: w,
+        ground: &land.ground,
+        hue: tone.hue + 0.15 * tone.hue2,
+        patches: [tone.hue2, warp as f32, tone.fine],
+    };
+    let warmest_month = (snowline - base_height) * LAPSE;
+    let (below_tree_line, npp) = spot.color_and_npp();
+    let treeless = sm(11.5, 8.5, warmest_month);
+    let ground = mix(
+        below_tree_line,
+        treeless_ground(npp, elevation, &tone),
+        treeless,
+    );
+    let [red, green, blue, water_or_ice] = tint;
+    let mut col = scale3(ground, 1.0 - water_or_ice);
+    for (sum, value) in col.iter_mut().zip([red, green, blue]) {
+        *sum += value;
+    }
+    let relief = spot.interpolate(world.relief());
     let fine = tone.fine;
 
     // Salt pans.
@@ -399,6 +418,6 @@ pub fn satellite_color_with(
     ));
     col = mix(col, SNOW_RGB, snow);
 
-    let k = shade(world, p, tri, w, along) * (1.0 + 0.06 * fine);
+    let k = shade(p, land, w, along) * (1.0 + 0.06 * fine);
     to_rgb(scale3(col, k))
 }

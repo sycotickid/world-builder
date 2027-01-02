@@ -89,7 +89,7 @@ fn pet_is_sane() {
     assert!((1400.0..2200.0).contains(&total), "{total}");
 }
 
-fn draft_world() -> World {
+pub(super) fn draft_world() -> World {
     terrain::noise_world(&WorldConfig {
         quality: Quality::Draft,
         ..Default::default()
@@ -215,6 +215,13 @@ fn deterministic_and_satellite() {
         cl,
         satellite_color(&w, w.mesh.points[land], land, w.elevation[land])
     );
+}
+
+#[test]
+fn the_class_with_the_larger_share_prevails() {
+    let at = |weights| prevailing_class([0, 1, 2], weights, &[7, 9, 9]);
+    assert_eq!(at([0.6, 0.2, 0.2]), 7);
+    assert_eq!(at([0.45, 0.3, 0.25]), 9);
 }
 
 /// A world with the same hot climate everywhere, its annual rain set to reach `aridity`.

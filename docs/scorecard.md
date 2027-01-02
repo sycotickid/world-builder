@@ -484,3 +484,19 @@ terraforge / alpha / kepler / beta, Standard, default config.
   218 m, all low of the 250–350 m band; land ≥ 2000 m 10.3 / 5.5 / 15.3 / 8.2 → 3.4 / 8.1 / 5.0 /
   3.9 %; peaks 7.58 / 8.58 / 7.74 / 7.31 km. Mean coast over 8 seeds 271 → 229 m. The `[final]`
   line was not run.
+
+## Results: desert edges in the satellite view (engine tag 0.16.28-biome2)
+
+Before = 0.16.28; first version = 0.16.28-biome1; after = 0.16.28-biome2. Drawing only, so all other rows
+stay the same. Seeds tamarisk / cobalt / harrier / lichen, Standard, default config, not used for tuning.
+Blue Marble is measured with the same method on observed climate. Brightness is 0–255.
+
+| Metric | Goal | Before | First version | After | Blue Marble |
+|---|---|---|---|---|---|
+| Color change at a desert edge inside one 60 km step | ≤ 0.25 | 0.31 / 0.43 / 0.38 / 0.38 | 0.12 / 0.29 / 0.15 / 0.21 | 0.14 / 0.22 / 0.16 / 0.17 | 0.14 |
+| Color contrast across the edge | ≥ 85 | 132 / 87 / 108 / 101 | 78 / 50 / 73 / 58 | 107 / **78** / 96 / 89 | 110 |
+| Brightness, aridity index < 0.05 minus 0.35–0.5 (warm lowland) | ≥ 50 | 39 / 54 / 47 / 38 | 39 / 40 / 26 / 13 | 59 / 71 / 63 / 52 | 65 |
+| Brightness, aridity index < 0.05 | 145–170 | 164 / 179 / 172 / 162 | 146 / 148 / 132 / 119 | **143** / 155 / 146 / **136** | 156 |
+| Mean color change when solved detail arrives (hilly forest) | ≤ 5 | 3.9 / 3.3 / 5.2 / 2.6 | 9.3 / 4.8 / 9.6 / 9.7 | 3.2 / 2.5 / 4.0 / 2.2 | – |
+
+Bold values miss the goal.

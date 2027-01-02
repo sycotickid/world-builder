@@ -6,6 +6,7 @@ use crate::config::WorldConfig;
 use crate::hashing::Fingerprint;
 use crate::history::History;
 use crate::progress::Ctx;
+use crate::render::{Layer, render_tile};
 
 pub fn stages(cfg: &WorldConfig) -> Vec<(&'static str, String)> {
     let mut v = Vec::new();
@@ -66,6 +67,17 @@ pub fn stages(cfg: &WorldConfig) -> Vec<(&'static str, String)> {
         }
         v.push(("population", f.hex()));
     }
+    let tiles = |layers: &[Layer]| {
+        let mut f = Fingerprint::default();
+        for &layer in layers {
+            for (x, y) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                f.bytes(&render_tile(&world, layer, 1, x, y, 256));
+            }
+        }
+        f.hex()
+    };
+    v.push(("satellite-tiles", tiles(&[Layer::Satellite])));
+    v.push(("class-tiles", tiles(&[Layer::Biome, Layer::Koppen])));
     v
 }
 

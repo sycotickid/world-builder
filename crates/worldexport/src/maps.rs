@@ -264,7 +264,7 @@ pub fn splat_at(
 ) -> Splat {
     let mesh = &world.mesh;
     let (lat, _) = math::to_lat_lon(p);
-    let c = mesh.nearest(p, *hint);
+    let (triangle, weights, c) = mesh.locate(p, *hint);
     *hint = Some(c);
     let c = c as usize;
     let lake = world
@@ -290,11 +290,20 @@ pub fn splat_at(
     let slope = math::sqrt(f64::from(grad[0] * grad[0] + grad[1] * grad[1]));
     let rock = math::smoothstep(0.5, 1.0, slope) as f32;
 
+    // On a shore the sea corners have no ground to show.
+    let land_weights: [f64; 3] = std::array::from_fn(|k| {
+        if world.elevation[triangle[k] as usize] >= 0.0 {
+            weights[k]
+        } else {
+            0.0
+        }
+    });
     let base = world
         .life
         .as_ref()
         .filter(|l| l.biome.len() == mesh.len())
-        .and_then(|l| biome_weights(worldcore::biome::biome_color(l.biome[c])))
+        .map(|l| worldcore::biome::prevailing_class(triangle, land_weights, &l.biome))
+        .and_then(|class| biome_weights(worldcore::biome::biome_color(class)))
         .unwrap_or([1.0, 0.0, 0.0, 0.0]);
     let mut wts = if water > 0.0 {
         // Lake and sea beds: sand.
@@ -422,6 +431,35 @@ mod tests {
             quality: Quality::Draft,
             ..Default::default()
         })
+    }
+
+    /// The splat map draws the class outlines of the biome map, not those of the cells.
+    #[test]
+    fn splat_ground_follows_the_outlines_of_the_biome_map() {
+        use worldcore::biome::{biome_color, id};
+        let mut w = world();
+        w.elevation.fill(300.0);
+        w.elevation_changed();
+        let mut life = worldcore::biome::classify(&w, &worldcore::progress::Ctx::silent()).unwrap();
+        life.biome = (0..w.mesh.len())
+            .map(|c| [id::HOT_DESERT, id::TROPICAL_RAINFOREST][c % 2])
+            .collect();
+        w.life = Some(life);
+        let mut map = worldcore::render::Sampler::new(&w);
+        let mut beyond_cells = 0;
+        for k in 0..4000 {
+            let lat = f64::from(k % 61) - 30.0;
+            let lon = f64::from(k) * 0.0893 - 178.0;
+            let p = math::from_lat_lon(lat, lon);
+            let pixel = map.pixel(worldcore::render::Layer::Biome, p);
+            let desert = pixel[..3] == biome_color(id::HOT_DESERT);
+            let splat = splat_at(&w, p, 300.0, [0.0; 2], &mut None);
+            assert_eq!(splat.weights[1] > 0.1, desert, "{lat} {lon}");
+            let cell = w.mesh.nearest(p, None) as usize;
+            let cell_class = w.life.as_ref().unwrap().biome[cell];
+            beyond_cells += usize::from((cell_class == id::HOT_DESERT) != desert);
+        }
+        assert!(beyond_cells > 20, "{beyond_cells}");
     }
 
     /// The exaggeration follows the ground size of a pixel: a crop and a full map with the

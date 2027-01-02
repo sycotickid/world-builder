@@ -2,6 +2,7 @@
 
 use serde::Serialize;
 
+use crate::biome::{KOPPEN_OCEAN, biome_name, koppen_code, prevailing_class};
 use crate::math;
 use crate::tectonics::{Boundary, CrustType};
 use crate::world::World;
@@ -132,10 +133,12 @@ fn boundary_name(b: u8) -> &'static str {
     }
 }
 
-/// Inspects the cell nearest to (`lat`, `lon`) degrees.
+/// Inspects the cell nearest to (`lat`, `lon`) degrees. Biome and Köppen class are those the
+/// maps show at the point itself, which near a border can be a neighbor's.
 pub fn inspect(world: &World, lat: f64, lon: f64) -> CellInfo {
     let p = math::from_lat_lon(lat, lon);
-    let c = world.mesh.nearest(p, None) as usize;
+    let (triangle, weights, c) = world.mesh.locate(p, None);
+    let c = c as usize;
     let (clat, clon) = math::to_lat_lon(world.mesh.points[c]);
     let g = world.geology.as_ref();
     let cl = world
@@ -192,10 +195,13 @@ pub fn inspect(world: &World, lat: f64, lon: f64) -> CellInfo {
         discharge_m3s: h.filter(|_| land).map(|h| h.discharge[c]),
         river_order: h.filter(|_| land).map(|h| h.order[c]),
         lake,
-        biome: life.map(|l| crate::biome::biome_name(l.biome[c])),
+        biome: life
+            .map(|l| prevailing_class(triangle, weights, &l.biome))
+            .map(biome_name),
         koppen: life
-            .filter(|_| land)
-            .map(|l| crate::biome::koppen_code(l.koppen[c])),
+            .map(|l| prevailing_class(triangle, weights, &l.koppen))
+            .filter(|&class| class != KOPPEN_OCEAN)
+            .map(koppen_code),
         npp_gc_m2: life.filter(|_| land).map(|l| l.npp[c]),
         soil: life.filter(|_| land).map(|l| l.soil[c]),
         aridity: world
