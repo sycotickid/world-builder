@@ -487,8 +487,12 @@ impl<'w> Sampler<'w> {
                 let (t, w, c) = self.locate(p);
                 let c = c as usize;
                 match layer {
-                    Layer::Biome => rgb(crate::biome::biome_color(life.biome[c])),
-                    Layer::Koppen => rgb(crate::biome::koppen_color(life.koppen[c])),
+                    Layer::Biome => rgb(crate::biome::biome_color(prevailing(t, w, |i| {
+                        life.biome[i]
+                    }))),
+                    Layer::Koppen => rgb(crate::biome::koppen_color(prevailing(t, w, |i| {
+                        life.koppen[i]
+                    }))),
                     Layer::Npp => {
                         rgb(palette::SEQUENTIAL.at(self.interp(t, w, |i| life.npp[i]) / 2000.0))
                     }
@@ -603,6 +607,27 @@ impl<'w> Sampler<'w> {
             }
         }
     }
+}
+
+/// The class that covers most of a point between three cells. Its outlines are the lines
+/// halfway between cell centers, the ones the vector export draws, instead of the jagged
+/// outlines of the cells.
+fn prevailing(triangle: [u32; 3], weights: [f64; 3], class: impl Fn(usize) -> u8) -> u8 {
+    let classes = triangle.map(|v| class(v as usize));
+    let share = |k: usize| -> f64 {
+        (0..3)
+            .filter(|&j| classes[j] == classes[k])
+            .map(|j| weights[j])
+            .sum()
+    };
+    let shares = [share(0), share(1), share(2)];
+    let mut best = 0;
+    for k in 1..3 {
+        if shares[k] > shares[best] {
+            best = k;
+        }
+    }
+    classes[best]
 }
 
 fn crust_color(t: u8) -> palette::Rgb {
@@ -818,6 +843,14 @@ pub fn render_equirect_rows(
 mod pole_tests {
     use super::*;
     use crate::config::{Quality, WorldConfig};
+
+    #[test]
+    fn the_class_with_the_larger_share_prevails() {
+        let classes = [7u8, 9, 9];
+        let at = |weights| prevailing([0, 1, 2], weights, |v| classes[v]);
+        assert_eq!(at([0.6, 0.2, 0.2]), 7);
+        assert_eq!(at([0.45, 0.3, 0.25]), 9);
+    }
 
     /// Equirectangular tiles are the pixels of the equirectangular raster (no pole blending),
     /// and their DEM heights carry the row's scale.

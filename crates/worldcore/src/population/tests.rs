@@ -396,6 +396,7 @@ fn synthetic_fixtures_are_used() {
         npp: vec![1400.0; n],
         soil: vec![0.9; n],
         snowline_m: vec![4000.0; n],
+        ..Default::default()
     });
     let mut flow_to = vec![NO_FLOW; n];
     let mut order = vec![0u8; n];
