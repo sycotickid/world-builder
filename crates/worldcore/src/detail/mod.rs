@@ -2369,6 +2369,41 @@ mod tests {
         );
     }
 
+    /// A lake or melting ice further down a river adds its water to what the river brings there.
+    #[test]
+    fn sources_along_a_river_add_their_water() {
+        let world = small_world();
+        let trunks = Coarse::new(&world, &ReliefModel::default()).trunks;
+        let next = |c: usize| (c < 3).then_some(c + 1);
+        let mut rivers = 0;
+        for (i, piece) in trunks.pieces.iter().enumerate() {
+            if piece.down == trunks::NONE {
+                continue;
+            }
+            let inflow = |cell, piece, s, extra, share: f64| {
+                let place = trunks::Place { piece, s };
+                let area = share * trunks.carried(place);
+                trunks::Inflow {
+                    cell,
+                    area,
+                    place,
+                    extra,
+                }
+            };
+            let inflows = [
+                inflow(0, i as u32, 0.0, true, 0.3),
+                inflow(1, piece.down, 0.0, true, 0.2),
+                inflow(3, piece.down, 1.0, false, 1.0),
+            ];
+            let added = trunks.added(&inflows, next);
+            let (first, second, whole) = (inflows[0].area, inflows[1].area, inflows[2].area);
+            assert_eq!(added[..2], [first, second]);
+            assert_eq!(added[2], whole - (first + second));
+            rivers += 1;
+        }
+        assert!(rivers > 100);
+    }
+
     /// Rivers that cross the edge of a patch just before they meet bring their own water each, and
     /// not the water of the river they make together.
     #[test]
