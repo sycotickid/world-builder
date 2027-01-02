@@ -28,7 +28,7 @@
 #![allow(clippy::needless_range_loop)]
 
 use std::cmp::Ordering;
-use std::collections::BinaryHeap;
+use std::collections::{BTreeMap, BinaryHeap};
 
 use crate::math;
 
@@ -50,6 +50,8 @@ pub const WALL: u8 = 4;
 pub const CHAN: u8 = 5;
 /// "No successor" in `PatchInput::chan_next` (the channel ends: a fixed base level).
 pub const NO_NEXT: u32 = u32::MAX;
+/// Height (m) that water falls to at the coast, whatever the depth of the sea there.
+const SEA_LEVEL: f64 = 0.0;
 /// Runoff-weighted drainage area (m²) of a major river.
 pub const BIG_RIVER_M2: f32 = 1e9;
 
@@ -87,6 +89,10 @@ pub struct PatchInput {
     /// Least drainage area (m²) of each [`CHAN`] cell, 0 elsewhere: the river's own, which the
     /// ground around its head may not supply. Empty when there are no channels.
     pub chan_area: Vec<f32>,
+    /// Least height (m) of each cell, for the rims of lakes. Empty when there are none.
+    pub least: Vec<f32>,
+    /// Greatest height (m) of channel cells below the outlet of a lake.
+    pub most: BTreeMap<usize, f64>,
     /// Today's water where it differs from `weight` and `inflow`, which shape the ground.
     pub water: Option<WaterInput>,
 }
@@ -189,6 +195,15 @@ pub const OFFS: [(isize, isize); 8] = [
     (1, -1),
     (-1, -1),
 ];
+/// Cells beside `cell` on a grid of `n` cells, `nx` a row, each with its index into [`OFFS`].
+pub(super) fn neighbors(cell: usize, nx: usize, n: usize) -> impl Iterator<Item = (usize, usize)> {
+    let (x, y) = ((cell % nx) as isize, (cell / nx) as isize);
+    OFFS.iter().enumerate().filter_map(move |(k, &(ox, oy))| {
+        let (xn, yn) = (x + ox, y + oy);
+        let inside = xn >= 0 && yn >= 0 && xn < nx as isize && yn < (n / nx) as isize;
+        inside.then(|| (k, yn as usize * nx + xn as usize))
+    })
+}
 /// "No receiver" (base level) in a direction field.
 pub const NO_DIR: u8 = 255;
 
@@ -282,8 +297,9 @@ pub struct Solved {
 /// (excluding the patch result kept afterwards, 9 bytes a cell).
 pub fn scratch_bytes(cells: usize) -> usize {
     // Inputs: target, init, weight, inflow, smax, a_crit, sigma, jitter (4 B), kind (1 B),
-    // chan_next and chan_area (4 B, when trunks cross the patch), water (8 B, near ice).
-    let input = 7 * 4 + 4 + 1 + 2 * 4 + 2 * 4;
+    // chan_next and chan_area (4 B, when trunks cross the patch), least (4 B, near lakes), water
+    // (8 B, near ice).
+    let input = 7 * 4 + 4 + 1 + 2 * 4 + 4 + 2 * 4;
     // h (8), u, smax, smin, a, hb, f1-f3, blur tmp (4 each), rcv, order, ndon, fillp,
     // donors (4 each), dir + fill's `seen` (1 each), the fill heap (≤ 16).
     let scratch = 8 + 9 * 4 + 5 * 4 + 2 + 16;
@@ -310,6 +326,13 @@ fn drain(
     }
 }
 
+/// Whether channel cell `c` has land beside it, and all of it is lower than the river.
+fn above_its_banks(h: &[f64], kind: &[u8], nx: usize, c: usize) -> bool {
+    let banks = neighbors(c, nx, h.len()).filter(|&(_, beside)| kind[beside] != CHAN);
+    let highest = banks.map(|(_, beside)| h[beside]).max_by(f64::total_cmp);
+    highest.is_some_and(|bank| bank < h[c])
+}
+
 /// Gives channel cells at least their river's own area. It is not passed on downstream, where
 /// it would count the ground beside the channel twice.
 fn raise(area: &mut [f32], chan_area: &[f32]) {
@@ -333,6 +356,16 @@ pub fn solve_interruptible(
     let (nx, ny) = (inp.nx, inp.ny);
     let n = nx * ny;
     let mut h: Vec<f64> = inp.init.iter().map(|&v| f64::from(v)).collect();
+    let least = |c: usize| {
+        inp.least
+            .get(c)
+            .map_or(f64::NEG_INFINITY, |&v| f64::from(v))
+    };
+    for c in 0..n {
+        if inp.kind[c] == FREE {
+            h[c] = h[c].max(least(c));
+        }
+    }
     fill(&mut h, &inp.kind, nx, ny);
     let diag = math::sqrt(inp.dx * inp.dx + inp.dy * inp.dy);
     let dist = [inp.dx, inp.dx, inp.dy, inp.dy, diag, diag, diag, diag];
@@ -528,8 +561,13 @@ pub fn solve_interruptible(
                 s *= ar / ac;
             }
             let s = s.min(f64::from(smax[c]));
-            h[c] = h[r] + (s * dist[dir[c] as usize]).max(1e-4);
-            hb[c] = hb[r];
+            let below = h[r].max(SEA_LEVEL) + 1e-4;
+            let rise = (s * dist[dir[c] as usize]).max(1e-4);
+            h[c] = (h[r].max(SEA_LEVEL) + rise).max(least(c));
+            if let Some(&most) = inp.most.get(&c) {
+                h[c] = h[c].min(most.max(below));
+            }
+            hb[c] = hb[r].max(SEA_LEVEL as f32);
         }
 
         if it + 1 == iters {
@@ -547,10 +585,13 @@ pub fn solve_interruptible(
             bl.run(&f3, &mut f2, nx, ny, p.blur, 3);
             for c in 0..n {
                 // Trunk channels follow the constraint within a narrow band (a few times
-                // `u0`): graded, never steeper than the valleys they drain.
+                // `u0`): graded, never steeper than the valleys they drain. Where the land on
+                // all sides stays below the river, the river flattens until it lies in a valley.
+                let embanked = inp.kind[c] == CHAN && above_its_banks(&h, &inp.kind, nx, c);
                 let (lo, hi) = match inp.kind[c] {
                     FREE => (1e-3, 1e5),
-                    CHAN => (0.25 * p.u0, 4.0 * p.u0),
+                    CHAN if embanked => (1e-3, 0.5 * f64::from(u[c]).max(2e-3)),
+                    CHAN => ((0.25 * p.u0).min(f64::from(u[c])), 4.0 * p.u0),
                     _ => continue,
                 };
                 let ratio =
@@ -589,7 +630,7 @@ pub fn solve_interruptible(
                     if xn < 0 || yn < 0 || xn as usize >= nx || yn as usize >= ny {
                         continue;
                     }
-                    s += prev[yn as usize * nx + xn as usize];
+                    s += prev[yn as usize * nx + xn as usize].max(SEA_LEVEL);
                     k += 1.0;
                 }
                 h[c] = prev[c] * 0.8 + 0.2 * s / k;
@@ -609,6 +650,7 @@ pub fn solve_interruptible(
                 continue;
             }
             let cap = f64::from(f1[c]) + 3.0 * f64::from(sig[c].max(100.0));
+            let cap = cap.max(SEA_LEVEL);
             if h[c] > cap {
                 h[c] = cap + 0.25 * (h[c] - cap);
                 stats.capped_frac += 1.0 / n as f64;
@@ -616,6 +658,9 @@ pub fn solve_interruptible(
         }
     }
     for c in 0..n {
+        if inp.kind[c] == FREE {
+            h[c] = h[c].max(least(c));
+        }
         f3[c] = h[c] as f32;
     }
     bl.run(&f3, &mut f2, nx, ny, p.blur, 3);
@@ -802,6 +847,8 @@ mod tests {
             jitter: (0..n as u64).map(|c| crate::rng::mix64(c) as u32).collect(),
             chan_next: Vec::new(),
             chan_area: Vec::new(),
+            least: Vec::new(),
+            most: BTreeMap::new(),
             water: None,
         }
     }
@@ -866,6 +913,45 @@ mod tests {
         assert!(solved.area[end] < 0.01 * river && water[end] == 0.0);
     }
 
+    /// Only land beside a river makes a bank.
+    #[test]
+    fn channels_side_by_side_have_no_banks() {
+        let nx = 3;
+        let mut h = vec![1.0; nx * nx];
+        h[4] = 2.0;
+        let mut kind = vec![CHAN; nx * nx];
+        assert!(!above_its_banks(&h, &kind, nx, 4));
+        kind[0] = FREE;
+        assert!(above_its_banks(&h, &kind, nx, 4));
+        h[0] = 3.0;
+        assert!(!above_its_banks(&h, &kind, nx, 4));
+    }
+
+    /// A river through a plain that can't rise with it lies in the plain and not on a dam.
+    #[test]
+    fn rivers_stay_below_their_banks() {
+        let mut inp = dome(0.0);
+        let cells = inp.kind.len();
+        let row = 48 * inp.nx;
+        inp.chan_next = vec![NO_NEXT; cells];
+        inp.chan_area = vec![0.0; cells];
+        inp.smax.fill(3e-4);
+        for c in row + 10..row + inp.nx - 1 {
+            inp.kind[c] = CHAN;
+            inp.smax[c] = 0.8;
+            inp.chan_next[c] = c as u32 + 1;
+            inp.chan_area[c] = 2e11;
+        }
+        let solved = solve(&inp, &params(0.0));
+        let dam = |c: usize| {
+            let land = neighbors(c, inp.nx, cells).filter(|&(_, beside)| inp.kind[beside] == FREE);
+            let highest = land.map(|(_, beside)| solved.height[beside]);
+            solved.height[c] - highest.fold(f64::NEG_INFINITY, f64::max)
+        };
+        let worst = (row + 11..row + 90).map(dam).fold(0.0, f64::max);
+        assert!(worst < 40.0, "{worst} m");
+    }
+
     #[test]
     fn cone_uplift_forms_branching_network() {
         // A dome with the rim as base level: the solver must produce a pit-free surface
@@ -886,6 +972,50 @@ mod tests {
                 let (ox, oy) = OFFS[s1.dir[c] as usize];
                 assert!(h[((y + oy) * 96 + x + ox) as usize] < h[c]);
             }
+        }
+    }
+
+    /// All water that falls on a patch or enters it leaves at the ends of its channels, with a
+    /// lake, its rim and a river out of it on the way.
+    #[test]
+    fn no_water_is_lost_or_made() {
+        let mut inp = dome(0.0);
+        let cells = inp.kind.len();
+        inp.chan_next = vec![NO_NEXT; cells];
+        inp.least = vec![f32::NEG_INFINITY; cells];
+        let row = 48 * inp.nx;
+        let level = 1500.0;
+        for c in (0..cells).filter(|c| (40..56).contains(&(c / 96)) && (30..46).contains(&(c % 96)))
+        {
+            let inner = (41..55).contains(&(c / 96)) && (31..45).contains(&(c % 96));
+            inp.kind[c] = if inner { BASE } else { FREE };
+            inp.init[c] = level;
+            inp.least[c] = level;
+        }
+        for c in row + 45..row + inp.nx - 1 {
+            inp.kind[c] = CHAN;
+            inp.chan_next[c] = c as u32 + 1;
+            inp.least[c] = f32::NEG_INFINITY;
+        }
+        inp.inflow[row + 45] = 4e10;
+        for c in (0..cells).filter(|c| (60..64).contains(&(c / 96)) && (20..76).contains(&(c % 96)))
+        {
+            inp.least[c] = 2.0 * level;
+        }
+        let solved = solve(&inp, &params(0.0));
+        let sum = |values: &mut dyn Iterator<Item = f32>| values.map(f64::from).sum::<f64>();
+        let ends = (0..cells).filter(|&c| solved.dir[c] == NO_DIR);
+        let out = sum(&mut ends.map(|c| solved.area[c]));
+        let fallen = inp.dx * inp.dy * sum(&mut inp.weight.iter().copied());
+        let given = fallen + sum(&mut inp.inflow.iter().copied());
+        assert!((out / given - 1.0).abs() < 1e-5, "{out} of {given} m²");
+        let shore = (0..cells).filter(|&c| inp.kind[c] == FREE && inp.least[c] == level);
+        assert!(shore.clone().count() > 50);
+        assert!(shore.clone().all(|c| solved.height[c] >= f64::from(level)));
+        for c in (0..cells).filter(|&c| inp.kind[c] == FREE) {
+            let (x, y) = OFFS[usize::from(solved.dir[c])];
+            let next = (c as isize + y * inp.nx as isize + x) as usize;
+            assert!(solved.height[c] > solved.height[next], "{c} to {next}");
         }
     }
 

@@ -28,8 +28,8 @@ All figures: `docs/scorecard.md`, "Mountain relief against Earth".
 - **Cliffs beside lakes.** Detail erosion can cut the ground beside a lake far below its water (`sample_inputs` in
   `detail/mod.rs` holds the lake at its level, but nothing holds up the shore). Example: marlinspike, 15.763° S, 7.417° W, lake at 3,365 m,
   1,867 m down in one pixel. Shore pixels over 100 m below the lake go from 2.9 to 7.7 % with this change, over 300 m from
-  0.9 to 2.0 %, with about half as many lakes above 2 km. PR #48 is meant to remove these cliffs; the two have not
-  been checked together yet.
+  0.9 to 2.0 %, with about half as many lakes above 2 km. PR #48 removes them: over 100 m 0.5 %, over
+  300 m none, and no cliff is left at marlinspike.
 
 ## Closed
 

@@ -35,6 +35,7 @@
 //!
 //! Everything is sequential and built once per world (`Coarse::new`).
 
+use crate::hydro;
 use crate::math::{self, Vec3};
 use crate::render::Sampler;
 use crate::rng::Key;
@@ -52,6 +53,8 @@ pub const LAMBDA_PER_W: f64 = 11.0;
 const MIN_SLOPE: f64 = 2e-5;
 /// Profile sample spacing (m).
 const PROFILE_STEP_M: f64 = 2000.0;
+/// Spacing (m) of the samples that look for the coast along a trunk.
+const COAST_STEP_M: f64 = 250.0;
 /// "No piece / node".
 pub const NONE: u32 = u32::MAX;
 /// Braid-thread phase rates and offsets (global constants: threads continue across pieces).
@@ -97,9 +100,17 @@ pub struct Piece {
     /// Downstream piece (`NONE` at a mouth) and the main upstream piece (`NONE` at a head).
     pub down: u32,
     pub up: u32,
+    /// Piece that begins with the water of the lake or the ice in which this one ends.
+    beyond: u32,
     /// Node indices of the start and end parameters.
     pub n0: u32,
     pub n1: u32,
+    /// Start parameters of a piece that begins at the shore of a lake or at the edge of the ice.
+    source: Option<Box<NodeParams>>,
+    /// Runoff-weighted area (m²) of the water in the piece at its start, without what its node
+    /// gets from other pieces, and what the piece gains on its way.
+    brought: f64,
+    gained: f64,
     /// Cubic Bézier control points (unit vectors).
     b: [Vec3; 4],
     /// Arc-length fraction at `t = k/16`.
@@ -116,6 +127,10 @@ pub struct Piece {
     wpsi_tab: Vec<f64>,
     /// A tributary's last piece (parameters switch to the main stem's near its end).
     pub trib: bool,
+    /// A point in the lake or the sea that the trunk ends in.
+    water: Option<Vec3>,
+    /// Arc fraction up to which the trunk runs on land. Rivers are drawn that far.
+    dry: f64,
     /// Channel height (m) at uniform arc fractions.
     prof: Vec<f32>,
     pub centre: Vec3,
@@ -209,11 +224,7 @@ impl Trunks {
         // Nodes.
         let mut node_of = vec![NONE; n];
         let mut nodes: Vec<NodeParams> = Vec::new();
-        for c in 0..n {
-            if !is_trunk(c) {
-                continue;
-            }
-            node_of[c] = nodes.len() as u32;
+        let river = |c: usize| {
             let area = area_m2[c];
             let q = area * 1e-6 * Q_PER_KM2;
             let w = WIDTH_COEF * math::sqrt(q);
@@ -221,7 +232,7 @@ impl Trunks {
             let lam = LAMBDA_PER_W * w * jit;
             let wlam =
                 (8.0 * lam).clamp(6_000.0, 40_000.0) * (0.8 + 0.4 * key.unit(c as u64, 2, 0));
-            nodes.push(NodeParams {
+            NodeParams {
                 cell: c as u32,
                 area,
                 q,
@@ -230,23 +241,44 @@ impl Trunks {
                 wlam,
                 wamp: 0.045 * wlam,
                 ..Default::default()
-            });
+            }
+        };
+        for c in 0..n {
+            if !is_trunk(c) {
+                continue;
+            }
+            node_of[c] = nodes.len() as u32;
+            nodes.push(river(c));
         }
         if nodes.is_empty() {
             return Self::default();
         }
-        // Trunk donors per node (sorted by area, largest first; ties by cell).
+        // Cells whose river goes on in each node (sorted by area, largest first; ties by cell):
+        // trunks, and lakes and ice with the water of a trunk. A trunk that none of them feeds
+        // starts at the shore of its largest lake.
         let mut donors: Vec<Vec<u32>> = vec![Vec::new(); nodes.len()];
+        let mut lakes: Vec<Vec<u32>> = vec![Vec::new(); nodes.len()];
         for c in 0..n {
-            if node_of[c] == NONE {
+            let d = hy.flow_to[c];
+            if d == hydro::NO_FLOW || node_of[d as usize] == NONE {
                 continue;
             }
-            let d = hy.flow_to[c] as usize;
-            if node_of[d] != NONE {
-                donors[node_of[d] as usize].push(c as u32);
+            let node = node_of[d as usize] as usize;
+            if node_of[c] != NONE || (!open(c) && area_m2[c] >= TRUNK_AREA_M2) {
+                donors[node].push(c as u32);
+            } else if hy.lake[c] != 0 && !hy.is_under_ice(c) {
+                lakes[node].push(c as u32);
             }
         }
-        for v in &mut donors {
+        for (v, lakes) in donors.iter_mut().zip(lakes) {
+            if v.is_empty() {
+                let larger = |&a: &u32, &b: &u32| {
+                    area_m2[a as usize]
+                        .total_cmp(&area_m2[b as usize])
+                        .then(b.cmp(&a))
+                };
+                v.extend(lakes.into_iter().max_by(larger));
+            }
             v.sort_by(|&a, &b| {
                 area_m2[b as usize]
                     .total_cmp(&area_m2[a as usize])
@@ -259,16 +291,29 @@ impl Trunks {
         for (ni, nd) in nodes.iter().enumerate() {
             let c = nd.cell as usize;
             let d = hy.flow_to[c] as usize;
-            let end = slerp_mid(pts[c], pts[d]);
+            // A trunk ends at the coast, or halfway into the next cell like lakes do.
+            let water = if world.elevation[d] < 0.0 {
+                Some(hydro::sea_in(world, d))
+            } else {
+                (hy.lake[d] != 0).then_some(pts[d])
+            };
+            let end = match water {
+                Some(sea) if world.elevation[d] < 0.0 => hydro::coast_between(world, pts[c], sea),
+                _ => slerp_mid(pts[c], pts[d]),
+            };
             first_piece[ni] = pieces.len() as u32;
             let mk = |donor: u32, b: [Vec3; 4], n0: u32| Piece {
                 cell: c as u32,
                 donor,
                 lake_in: 0.0,
                 down: NONE,
+                beyond: NONE,
                 up: NONE,
                 n0,
                 n1: ni as u32,
+                source: None,
+                brought: nd.area,
+                gained: 0.0,
                 b,
                 cum: [0.0; 17],
                 len_m: 0.0,
@@ -279,6 +324,8 @@ impl Trunks {
                 psi_tab: Vec::new(),
                 wpsi_tab: Vec::new(),
                 trib: false,
+                water,
+                dry: 1.0,
                 prof: Vec::new(),
                 centre: pts[c],
                 radius: 0.0,
@@ -295,12 +342,27 @@ impl Trunks {
                     // Tributaries keep the tangent at the confluence but with a short end
                     // handle, so they pinch into the main stem instead of running beside it.
                     let tail = if k == 0 { 1.0 } else { 0.3 };
-                    pieces.push(mk(u, quad(start, pts[c], end, tail), node_of[u as usize]));
+                    let b = quad(start, pts[c], end, tail);
+                    let from = node_of[u as usize];
+                    let mut piece = mk(u, b, if from == NONE { ni as u32 } else { from });
+                    piece.brought = area_m2[u as usize];
+                    if from == NONE {
+                        piece.source = Some(Box::new(river(u as usize)));
+                        piece.lake_in = area_m2[u as usize];
+                    }
+                    pieces.push(piece);
                 }
             }
         }
-        for (node, &first) in nodes.iter().zip(&first_piece) {
-            pieces[first as usize].lake_in += melt_m2[node.cell as usize];
+        let mut enters = |node: usize, water: f64| {
+            let first = &mut pieces[first_piece[node] as usize];
+            first.lake_in += water;
+            if first.donor != NONE {
+                first.brought += water;
+            }
+        };
+        for (ni, node) in nodes.iter().enumerate() {
+            enters(ni, melt_m2[node.cell as usize]);
         }
         for c in 0..n {
             let d = hy.flow_to[c];
@@ -308,9 +370,15 @@ impl Trunks {
                 continue;
             }
             let dn = node_of[d as usize];
-            if dn != NONE {
-                pieces[first_piece[dn as usize] as usize].lake_in += area_m2[c];
+            if dn != NONE && !donors[dn as usize].contains(&(c as u32)) {
+                enters(dn as usize, area_m2[c]);
             }
+        }
+        for (ni, node) in nodes.iter().enumerate() {
+            let first = first_piece[ni] as usize;
+            let own = first..first + donors[ni].len().max(1);
+            let brought: f64 = pieces[own].iter().map(|piece| piece.brought).sum();
+            pieces[first].gained = (node.area - brought).max(0.0);
         }
         // Links: down = the piece of the downstream node whose donor is this cell; up = the
         // main (first) piece of the donor node.
@@ -324,9 +392,26 @@ impl Trunks {
                     .position(|&u| u as usize == c)
                     .expect("donor");
                 pieces[i].down = first_piece[dn] + k as u32;
+            } else {
+                let on = |&c: &usize| {
+                    let next = hy.flow_to[c];
+                    (next != hydro::NO_FLOW).then_some(next as usize)
+                };
+                let way = std::iter::successors(Some(c), on);
+                let leaves = way.skip(1).find_map(|c| {
+                    let node = node_of[on(&c)?];
+                    (node != NONE).then_some((c as u32, node as usize))
+                });
+                if let Some((from, node)) = leaves {
+                    let own = donors[node].iter().position(|&donor| donor == from);
+                    pieces[i].beyond = first_piece[node] + own.unwrap_or(0) as u32;
+                }
             }
             if pieces[i].donor != NONE {
-                pieces[i].up = first_piece[node_of[pieces[i].donor as usize] as usize];
+                let from = node_of[pieces[i].donor as usize];
+                if from != NONE {
+                    pieces[i].up = first_piece[from as usize];
+                }
                 let ni = pieces[i].n1 as usize;
                 pieces[i].trib = donors[ni][0] != pieces[i].donor;
             }
@@ -380,6 +465,18 @@ impl Trunks {
         // Profile: sampler elevation along the axis, breached downstream.
         let mut sampler = Sampler::new(world);
         for i in 0..t.pieces.len() {
+            let to_sea = |&p: &Vec3| sampler.elevation(p) < 0.0;
+            if t.pieces[i].water.filter(to_sea).is_none() {
+                continue;
+            }
+            let steps = (t.pieces[i].len_m / COAST_STEP_M).ceil().max(2.0) as usize;
+            let at = |k: usize| k as f64 / steps as f64;
+            let land = (0..=steps)
+                .rev()
+                .find(|&k| sampler.elevation(t.axis(i, at(k))) >= 0.0);
+            t.pieces[i].dry = at(land.unwrap_or(0));
+        }
+        for i in 0..t.pieces.len() {
             let m = ((t.pieces[i].len_m / PROFILE_STEP_M).ceil() as usize).max(2);
             let prof: Vec<f32> = (0..=m)
                 .map(|k| sampler.elevation(t.axis(i, k as f64 / m as f64)))
@@ -392,7 +489,9 @@ impl Trunks {
             let i = i as usize;
             let start = {
                 let p = &t.pieces[i];
-                if p.donor != NONE && p.n0 != p.n1 {
+                if p.source.is_some() && hy.lake[p.donor as usize] != 0 {
+                    hy.lake_level[p.donor as usize]
+                } else if p.donor != NONE && p.n0 != p.n1 {
                     end_min[p.n0 as usize]
                 } else {
                     f32::INFINITY
@@ -458,11 +557,25 @@ impl Trunks {
             nd.omega = omega;
             nd.flood = belt * (1.0 + 1.5 * lowland) + nd.w;
         }
+        for p in &mut t.pieces {
+            if let Some(source) = &mut p.source {
+                let node = t.nodes[p.n1 as usize];
+                **source = NodeParams {
+                    slope: node.slope,
+                    slope_ratio: node.slope_ratio,
+                    braid: node.braid,
+                    sinuosity: node.sinuosity,
+                    omega: node.omega,
+                    flood: node.flood * (source.w / node.w),
+                    ..**source
+                };
+            }
+        }
         // Meander phases (mouths first) and bounding caps.
         for &i in order.iter().rev() {
             let i = i as usize;
             let p = &t.pieces[i];
-            let (a, b) = (&t.nodes[p.n0 as usize], &t.nodes[p.n1 as usize]);
+            let (a, b) = t.ends(i);
             let tab = t.phase_table(i, |n| n.lam);
             let d = tab[64];
             let end = if p.down != NONE {
@@ -486,6 +599,50 @@ impl Trunks {
             p.radius = rad + extra;
         }
         t
+    }
+
+    /// Parameters at the start and at the end of piece `i`.
+    fn ends(&self, i: usize) -> (&NodeParams, &NodeParams) {
+        let p = &self.pieces[i];
+        let start = p.source.as_deref();
+        let start = start.unwrap_or(&self.nodes[p.n0 as usize]);
+        (start, &self.nodes[p.n1 as usize])
+    }
+
+    /// Runoff-weighted area (m²) of the water that comes down to a place on its river,
+    /// without the rivers that join it at its end.
+    pub fn carried(&self, at: Place) -> f64 {
+        let p = &self.pieces[at.piece as usize];
+        p.brought + p.gained * at.s.clamp(0.0, 1.0)
+    }
+
+    /// The pieces down the river from piece `i`, each with whether a lake or ice lies before it.
+    fn onward(&self, i: u32) -> impl Iterator<Item = (u32, bool)> {
+        let after = |&(i, _): &(u32, bool)| {
+            let p = &self.pieces[i as usize];
+            let next = if p.down == NONE { p.beyond } else { p.down };
+            (next != NONE).then_some((next, p.down == NONE))
+        };
+        std::iter::successors(after(&(i, false)), after)
+    }
+
+    /// Whether the river flows from `a` to `b`.
+    pub(super) fn leads(&self, a: Place, b: Place) -> bool {
+        if a.piece == b.piece {
+            return a.s <= b.s;
+        }
+        self.onward(a.piece).any(|(i, _)| i == b.piece)
+    }
+
+    /// The piece that begins with the water of the lake or the ice in which piece `i` ends.
+    #[cfg(test)]
+    pub(super) fn beyond(&self, i: usize) -> Option<u32> {
+        Some(self.pieces[i].beyond).filter(|&beyond| beyond != NONE)
+    }
+
+    /// Whether the lake or the ice where piece `i` begins gets the water of `a`.
+    fn fills_source(&self, a: Place, i: u32) -> bool {
+        self.onward(a.piece).any(|next| next == (i, true))
     }
 
     /// Interpolation weight between the start and end node at arc fraction `s`: linear, but a
@@ -541,7 +698,7 @@ impl Trunks {
     /// Interpolated node parameters at arc fraction `s` of piece `i`.
     pub fn params(&self, i: usize, s: f64) -> NodeParams {
         let p = &self.pieces[i];
-        let (a, b) = (&self.nodes[p.n0 as usize], &self.nodes[p.n1 as usize]);
+        let (a, b) = self.ends(i);
         let s = self.weight(i, s);
         let l = |x: f64, y: f64| x + (y - x) * s;
         NodeParams {
@@ -571,6 +728,16 @@ impl Trunks {
         f64::from(prof[k]) * (1.0 - f) + f64::from(prof[k + 1]) * f
     }
 
+    /// Share of the wander at arc fraction `s` of piece `i`. It ends where the river meets a
+    /// lake, the ice or the sea, so that the river starts and ends at the shore.
+    fn sway(&self, i: usize, s: f64) -> f64 {
+        const SHARE: f64 = 0.25;
+        let p = &self.pieces[i];
+        let from_shore = if p.source.is_some() { s } else { 1.0 };
+        let to_shore = if p.water.is_some() { 1.0 - s } else { 1.0 };
+        math::smoothstep(0.0, SHARE, from_shore.min(to_shore))
+    }
+
     /// Valley axis (Bézier plus wander) at arc fraction `s ∈ [0, 1]` of piece `i`.
     pub fn axis(&self, i: usize, s: f64) -> Vec3 {
         let p = &self.pieces[i];
@@ -579,9 +746,10 @@ impl Trunks {
         let pos = bez(&p.b, t);
         let d = bez_d(&p.b, t);
         let nrm = math::normalize(math::cross(pos, d));
-        let (a, b) = (&self.nodes[p.n0 as usize], &self.nodes[p.n1 as usize]);
+        let (a, b) = self.ends(i);
         let wt = self.weight(i, s);
         let amp = a.wamp + (b.wamp - a.wamp) * wt;
+        let amp = amp * self.sway(i, s);
         let off = amp * math::sin(p.wpsi0 + tab_at(&p.wpsi_tab, s)) / self.radius_m;
         math::normalize(math::add(pos, math::scale(nrm, off)))
     }
@@ -659,7 +827,7 @@ impl Trunks {
     /// bare axis (meanders fully faded at both ends).
     fn steps(&self, i: usize, px_m: f64) -> usize {
         let p = &self.pieces[i];
-        let (a, b) = (&self.nodes[p.n0 as usize], &self.nodes[p.n1 as usize]);
+        let (a, b) = self.ends(i);
         let meanders = Self::fade(a.lam, px_m).max(Self::fade(b.lam, px_m)) > 0.0;
         let n = if meanders {
             p.dpsi / (2.0 * math::PI / 20.0)
@@ -671,16 +839,24 @@ impl Trunks {
 
     /// Drawn vertices of piece `i` at pixel size `px_m`: the main channel, then braid threads
     /// (each a list of runs). Vertices sit at fixed phases of the piece, so the same in every
-    /// tile, and consecutive pieces share their end points.
+    /// tile, and consecutive pieces share their end points. A river's last piece ends at the
+    /// coast.
     pub fn polylines(&self, i: usize, px_m: f64) -> (Vec<Vec3>, Vec<Vec<Vec3>>) {
         let p = &self.pieces[i];
-        let n = self.steps(i, px_m);
-        let psi = |k: usize| p.psi0 + p.dpsi * k as f64 / n as f64;
+        if p.dry <= 0.0 {
+            return (Vec::new(), Vec::new());
+        }
+        let all = self.steps(i, px_m);
+        let last = self.psi_at(i, p.dry);
+        let step = |k: usize| p.psi0 + p.dpsi * k as f64 / all as f64;
+        let cut = (1..=all).find(|&k| p.dry < 1.0 && step(k) >= last);
+        let n = cut.unwrap_or(all);
+        let psi = |k: usize| if cut == Some(k) { last } else { step(k) };
         let main: Vec<Vec3> = (0..=n)
             .map(|k| self.thread(i, psi(k), px_m, None).0)
             .collect();
         let mut braids = Vec::new();
-        let (a, b) = (&self.nodes[p.n0 as usize], &self.nodes[p.n1 as usize]);
+        let (a, b) = self.ends(i);
         if a.braid.max(b.braid) > 0.0 {
             for t in 0..BRAID.len() {
                 let mut run: Vec<Vec3> = Vec::new();
@@ -701,7 +877,9 @@ impl Trunks {
                 }
             }
         }
-        (main, braids)
+        let longest = DRAWN_STEP_PX * px_m.max(1.0) / self.radius_m;
+        let braids = braids.iter().map(|line| subdivided(line, longest));
+        (subdivided(&main, longest), braids.collect())
     }
 
     /// Pieces whose cap may reach within `margin` (rad) of the cap `(centre, radius)`.
@@ -765,14 +943,40 @@ fn quad(a: Vec3, q: Vec3, b: Vec3, tail: f64) -> [Vec3; 4] {
     [a, h(a, 2.0 / 3.0), h(b, 2.0 / 3.0 * tail), b]
 }
 
+/// A point of the trunk network: a piece and an arc fraction of it.
+#[derive(Clone, Copy, Debug)]
+pub struct Place {
+    pub piece: u32,
+    pub s: f64,
+}
+
+/// Water that enters the channels of a patch.
+#[derive(Clone, Copy, Debug)]
+pub struct Inflow {
+    pub cell: usize,
+    /// Runoff-weighted area (m²).
+    pub area: f64,
+    pub place: Place,
+    /// Whether the area comes on top of the river's water, as from a lake or from melting ice, and
+    /// is not all that the river carries here.
+    pub extra: bool,
+}
+
 /// Trunk channels rasterised onto one patch.
 #[derive(Default)]
 pub struct PatchChannels {
     /// Claimed cells (local index, sorted): reference profile height (m), next cell
     /// downstream (local index or `NONE`), runoff-weighted area (m²).
     pub cells: Vec<(usize, f32, u32, f64)>,
-    /// Area entering through the domain boundary (local index, m²).
+    /// Place on its river of each of the `cells`.
+    pub places: Vec<Place>,
+    /// Area entering through the domain boundary, or from the lake or ice where a trunk begins
+    /// (local index, m²).
     pub inflow: Vec<(usize, f64)>,
+    /// The same with the places on their rivers.
+    pub entries: Vec<Inflow>,
+    /// The way from the last cell of a trunk into the lake or the sea it ends in.
+    pub mouths: Vec<Vec<usize>>,
     /// Boundary crossings, in and out (local index, area m²).
     pub crossings: Vec<(usize, f64)>,
     /// Floodplain cells and their slope cap.
@@ -784,14 +988,16 @@ struct Claim {
     has_next: bool,
     area: f64,
     piece: u32,
+    place: Place,
     next: u32,
     h: f32,
 }
 
 impl Claim {
+    /// Where a river passes a cell twice, the later pass wins, so its path leads on.
     fn beats(&self, o: &Claim) -> bool {
         (self.has_next, self.area, std::cmp::Reverse(self.piece))
-            > (o.has_next, o.area, std::cmp::Reverse(o.piece))
+            >= (o.has_next, o.area, std::cmp::Reverse(o.piece))
     }
 }
 
@@ -836,11 +1042,12 @@ impl Trunks {
             let steps = ((p.len_m / (0.25 * cell_m)).ceil() as usize).max(2);
             // Samples of this piece, then a little of the downstream one (so the last cell
             // links to the next piece's first cell).
-            let mut samp: Vec<(Vec3, f64, f64, f64)> = Vec::with_capacity(steps + 12);
+            let mut samp: Vec<(Vec3, f64, f64, Place)> = Vec::with_capacity(steps + 12);
             for k in 0..=steps {
                 let s = k as f64 / steps as f64;
                 let prm = self.params(i, s);
-                samp.push((self.axis(i, s), self.height(i, s), prm.area, s));
+                let place = Place { piece: pi, s };
+                samp.push((self.axis(i, s), self.height(i, s), prm.area, place));
             }
             if p.down != NONE {
                 let d = p.down as usize;
@@ -853,12 +1060,12 @@ impl Trunks {
                         self.axis(d, s),
                         self.height(d, s),
                         self.params(d, s).area,
-                        2.0,
+                        Place { piece: p.down, s },
                     ));
                 }
             }
             // Floodplain stamps (own samples only).
-            for (k, &(q, _, _, s)) in samp.iter().enumerate().take(steps + 1) {
+            for (k, &(q, _, _, Place { s, .. })) in samp.iter().enumerate().take(steps + 1) {
                 if k % 2 != 0 {
                     continue;
                 }
@@ -886,21 +1093,22 @@ impl Trunks {
                 }
             }
             // Runs of distinct cells.
-            let mut run: Vec<(usize, f64, f64)> = Vec::new();
+            let mut run: Vec<(usize, f64, f64, Place)> = Vec::new();
             let mut prev_in = false;
             let mut last_cell: Option<(i64, i64)> = None;
-            let flush = |run: &mut Vec<(usize, f64, f64)>,
+            let flush = |run: &mut Vec<(usize, f64, f64, Place)>,
                          claims: &mut Vec<Claim>,
                          claim_of: &mut Vec<u32>,
                          out: &mut PatchChannels,
                          exits: bool| {
                 for k in 0..run.len() {
-                    let (c, h, a) = run[k];
+                    let (c, h, a, place) = run[k];
                     let next = run.get(k + 1).map_or(NONE, |r| r.0 as u32);
                     let cl = Claim {
                         has_next: next != NONE,
                         area: a,
                         piece: pi,
+                        place,
                         next,
                         h: h as f32,
                     };
@@ -912,12 +1120,12 @@ impl Trunks {
                         claims[slot as usize] = cl;
                     }
                 }
-                if exits && let Some(&(c, _, a)) = run.last() {
+                if exits && let Some(&(c, _, a, _)) = run.last() {
                     out.crossings.push((c, a));
                 }
                 run.clear();
             };
-            for (k, &(q, h, a, s)) in samp.iter().enumerate() {
+            for (k, &(q, h, a, place)) in samp.iter().enumerate() {
                 let loc = local(q).filter(|&(lx, ly, _, _)| inside(lx, ly));
                 match loc {
                     Some((lx, ly, _, _)) => {
@@ -927,17 +1135,32 @@ impl Trunks {
                             flush(&mut run, &mut claims, &mut claim_of, &mut out, false);
                         }
                         if k == 0 && p.lake_in > 0.0 {
-                            out.inflow.push((ly as usize * nx + lx as usize, p.lake_in));
+                            let cell = ly as usize * nx + lx as usize;
+                            out.inflow.push((cell, p.lake_in));
+                            out.entries.push(Inflow {
+                                cell,
+                                area: p.lake_in,
+                                place,
+                                extra: true,
+                            });
                         }
-                        if !prev_in && k > 0 && s > 0.0 {
-                            // Enters through the boundary: inject the upstream area.
+                        if !prev_in && k > 0 && k <= steps {
+                            // Enters through the boundary: inject the upstream area (the
+                            // next piece does so for its own samples).
                             let c = ly as usize * nx + lx as usize;
-                            out.inflow.push((c, a));
+                            let area = self.carried(place);
+                            out.inflow.push((c, area));
+                            out.entries.push(Inflow {
+                                cell: c,
+                                area,
+                                place,
+                                extra: false,
+                            });
                             out.crossings.push((c, a));
                         }
                         let c = ly as usize * nx + lx as usize;
                         if run.last().is_none_or(|r| r.0 != c) {
-                            run.push((c, h, a));
+                            run.push((c, h, a, place));
                         }
                         last_cell = Some((lx, ly));
                         prev_in = true;
@@ -952,6 +1175,18 @@ impl Trunks {
                 }
             }
             flush(&mut run, &mut claims, &mut claim_of, &mut out, false);
+            if let Some(water) = p.water {
+                let end = self.axis(i, 1.0);
+                let steps = (math::angle(end, water) * self.radius_m / (0.25 * cell_m)).ceil();
+                let mut way: Vec<usize> = (0..=steps as usize)
+                    .map(|k| k as f64 / steps.max(1.0))
+                    .map(|f| math::add(math::scale(end, 1.0 - f), math::scale(water, f)))
+                    .map_while(|at| local(at).filter(|&(lx, ly, _, _)| inside(lx, ly)))
+                    .map(|(lx, ly, _, _)| ly as usize * nx + lx as usize)
+                    .collect();
+                way.dedup();
+                out.mouths.push(way);
+            }
         }
         // A run that stops inside the domain (the end of the short extension into the
         // downstream piece, or a gap between samples) would leave a dead end there, a fixed
@@ -988,17 +1223,166 @@ impl Trunks {
                 cl.has_next = true;
             }
         }
+        open_loops(&claim_of, &mut claims, nx);
         for c in 0..n {
             let slot = claim_of[c];
             if slot != NONE {
                 let cl = claims[slot as usize];
                 out.cells.push((c, cl.h, cl.next, cl.area));
+                out.places.push(cl.place);
             } else if flood[c].is_finite() {
                 out.flood.push((c, flood[c]));
             }
         }
         out
     }
+}
+
+/// Longest step (pixels) of a drawn river. It is shorter than the margin of a map tile, so each
+/// tile has both ends of every step that it shows.
+const DRAWN_STEP_PX: f64 = 32.0;
+
+/// `line` with points added on its steps longer than `longest` (radians).
+fn subdivided(line: &[Vec3], longest: f64) -> Vec<Vec3> {
+    let mut out: Vec<Vec3> = line.first().copied().into_iter().collect();
+    for step in line.windows(2) {
+        let (from, to) = (step[0], step[1]);
+        let parts = (math::angle(from, to) / longest).ceil().max(1.0) as u32;
+        for k in 1..parts {
+            let f = f64::from(k) / f64::from(parts);
+            let between = math::add(math::scale(from, 1.0 - f), math::scale(to, f));
+            out.push(math::normalize(between));
+        }
+        out.push(to);
+    }
+    out
+}
+
+impl Trunks {
+    /// Water (m²) that each inflow adds to the channels of a patch: what the river carries there,
+    /// without the water of the same river that already comes down the channels to that cell. The
+    /// water of a lake holds that of the rivers into it.
+    /// `next` is the cell downstream along the channels.
+    pub fn added(&self, inflows: &[Inflow], next: impl Fn(usize) -> Option<usize>) -> Vec<f64> {
+        let path = |cell: usize| std::iter::successors(Some(cell), |&c| next(c));
+        let to_mouth = |place: Place| self.onward(place.piece).count();
+        let far = |inflow: &Inflow| (path(inflow.cell).count(), to_mouth(inflow.place));
+        let mut order: Vec<((usize, usize), usize)> = inflows
+            .iter()
+            .enumerate()
+            .map(|(k, i)| (far(i), k))
+            .collect();
+        order.sort_by(|a, b| {
+            let (along, beside) = (&inflows[a.1], &inflows[b.1]);
+            b.0.cmp(&a.0)
+                .then(along.place.s.total_cmp(&beside.place.s))
+                .then(beside.extra.cmp(&along.extra))
+                .then(a.1.cmp(&b.1))
+        });
+        let mut added = vec![0.0; inflows.len()];
+        let mut done: Vec<usize> = Vec::new();
+        for (_, k) in order {
+            let here = &inflows[k];
+            let above = done.iter().filter(|&&other| {
+                let from = &inflows[other];
+                let same = if here.extra {
+                    self.fills_source(from.place, here.place.piece)
+                } else {
+                    self.leads(from.place, here.place)
+                };
+                same && path(from.cell).any(|c| c == here.cell)
+            });
+            let there: f64 = above.map(|&other| added[other]).sum();
+            added[k] = (here.area - there).max(0.0);
+            done.push(k);
+        }
+        added
+    }
+}
+
+/// Gives every path of claimed cells an end. Where rivers cross, each cell follows the larger
+/// river, and the paths can close into a loop. It opens at its lowest cell that touches a path
+/// leading away.
+fn open_loops(claim_of: &[u32], claims: &mut [Claim], nx: usize) {
+    const ENDS: u32 = NONE - 1;
+    let mut cell_of = vec![0usize; claims.len()];
+    for (cell, &slot) in claim_of.iter().enumerate() {
+        if slot != NONE {
+            cell_of[slot as usize] = cell;
+        }
+    }
+    let successor = |claim: &Claim| (claim.next != NONE).then(|| claim_of[claim.next as usize]);
+    // The walk that first reached each claim, or ENDS once its path is known to end.
+    let mut walk = vec![NONE; claims.len()];
+    for start in 0..claims.len() {
+        let mut path = Vec::new();
+        let mut at = start;
+        loop {
+            if walk[at] == ENDS {
+                break;
+            }
+            if walk[at] == start as u32 {
+                let first = path
+                    .iter()
+                    .position(|&slot| slot == at)
+                    .expect("on the path");
+                let (slot, way_out) = loop_exit(&path[first..], claim_of, claims, &cell_of, nx);
+                claims[slot].next = way_out;
+                claims[slot].has_next = way_out != NONE;
+                break;
+            }
+            walk[at] = start as u32;
+            path.push(at);
+            match successor(&claims[at]) {
+                Some(next) => at = next as usize,
+                None => break,
+            }
+        }
+        for slot in path {
+            walk[slot] = ENDS;
+        }
+    }
+}
+
+/// The lowest claim of a loop with a claimed neighbor whose path does not return to the loop,
+/// and the lowest such neighbor cell ([`NONE`] when the whole loop has none).
+fn loop_exit(
+    looped: &[usize],
+    claim_of: &[u32],
+    claims: &[Claim],
+    cell_of: &[usize],
+    nx: usize,
+) -> (usize, u32) {
+    let by_height = |a: usize, b: usize| {
+        let (ha, hb) = (claims[a].h, claims[b].h);
+        ha.total_cmp(&hb).then(cell_of[a].cmp(&cell_of[b]))
+    };
+    let leads_away = |mut slot: usize| {
+        for _ in 0..claims.len() {
+            if looped.contains(&slot) {
+                return false;
+            }
+            let next = claims[slot].next;
+            if next == NONE {
+                return true;
+            }
+            slot = claim_of[next as usize] as usize;
+        }
+        false
+    };
+    let mut low_first = looped.to_vec();
+    low_first.sort_by(|&a, &b| by_height(a, b));
+    for &slot in &low_first {
+        let way_out = super::solver::neighbors(cell_of[slot], nx, claim_of.len())
+            .filter(|&(_, cell)| claim_of[cell] != NONE)
+            .map(|(_, cell)| claim_of[cell] as usize)
+            .filter(|&other| leads_away(other))
+            .min_by(|&a, &b| by_height(a, b));
+        if let Some(other) = way_out {
+            return (slot, cell_of[other] as u32);
+        }
+    }
+    (low_first[0], NONE)
 }
 
 #[cfg(test)]
@@ -1013,6 +1397,39 @@ mod tests {
             let w = omega_for_sinuosity(s);
             assert!((1.0 / bessel_j(0, w) - s).abs() < 1e-6, "{s}");
         }
+    }
+
+    /// Cells 0–3 run in a loop beside cell 4, where a path leads away.
+    #[test]
+    fn loops_open_at_their_lowest_way_out() {
+        let claim = |next: u32, h: f32| Claim {
+            has_next: next != NONE,
+            area: 1.0,
+            piece: 0,
+            place: Place { piece: 0, s: 0.0 },
+            next,
+            h,
+        };
+        let claim_of = [0, 1, 4, 3, 2, 5];
+        let looped = [
+            claim(1, 9.0),
+            claim(4, 8.0),
+            claim(3, 7.0),
+            claim(0, 6.0),
+            claim(5, 5.0),
+            claim(NONE, 4.0),
+        ];
+        let mut claims = looped;
+        open_loops(&claim_of, &mut claims, 3);
+        let next: Vec<u32> = claims.iter().map(|claim| claim.next).collect();
+        assert_eq!(next, [1, 4, 5, 0, 5, NONE]);
+
+        let mut closed = looped;
+        closed[4] = claim(1, 5.0);
+        closed[5] = claim(2, 4.0);
+        open_loops(&claim_of, &mut closed, 3);
+        assert_eq!(closed.iter().filter(|claim| !claim.has_next).count(), 1);
+        assert!(!closed[3].has_next, "the lowest cell of the loop ends it");
     }
 
     /// The closed-form curve has the sinuosity `1/J₀(ω)`: its length over one wavelength is

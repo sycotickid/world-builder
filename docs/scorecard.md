@@ -580,18 +580,20 @@ places in four worlds before and after the merge: 38.8 → 36.5 per 100,000 (−
 and fewer at 10. It did not reproduce the 39 → 95 exactly. Single places move either way, probably because rivers take
 other routes; that is likely, not proven.
 
-**Cliffs beside lakes (known limit).** Detail erosion can cut the ground beside a lake far below its water, because the solver
+**Cliffs beside lakes (fixed by PR #48, engine 0.16.29-water1).** Detail erosion can cut the ground beside a lake far below its water, because the solver
 holds the lake at its level but does not hold up the shore. Example: marlinspike (Standard, 400 Myr), 15.763° S, 7.417° W, a lake at
 3,365 m with a drop of 1,867 m from one 0.25 km pixel to the next; 0.16.28 has no cliff there. Shores of the largest
 ice-free lakes above 2 km in three worlds (marlinspike, ostrava3, quillwort; 12 lakes per column), from the same review:
 
-| Shore pixels below the lake by | 0.16.28 | This change, with the old gate of detail erosion | This change |
-|---|---|---|---|
-| over 100 m (%) | 2.9 | 4.5 | 7.7 |
-| over 300 m (%) | 0.9 | 1.2 | 2.0 |
+| Shore pixels below the lake by | 0.16.28 | This change, with the old gate of detail erosion | This change | With PR #48 |
+|---|---|---|---|---|
+| over 100 m (%) | 2.9 | 4.5 | 7.7 | 0.5 |
+| over 300 m (%) | 0.9 | 1.2 | 2.0 | 0 |
 
 So such cliffs are more common per length of shore with this change, while there are about half as many lakes above 2 km (436 → 220 over
-eight worlds). PR #48 is meant to remove them; it has not been checked together with this change yet.
+eight worlds). PR #48 removes them. The last column is the same
+12 lakes at the same 1 km cells; the deepest shore pixel lies 184 m below its lake (1,007 m before). At marlinspike the largest step
+within 5 km of the place above goes from 1,796 to 347 m.
 
 **Other gravities and sizes**, 0.16.27's true km alone → with this change. juniper1–2, Standard, 400 Myr, six places per row,
 squares of 160 km, 0.25 km pixels, mean change ± standard error. Measured before the merge with 0.16.28:

@@ -2,6 +2,7 @@
 
 use super::NO_FLOW;
 use crate::math::{self, Vec3};
+use crate::render::Sampler;
 use crate::world::World;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -46,6 +47,48 @@ fn chaikin(pts: &[Vec3], iterations: usize) -> Vec<Vec3> {
         cur = next;
     }
     cur
+}
+
+/// A point of the sea in cell `c`, as the maps show it: its center, or else the nearest of
+/// some points around it where the fine relief of the coast is under water.
+pub(crate) fn sea_in(world: &World, c: usize) -> Vec3 {
+    let center = world.mesh.points[c];
+    let mut sampler = Sampler::new(world);
+    let (east, north) = math::tangent_basis(center);
+    let ring = |radius: u32| {
+        (0..12).map(move |k| {
+            let angle = f64::from(k) * math::PI / 6.0;
+            let (x, y) = (math::cos(angle), math::sin(angle));
+            let way = math::add(math::scale(east, x), math::scale(north, y));
+            let reach = f64::from(radius) * 0.1 * world.mesh.spacing;
+            math::normalize(math::add(center, math::scale(way, reach)))
+        })
+    };
+    let mut points = std::iter::once(center).chain((1..=6).flat_map(ring));
+    let wet = points.find(|&p| sampler.elevation(p) < 0.0);
+    wet.unwrap_or(center)
+}
+
+/// The first point in the sea on the way from `land` to `sea`, as the maps show the coast.
+pub(crate) fn coast_between(world: &World, land: Vec3, sea: Vec3) -> Vec3 {
+    const STEPS: u32 = 64;
+    let mut sampler = Sampler::new(world);
+    let at = |f: f64| math::normalize(math::add(math::scale(land, 1.0 - f), math::scale(sea, f)));
+    let mut wet = |f: f64| sampler.elevation(at(f)) < 0.0;
+    let step = |k: u32| f64::from(k) / f64::from(STEPS);
+    let Some(first) = (1..=STEPS).find(|&k| wet(step(k))) else {
+        return mid(land, sea);
+    };
+    let (mut dry, mut shore) = (step(first - 1), step(first));
+    for _ in 0..8 {
+        let middle = 0.5 * (dry + shore);
+        if wet(middle) {
+            shore = middle;
+        } else {
+            dry = middle;
+        }
+    }
+    at(shore)
 }
 
 fn to_lat_lon_unwrapped(pts: &[Vec3]) -> Vec<[f64; 2]> {
@@ -122,6 +165,9 @@ pub fn river_polylines(world: &World, min_discharge_m3s: f32) -> Vec<RiverLine> 
                     break;
                 }
                 cur = r;
+            } else if world.elevation[r] < 0.0 {
+                pts.push(coast_between(world, p[cur], sea_in(world, r)));
+                break;
             } else {
                 pts.push(mid(p[cur], p[r]));
                 break;
@@ -138,4 +184,43 @@ pub fn river_polylines(world: &World, min_discharge_m3s: f32) -> Vec<RiverLine> 
         });
     }
     lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{Quality, WorldConfig};
+
+    /// A river to the sea ends at the coast that the maps show, not halfway to the next cell.
+    #[test]
+    fn rivers_end_at_the_coast() {
+        let mut world = crate::terrain::noise_world(&WorldConfig {
+            seed: "trunks".into(),
+            quality: Quality::Draft,
+            ..Default::default()
+        });
+        crate::hydro::simulate(&mut world, &crate::progress::Ctx::silent()).unwrap();
+        let lines = river_polylines(&world, 100.0);
+        let mut sampler = Sampler::new(&world);
+        let mut wet = |p: Vec3| sampler.elevation(p) < 0.0;
+        let (mut mouths, mut coasts) = (0, 0);
+        for line in &lines {
+            let at = |k: usize| math::from_lat_lon(line.points[k][0], line.points[k][1]);
+            let (before, end) = (at(line.points.len() - 2), at(line.points.len() - 1));
+            let cell = world.mesh.nearest(end, None) as usize;
+            let by_sea = world.mesh.neighbors(cell).iter().map(|&c| c as usize);
+            if !by_sea.chain([cell]).any(|c| world.elevation[c] < 0.0) {
+                continue;
+            }
+            mouths += 1;
+            let length = math::angle(before, end);
+            let back = (200.0 / (world.radius_km() * 1000.0) / length).min(1.0);
+            let inland = math::add(math::scale(end, 1.0 - back), math::scale(before, back));
+            coasts += usize::from(wet(end) && !wet(math::normalize(inland)));
+        }
+        assert!(
+            mouths > 50 && coasts * 10 > mouths * 7,
+            "{coasts} of {mouths}"
+        );
+    }
 }

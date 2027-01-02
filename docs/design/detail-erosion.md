@@ -63,9 +63,19 @@ The surface is pit-free by construction: every cell sits above its receiver.
 
 **Base levels** are the sea (`target < 0`), coarse lakes, dry endorheic sinks and the patch
 rim (fixed at the target):
-- Lakes are fixed at `lake_level` where the *interpolated* coarse bed lies below the water
-  level, so shorelines follow a smooth contour instead of the hexagonal outline of the
-  lake's mesh cells.
+- Lakes are fixed at `lake_level` inside the outline the maps draw: the contour halfway between
+  the lake's mesh cells and those beside it. In the target their water surface stands in for
+  the bed, or the mean constraint would push the land beside a deep lake down to make up for it.
+- Cells beside a lake have a least height (`PatchInput::least`): the shore reaches the water level
+  (1 m less for a river that leaves the lake), and the ground behind it falls at most 1 in 10 for
+  16 cells, then 1 in 2 for 32 more down to the land below (`descend`). The bound is applied while
+  heights are integrated upstream, so all water still runs downhill.
+- A main river that leaves a lake starts at its shore. Its channel also has a greatest height
+  (`PatchInput::most`), half a meter below the water and falling from there. Behind the shore it may
+  sink below the ground beside it, by a tenth of its way and at most half a cell width, so it runs in a
+  ravine without cliffs and not on a ridge. A lake whose river is smaller than a main river, and joins
+  one in the next mesh cell, has no drawn outlet.
+- Land drains to sea level, whatever the depth of the sea floor beside it.
 - Dry endorheic sinks (land cells with no outflow and no lake) are fixed on a ≈ 2 km disc,
   so closed basins drain to their own floor (radial playa drainage) instead of being cut
   through to the patch rim.
@@ -345,6 +355,24 @@ where the coarse polyline is far from the carved valley.
 
 ## Rivers first: trunk channels and meanders (R14)
 
+**Ends and crossings.** A trunk into the sea ends at the coast and is drawn no farther. In a patch
+its path goes on to the first lake or sea cell. Where trunks cross, each cell follows the larger
+river; a loop that this closes opens at its lowest cell with a way out (`open_loops`), so every
+path ends and the solver reaches every cell. The wander fades out towards a shore, so that a river
+starts and ends exactly there.
+
+**Water.** Water enters a patch with each piece that crosses the rim, and at sources (lake, ice)
+inside it (`PatchChannels::entries`). A piece brings its own water: a tributary that crosses the
+rim just before its confluence does not bring that of the main river. Where the same river comes in
+again further down, `Trunks::added` takes off what its channels already carry to that cell. Sources
+add to the river and are never reduced. A reach of the level above that is as large as a trunk and
+crosses the rim beside one is the trunk, also where the trunk itself does not cross.
+
+**No dams.** The mean constraint steepens a trunk to reach the target height, while the slopes of the land beside it
+are bounded by the relief constraint. In plains the river then climbed above its own valley, on a dam one cell
+wide and up to 224 m high. Now a trunk cell with lower land on all sides halves its erosion drive in each
+iteration until it lies in a valley (`above_its_banks`).
+
 Code: `crates/worldcore/src/detail/trunks.rs` (network, planform, rasterisation), `solver::CHAN`
 (fixed route in the solver), `detail_rivers` (drawing). Validation:
 `cargo run -p terraforge-worldcore --release --example river_stats -- <out> <seed> <site> [box_km]`
@@ -399,7 +427,7 @@ first, then solve around them:
    main-stem wavelengths), and the phase is integrated with the local wavelength from hashed
    phases at each mouth, so the planform is continuous through confluences, patches and tiles.
 4. **Drawing.** At detail zooms, river tiles draw trunk pieces along their planform (vertices
-   at fixed phases per piece and zoom; meanders fade out below 4–10 px per wavelength, where the
+   at fixed phases per piece and zoom, and no step longer than 32 pixels, less than a tile's margin; meanders fade out below 4–10 px per wavelength, where the
    formula reduces to the axis). It does not depend on patches, so trunks do not jump when
    patches land. Detail channel cells within two cells of a trunk axis carrying ≥ 30 % of its
    area are the trunk's own and are not drawn; tributaries reaching one end on the drawn
@@ -443,9 +471,9 @@ high along the channel (site 0 fell to 25 % at 1 km and 0 % at 250 m):
    downstream piece's own path skipped (a diagonal corner). That cell had no successor, so it
    became a fixed base level in mid-patch swallowing the trunk. Now a run that stops inside the
    domain links to its lowest claimed neighbour below it.
-2. Lake cells are not trunk nodes, so a trunk leaving a coarse lake starts as a head piece,
-   while the lake is a sink in the solver. The area draining from lake cells into a trunk node
-   (`Piece::lake_in`) is now injected where that piece starts inside a patch.
+2. Lake cells are not trunk nodes, so a trunk leaving a coarse lake starts at the shore with a
+   piece of its own, while the lake is a sink in the solver. The area draining from lake cells into
+   a trunk node (`Piece::lake_in`) is now injected where that piece starts inside a patch.
 3. A trunk cell whose upstream path cells all stayed out of the channel (detail lake cells, or
    cells left free because a lake level sits above the profile) gets the trunk's area again.
 
